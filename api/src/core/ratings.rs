@@ -745,6 +745,7 @@ pub(crate) enum AutoDeleteRan {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SyncReport {
     pub scanned: u32,
+    pub has_discovery_seed: bool,
     pub auto_delete: AutoDeleteRan,
     pub tracks: Vec<SyncedTrack>,
     /// Pending discovery tracks skipped because another promote or removal took them first.
@@ -863,6 +864,14 @@ pub(crate) async fn sync_in(
             .map_err(unreadable)?,
         None => vec![],
     };
+    let has_discovery_seed = settings.discovery_enabled
+        && discovery_folder.is_some()
+        && crate::core::recommend::local_discovery_seed_in(deps.db, &ctx.user_id, &songs, false)
+            .await
+            .unwrap_or_else(|e| {
+                warn!("Could not check listening history for Discovery: {e}");
+                false
+            });
 
     let origin = match &permit {
         AutoDeletePermit::Allowed => Some(Origin::Auto),
@@ -1049,6 +1058,7 @@ pub(crate) async fn sync_in(
     }
     let report = SyncReport {
         scanned: songs.len() as u32,
+        has_discovery_seed,
         auto_delete,
         tracks,
         not_pending,
@@ -2579,6 +2589,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!((report.scanned, report.auto_delete), (3, AutoDeleteRan::On));
+        assert!(report.has_discovery_seed, "a five-star library song qualifies");
         assert_eq!(
             report
                 .tracks
@@ -2700,7 +2711,14 @@ mod tests {
         let stored = lib.root.join("music/alice/A/q.flac");
         lib.pending_track("t7", "alice-music", "Explore", &stored, Some("s7"))
             .await;
-        set(&lib.db, auto_delete(true)).await;
+        set(
+            &lib.db,
+            UpdateUserSettings {
+                external_rating_sync_enabled: Some(true),
+                ..auto_delete(true)
+            },
+        )
+        .await;
         let navi = NavidromeStub::start();
         navi.answer(
             "/rest/search3",
@@ -2870,6 +2888,7 @@ mod tests {
         set(
             &lib.db,
             UpdateUserSettings {
+                external_rating_sync_enabled: Some(true),
                 ..Default::default()
             },
         )
@@ -2946,6 +2965,7 @@ mod tests {
         set(
             &lib.db,
             UpdateUserSettings {
+                external_rating_sync_enabled: Some(true),
                 ..Default::default()
             },
         )
@@ -3015,6 +3035,7 @@ mod tests {
         set(
             &lib.db,
             UpdateUserSettings {
+                external_rating_sync_enabled: Some(true),
                 ..Default::default()
             },
         )
@@ -3350,6 +3371,7 @@ mod tests {
         set(
             &lib.db,
             UpdateUserSettings {
+                external_rating_sync_enabled: Some(true),
                 ..Default::default()
             },
         )
@@ -3656,6 +3678,7 @@ mod tests {
             .await
             .unwrap();
         // Only the permanent library track s1 is auto-deleted; all pending discovery tracks stay untouched.
+        assert!(!report.has_discovery_seed, "a five-star preview cannot start Discovery");
         assert_eq!(acts(&report.tracks), vec![("s1", SyncAction::Delete, None)]);
         assert!(!lib.root.join("music/alice/A/x.flac").exists());
         assert_eq!(lib.track_status("t1").await, "Pending");

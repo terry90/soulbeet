@@ -168,13 +168,6 @@
       "Navidrome"
     ]
   },
-  "discover.desktop_refresh_hint": {
-    "slot": "body",
-    "context": "Empty triage hint on Desktop Discover",
-    "protected_terms": [
-      "Soulbeet"
-    ]
-  },
   "discover.connect_server_mood": {
     "slot": "status",
     "context": "Prompt to connect Soulbeet server for Play a Mood",
@@ -551,5 +544,11 @@
   "home.onboarding.mcp_unavailable": {
     "slot": "body",
     "context": "Server address unavailable"
+  },
+  "vibe.modal.song_count": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Listener settings",
+    "android": "app"
   }
 }

@@ -63,6 +63,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import org.soulbeet.app.ui.localizedCompactPreparationPillLabel
 import org.soulbeet.app.ui.localizedMixSleeveMeta
 import org.soulbeet.app.ui.localizedMixSleeveTag
+import org.soulbeet.app.ui.localizedMixTitle
 import org.soulbeet.app.ui.localizedPreparationStatusLabel
 import androidx.lifecycle.repeatOnLifecycle
 import java.util.Locale
@@ -930,6 +931,7 @@ fun MixSleeveCard(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val spec = remember(mix.slug) { mixSleeveSpecFor(mix.slug) }
+    val mixTitle = mix.localizedMixTitle()
     val tag = localizedMixSleeveTag(mix)
     val preparingLabel = mix.localizedPreparationStatusLabel()
     val compactPillLabel = mix.localizedCompactPreparationPillLabel()
@@ -1101,7 +1103,7 @@ fun MixSleeveCard(
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
                                                 imageVector = Icons.Filled.PlayArrow,
-                                                contentDescription = stringResource(org.soulbeet.app.R.string.android_common_play_item_cd, mix.title),
+                                                contentDescription = stringResource(org.soulbeet.app.R.string.android_common_play_item_cd, mixTitle),
                                                 tint = colors.leafInk,
                                                 modifier = Modifier.size(20.dp),
                                             )
@@ -1116,7 +1118,7 @@ fun MixSleeveCard(
                             verticalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
                             Text(
-                                text = mix.title,
+                                text = mixTitle,
                                 style = type.titleMd.copy(fontWeight = FontWeight.Bold),
                                 color = colors.textPrimary,
                                 maxLines = 1,
@@ -1236,7 +1238,7 @@ fun MixSleeveCard(
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
                                                 imageVector = Icons.Filled.PlayArrow,
-                                                contentDescription = stringResource(org.soulbeet.app.R.string.android_common_play_item_cd, mix.title),
+                                                contentDescription = stringResource(org.soulbeet.app.R.string.android_common_play_item_cd, mixTitle),
                                                 tint = colors.leafInk,
                                                 modifier = Modifier.size(18.dp),
                                             )
@@ -1250,7 +1252,7 @@ fun MixSleeveCard(
 
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
-                                text = mix.title,
+                                text = mixTitle,
                                 style = TextStyle(
                                     fontFamily = SpaceGroteskFamily,
                                     fontWeight = FontWeight.Bold,
@@ -1329,7 +1331,7 @@ internal fun formatMixSleeveMeta(mix: ContextualMixUi, compact: Boolean): String
                 if (mix.targetTracks > 0) "Queued · 0/${mix.targetTracks}" else "Queued"
             mix.isActivelyPreparing ->
                 if (mix.targetTracks > 0) "Preparing · 0/${mix.targetTracks}" else "Preparing"
-            else -> "Awaiting fill"
+            else -> "Waiting for picks"
         }
     }
     val trackWord = if (mix.trackCount == 1) "TRACK" else "TRACKS"

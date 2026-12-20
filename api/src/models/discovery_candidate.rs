@@ -119,7 +119,7 @@ impl DiscoveryCandidateRow {
         let rows = sqlx::query_as::<_, Self>(
             "SELECT * FROM discovery_candidates WHERE user_id = ?1 AND profile = ?2 AND used = 0
              AND skip_live_recordings = COALESCE(
-                 (SELECT discovery_skip_live_recordings FROM user_settings WHERE user_id = ?1), 0)",
+                 (SELECT discovery_skip_live_recordings FROM user_settings WHERE user_id = ?1), 1)",
         )
         .bind(user_id)
         .bind(profile)
@@ -155,7 +155,7 @@ impl DiscoveryCandidateRow {
         let rows = sqlx::query_as::<_, (String, String, String)>(
             "SELECT profile, artist, track FROM discovery_candidates WHERE user_id = ?1 AND used = 0
              AND skip_live_recordings = COALESCE(
-                 (SELECT discovery_skip_live_recordings FROM user_settings WHERE user_id = ?1), 0)",
+                 (SELECT discovery_skip_live_recordings FROM user_settings WHERE user_id = ?1), 1)",
         )
         .bind(user_id)
         .fetch_all(db)

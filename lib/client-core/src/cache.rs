@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -24,6 +24,9 @@ use crate::models::{
 use crate::subsonic::{
     is_subsonic_error_content_type, parse_subsonic_error_bytes, SubsonicClient,
 };
+
+mod budget;
+use budget::{AudioReservation, AudioTransfers};
 
 /// Files that still need a transfer, including unavailable documents. Only an
 /// explicit save can request a new copy of an inaccessible file.
@@ -249,7 +252,7 @@ impl Drop for CoverArtInFlightGuard {
 }
 
 /// Manages offline audio downloads, profile-aware streaming URLs, explicit pinning,
-/// disk-budget LRU eviction (never evicting pinned tracks), and local cover-art caching.
+/// audio storage limits, and local cover-art caching.
 #[derive(Clone)]
 pub struct CacheManager {
     pub(crate) audio_storage: AudioStorage,
@@ -258,10 +261,14 @@ pub struct CacheManager {
     cache_dir: PathBuf,
     cover_art_dir: PathBuf,
     policy: Arc<RwLock<CachePolicy>>,
+    offline_only: Arc<AtomicBool>,
     navidrome: Arc<RwLock<Option<NavidromeCredentials>>>,
     soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
     soulbeet_base_url: Option<String>,
     cache_lock: Arc<TokioMutex<()>>,
+    transfers: Arc<AudioTransfers>,
+    reserved_audio_bytes: Arc<AtomicU64>,
+    audio_evictions: Arc<AtomicU64>,
     active_parts: Arc<StdMutex<HashSet<PathBuf>>>,
     verified_cover_art_paths: Arc<StdMutex<HashSet<String>>>,
     cover_art_in_flight: Arc<StdMutex<CoverArtInFlightMap>>,
@@ -283,14 +290,23 @@ impl CacheManager {
             cache_dir,
             cover_art_dir,
             policy: Arc::new(RwLock::new(policy)),
+            offline_only: Arc::default(),
             navidrome,
             soulbeet_auth: Arc::new(RwLock::new(None)),
             soulbeet_base_url: None,
             cache_lock: Arc::new(TokioMutex::new(())),
+            transfers: Arc::default(),
+            reserved_audio_bytes: Arc::new(AtomicU64::new(0)),
+            audio_evictions: Arc::new(AtomicU64::new(0)),
             active_parts: Arc::new(StdMutex::new(HashSet::new())),
             verified_cover_art_paths: Arc::new(StdMutex::new(HashSet::new())),
             cover_art_in_flight: Arc::new(StdMutex::new(HashMap::new())),
         }
+    }
+
+    pub(crate) fn with_offline_only(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.offline_only = flag;
+        self
     }
 
     /// Shares the Soulbeet session so Subsonic requests work for users with no Subsonic token.
@@ -337,6 +353,11 @@ impl CacheManager {
         .bind(policy.auto_pin_drive_mix)
         .execute(&self.pool)
         .await?;
+        self.clear_disabled_automatic_pins_locked(&policy).await?;
+        if all_manual {
+            // Android enforces the limit after installing its shared storage provider.
+            self.enforce_budget_locked().await?;
+        }
         Ok(())
     }
 
@@ -354,28 +375,40 @@ impl CacheManager {
 
     pub async fn set_policy(&self, policy: CachePolicy) -> CoreResult<()> {
         let _guard = self.cache_lock.lock().await;
-        let unpin_drive = !policy.auto_pin_drive_mix;
-        *self.policy.write().await = policy;
-        if unpin_drive {
-            self.clear_automatic_drive_pin_locked().await?;
+        let changed_limit = policy.max_bytes != self.policy.read().await.max_bytes;
+        if changed_limit {
+            self.apply_limit_locked(policy.max_bytes).await?;
         }
+        self.clear_disabled_automatic_pins_locked(&policy).await?;
+        *self.policy.write().await = policy;
         self.sweep_orphaned_parts().await;
-        self.enforce_budget_locked(None).await?;
+        if !changed_limit {
+            self.enforce_budget_locked().await?;
+        }
         self.enforce_cover_art_budget_locked(None).await?;
         Ok(())
     }
 
-    async fn clear_automatic_drive_pin_locked(&self) -> CoreResult<bool> {
+    async fn clear_disabled_automatic_pins_locked(&self, policy: &CachePolicy) -> CoreResult<()> {
         let deleted = sqlx::query(
-            "DELETE FROM offline_pins WHERE target_kind = 'drive_mix' AND NOT is_manual",
+            "DELETE FROM offline_pins WHERE is_manual = 0 AND (
+                (target_kind = 'drive_mix' AND NOT ?) OR
+                (target_kind = 'starred' AND NOT ?) OR
+                (target_kind = 'weekly_radar' AND NOT ?) OR
+                (target_kind = 'seasonal_pack' AND NOT ?)
+            )",
         )
+        .bind(policy.auto_pin_drive_mix)
+        .bind(policy.auto_pin_starred)
+        .bind(policy.auto_pin_weekly_radar)
+        .bind(policy.auto_pin_active_seasonal)
         .execute(&self.pool)
         .await?
         .rows_affected();
         if deleted > 0 {
             self.recompute_pin_flags_locked().await?;
         }
-        Ok(deleted > 0)
+        Ok(())
     }
 
     /// Resolves whether a track should play from local disk cache or stream over HTTP.
@@ -417,9 +450,7 @@ impl CacheManager {
                         });
                     }
                     Availability::Missing => {
-                        sqlx::query("DELETE FROM offline_downloads WHERE track_id = ?")
-                            .bind(track_id)
-                            .execute(&self.pool)
+                        self.forget_removed_audio(track_id, &entry.local_path)
                             .await?;
                     }
                     // A broken file can be replaced. A revoked grant can be restored.
@@ -465,6 +496,19 @@ impl CacheManager {
 
     async fn pin_with_origin(&self, target: &PinTarget, manual: bool) -> CoreResult<Vec<String>> {
         let _guard = self.cache_lock.lock().await;
+        if !manual {
+            let policy = self.policy.read().await;
+            let enabled = match target {
+                PinTarget::DriveMix => policy.auto_pin_drive_mix,
+                PinTarget::Starred => policy.auto_pin_starred,
+                PinTarget::WeeklyRadar => policy.auto_pin_weekly_radar,
+                PinTarget::SeasonalPack(_) => policy.auto_pin_active_seasonal,
+                _ => false,
+            };
+            if !enabled {
+                return Ok(Vec::new());
+            }
+        }
         let (kind, id) = target.as_db_pair();
         let tracks = self.resolve_pin_target_tracks(target).await?;
         let plan = self.download_plan(&tracks).await?;
@@ -595,7 +639,7 @@ impl CacheManager {
             .await?;
 
         self.recompute_pin_flags_locked().await?;
-        self.enforce_budget_locked(None).await
+        self.enforce_budget_locked().await
     }
 
     /// Acquires the internal cache mutex so `SyncEngine` can serialize offline file deletion
@@ -613,7 +657,7 @@ impl CacheManager {
 
     pub(crate) async fn reconcile_after_pin_removal_locked(&self) -> CoreResult<usize> {
         self.recompute_pin_flags_locked().await?;
-        self.enforce_budget_locked(None).await
+        self.enforce_budget_locked().await
     }
 
     /// Serializes local album deletion, offline file unlinking, and pin/budget reconciliation
@@ -628,7 +672,7 @@ impl CacheManager {
         }
         if pin_removed {
             self.recompute_pin_flags_locked().await?;
-            self.enforce_budget_locked(None).await?;
+            self.enforce_budget_locked().await?;
         }
         Ok((deleted, pin_removed || removed_files))
     }
@@ -645,7 +689,7 @@ impl CacheManager {
         }
         if pin_removed {
             self.recompute_pin_flags_locked().await?;
-            self.enforce_budget_locked(None).await?;
+            self.enforce_budget_locked().await?;
         }
         Ok((removed, pin_removed || removed_files))
     }
@@ -666,8 +710,7 @@ impl CacheManager {
     }
 
     /// Cooperatively cancellable variant of [`Self::download_track`].
-    /// Checks `cancelled` during streaming and after publication. Only registration
-    /// and eviction require the cache lock since each transfer creates a fresh file.
+    /// Reserves disk space before writing, without holding the cache lock during streaming.
     pub async fn download_track_cancellable(
         &self,
         track_id: &str,
@@ -676,13 +719,53 @@ impl CacheManager {
         pin_source: Option<&str>,
         cancelled: &AtomicBool,
     ) -> CoreResult<OfflineTrackEntry> {
-        if cancelled.load(Ordering::Relaxed) {
-            return Err(CoreError::Io(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                "download cancelled",
-            )));
-        }
+        self.download_audio(track_id, profile, pinned, pin_source, cancelled, None)
+            .await
+    }
 
+    fn check_transfer(&self, cancelled: &AtomicBool) -> CoreResult<()> {
+        if self.offline_only.load(Ordering::SeqCst) {
+            return Err(CoreError::Offline(
+                "downloads disabled in offline_only mode".into(),
+            ));
+        }
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(
+                std::io::Error::new(std::io::ErrorKind::Interrupted, "download cancelled").into(),
+            );
+        }
+        Ok(())
+    }
+
+    async fn download_audio(
+        &self,
+        track_id: &str,
+        profile: &AudioQualityProfile,
+        pinned: bool,
+        pin_source: Option<&str>,
+        cancelled: &AtomicBool,
+        automatic: Option<&CachePolicy>,
+    ) -> CoreResult<OfflineTrackEntry> {
+        self.check_transfer(cancelled)?;
+        let (_track, waited) = self.transfers.lock_track(track_id).await;
+        // A manual save and automatic rule can select the same missing song.
+        if !pinned && (waited || automatic.is_some()) {
+            let existing = sqlx::query_as::<_, OfflineTrackEntry>(
+                "SELECT * FROM offline_download_status WHERE track_id = ? AND is_current",
+            )
+            .bind(track_id)
+            .fetch_optional(&self.pool)
+            .await?;
+            if let Some(entry) = existing {
+                let state = self
+                    .audio_storage
+                    .inspect(vec![(entry.local_path.clone(), entry.size_bytes)])
+                    .await?[0];
+                if state == Availability::Complete {
+                    return Ok(entry);
+                }
+            }
+        }
         let creds = self
             .navidrome
             .read()
@@ -700,8 +783,26 @@ impl CacheManager {
         // A folder change applies to the next transfer. Never move an existing
         // download just because the user chose another destination.
         let destination = self.audio_storage.destination().await?;
-
+        // A provider copy briefly needs two files. Finish it before admitting the next.
+        let _shared = if destination.is_some() {
+            Some(self.transfers.shared.lock().await)
+        } else {
+            None
+        };
+        let mut reservation = AudioReservation::new(self, track_id, pinned, destination.is_some());
+        reservation.check_before_request().await?;
+        self.check_transfer(cancelled)?;
+        if let Some(policy) = automatic {
+            if *self.policy.read().await != *policy {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "download policy changed",
+                )
+                .into());
+            }
+        }
         let resp = subsonic.authorized_get(&url).await?.send().await?;
+        self.check_transfer(cancelled)?;
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
@@ -721,6 +822,10 @@ impl CacheManager {
             return Err(parse_subsonic_error_bytes(&bytes, content_type.as_deref()));
         }
 
+        let content_length = resp.content_length();
+        if let Some(size) = content_length {
+            reservation.reserve(size, false).await?;
+        }
         tokio::fs::create_dir_all(&self.cache_dir).await?;
         let safe_id = encode_filename_key(track_id);
         let part_path = self
@@ -735,16 +840,16 @@ impl CacheManager {
             let mut stream = resp.bytes_stream();
             let mut size_bytes: u64 = 0;
             while let Some(chunk) = stream.next().await {
-                if cancelled.load(Ordering::Relaxed) {
-                    return Err(CoreError::Io(std::io::Error::new(
-                        std::io::ErrorKind::Interrupted,
-                        "download cancelled",
-                    )));
-                }
+                self.check_transfer(cancelled)?;
                 let bytes = chunk?;
                 header.extend_from_slice(&bytes[..bytes.len().min(64 - header.len())]);
+                size_bytes = size_bytes
+                    .checked_add(bytes.len() as u64)
+                    .ok_or(CoreError::AudioStorageFull)?;
+                reservation
+                    .reserve(size_bytes, content_length.is_none())
+                    .await?;
                 file.write_all(&bytes).await?;
-                size_bytes = size_bytes.saturating_add(bytes.len() as u64);
             }
             file.flush().await?;
             drop(file);
@@ -754,12 +859,7 @@ impl CacheManager {
             size_bytes
         };
 
-        if cancelled.load(Ordering::Relaxed) {
-            return Err(CoreError::Io(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                "download cancelled",
-            )));
-        }
+        self.check_transfer(cancelled)?;
 
         let (format, bit_rate) = source.media_info(profile, content_type.as_deref(), &header);
         let safe_format = sanitize_extension(&format);
@@ -773,7 +873,8 @@ impl CacheManager {
             .fetch_optional(&self.pool)
             .await?
             .unwrap_or_else(|| (String::new(), track_id.to_owned()));
-            self.audio_storage
+            let (uri, verified) = self
+                .audio_storage
                 .publish(
                     tree,
                     part_path.display().to_string(),
@@ -782,7 +883,13 @@ impl CacheManager {
                     safe_format,
                     size_bytes,
                 )
-                .await?
+                .await?;
+            if !verified {
+                let _guard = self.cache_lock.lock().await;
+                self.discard_unregistered_copy(&uri, size_bytes).await?;
+                return Err(std::io::Error::other("could not verify shared audio").into());
+            }
+            uri
         } else {
             let path = part_path.with_extension(&safe_format);
             tokio::fs::rename(&part_path, &path).await?;
@@ -793,11 +900,10 @@ impl CacheManager {
         drop(part_guard);
 
         let _guard = self.cache_lock.lock().await;
-        if cancelled.load(Ordering::Relaxed) {
-            self.audio_storage.remove(&final_path).await;
-            return Err(
-                std::io::Error::new(std::io::ErrorKind::Interrupted, "download cancelled").into(),
-            );
+        if let Err(err) = self.check_transfer(cancelled) {
+            self.discard_unregistered_copy(&final_path, size_bytes)
+                .await?;
+            return Err(err);
         }
         let entry = match self
             .register_cached_file_locked(
@@ -815,18 +921,16 @@ impl CacheManager {
         {
             Ok(entry) => entry,
             Err(err) => {
-                self.audio_storage.remove(&final_path).await;
+                self.discard_unregistered_copy(&final_path, size_bytes)
+                    .await?;
                 return Err(err);
             }
         };
-        // Enforce LRU budget strictly after the DB commit-rollback guard so a post-commit
-        // budget error can never unlink the newly committed audio file.
-        self.enforce_budget_locked(Some(track_id)).await?;
+        drop(reservation);
         Ok(entry)
     }
 
-    /// Registers a locally written audio file in `offline_downloads` and enforces the LRU budget
-    /// (excluding the newly registered `track_id` from eviction in this call).
+    /// The caller retains ownership of a locally written file if registration fails.
     #[allow(clippy::too_many_arguments)]
     pub async fn register_cached_file(
         &self,
@@ -841,21 +945,35 @@ impl CacheManager {
     ) -> CoreResult<OfflineTrackEntry> {
         let _guard = self.cache_lock.lock().await;
         let source = AudioSource::load(&self.pool, track_id).await?;
-        let entry = self
-            .register_cached_file_locked(
-                track_id,
-                &local_path.to_string_lossy(),
-                format,
-                bit_rate,
-                size_bytes,
-                pinned,
-                pin_source,
-                accessed_at,
-                source.revision.as_deref(),
-            )
-            .await?;
-        self.enforce_budget_locked(Some(track_id)).await?;
-        Ok(entry)
+        let metadata = tokio::fs::metadata(local_path).await?;
+        if !metadata.is_file() || metadata.len() != size_bytes || size_bytes == 0 {
+            return Err(CoreError::InvalidInput("incorrect audio file size".into()));
+        }
+        let previous = sqlx::query_scalar::<_, i64>(
+            "SELECT size_bytes FROM offline_downloads WHERE track_id = ? AND local_path = ?",
+        )
+        .bind(track_id)
+        .bind(local_path.to_string_lossy().as_ref())
+        .fetch_optional(&self.pool)
+        .await?
+        .unwrap_or_default();
+        let additional = size_bytes.saturating_sub(previous.max(0) as u64);
+        if additional > 0 {
+            self.space_for_locked(track_id, pinned, additional, false)
+                .await?;
+        }
+        self.register_cached_file_locked(
+            track_id,
+            &local_path.to_string_lossy(),
+            format,
+            bit_rate,
+            size_bytes,
+            pinned,
+            pin_source,
+            accessed_at,
+            source.revision.as_deref(),
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -943,103 +1061,24 @@ impl CacheManager {
 
         if let Some((old_path, size)) = previous {
             // Refuse to delete a document we could not inspect during recovery.
-            if old_path != new_path {
+            if old_path != new_path && self.owns_audio_path(&old_path) {
                 let accessible = !is_document(&old_path)
                     || self
                         .audio_storage
                         .inspect(vec![(old_path.clone(), size)])
                         .await
                         .is_ok_and(|states| states[0] != Availability::Inaccessible);
-                if accessible {
-                    self.audio_storage.remove(&old_path).await;
+                if accessible && self.audio_storage.remove(&old_path).await {
+                    // The new copy has committed. A failed cleanup must never roll it back.
+                    let _ = sqlx::query("DELETE FROM retained_audio WHERE local_path = ?")
+                        .bind(&old_path)
+                        .execute(&self.pool)
+                        .await;
                 }
             }
         }
 
         Ok(entry)
-    }
-
-    /// Evicts unpinned audio entries in strict LRU order (`last_accessed_at ASC`) until total
-    /// audio cache bytes are within `policy.max_bytes`. Pinned items are never evicted.
-    pub async fn enforce_budget(&self) -> CoreResult<usize> {
-        let _guard = self.cache_lock.lock().await;
-        self.sweep_orphaned_parts().await;
-        self.enforce_budget_locked(None).await
-    }
-
-    async fn enforce_budget_locked(
-        &self,
-        protected_track_id: Option<&str>,
-    ) -> CoreResult<usize> {
-        let max_bytes = i64::try_from(self.policy.read().await.max_bytes).unwrap_or(i64::MAX);
-        let mut total: i64 =
-            sqlx::query_scalar("SELECT COALESCE(SUM(size_bytes), 0) FROM offline_downloads")
-                .fetch_one(&self.pool)
-                .await?;
-
-        if total <= max_bytes {
-            return Ok(0);
-        }
-
-        let candidates: Vec<(String, String, i64, i64)> = sqlx::query_as(
-            r#"
-            SELECT track_id, local_path, size_bytes, last_accessed_at
-            FROM offline_downloads
-            WHERE pinned = 0 AND track_id IS NOT ?
-            ORDER BY last_accessed_at ASC, downloaded_at ASC
-            "#,
-        )
-        .bind(protected_track_id)
-        .fetch_all(&self.pool)
-        .await?;
-        if candidates.is_empty() {
-            return Ok(0);
-        }
-
-        // A temporarily inaccessible tree is not reclaimable. Keep its index
-        // and don't evict unrelated files to compensate for the lost grant.
-        let mut document_states = HashMap::new();
-        for (id, bytes, state) in self.audio_storage.document_states(&self.pool).await? {
-            if state == Availability::Inaccessible {
-                total = total.saturating_sub(bytes);
-            }
-            document_states.insert(id, state);
-        }
-
-        let mut evicted = 0usize;
-        for (track_id, local_path, size_bytes, last_accessed_at) in candidates {
-            if total <= max_bytes {
-                break;
-            }
-            let state = document_states.get(&track_id).copied();
-            if state == Some(Availability::Inaccessible) {
-                continue;
-            }
-            // We already hold `cache_lock` across all `offline_downloads` writers, so
-            // remove the backing file before touching SQLite rather than holding a write
-            // transaction open across blocking Android SAF IPC.
-            if state != Some(Availability::Missing)
-                && !self.audio_storage.remove(&local_path).await
-            {
-                // Grants can disappear between checking the size and deleting.
-                continue;
-            }
-            let res = sqlx::query(
-                "DELETE FROM offline_downloads WHERE track_id = ? AND pinned = 0
-                 AND last_accessed_at = ? AND local_path = ?",
-            )
-            .bind(&track_id)
-            .bind(last_accessed_at)
-            .bind(&local_path)
-            .execute(&self.pool)
-            .await?;
-            if res.rows_affected() > 0 {
-                total = (total - size_bytes).max(0);
-                evicted += 1;
-            }
-        }
-
-        Ok(evicted)
     }
 
     /// Prefetches the next `policy.prefetch_queue_count` uncached tracks in the active queue.
@@ -1081,14 +1120,22 @@ impl CacheManager {
             .await?
             .automatic();
         for track_id in &missing {
-            if cancelled.load(Ordering::Relaxed) {
+            if self.check_transfer(cancelled).is_err() || *self.policy.read().await != policy {
                 break;
             }
             match self
-                .download_track_cancellable(track_id, profile, false, Some("prefetch"), cancelled)
+                .download_audio(
+                    track_id,
+                    profile,
+                    false,
+                    Some("prefetch"),
+                    cancelled,
+                    Some(&policy),
+                )
                 .await
             {
                 Ok(_) => downloaded.push(track_id.clone()),
+                Err(CoreError::AudioStorageFull) => break,
                 Err(err @ CoreError::NotConfigured(_)) => return Err(err),
                 Err(_) if cancelled.load(Ordering::Relaxed) => break,
                 Err(err) => {
@@ -1133,11 +1180,6 @@ impl CacheManager {
                     to_download.push((tid, "drive_mix".to_string()));
                 }
             }
-        } else {
-            let _guard = self.cache_lock.lock().await;
-            if self.clear_automatic_drive_pin_locked().await? {
-                self.enforce_budget_locked(None).await?;
-            }
         }
         if policy.auto_pin_starred {
             for tid in self.pin_with_origin(&PinTarget::Starred, false).await? {
@@ -1170,17 +1212,25 @@ impl CacheManager {
 
         let mut completed = Vec::new();
         for (track_id, source) in to_download {
-            if cancelled.load(Ordering::Relaxed) {
+            if self.check_transfer(cancelled).is_err() || *self.policy.read().await != policy {
                 break;
             }
             // Pass `pinned: false` here because the collection pin target was already recorded
             // in `offline_pins` above; `register_cached_file_locked` computes `effective_pinned`
             // from `offline_pins`, so unpinning the collection later cleanly unpins these tracks.
             match self
-                .download_track_cancellable(&track_id, profile, false, Some(&source), cancelled)
+                .download_audio(
+                    &track_id,
+                    profile,
+                    false,
+                    Some(&source),
+                    cancelled,
+                    Some(&policy),
+                )
                 .await
             {
                 Ok(_) => completed.push(track_id),
+                Err(CoreError::AudioStorageFull) => break,
                 Err(err @ CoreError::NotConfigured(_)) => return Err(err),
                 Err(_) if cancelled.load(Ordering::Relaxed) => break,
                 Err(err) => {
@@ -1806,9 +1856,10 @@ impl CacheManager {
         .await?;
 
         let max_audio_bytes = self.policy.read().await.max_bytes;
+        let retained = self.retained_audio_bytes(false).await?;
         Ok(CacheStats {
-            total_audio_bytes: total_audio.max(0) as u64,
-            pinned_audio_bytes: pinned_audio.max(0) as u64,
+            total_audio_bytes: (total_audio.max(0) as u64).saturating_add(retained),
+            pinned_audio_bytes: (pinned_audio.max(0) as u64).saturating_add(retained),
             unpinned_audio_bytes: (total_audio - pinned_audio).max(0) as u64,
             cached_track_count: total_count.max(0) as u64,
             pinned_track_count: pinned_count.max(0) as u64,
@@ -1878,26 +1929,30 @@ impl CacheManager {
         Ok(false)
     }
 
-    async fn recompute_pin_flags_locked(&self) -> CoreResult<()> {
-        let pins: Vec<(String, String)> =
-            sqlx::query_as("SELECT target_kind, target_id FROM offline_pins")
+    // A manual pin wins when a song also belongs to an automatic collection.
+    async fn pin_origins_locked(&self) -> CoreResult<HashMap<String, bool>> {
+        let pins: Vec<(String, String, i64)> =
+            sqlx::query_as("SELECT target_kind, target_id, is_manual FROM offline_pins")
                 .fetch_all(&self.pool)
                 .await?;
-
-        let mut pinned_track_ids = HashSet::new();
-        for (kind, id) in pins {
+        let mut origins = HashMap::new();
+        for (kind, id, manual) in pins {
             if let Some(target) = PinTarget::from_db_pair(&kind, &id) {
                 for tid in self.resolve_pin_target_tracks(&target).await? {
-                    pinned_track_ids.insert(tid);
+                    *origins.entry(tid).or_default() |= manual != 0;
                 }
             }
         }
+        Ok(origins)
+    }
 
+    async fn recompute_pin_flags_locked(&self) -> CoreResult<()> {
+        let pinned_track_ids = self.pin_origins_locked().await?;
         let mut tx = self.pool.begin().await?;
         sqlx::query("UPDATE offline_downloads SET pinned = 0")
             .execute(&mut *tx)
             .await?;
-        for tid in pinned_track_ids {
+        for tid in pinned_track_ids.into_keys() {
             sqlx::query("UPDATE offline_downloads SET pinned = 1 WHERE track_id = ?")
                 .bind(tid)
                 .execute(&mut *tx)
@@ -2012,7 +2067,12 @@ async fn sweep_orphaned_parts_in_dir(dir: &Path, active_parts: &StdMutex<HashSet
     };
     while let Ok(Some(entry)) = entries.next_entry().await {
         let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("part") {
+        let generated = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|stem| stem.rsplit_once('.'))
+            .is_some_and(|(_, id)| Uuid::parse_str(id).is_ok());
+        if path.extension().and_then(|e| e.to_str()) != Some("part") || !generated {
             continue;
         }
         let is_active = {

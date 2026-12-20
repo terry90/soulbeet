@@ -13,14 +13,16 @@ use super::panel::{
 };
 use crate::auth::use_auth;
 use crate::components::friendly_error;
-use crate::{submitted_text, use_i18n};
+use crate::{submitted_text, use_i18n, IconChevronDown, IconChevronUp};
 
-const NOTE_CLASS: &str = "text-[13px] leading-[1.4] text-beet-text-secondary";
+const NOTE_CLASS: &str =
+    "text-[13px] leading-[1.4] text-beet-text-secondary [overflow-wrap:anywhere]";
 
 /// The keys the password forms submit their fields under.
 const CURRENT_PASSWORD: &str = "current-password";
 const NEW_PASSWORD: &str = "new-password";
 const CONFIRM_PASSWORD: &str = "confirm-password";
+const NAVIDROME_PASSWORD: &str = "navidrome-password";
 
 fn sso_link_result_message(result: SsoLinkResult, t: Translator) -> &'static str {
     match result {
@@ -80,6 +82,34 @@ fn AccountName() -> Element {
     }
 }
 
+#[component]
+fn CredentialToggle(
+    title: String,
+    #[props(default)] status: Option<String>,
+    expanded: bool,
+    disabled: bool,
+    on_toggle: EventHandler<()>,
+) -> Element {
+    rsx! {
+      h3 {
+        button {
+          r#type: "button",
+          class: "group flex items-center gap-3 min-h-[44px] w-full rounded-lg text-left cursor-pointer [overflow-wrap:anywhere] disabled:cursor-wait",
+          aria_expanded: if expanded { "true" } else { "false" },
+          disabled,
+          onclick: move |_| on_toggle.call(()),
+          span { class: "min-w-0 flex-1 text-[14px] font-medium text-beet-text-primary", "{title}" }
+          if let Some(status) = status {
+            span { class: "min-w-0 text-[13px] text-beet-text-secondary text-right", "{status}" }
+          }
+          span { class: "shrink-0 text-beet-text-secondary group-hover:text-beet-text-primary",
+            if expanded { IconChevronUp { size: 17 } } else { IconChevronDown { size: 17 } }
+          }
+        }
+      }
+    }
+}
+
 /// Changes the signed-in user's password once they enter the one the login
 /// form takes (`proof`), as a link asks: a session left open is not enough.
 /// An account without one is told to ask an admin. `on_change` runs once the
@@ -91,8 +121,8 @@ pub(super) fn PasswordSection(proof: PasswordProof, on_change: EventHandler<()>)
     let mut error = use_signal(String::new);
     let mut success = use_signal(String::new);
     let mut saving = use_signal(|| false);
-    // Counts changed passwords: each one mounts the form again, empty.
-    let mut changed = use_signal(|| 0u32);
+    let mut expanded = use_signal(|| false);
+    let required = auth.password_change_required();
 
     // Read from the form, which holds what a password manager filled in
     // without an input event.
@@ -123,7 +153,7 @@ pub(super) fn PasswordSection(proof: PasswordProof, on_change: EventHandler<()>)
             match auth.call(change_password(current, password)).await {
                 Ok(()) => {
                     success.set(t.settings_password_updated().to_string());
-                    changed += 1;
+                    expanded.set(false);
                     on_change.call(());
                 }
                 Err(e) => error.set(friendly_error(&e)),
@@ -132,61 +162,80 @@ pub(super) fn PasswordSection(proof: PasswordProof, on_change: EventHandler<()>)
         });
     };
 
-    rsx! {
-      div { class: "space-y-3",
-        div { class: "space-y-0.5",
-          h3 { class: "text-[14px] font-medium text-beet-text-primary", "{t.settings_password_section()}" }
-          p { class: "text-[12.5px] text-beet-text-secondary leading-[1.4]",
-            "{t.settings_password_desc()}"
+    let Some(placeholder) = password_placeholder(proof, t) else {
+        return rsx! {
+          div { class: "space-y-1 py-3",
+            h3 { class: "text-[14px] font-medium text-beet-text-primary", "{t.settings_password_section()}" }
+            p { class: NOTE_CLASS, "{t.settings_sso_no_password()}" }
           }
+        };
+    };
+
+    rsx! {
+      if !required {
+        CredentialToggle {
+          title: t.settings_desktop_password_title(),
+          expanded: expanded(),
+          disabled: saving(),
+          on_toggle: move |_| {
+            error.set(String::new());
+            success.set(String::new());
+            expanded.toggle();
+          },
         }
-        Messages { error: error(), success: success() }
-        if let Some(placeholder) = password_placeholder(proof, t) {
-          for count in [changed()] {
-            form { key: "{count}", method: "post", class: "space-y-3.5", onsubmit: change,
-              AccountName {}
-              div { class: "max-w-sm",
-                label { r#for: "account-current-password", class: LABEL_CLASS, "{t.settings_password_current_label()}" }
-                SecretInput {
-                  id: "account-current-password",
-                  name: CURRENT_PASSWORD,
-                  placeholder,
-                  aria_label: t.settings_password_current_label(),
-                  autocomplete: "current-password",
-                }
+      }
+      Messages { error: error(), success: success() }
+      if required || expanded() {
+        form { method: "post", class: "space-y-3.5 pb-3", onsubmit: change,
+          if !required {
+            p { id: "password-change-effect", class: NOTE_CLASS, "{t.settings_desktop_password_desc()}" }
+          }
+          AccountName {}
+          div { class: "max-w-sm",
+            label { r#for: "account-current-password", class: LABEL_CLASS, "{t.settings_password_current_label()}" }
+            SecretInput {
+              id: "account-current-password",
+              name: CURRENT_PASSWORD,
+              placeholder,
+              aria_label: t.settings_password_current_label(),
+              aria_describedby: (!required).then(|| "password-change-effect".to_string()),
+              autocomplete: "current-password",
+            }
+          }
+          div { class: "grid grid-cols-1 sm:grid-cols-2 gap-3.5",
+            div {
+              label { r#for: "account-new-password", class: LABEL_CLASS, "{t.settings_password_new_label()}" }
+              SecretInput {
+                id: "account-new-password",
+                name: NEW_PASSWORD,
+                placeholder: t.settings_password_new_label(),
+                aria_label: t.settings_password_new_label(),
+                autocomplete: "new-password",
               }
-              div { class: "grid grid-cols-1 sm:grid-cols-2 gap-3.5",
-                div {
-                  label { r#for: "account-new-password", class: LABEL_CLASS, "{t.settings_password_new_label()}" }
-                  SecretInput {
-                    id: "account-new-password",
-                    name: NEW_PASSWORD,
-                    placeholder: t.settings_password_new_label(),
-                    aria_label: t.settings_password_new_label(),
-                    autocomplete: "new-password",
-                  }
-                }
-                div {
-                  label { r#for: "account-confirm-password", class: LABEL_CLASS, "{t.settings_password_confirm_label()}" }
-                  SecretInput {
-                    id: "account-confirm-password",
-                    name: CONFIRM_PASSWORD,
-                    placeholder: t.settings_password_repeat_placeholder(),
-                    aria_label: t.settings_password_confirm_label(),
-                    autocomplete: "new-password",
-                  }
-                }
-              }
-              button {
-                class: FORM_SECONDARY_BUTTON_CLASS,
-                r#type: "submit",
-                disabled: saving(),
-                if saving() { "{t.settings_desktop_password_updating()}" } else { "{t.settings_password_change_btn()}" }
+            }
+            div {
+              label { r#for: "account-confirm-password", class: LABEL_CLASS, "{t.settings_password_confirm_label()}" }
+              SecretInput {
+                id: "account-confirm-password",
+                name: CONFIRM_PASSWORD,
+                placeholder: t.settings_password_repeat_placeholder(),
+                aria_label: t.settings_password_confirm_label(),
+                autocomplete: "new-password",
               }
             }
           }
-        } else {
-          p { class: NOTE_CLASS, "{t.settings_sso_no_password()}" }
+          button {
+            class: FORM_SECONDARY_BUTTON_CLASS,
+            r#type: "submit",
+            disabled: saving(),
+            if saving() {
+              "{t.settings_desktop_password_updating()}"
+            } else if required {
+              "{t.settings_password_change_btn()}"
+            } else {
+              "{t.settings_account_save_password()}"
+            }
+          }
         }
       }
     }
@@ -317,7 +366,7 @@ pub(super) fn SingleSignOnSection(
 pub(super) fn NavidromeSection(on_change: EventHandler<()>) -> Element {
     let mut auth = use_auth();
     let t = use_i18n();
-    let mut password = use_signal(String::new);
+    let mut expanded = use_signal(|| false);
     let mut error = use_signal(String::new);
     let mut success = use_signal(String::new);
     let mut connecting = use_signal(|| false);
@@ -329,12 +378,13 @@ pub(super) fn NavidromeSection(on_change: EventHandler<()>) -> Element {
         }
         error.set(String::new());
         success.set(String::new());
+        let password = submitted_text(&e, NAVIDROME_PASSWORD);
         connecting.set(true);
         spawn(async move {
-            match auth.call(connect_navidrome(password())).await {
+            match auth.call(connect_navidrome(password)).await {
                 Ok(()) => {
                     auth.set_navidrome_status(NavidromeStatus::Connected);
-                    password.set(String::new());
+                    expanded.set(false);
                     success.set(t.settings_navidrome_creds_connected_msg().to_string());
                     on_change.call(());
                 }
@@ -344,41 +394,62 @@ pub(super) fn NavidromeSection(on_change: EventHandler<()>) -> Element {
         });
     };
 
-    let is_connected = auth.navidrome_status() == NavidromeStatus::Connected;
-    let note = if is_connected {
-        t.settings_navidrome_creds_note_connected()
-    } else {
-        t.settings_navidrome_creds_note_unlinked()
-    };
-
+    let status = auth.navidrome_status();
+    let is_connected = status == NavidromeStatus::Connected;
     rsx! {
-      div { class: "space-y-3",
-        div { class: "space-y-0.5",
-          h3 { class: "text-[14px] font-medium text-beet-text-primary", "{t.settings_navidrome_creds_section()}" }
-          p { class: NOTE_CLASS, "{note}" }
+      if is_connected {
+        CredentialToggle {
+          title: t.settings_navidrome_creds_password_label(),
+          status: Some(t.settings_status_connected().to_string()),
+          expanded: expanded(),
+          disabled: connecting(),
+          on_toggle: move |_| {
+            error.set(String::new());
+            success.set(String::new());
+            expanded.toggle();
+          },
         }
-        Messages { error: error(), success: success() }
-        form { method: "post", class: "flex flex-col sm:flex-row sm:items-end gap-3", onsubmit: connect,
-          div { class: "flex-1 max-w-sm",
-            label { r#for: "account-navidrome-password", class: LABEL_CLASS, "{t.settings_navidrome_creds_password_label()}" }
-            SecretInput {
-              id: "account-navidrome-password",
-              value: password(),
-              oninput: move |v| password.set(v),
-              placeholder: t.settings_navidrome_creds_password_label(),
-              aria_label: t.settings_navidrome_creds_password_label(),
+      } else {
+        h3 { class: "pt-3 text-[14px] font-medium text-beet-text-primary",
+          if status == NavidromeStatus::InvalidCredentials {
+            span { class: "text-beet-gold", "{t.settings_account_navi_auth_issue()}" }
+          } else {
+            "{t.settings_navidrome_creds_section()}"
+          }
+        }
+      }
+      Messages { error: error(), success: success() }
+      if !is_connected || expanded() {
+        div { class: "space-y-3 pb-3",
+          p { id: "navidrome-password-note", class: NOTE_CLASS,
+            if is_connected {
+              "{t.settings_navidrome_creds_note_connected()}"
+            } else {
+              "{t.settings_navidrome_creds_note_unlinked()}"
             }
           }
-          button {
-            r#type: "submit",
-            class: if is_connected { FORM_SECONDARY_BUTTON_CLASS } else { PRIMARY_BUTTON_CLASS },
-            disabled: connecting(),
-            if connecting() {
-              "{t.settings_navidrome_creds_connecting()}"
-            } else if is_connected {
-              "{t.settings_navidrome_creds_update_btn()}"
-            } else {
-              "{t.settings_navidrome_creds_connect_btn()}"
+          form { method: "post", class: "flex flex-col sm:flex-row sm:items-end gap-3", onsubmit: connect,
+            div { class: "min-w-0 flex-1 max-w-sm",
+              label { r#for: "account-navidrome-password", class: LABEL_CLASS, "{t.settings_navidrome_creds_password_label()}" }
+              SecretInput {
+                id: "account-navidrome-password",
+                name: NAVIDROME_PASSWORD,
+                aria_label: t.settings_navidrome_creds_password_label(),
+                aria_describedby: "navidrome-password-note",
+                autocomplete: "off",
+              }
+            }
+            button {
+              r#type: "submit",
+              class: if is_connected { FORM_SECONDARY_BUTTON_CLASS } else { PRIMARY_BUTTON_CLASS },
+              disabled: connecting(),
+              if connecting() {
+                "{t.settings_navidrome_creds_connecting()}"
+              } else if is_connected {
+                "{t.settings_navidrome_creds_update_btn()}"
+              } else {
+                "{t.settings_navidrome_creds_connect_btn()}"
+              }
             }
           }
         }
@@ -468,8 +539,7 @@ mod tests {
     }
 
     /// What the advice to get a password from an admin says it costs.
-    const LINK_AGAIN: &str =
-        "If single sign-on is linked, that removes the link, so link it again from Settings after.";
+    const LINK_AGAIN: &str = "This removes any single sign-on link. You can link it again";
 
     #[test]
     fn an_account_without_a_password_is_told_to_ask_an_admin() {
@@ -480,7 +550,7 @@ mod tests {
             },
             None,
         );
-        assert!(html.contains("Ask an admin to set one"), "{html}");
+        assert!(html.contains("Ask an admin to set a password"), "{html}");
         assert!(html.contains(LINK_AGAIN), "{html}");
         assert!(!html.contains("Link single sign-on<"), "{html}");
         assert!(!html.contains("Current password"), "{html}");
@@ -558,8 +628,30 @@ mod tests {
 
     fn render_password(proof: PasswordProof) -> String {
         let mut dom = password_dom(proof);
-        dom.rebuild_in_place();
+        let buttons = crate::listeners(&mut dom, "click");
+        if proof != PasswordProof::NoPassword {
+            crate::click(&mut dom, buttons[0]);
+        }
         dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn password_editor_only_mounts_on_request() {
+        let mut dom = password_dom(PasswordProof::Password);
+        let buttons = crate::listeners(&mut dom, "click");
+        assert_eq!(buttons.len(), 1);
+        let closed = dioxus_ssr::render(&dom);
+        assert!(closed.contains("Change password"), "{closed}");
+        assert!(closed.contains("aria-expanded=\"false\""), "{closed}");
+        assert!(!closed.contains("<input"), "{closed}");
+
+        crate::click(&mut dom, buttons[0]);
+        let open = dioxus_ssr::render(&dom);
+        assert!(open.contains("aria-expanded=\"true\""), "{open}");
+        assert!(open.contains("other devices"), "{open}");
+        assert!(open.contains("account-current-password"), "{open}");
+        crate::click(&mut dom, buttons[0]);
+        assert_eq!(dioxus_ssr::render(&dom), closed);
     }
 
     #[test]
@@ -590,31 +682,29 @@ mod tests {
             }
             assert!(!field.contains("value"), "{field}");
         }
-        assert!(html.contains(">Change Password<"), "{html}");
+        assert!(html.contains(">Save password<"), "{html}");
 
         let html = render_password(PasswordProof::NavidromePassword);
         assert!(
             html.contains("placeholder=\"Your Navidrome password\""),
             "{html}"
         );
-        assert!(html.contains(">Change Password<"), "{html}");
+        assert!(html.contains(">Save password<"), "{html}");
 
         // Without one, an admin sets it, which costs the account its single
         // sign-on link.
         let html = render_password(PasswordProof::NoPassword);
-        assert!(
-            html.contains("This account has no password. Ask an admin to set one"),
-            "{html}"
-        );
+        assert!(html.contains("Ask an admin to set a password"), "{html}");
         assert!(html.contains(LINK_AGAIN), "{html}");
-        assert!(!html.contains("Change Password"), "{html}");
+        assert!(!html.contains("Change password"), "{html}");
         assert!(!html.contains("New password"), "{html}");
     }
 
     #[test]
     fn a_change_reads_the_form_when_submitted() {
         let mut dom = password_dom(PasswordProof::Password);
-        let submits = crate::listeners(&mut dom, "submit");
+        let buttons = crate::listeners(&mut dom, "click");
+        let submits = crate::click_and_find(&mut dom, buttons[0], "submit");
         assert_eq!(submits.len(), 1);
         // A current password filled in, no new one: refused before any request.
         let browser_submits = crate::submit_form(
@@ -627,8 +717,8 @@ mod tests {
         assert!(html.contains("Password cannot be empty"), "{html}");
     }
 
-    fn render_navidrome(status: NavidromeStatus) -> String {
-        let mut dom = VirtualDom::new_with_props(
+    fn navidrome_dom(status: NavidromeStatus) -> VirtualDom {
+        VirtualDom::new_with_props(
             |status: NavidromeStatus| {
                 let signed_in = signed_in_as_ann(status);
                 use_context_provider(|| crate::auth::Auth::new(signed_in));
@@ -637,7 +727,11 @@ mod tests {
                 }
             },
             status,
-        );
+        )
+    }
+
+    fn render_navidrome(status: NavidromeStatus) -> String {
+        let mut dom = navidrome_dom(status);
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
     }
@@ -652,9 +746,35 @@ mod tests {
         assert!(html.contains("aria-label=\"Navidrome password\""), "{html}");
         assert!(html.contains(">Connect Navidrome<"), "{html}");
 
-        let html = render_navidrome(NavidromeStatus::Connected);
-        assert!(html.contains("Connected."), "{html}");
-        assert!(html.contains(">Update Credentials<"), "{html}");
+        let invalid = render_navidrome(NavidromeStatus::InvalidCredentials);
+        assert!(
+            invalid.contains("Check your Navidrome password"),
+            "{invalid}"
+        );
+        assert!(invalid.contains("account-navidrome-password"), "{invalid}");
+        assert!(!invalid.contains("aria-expanded"), "{invalid}");
+    }
+
+    #[test]
+    fn linked_navidrome_keeps_the_form_out_of_the_page_until_opened() {
+        let mut dom = navidrome_dom(NavidromeStatus::Connected);
+        let buttons = crate::listeners(&mut dom, "click");
+        assert_eq!(buttons.len(), 1);
+        let closed = dioxus_ssr::render(&dom);
+        assert!(closed.contains("Connected"), "{closed}");
+        assert!(!closed.contains("<input"), "{closed}");
+        crate::click(&mut dom, buttons[0]);
+        let open = dioxus_ssr::render(&dom);
+        assert!(open.contains(">Update password<"), "{open}");
+        let password = opening_tag(&open, "id=\"account-navidrome-password\"");
+        assert!(
+            password.contains("name=\"navidrome-password\""),
+            "{password}"
+        );
+        assert!(password.contains("type=\"password\""), "{password}");
+        assert!(!password.contains("value="), "{password}");
+        crate::click(&mut dom, buttons[0]);
+        assert_eq!(dioxus_ssr::render(&dom), closed);
     }
 
     #[test]

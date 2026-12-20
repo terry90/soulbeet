@@ -129,6 +129,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let position_secs = use_signal(|| init_taken.as_ref().map(|b| b.1).unwrap_or(0.0));
     let duration_secs = use_signal(|| init_taken.as_ref().map(|b| b.2).unwrap_or(0.0));
     let offline_only = use_offline_only_memo(player_state);
+    let active_play = use_signal(|| init_taken.as_ref()?.3.as_ref()?.active_play.clone());
     #[cfg(feature = "web")]
     let initial_pending_restore = init_taken.and_then(|b| b.3);
 
@@ -192,6 +193,8 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let recent_albums = use_signal(Vec::<SubsonicAlbumSummary>::new);
     let starred_tracks = use_signal(Vec::<PlayerTrack>::new);
     let triage_tracks = use_signal(Vec::<DiscoveryTrack>::new);
+    let triage_loaded_for = use_signal(|| None::<String>);
+    let triage_request = use_signal(|| 0u64);
     let pending_discovery_songs =
         use_signal::<HashMap<String, (String, Option<u32>)>>(HashMap::new);
     let discovery_lifetimes = use_signal::<HashMap<String, u32>>(HashMap::new);
@@ -315,6 +318,9 @@ pub fn WebStudioProvider(children: Element) -> Element {
         recent_albums,
         starred_tracks,
         triage_tracks,
+        triage_loaded_for,
+        triage_request,
+        active_play,
         pending_discovery_songs,
         discovery_lifetimes,
         contextual_mixes,
@@ -474,18 +480,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
 
             // Launch all independent API slices immediately in parallel with bootstrap so
             // slow Navidrome browse calls never block triage, mixes, culture, upgrades, or config.
-            let mut studio_triage = studio;
-            let auth_triage = auth;
-            spawn(async move {
-                if let Ok(triage) = auth_triage.call(api::list_pending_discovery_tracks()).await {
-                    if *boot_gen.peek() == my_boot_gen {
-                        studio_triage.triage_tracks.set(triage);
-                    }
-                }
-                if *boot_gen.peek() == my_boot_gen {
-                    studio_triage.triage_loaded.set(true);
-                }
-            });
+            spawn(studio.refresh_pending_tracks(auth));
 
             #[cfg_attr(not(feature = "web"), allow(unused_mut))]
             let mut studio_mix = studio;
@@ -594,7 +589,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
 
             // Bootstrap (OpenSubsonic coordinates + capabilities), then Navidrome browse data.
             let nav_for_restore = match auth.call(api::get_client_bootstrap()).await {
-                Ok(boot) => {
+                Ok(boot) if auth.peek_user_id().as_ref() == Some(&boot.user_id) => {
                     if *boot_gen.peek() != my_boot_gen {
                         return;
                     }
@@ -602,7 +597,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
                     studio.bootstrap.set(Some(boot));
                     nav_opt
                 }
-                Err(_) => {
+                Ok(_) | Err(_) => {
                     if *boot_gen.peek() != my_boot_gen {
                         return;
                     }

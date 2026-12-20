@@ -64,6 +64,7 @@ import org.soulbeet.app.UiNotice
 import org.soulbeet.app.ui.localizedCompactPreparationPillLabel
 import org.soulbeet.app.ui.localizedMixSleeveMeta
 import org.soulbeet.app.ui.localizedMixSleeveTag
+import org.soulbeet.app.ui.localizedMixTitle
 import org.soulbeet.app.ui.localizedPreparationStatusLabel
 import org.soulbeet.app.ui.localizedShortLabel
 import org.soulbeet.app.data.ContextualMixUi
@@ -119,6 +120,7 @@ internal fun MixDetailSheet(
     }
     val hasTracks = detail.tracks.isNotEmpty()
     val spec = remember(mix.slug) { mixSleeveSpecFor(mix.slug) }
+    val mixTitle = mix.localizedMixTitle()
     val tag = localizedMixSleeveTag(mix)
     val metaLine = localizedMixSleeveMeta(mix, compact = false)
     val country = mix.countryCode ?: stringResource(R.string.android_discover_local_short)
@@ -233,7 +235,7 @@ internal fun MixDetailSheet(
                             }
                         }
                         Text(
-                            text = mix.title,
+                            text = mixTitle,
                             style = type.titleLg,
                             color = colors.textPrimary,
                             maxLines = 2,
@@ -306,7 +308,7 @@ internal fun MixDetailSheet(
                 OfflineDownloadActionButton(
                     isPinned = isPinned,
                     downloadProgress = downloadProgress,
-                    onClick = { onTogglePin(pinTarget, mix.title) },
+                    onClick = { onTogglePin(pinTarget, mixTitle) },
                     enabled = hasTracks || isPinned || downloadProgress != null,
                     downloadedLabel = stringResource(R.string.android_common_downloaded),
                     idleLabel = stringResource(R.string.android_common_download),

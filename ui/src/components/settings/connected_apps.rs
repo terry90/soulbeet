@@ -71,20 +71,15 @@ pub fn ConnectedAppsPanel() -> Element {
         SettingsSection {
             title: t.settings_apps_title(),
             header_right: active_count.map(|n| rsx! {
-                SettingBadge {
-                    label: t.settings_apps_active_count(n as u64),
-                    tone: if n > 0 { BadgeTone::Leaf } else { BadgeTone::Muted },
-                    mono: true,
+                span { class: "text-[13px] text-beet-text-secondary",
+                    "{t.settings_apps_active_count(n as u64)}"
                 }
             }),
             Messages { error: error() }
             SettingList {
                 match &status {
                     None => rsx! { SettingRow { Loading {} } },
-                    Some(Access::Ready(_)) => rsx! {},
-                    Some(local @ Access::Local(_)) => rsx! {
-                        SettingRow { "{local.notice(t)}" }
-                    },
+                    Some(Access::Ready(_) | Access::Local(_)) => rsx! {},
                     Some(problem) => rsx! {
                         SettingRow { stack: true,
                             LoadError {
@@ -105,6 +100,10 @@ pub fn ConnectedAppsPanel() -> Element {
                         AppList {
                             apps: list.clone(),
                             endpoint: endpoint.clone(),
+                            local_notice: match &status {
+                                Some(local @ Access::Local(_)) => Some(local.notice(t).to_owned()),
+                                _ => None,
+                            },
                             is_admin: auth.is_admin(),
                             saving: saving(),
                             on_allow_delete: move |(grant_id, allowed): (String, bool)| {
@@ -156,6 +155,7 @@ fn enable_admin_message(app_host: &str) -> String {
 fn AppList(
     apps: Vec<ConnectedApp>,
     endpoint: Option<String>,
+    #[props(default)] local_notice: Option<String>,
     is_admin: bool,
     saving: Option<String>,
     on_allow_delete: EventHandler<(String, bool)>,
@@ -173,19 +173,16 @@ fn AppList(
         // Remote MCP endpoint row
         if let Some(mcp_url) = endpoint.as_ref() {
             SettingRow { stack: true,
-                div { class: "min-w-0 space-y-1",
-                    p { class: "text-[14px] font-medium text-beet-text-primary", "{t.settings_apps_mcp_endpoint_title()}" }
-                    p { class: "text-[12.5px] text-beet-text-secondary leading-[1.45]",
-                        "{t.settings_apps_mcp_endpoint_desc()}"
-                    }
+                p { class: "text-[13px] text-beet-text-secondary leading-[1.45]",
+                    "{t.settings_apps_mcp_endpoint_desc()}"
                 }
                 div { class: "flex items-center gap-2 w-full min-w-0",
-                    div { class: "flex-1 min-w-0 flex items-center h-10 min-h-[40px] px-3 rounded-[8px] bg-beet-sunken border border-beet-border-subtle tabular-nums-mono text-[12px] text-beet-text-primary",
-                        span { class: "block truncate", "{mcp_url}" }
+                    div { class: "flex-1 min-w-0 flex items-center min-h-[44px] px-3 py-1.5 rounded-[8px] bg-beet-sunken border border-beet-border-subtle tabular-nums-mono text-[12px] text-beet-text-primary",
+                        span { class: "min-w-0 [overflow-wrap:anywhere]", "{mcp_url}" }
                     }
                     button {
                         r#type: "button",
-                        class: FORM_SECONDARY_BUTTON_CLASS,
+                        class: "{FORM_SECONDARY_BUTTON_CLASS} max-w-[45%]",
                         onclick: {
                             let url_copy = mcp_url.clone();
                             move |_| {
@@ -200,26 +197,21 @@ fn AppList(
                         if copied() { "{t.settings_common_copied()}" } else { "{t.settings_common_copy()}" }
                     }
                 }
+                if let Some(notice) = local_notice {
+                    p { class: "text-[12.5px] text-beet-text-secondary leading-[1.45]", "{notice}" }
+                }
             }
         }
 
         if copy_failed() {
             SettingRow { p { role: "alert", "{t.home_onboarding_mcp_copy_failed()}" } }
         }
-        if apps.is_empty() {
-            if let Some(mcp_url) = endpoint.as_deref() {
-                SettingRow {
-                    p { class: "text-[13px] text-beet-text-secondary leading-[1.45]",
-                        "{t.settings_apps_empty(mcp_url)}"
-                    }
-                }
-            }
-        } else {
+        if !apps.is_empty() {
             ul { class: "divide-y divide-beet-border-subtle",
                 for app in apps {
-                    li { key: "{app.grant_id}", class: "px-5 py-4 flex flex-col gap-3",
+                    li { key: "{app.grant_id}", class: "px-4 sm:px-5 py-4 flex flex-col gap-3 [overflow-wrap:anywhere]",
                         div { class: "flex justify-between items-start flex-wrap gap-3",
-                        div { class: "min-w-0 flex-1 space-y-1",
+                        div { class: "min-w-0 flex-1 basis-40 space-y-1",
                             div { class: "flex flex-wrap items-center gap-2",
                                 span { class: "text-[14px] font-semibold text-beet-text-primary font-display", "{app.app_host}" }
                                 if let Some(owner) = &app.owner {
@@ -257,7 +249,7 @@ fn AppList(
                             div { class: "flex items-center gap-2.5",
                                 Toggle {
                                     on: app.allow_delete,
-                                    on_class: "bg-beet-leaf-solid",
+                                    on_class: "bg-beet-accent-solid",
                                     aria_label: t.settings_apps_allow_delete_label(),
                                     disabled: saving.as_deref() == Some(app.grant_id.as_str()),
                                     onclick: {
@@ -490,11 +482,12 @@ mod tests {
     }
 
     #[test]
-    fn no_apps_says_how_to_connect_one() {
-        let html = render(vec![], "https://music.example.com/mcp");
-        assert!(html.contains(
-            "No app is connected. Add https://music.example.com/mcp as a remote MCP server in your AI assistant to connect one."
-        ));
+    fn no_apps_shows_the_connection_address_and_instructions_once() {
+        let endpoint = "https://music.example.com/mcp";
+        let html = render(vec![], endpoint);
+        assert_eq!(html.matches(endpoint).count(), 1);
+        assert_eq!(html.matches("remote MCP server").count(), 1);
+        assert!(html.contains(">Copy<"), "{html}");
     }
 
     #[test]

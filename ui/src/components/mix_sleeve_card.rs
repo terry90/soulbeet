@@ -4198,7 +4198,7 @@ mod tests {
             "{html_queued}"
         );
 
-        // 3. Idle Pending Square card: neutral muted dot & border, NO animate-pulse, "Awaiting fill"
+        // 3. Idle Pending Square card: neutral muted dot & border, NO animate-pulse, "Waiting for picks"
         let mut dom_pending = VirtualDom::new_with_props(
             |sq: ContextualMixSummary| {
                 rsx! {
@@ -4214,7 +4214,7 @@ mod tests {
         dom_pending.rebuild_in_place();
         let html_pending = dioxus_ssr::render(&dom_pending);
         assert!(html_pending.contains(">Pending<"), "{html_pending}");
-        assert!(html_pending.contains("Awaiting fill"), "{html_pending}");
+        assert!(html_pending.contains("Waiting for picks"), "{html_pending}");
         assert!(html_pending.contains("bg-beet-text-tertiary"), "{html_pending}");
         assert!(
             html_pending.contains("border-beet-border-default"),

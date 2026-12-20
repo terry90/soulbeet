@@ -9,7 +9,7 @@ use super::panel::{
     SettingsSection,
 };
 use crate::auth::use_auth;
-use crate::friendly_error;
+use crate::{friendly_error, IconChevronDown};
 
 const CELL_CLASS: &str = "px-3 py-2 align-top";
 
@@ -38,18 +38,14 @@ pub fn RemoteAccessPanel() -> Element {
     rsx! {
         SettingsSection {
             title: t.settings_remote_title(),
-            header_right: Some(if has_warnings {
+            header_right: has_warnings.then(|| {
                 rsx! { SettingBadge { label: t.settings_remote_badge_check_proxy(), tone: BadgeTone::Gold, dot: true } }
-            } else {
-                rsx! { SettingBadge { label: t.settings_remote_badge_diagnostics(), tone: BadgeTone::Muted } }
             }),
             SettingList {
                 details { open: has_warnings, class: "group",
                     summary { class: "list-none [&::-webkit-details-marker]:hidden cursor-pointer select-none px-4 sm:px-5 py-4 flex items-center justify-between gap-4 text-[13.5px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors",
                         span { "{t.settings_remote_summary()}" }
-                        span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary shrink-0",
-                            "{t.settings_remote_toggle_log()}"
-                        }
+                        IconChevronDown { size: 16, class: "group-open:rotate-180" }
                     }
                     div { class: "px-4 sm:px-5 py-4 border-t border-beet-border-subtle",
                         match &*access.read() {
@@ -70,7 +66,7 @@ pub fn RemoteAccessPanel() -> Element {
 fn RemoteAccessView(access: RemoteAccess) -> Element {
     let t = use_i18n();
     rsx! {
-        div { class: "text-[13px] leading-[1.4] text-beet-text-primary space-y-1 mb-4",
+        div { class: "text-[13px] leading-[1.4] text-beet-text-primary space-y-1 mb-4 [overflow-wrap:anywhere]",
             match (&access.derived_base, &access.base_problem) {
                 (Some(base), _) => rsx! { p { "{t.settings_remote_sees_request_at(base)}" } },
                 (None, Some(problem)) => rsx! {

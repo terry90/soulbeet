@@ -212,10 +212,11 @@ pub enum MpvEvent {
         duration_secs: f64,
     },
     Telemetry(AudioTelemetry),
-    StateChanged(MpvPlaybackState),
+    StateChanged(MpvPlaybackState, u64),
     /// Emitted when a track naturally reaches EOF or gaplessly advances to the prefetched next item.
     TrackEnded {
         load_gen: u64,
+        state: MpvPlaybackState,
         /// The track mpv actually started, if any. Queue edits may have changed the next track.
         advanced_to: Option<String>,
     },
@@ -501,7 +502,7 @@ impl WorkerTrackState {
         let next = self.compute_state();
         if next != self.last_state {
             self.last_state = next;
-            let _ = tx.send(MpvEvent::StateChanged(next));
+            let _ = tx.send(MpvEvent::StateChanged(next, self.load_gen));
         }
     }
 
@@ -586,6 +587,7 @@ fn finish_track(st: &mut WorkerTrackState, tx: &mpsc::UnboundedSender<MpvEvent>)
     st.emit_state_if_changed(tx);
     let _ = tx.send(MpvEvent::TrackEnded {
         load_gen: st.load_gen,
+        state: st.compute_state(),
         advanced_to: None,
     });
 }
@@ -972,6 +974,7 @@ fn handle_mpv_event(
                     query_telemetry_snapshot(mpv, st);
                     let _ = event_tx.send(MpvEvent::TrackEnded {
                         load_gen: st.load_gen,
+                        state: st.compute_state(),
                         advanced_to: Some(next.track_id),
                     });
                     let _ = event_tx.send(MpvEvent::Telemetry(st.telemetry.clone()));
@@ -1251,7 +1254,7 @@ mod tests {
                             saw_telemetry = true;
                         }
                     }
-                    MpvEvent::StateChanged(MpvPlaybackState::Playing) => {
+                    MpvEvent::StateChanged(MpvPlaybackState::Playing, _) => {
                         saw_playing = true;
                     }
                     MpvEvent::Error(e) => panic!("unexpected libmpv error: {e}"),
@@ -1278,7 +1281,7 @@ mod tests {
             if let Ok(Some(ev)) =
                 tokio::time::timeout(Duration::from_millis(250), events.recv()).await
             {
-                if matches!(ev, MpvEvent::StateChanged(MpvPlaybackState::Paused)) {
+                if matches!(ev, MpvEvent::StateChanged(MpvPlaybackState::Paused, _)) {
                     saw_paused = true;
                 }
             }
@@ -1433,7 +1436,7 @@ mod tests {
                 if matches!(
                     ev,
                     MpvEvent::TrackEnded {
-                        load_gen: 1, advanced_to: Some(ref id)
+                        load_gen: 1, advanced_to: Some(ref id), ..
                     } if id == "second"
                 ) {
                     saw_gapless_advance = true;
@@ -1496,8 +1499,8 @@ mod tests {
             let mut loading = false;
             while let Some(event) = events.recv().await {
                 match event {
-                    MpvEvent::StateChanged(MpvPlaybackState::Loading) => loading = true,
-                    MpvEvent::StateChanged(MpvPlaybackState::Idle) if loading => break,
+                    MpvEvent::StateChanged(MpvPlaybackState::Loading, _) => loading = true,
+                    MpvEvent::StateChanged(MpvPlaybackState::Idle, _) if loading => break,
                     _ => {}
                 }
             }
@@ -1526,7 +1529,7 @@ mod tests {
             let mut last = None;
             while let Some(event) = events.recv().await {
                 match event {
-                    MpvEvent::StateChanged(state) => last = Some(state),
+                    MpvEvent::StateChanged(state, _) => last = Some(state),
                     MpvEvent::Error(_) => {
                         assert_eq!(last, Some(MpvPlaybackState::Idle));
                         return;
@@ -1664,6 +1667,7 @@ mod tests {
                     MpvEvent::TrackEnded {
                         load_gen: 1,
                         advanced_to: Some(ref id),
+                        ..
                     } if id == "second" => saw_advance = true,
                     MpvEvent::Error(e) => panic!("unexpected mpv error: {e}"),
                     _ => {}
@@ -1708,6 +1712,7 @@ mod tests {
                     MpvEvent::TrackEnded {
                         load_gen: 2,
                         advanced_to: Some(ref id),
+                        ..
                     } if id == "third" => saw_second_advance = true,
                     MpvEvent::Error(e) => panic!("unexpected mpv error: {e}"),
                     _ => {}

@@ -6,7 +6,7 @@
 //
 // `stageApp` enriches local endpoints with realistic, clean showcase data
 // (Library Insights, Endless continuation, Play a Mood full audio analysis,
-// Library Care health cards, and System Readiness) while preserving live
+// Library Care health cards, and Service status) while preserving live
 // mock-navidrome artwork, albums, playlists, and search.
 
 import { readFileSync } from 'node:fs';
@@ -130,7 +130,7 @@ const ENDLESS_NEXT = {
   used_sonic: true,
 };
 
-/** Background audio analysis status for Settings > System & Health. */
+/** Background audio analysis status for Settings > System. */
 const SONIC_STATUS = {
   available: true,
   state: 'idle',
@@ -145,7 +145,7 @@ const SONIC_STATUS = {
   last_error: null,
 };
 
-/** Clean System Readiness checklist for Settings > System & Health and Library Care. */
+/** Clean Service status checklist for Settings > System and Library Care. */
 const SYSTEM_READINESS = {
   overall: 'ready',
   checked_at: '2026-12-12T04:00:00Z',

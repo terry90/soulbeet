@@ -133,7 +133,7 @@ export async function confirmIn(page: Page, message: string): Promise<void> {
 }
 
 /**
- * Points the app at slskd through Settings > Config and allows `musicDir` as a
+ * Points the app at slskd through Settings > Connections and allows `musicDir` as a
  * folder root, as the logged-in admin of `page`. slskd config is app-wide
  * (app_config table), not per-user.
  */
@@ -182,26 +182,34 @@ export async function loginViaUi(page: Page, user: TestUser): Promise<void> {
 }
 
 /**
- * Opens the settings page through the navbar. A hard navigation to /settings
- * would bounce off the auth guard while the client-side auth state rehydrates.
+ * Opens the settings page through the navbar.
  */
 export async function openSettings(page: Page): Promise<void> {
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   await expect(page).toHaveURL(/\/settings(?:\?|$)/);
 }
 
-/**
- * Opens the Connections & Backends tab of the settings page.
- */
-export async function openConfigTab(page: Page): Promise<void> {
-  await page.getByRole('tab', { name: 'Connections & Backends', exact: true }).click();
+// Focusing an editor may scroll the main view. The search bar and player must stay put.
+export async function shellPositions(page: Page) {
+  const [header, player] = await Promise.all([
+    page.getByRole('banner').evaluate((el) => el.getBoundingClientRect().top),
+    page.getByRole('contentinfo', { name: 'Audio player' }).evaluate((el) => el.getBoundingClientRect().top),
+  ]);
+  return { header, player };
 }
 
 /**
- * Opens the Library & Quality tab of the settings page.
+ * Opens the Connections tab of the settings page.
+ */
+export async function openConfigTab(page: Page): Promise<void> {
+  await page.getByRole('tab', { name: 'Connections', exact: true }).click();
+}
+
+/**
+ * Opens the My Library tab of the settings page.
  */
 export async function openLibraryTab(page: Page): Promise<void> {
-  await page.getByRole('tab', { name: 'Library & Quality', exact: true }).click();
+  await page.getByRole('tab', { name: 'My Library', exact: true }).click();
 }
 
 export type SearchFilterType = 'ALL' | 'ALBUM' | 'TRACK' | 'ARTIST';
@@ -381,15 +389,28 @@ export async function expectTransferState(
   return row;
 }
 
-/** Updates the logged-in user's `lossy_fallback` preference via `POST /api/settings`. */
+export async function updateSettings(
+  context: BrowserContext,
+  update: Record<string, boolean | string | number>,
+): Promise<void> {
+  const response = await context.request.post('/api/settings', { data: { update } });
+  expect(response.ok(), `update settings: ${response.status()}`).toBeTruthy();
+}
+
 export async function setLossyFallback(
   context: BrowserContext,
   lossyFallback: 'never' | 'ask' | 'auto',
 ): Promise<void> {
-  const response = await context.request.post('/api/settings', {
-    data: { update: { lossy_fallback: lossyFallback } },
+  await updateSettings(context, { lossy_fallback: lossyFallback });
+}
+
+// Transfer tests count the files and requests from one explicit download.
+export async function disableBackgroundDownloads(context: BrowserContext): Promise<void> {
+  await updateSettings(context, {
+    discovery_enabled: false,
+    discovery_seasonal_enabled: false,
+    archival_upgrade_mode: 'off',
   });
-  expect(response.ok(), `set lossy_fallback=${lossyFallback}: ${response.status()}`).toBeTruthy();
 }
 
 /** A registered, logged-in user with their own folder: the common baseline. */
@@ -401,6 +422,7 @@ export async function freshSession(
   const user = uniqueUser();
   await registerUser(context.request, user);
   await loginViaApi(context, user);
+  await disableBackgroundDownloads(context);
   const folder = await createFolder(context, folderName);
   await page.goto('/');
   return { user, folder };

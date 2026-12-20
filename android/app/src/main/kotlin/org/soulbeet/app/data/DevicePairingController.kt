@@ -63,7 +63,7 @@ class DevicePairingController(
         if (parsed == null) {
             _state.update {
                 it.copy(
-                    error = "That QR code is not a Soulbeet pairing code. Open Settings > Account & Apps on your computer and tap Link a Device.",
+                    error = "That QR code is not a Soulbeet pairing code.",
                 )
             }
             return null

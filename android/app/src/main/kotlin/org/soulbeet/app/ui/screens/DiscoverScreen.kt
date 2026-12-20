@@ -115,6 +115,7 @@ import org.soulbeet.app.data.VibeStudioUiState
 import org.soulbeet.app.data.WeatherConditionUi
 import org.soulbeet.app.data.decadeDisplayLabel
 import org.soulbeet.app.data.partitionDiscoverMixes
+import org.soulbeet.app.data.rollingMixFor
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -135,6 +136,7 @@ import org.soulbeet.app.ui.localizedDiscoverUpdatedLabel
 import org.soulbeet.app.ui.localizedDiscoveryProfileLabel
 import org.soulbeet.app.ui.localizedLabel
 import org.soulbeet.app.ui.localizedMixSleeveTag
+import org.soulbeet.app.ui.localizedMixTitle
 import org.soulbeet.app.ui.localizedPreparationStatusLabel
 import org.soulbeet.core.FfiTrack
 import java.time.Instant
@@ -666,6 +668,10 @@ fun DiscoverScreen(
                         }
                     }
                 } else if (topTriageCard == null) {
+                    val waiting = !state.config.offlineOnly && !state.isRefreshingDiscovery &&
+                        sections.rollingMixes.isNotEmpty() && sections.rollingMixes.all {
+                            it.trackCount == 0 && it.preparationState == "pending" && it.preparationPhase == null
+                        }
                     Surface(
                         color = colors.surface,
                         shape = SoulbeetShapes.md,
@@ -678,12 +684,16 @@ fun DiscoverScreen(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
-                                text = stringResource(R.string.android_common_all_caught_up),
+                                text = stringResource(
+                                    if (waiting) R.string.android_mix_awaiting_title else R.string.android_common_all_caught_up,
+                                ),
                                 style = type.body.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.textPrimary,
                             )
                             Text(
-                                text = stringResource(R.string.android_discover_all_reviewed),
+                                text = stringResource(
+                                    if (waiting) R.string.android_mix_awaiting_body else R.string.android_discover_all_reviewed,
+                                ),
                                 style = type.bodySm,
                                 color = colors.textSecondary,
                             )
@@ -697,6 +707,10 @@ fun DiscoverScreen(
                         state.playback.isPlaying
                     CompactTriageStrip(
                         item = topTriageCard,
+                        mix = sections.rollingMixes.rollingMixFor(
+                            topTriageCard.discovery.profileSlug,
+                            topTriageCard.discovery.mixSlug,
+                        ),
                         artAuthority = artAuthority,
                         isPlaying = isPlayingCard,
                         isActionInFlight = isCardBusy,
@@ -979,6 +993,7 @@ internal fun CompactTriageStrip(
     onDrop: () -> Unit,
     onKeep: () -> Unit,
     onSkip: () -> Unit,
+    mix: ContextualMixUi? = null,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -1000,7 +1015,8 @@ internal fun CompactTriageStrip(
         val diffMs = instant.toEpochMilli() - System.currentTimeMillis()
         diffMs <= 24L * 60L * 60L * 1_000L
     }
-    val profileLabel = localizedDiscoveryProfileLabel(item.discovery.profileSlug, item.discovery.mixSlug)
+    val profileLabel = mix?.localizedMixTitle()
+        ?: localizedDiscoveryProfileLabel(item.discovery.profileSlug, item.discovery.mixSlug)
     val subtitleLine = remember(item.discovery.artist, item.discovery.album, item.discovery.title) {
         val album = item.discovery.album?.trim()
             ?.takeIf { it.isNotEmpty() && !it.equals(item.discovery.title.trim(), ignoreCase = true) }
@@ -1233,6 +1249,7 @@ private fun RollingMiniSleeveRow(
             else -> Icons.Filled.AutoAwesome
         }
     }
+    val title = mix.localizedMixTitle()
     val isPreparingEmpty = mix.isPreparing && mix.trackCount == 0
     val countLabel = if (isPreparingEmpty) {
         mix.localizedPreparationStatusLabel() ?: stringResource(R.string.android_common_preparing)
@@ -1280,7 +1297,7 @@ private fun RollingMiniSleeveRow(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
-                    text = mix.title,
+                    text = title,
                     style = type.body.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.textPrimary,
                     maxLines = 1,
@@ -1332,7 +1349,7 @@ private fun RollingMiniSleeveRow(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Filled.PlayArrow,
-                                contentDescription = stringResource(R.string.android_common_play_item_cd, mix.title),
+                                contentDescription = stringResource(R.string.android_common_play_item_cd, title),
                                 tint = colors.leafInk,
                                 modifier = Modifier.size(20.dp),
                             )

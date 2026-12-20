@@ -49,7 +49,7 @@ pub(crate) async fn register(
                 "too_many_clients",
                 format!(
                     "Soulbeet holds {DCR_CAP} registered apps, all connected. Disconnect one in \
-                     Settings > Users > Connected apps."
+                     Settings > Account > Connected apps."
                 ),
             )
         }
@@ -416,7 +416,7 @@ mod tests {
         assert_eq!(
             doc,
             json!({"error": "too_many_clients", "error_description":
-                "Soulbeet holds 100 registered apps, all connected. Disconnect one in Settings > Users > Connected apps."})
+                "Soulbeet holds 100 registered apps, all connected. Disconnect one in Settings > Account > Connected apps."})
         );
         assert_eq!(count(&db, "oauth_clients").await, DCR_CAP);
 

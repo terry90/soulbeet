@@ -243,6 +243,7 @@
         artwork: Array.isArray(spec.artwork) ? spec.artwork : ARTWORK_EMPTY,
         duration: Number.isFinite(spec.duration) ? spec.duration : 0,
         isDiscovery: Boolean(spec.isDiscovery),
+        discoveryTrackId: spec.discoveryTrackId || null,
         rgLinear: Number.isFinite(spec.rgLinear) ? spec.rgLinear : 1.0,
       };
     }
@@ -283,10 +284,15 @@
     }
 
     // Wall-clock monotonic scrobble tracker (immune to throttled background timeupdate).
-    let scrobbleTrackId = "";
-    let scrobbleIsDiscovery = false;
+    let history = { userId: "", generation: null, resolved: false, pending: {} };
+    let promoted = new Set();
+    let activePlay = null;
+    let activePlayDuration = 0;
+    let playEnded = false;
+    let restoredWithoutPlay = false;
     let scrobbleNowPlayingSent = false;
-    let scrobbleSubmitted = false;
+    let unclassifiedPlays = [];
+    const pendingLookups = new Set();
     let scrobbleAccumSecs = 0;
     let scrobblePlayingSinceMs = null;
 
@@ -304,14 +310,24 @@
     let lastPlaybackState = "";
     let lastPosPushMs = 0;
 
+    let deliveringEvent = false;
     function emit(payload) {
       if (destroyed || typeof onEvent !== "function") return;
+      // A MediaSession action can synchronously switch songs inside the WASM callback.
+      if (deliveringEvent) {
+        const saved = JSON.stringify(payload);
+        queueMicrotask(() => emit(JSON.parse(saved)));
+        return;
+      }
+      deliveringEvent = true;
       try {
         onEvent(JSON.stringify(payload));
       } catch (err) {
         if (typeof console !== "undefined" && console.warn) {
           console.warn("[soulbeet-audio] event callback error:", err);
         }
+      } finally {
+        deliveringEvent = false;
       }
     }
 
@@ -657,13 +673,89 @@
     // WALL-CLOCK SCROBBLE TRACKER
     // =========================================================================
 
-    function resetScrobble(trackId, isDiscovery) {
-      scrobbleTrackId = trackId || "";
-      scrobbleIsDiscovery = Boolean(isDiscovery);
+    function newPlayId() {
+      const crypto = window.crypto;
+      if (!crypto) return null;
+      if (crypto.randomUUID) return crypto.randomUUID();
+      // HTTP on the local network still supports getRandomValues.
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      bytes[6] = (bytes[6] & 15) | 64;
+      bytes[8] = (bytes[8] & 63) | 128;
+      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+      return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+    }
+
+    function belongsToListener(play) {
+      return play && history.userId && history.userId === play.expected_user_id &&
+        window.location.origin === play.expected_server;
+    }
+
+    function resolvePlay(play, track) {
+      if (!belongsToListener(play)) return;
+      const id = play.song_id;
+      const row = Object.hasOwn(history.pending, id) ? history.pending[id] : null;
+      if (row || track?.isDiscovery) {
+        play.is_preview = true;
+        play.discovery_track_id ||= row || track?.discoveryTrackId || null;
+      } else if (play.is_preview === null && history.resolved) {
+        play.is_preview = false;
+      }
+    }
+
+    function classifyMissingId(play) {
+      if (!history.incomplete || !belongsToListener(play) || play.is_preview !== null ||
+          pendingLookups.has(play.play_id)) return;
+      pendingLookups.add(play.play_id);
+      emit({
+        type: "classifyPlay",
+        playId: play.play_id,
+        trackId: play.song_id,
+        userId: play.expected_user_id,
+      });
+    }
+
+    function submitPlay(play) {
+      if (!belongsToListener(play) || play.submitted || play.is_preview === null) return;
+      if (play.is_preview) {
+        if (play.generation == null || play.generation !== history.generation) return;
+        play.submitted = true;
+        emit({ type: "discoveryPlay", play });
+      } else {
+        if (!history.resolved && !history.incomplete) return;
+        play.submitted = true;
+        emit({ type: "scrobbleSubmit", trackId: play.song_id, userId: play.expected_user_id });
+      }
+    }
+
+    function announcePlaying() {
+      if ((history.resolved || history.incomplete) && !scrobbleNowPlayingSent && scrobblePlayingSinceMs !== null &&
+          belongsToListener(activePlay) && activePlay.is_preview === false) {
+        scrobbleNowPlayingSent = true;
+        emit({ type: "scrobbleNowPlaying", trackId: activePlay.song_id, userId: activePlay.expected_user_id });
+      }
+    }
+
+    function qualifies(play, duration) {
+      return play && !play.submitted && duration >= 30 &&
+        play.listened_ms >= Math.min(duration * 500, 240000);
+    }
+
+    function resetScrobble(spec) {
+      if (activePlay?.is_preview === null && qualifies(activePlay, activePlayDuration) &&
+          spec?.activePlay?.play_id !== activePlay.play_id) {
+        // Keep only completed listens awaiting this account's initial pending list.
+        if (unclassifiedPlays.length >= 32) unclassifiedPlays.shift();
+        unclassifiedPlays.push(activePlay);
+      }
+      const saved = spec?.activePlay;
+      activePlay = saved && saved.song_id === currentTrack?.trackId ? { ...saved } : null;
+      restoredWithoutPlay = Boolean(spec?.restoring && !activePlay);
       scrobbleNowPlayingSent = false;
-      scrobbleSubmitted = false;
-      scrobbleAccumSecs = 0;
+      scrobbleAccumSecs = (activePlay?.listened_ms || 0) / 1000;
       scrobblePlayingSinceMs = null;
+      activePlayDuration = 0;
+      playEnded = false;
+      resolvePlay(activePlay, currentTrack);
     }
 
     function flushScrobbleClock(durationFallback, observedCt) {
@@ -699,17 +791,10 @@
         scrobbleAccumSecs += dt;
         scrobblePlayingSinceMs = now;
       }
-      if (
-        !scrobbleSubmitted &&
-        !scrobbleIsDiscovery &&
-        scrobbleTrackId &&
-        dur >= 30.0
-      ) {
-        const threshold = Math.min(dur * 0.5, 240.0);
-        if (scrobbleAccumSecs >= threshold) {
-          scrobbleSubmitted = true;
-          emit({ type: "scrobbleSubmit", trackId: scrobbleTrackId });
-        }
+      if (activePlay) {
+        if (hasPlayedCurrent && dur > 0) activePlayDuration = dur;
+        activePlay.listened_ms = Math.floor(scrobbleAccumSecs * 1000);
+        if (qualifies(activePlay, activePlayDuration)) submitPlay(activePlay);
       }
     }
 
@@ -719,14 +804,30 @@
     }
 
     function startScrobbleClock() {
-      if (!scrobbleTrackId) return;
+      if (!hasPlayedCurrent || !currentTrack?.trackId || remoteControlled || activeDeck.seeking || bufferingActive) return;
+      if (playEnded) resetScrobble();
+      if (!activePlay) {
+        const playId = newPlayId();
+        if (!playId || !history.userId) return;
+        activePlay = {
+          play_id: playId,
+          song_id: currentTrack.trackId,
+          discovery_track_id: currentTrack.discoveryTrackId,
+          is_preview: null,
+          expected_server: window.location.origin,
+          expected_user_id: history.userId,
+          generation: restoredWithoutPlay ? null : history.generation,
+          started_at_ms: Date.now(),
+          listened_ms: 0,
+          submitted: false,
+        };
+        resolvePlay(activePlay, currentTrack);
+      }
       if (scrobblePlayingSinceMs === null) {
         scrobblePlayingSinceMs = perfNow();
       }
-      if (!scrobbleNowPlayingSent && !scrobbleIsDiscovery) {
-        scrobbleNowPlayingSent = true;
-        emit({ type: "scrobbleNowPlaying", trackId: scrobbleTrackId });
-      }
+      classifyMissingId(activePlay);
+      announcePlaying();
     }
 
     // =========================================================================
@@ -1393,6 +1494,7 @@
       if (!Number.isFinite(secs) || secs < 0) return;
       const dur = effectiveDuration(0);
       const clamped = dur > 0 ? clamp(secs, 0, dur) : secs;
+      pauseScrobbleClock(dur);
       ignoreWrapUntilSeeked = true;
       lastTimeSecs = clamped;
       lastTimeupdatePerfMs = perfNow();
@@ -1460,6 +1562,7 @@
           artwork: Array.isArray(incoming.artwork) ? incoming.artwork : ARTWORK_EMPTY,
           duration: Number.isFinite(incoming.duration) ? incoming.duration : 0,
           isDiscovery: Boolean(incoming.isDiscovery),
+          discoveryTrackId: incoming.discoveryTrackId,
         };
         nextTrack = null;
 
@@ -1508,6 +1611,7 @@
           artwork: Array.isArray(incoming.artwork) ? incoming.artwork : ARTWORK_EMPTY,
           duration: Number.isFinite(incoming.duration) ? incoming.duration : 0,
           isDiscovery: Boolean(incoming.isDiscovery),
+          discoveryTrackId: incoming.discoveryTrackId,
         };
         nextTrack = null;
         pendingSeekSecs = null;
@@ -1533,7 +1637,7 @@
         playWithRejectionTracking(myGen, { promotedFromStandby: false });
       }
 
-      resetScrobble(incoming.trackId, incoming.isDiscovery);
+      resetScrobble();
       pushMediaMetadata(incoming, true);
       pushMediaPosition(true);
 
@@ -1554,7 +1658,7 @@
     function handleRepeatOneCycle(fromEndedEvent) {
       if (!currentTrack) return;
       pauseScrobbleClock(currentTrack.duration);
-      resetScrobble(currentTrack.trackId, currentTrack.isDiscovery);
+      resetScrobble();
       lastTimeSecs = 0;
       lastTimeupdatePerfMs = perfNow();
       ignoreWrapUntilSeeked = false;
@@ -1657,7 +1761,7 @@
       }
 
       if (!activeDeck.paused) {
-        if (!bufferingActive && !activeDeck.seeking && scrobblePlayingSinceMs === null) {
+        if (hasPlayedCurrent && !bufferingActive && !activeDeck.seeking && scrobblePlayingSinceMs === null) {
           startScrobbleClock();
         }
         flushScrobbleClock(dur, ct);
@@ -1835,7 +1939,7 @@
       lastTimeupdatePerfMs = perfNow();
       ignoreWrapUntilSeeked = false;
       maybeDisarmStandbyOnSeek(ct, dur);
-      if (!activeDeck.paused && activeDeck.readyState >= 2) {
+      if (hasPlayedCurrent && !activeDeck.paused && activeDeck.readyState >= 2) {
         startScrobbleClock();
       }
       maybePreloadNext(ct, dur);
@@ -1862,6 +1966,7 @@
         return;
       }
       pauseScrobbleClock(0);
+      playEnded = true;
       pushMediaPlaybackState("paused", false);
       emit({
         type: "ended",
@@ -2088,6 +2193,7 @@
             artwork: Array.isArray(spec.artwork) ? spec.artwork : ARTWORK_EMPTY,
             duration: Number.isFinite(spec.duration) ? spec.duration : 0,
             isDiscovery: Boolean(spec.isDiscovery),
+            discoveryTrackId: spec.discoveryTrackId || null,
           };
           nextTrack = normalizeNextTrackSpec(spec.nextTrack);
           if (typeof spec.repeatOne === "boolean") repeatOne = spec.repeatOne;
@@ -2119,7 +2225,7 @@
           lastTimeupdatePerfMs = perfNow();
           ignoreWrapUntilSeeked = false;
 
-          resetScrobble(currentTrack.trackId, currentTrack.isDiscovery);
+          resetScrobble(spec);
           syncLoopFlag();
           applyGainToNodes(Boolean(spec.allowGainGraph), true);
 
@@ -2180,6 +2286,7 @@
           artwork: Array.isArray(spec.artwork) ? spec.artwork : ARTWORK_EMPTY,
           duration: Number.isFinite(spec.duration) ? spec.duration : 0,
           isDiscovery: Boolean(spec.isDiscovery),
+          discoveryTrackId: spec.discoveryTrackId || null,
         };
         nextTrack = normalizeNextTrackSpec(spec.nextTrack);
         if (typeof spec.repeatOne === "boolean") repeatOne = spec.repeatOne;
@@ -2203,7 +2310,7 @@
         lastTimeupdatePerfMs = perfNow();
         ignoreWrapUntilSeeked = false;
 
-        resetScrobble(currentTrack.trackId, currentTrack.isDiscovery);
+        resetScrobble(spec);
         syncLoopFlag();
 
         // Avoid eagerly streaming full FLAC/MP3 files on paused restored tabs.
@@ -2387,7 +2494,7 @@
         bufferingActive = false;
         lastTimeSecs = 0;
         ignoreWrapUntilSeeked = false;
-        resetScrobble("", false);
+        resetScrobble();
         disarmStandby();
         abortIosWarmup();
         activeDeck.loop = false;
@@ -2398,17 +2505,67 @@
         return internalGen;
       },
 
+      setPlayClassification({ playId, preview }) {
+        pendingLookups.delete(playId);
+        if (destroyed || typeof preview !== "boolean") return;
+        const isCurrent = activePlay?.play_id === playId;
+        const play = isCurrent ? activePlay : unclassifiedPlays.find((p) => p.play_id === playId);
+        if (!belongsToListener(play) || play.is_preview !== null) return;
+        play.is_preview = preview;
+        if (isCurrent) {
+          announcePlaying();
+          if (qualifies(play, activePlayDuration)) submitPlay(play);
+        } else {
+          unclassifiedPlays = unclassifiedPlays.filter((p) => p !== play);
+          submitPlay(play);
+        }
+      },
+
+      setHistoryContext(context) {
+        if (destroyed || !context) return;
+        if (history.userId !== context.userId) {
+          unclassifiedPlays = [];
+          pendingLookups.clear();
+        }
+        const nextPromoted = new Set(context.promoted || []);
+        // Keep or Drop may arrive before the first pending list.
+        for (const play of [activePlay, ...unclassifiedPlays]) {
+          if (play?.is_preview === null && play.expected_user_id === context.userId &&
+              nextPromoted.has(play.song_id) && !promoted.has(play.song_id)) {
+            play.is_preview = true;
+          }
+        }
+        promoted = nextPromoted;
+        history = context;
+        resolvePlay(activePlay, currentTrack);
+        if (hasPlayedCurrent) classifyMissingId(activePlay);
+        announcePlaying();
+        if (qualifies(activePlay, activePlayDuration)) submitPlay(activePlay);
+        const pending = unclassifiedPlays;
+        unclassifiedPlays = [];
+        for (const play of pending) {
+          resolvePlay(play, null);
+          if (play.is_preview === null) {
+            unclassifiedPlays.push(play);
+            classifyMissingId(play);
+          } else {
+            submitPlay(play);
+          }
+        }
+      },
+
       setDiscovery(trackId, isDiscovery) {
         if (destroyed || !trackId) return;
         const flag = Boolean(isDiscovery);
-        if (scrobbleTrackId === trackId) {
-          scrobbleIsDiscovery = flag;
-        }
         if (currentTrack && currentTrack.trackId === trackId) {
           currentTrack.isDiscovery = flag;
+          if (!flag) currentTrack.discoveryTrackId = null;
+          resolvePlay(activePlay, currentTrack);
+          if (qualifies(activePlay, activePlayDuration)) submitPlay(activePlay);
         }
         if (nextTrack && nextTrack.trackId === trackId) {
           nextTrack.isDiscovery = flag;
+          if (!flag) nextTrack.discoveryTrackId = null;
         }
       },
 
@@ -2432,6 +2589,7 @@
           isIos,
           gainStage,
           scrobbleAccumSecs,
+          activePlay: activePlay && { ...activePlay },
           usingFallback: Boolean(currentTrack && currentTrack.usingFallback),
         };
       },

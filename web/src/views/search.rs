@@ -2152,9 +2152,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                         div { class: "flex flex-wrap items-center justify-between gap-2 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle px-3.5 py-2 text-[12px] text-beet-text-secondary",
                             span { "{t.search_configure_folder_direct()}" }
                             Link {
-                                to: Route::SettingsPage {
-                                    tab: Some("library".to_string()),
-                                },
+                                to: Route::settings("library", None),
                                 class: "font-semibold text-beet-leaf-text hover:underline shrink-0",
                                 "{t.search_open_settings()}"
                             }

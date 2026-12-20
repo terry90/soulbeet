@@ -42,7 +42,9 @@ pub async fn get_active_imports() -> Result<ActiveImports, ServerFnError> {
 #[post("/api/library-import/scan", auth: AuthSession)]
 pub async fn scan_unimported_files(
     source_path: Option<String>,
+    expected_user_id: Option<String>,
 ) -> Result<LibraryScanPreview, ServerFnError> {
+    super::check_account(&auth.0.user_id, expected_user_id.as_deref())?;
     crate::core::library_import::scan_preview(&auth.0, source_path)
         .await
         .map_err(failure_error)
@@ -53,7 +55,9 @@ pub async fn scan_unimported_files(
 pub async fn start_library_import(
     source_path: Option<String>,
     mode: LibraryImportMode,
+    expected_user_id: Option<String>,
 ) -> Result<LibraryImportBatch, ServerFnError> {
+    super::check_account(&auth.0.user_id, expected_user_id.as_deref())?;
     crate::core::library_import::start_batch(&auth.0, source_path, mode, LibraryImportOrigin::Ui)
         .await
         .map_err(failure_error)

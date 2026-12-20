@@ -1351,7 +1351,7 @@ mod tests {
         assert_eq!(
             doc["failure"]["user_action"],
             json!({"code": "enable_deletion", "what": "Allow managing library files for this app",
-                "where": "Settings > Users > Connected apps"})
+                "where": "Settings > Account > Connected apps"})
         );
         let allowed = job_document(&view, &untried, Detail::Full, &ReadNow::default(), true);
         assert!(allowed["failure"]["user_action"].is_null());

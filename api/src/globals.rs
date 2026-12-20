@@ -1,7 +1,7 @@
 #[cfg(feature = "server")]
 use std::collections::HashMap;
 #[cfg(feature = "server")]
-use std::sync::{LazyLock, Once};
+use std::sync::{Arc, LazyLock, Once};
 #[cfg(feature = "server")]
 use std::time::Duration;
 
@@ -101,7 +101,7 @@ impl Default for UserChannel {
 }
 
 #[cfg(feature = "server")]
-pub static USER_CHANNELS: LazyLock<RwLock<HashMap<UserId, UserChannel>>> =
+pub static USER_CHANNELS: LazyLock<RwLock<HashMap<UserId, Arc<UserChannel>>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
 #[cfg(feature = "server")]
@@ -213,7 +213,7 @@ fn seasonal_cooldown_elapsed(
 #[cfg(feature = "server")]
 pub async fn get_or_create_user_channel(user: &UserId) -> broadcast::Sender<DownloadEvent> {
     let mut map = USER_CHANNELS.write().await;
-    let channel = map.entry(user.clone()).or_insert_with(UserChannel::new);
+    let channel = map.entry(user.clone()).or_default();
     channel.sender.clone()
 }
 
@@ -258,73 +258,29 @@ pub fn send_user_event_now(user: &UserId, event: DownloadEvent) -> bool {
     }
 }
 
-/// Register a new task for a user
-#[cfg(feature = "server")]
-pub async fn register_user_task(user: &UserId) {
-    let mut map = USER_CHANNELS.write().await;
-    let channel = map.entry(user.clone()).or_insert_with(UserChannel::new);
-    channel.add_task();
-}
-
-/// RAII guard that registers a user's background task synchronously before spawning and
-/// unregisters it automatically when dropped (including on task panic or cancellation).
+/// Keep the registered channel so dropping a task never has to acquire the
+/// registry lock or rely on another task running after cancellation.
 #[cfg(feature = "server")]
 pub struct UserTaskGuard {
-    user: UserId,
+    channel: Arc<UserChannel>,
 }
 
 #[cfg(feature = "server")]
 impl UserTaskGuard {
     pub async fn acquire(user: UserId) -> Self {
-        register_user_task(&user).await;
-        Self { user }
+        let mut map = USER_CHANNELS.write().await;
+        let channel = map.entry(user).or_default();
+        channel.add_task();
+        Self {
+            channel: Arc::clone(channel),
+        }
     }
 }
 
 #[cfg(feature = "server")]
 impl Drop for UserTaskGuard {
     fn drop(&mut self) {
-        if let Ok(map) = USER_CHANNELS.try_read() {
-            if let Some(channel) = map.get(&self.user) {
-                channel.remove_task();
-            }
-            return;
-        }
-        let user = self.user.clone();
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                unregister_user_task(&user).await;
-            });
-        }
-    }
-}
-
-/// Unregister a task for a user and clean up if no tasks remain
-#[cfg(feature = "server")]
-pub async fn unregister_user_task(user: &UserId) {
-    let should_cleanup = {
-        let map = USER_CHANNELS.read().await;
-        if let Some(channel) = map.get(user) {
-            channel.remove_task()
-        } else {
-            false
-        }
-    };
-
-    // If no more tasks and no receivers, we can clean up
-    // Note: We keep the channel around for a bit in case new connections come in
-    if should_cleanup {
-        let map = USER_CHANNELS.read().await;
-        if let Some(channel) = map.get(user) {
-            if channel.sender.receiver_count() == 0 && channel.task_count() == 0 {
-                info!(
-                    "User {} has no active tasks or receivers, eligible for cleanup",
-                    user
-                );
-                // We don't immediately remove to avoid race conditions
-                // A background cleanup task could periodically clean stale channels
-            }
-        }
+        self.channel.remove_task();
     }
 }
 
@@ -650,12 +606,17 @@ fn first_recommendation_delay(rng: &mut impl rand::Rng) -> Duration {
 #[cfg(feature = "server")]
 async fn run_recommendations() {
     use crate::core::index::ServerNavidrome;
-    use crate::core::recommend::{due_in, generate_in, DiscoveryServices};
+    use crate::core::recommend::{
+        automatic_discovery_ready, due_in, generate_in, DiscoveryServices, DiscoveryStart,
+    };
     use crate::db::DB;
 
     match crate::models::knowledge_cache::prune_expired_in(&DB).await {
         Ok(n) => info!("Recommendations: pruned {n} expired cached facts"),
         Err(e) => warn!("Recommendations: could not prune expired cached facts: {e}"),
+    }
+    if let Err(e) = crate::server_fns::client::discovery_play::prune_receipts(&DB).await {
+        warn!("Could not prune expired preview receipts: {e}");
     }
     let due = match due_in(&DB).await {
         Ok(due) => due,
@@ -667,6 +628,9 @@ async fn run_recommendations() {
     let services = DiscoveryServices::live();
     for (user, profiles) in &due {
         let id = UserId::new(&user.id);
+        if !automatic_discovery_ready(&user.id, DiscoveryStart::Automatic).await {
+            continue;
+        }
         match generate_in(&DB, &ServerNavidrome, &services, &id, profiles).await {
             Ok(count) => {
                 info!(
@@ -733,11 +697,14 @@ async fn run_seasonal_asap_check() {
 
     let now_utc = chrono::Utc::now();
     for user in connected_users {
-        let settings = match UserSettings::get(&user.id).await {
-            Ok(s) if s.discovery_enabled && s.discovery_seasonal_enabled => s,
-            _ => continue,
-        };
-        let _ = settings;
+        // The first rolling run checks seasonal packs too, using the same rating sync.
+        if !UserSettings::get(&user.id).await.is_ok_and(|s| {
+            s.discovery_enabled
+                && s.discovery_seasonal_enabled
+                && s.discovery_last_generated_at.is_some()
+        }) {
+            continue;
+        }
         let Ok(Some(folder)) = Folder::get_for_user(&user.id).await else {
             continue;
         };
@@ -835,7 +802,7 @@ async fn run_automation() {
 
     // 1. Sync ratings for each connected user. Expiry deletes only what this cycle's sync of the
     // user found not rated to keep, so a user whose sync failed has no entry and nothing expires.
-    let mut expirable_by_user = HashMap::new();
+    let mut synced = HashMap::new();
     for user in &connected_users {
         info!("Automation: syncing ratings for user {}...", user.username);
         let ctx = crate::auth::UserCtx {
@@ -851,7 +818,10 @@ async fn run_automation() {
                     user.username, result.total_songs_scanned, result.deleted_tracks,
                     result.promoted_tracks, result.removed_tracks, result.kept_tracks
                 );
-                expirable_by_user.insert(user.id.clone(), report.expirable);
+                synced.insert(
+                    user.id.clone(),
+                    (report.expirable, report.has_discovery_seed),
+                );
             }
             Err(f) => info!(
                 "Automation: sync failed for {}: {}",
@@ -893,13 +863,13 @@ async fn run_automation() {
             }
         };
 
-        match (&folder, expirable_by_user.get(&user.id)) {
+        match (&folder, synced.get(&user.id)) {
             (None, _) => {}
             (Some(_), None) => info!(
                 "Automation: the rating sync of user {} failed, so no track expires",
                 user.username
             ),
-            (Some(folder), Some(expirable)) => {
+            (Some(folder), Some((expirable, _))) => {
                 let guard = crate::core::delete_guard::Guard::live();
                 let expired = crate::core::discovery::expire_checked_in(
                     &crate::db::DB,
@@ -996,6 +966,18 @@ async fn run_automation() {
             continue;
         }
 
+        let Some((_, has_seed)) = synced.get(user_id) else {
+            continue;
+        };
+        if !crate::core::recommend::automatic_discovery_ready(
+            user_id,
+            crate::core::recommend::DiscoveryStart::AfterRatingSync(*has_seed),
+        )
+        .await
+        {
+            continue;
+        }
+
         let progress = shared::navidrome::DiscoveryProgress {
             status: shared::navidrome::GenerationStatus::Running,
             profiles: initial_profiles,
@@ -1059,6 +1041,17 @@ async fn run_automation() {
 #[cfg(all(test, feature = "server"))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn task_drop_releases_the_channel_even_while_another_user_holds_the_registry() {
+        let user = UserId::new("task-drop-while-locked");
+        let task = UserTaskGuard::acquire(user.clone()).await;
+        let mut map = USER_CHANNELS.write().await;
+        assert_eq!(map[&user].task_count(), 1);
+        drop(task);
+        assert_eq!(map[&user].task_count(), 0);
+        map.remove(&user);
+    }
 
     #[test]
     fn the_recommendation_cycle_starts_within_six_hours_of_boot() {

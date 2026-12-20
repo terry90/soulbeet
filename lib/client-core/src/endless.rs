@@ -1,16 +1,18 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessResponse, EndlessTrack};
 use shared::recommendation::{SeedRadioRequest, SeedRadioResponse, SeedRadioTrack};
 use shared::replaygain::ReplayGainInfo;
 use soulbeet_i18n::{Locale, Translator};
 use sqlx::SqlitePool;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::audio_storage::AudioStorage;
 use crate::db;
@@ -72,48 +74,128 @@ impl EndlessSettings {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiEndlessSync {
+    Current,
+    Offline,
+    Failed,
+    Conflict,
+    Unavailable,
+    Loading,
+}
+
+pub use FfiEndlessSync as EndlessSync;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndlessState {
+    pub settings: EndlessSettings,
+    pub sync: EndlessSync,
+}
+
+#[derive(Debug, Deserialize)]
 struct ServerEndlessSettingsWire {
+    user_id: String,
     #[serde(default)]
-    endless_enabled: Option<bool>,
-    #[serde(default)]
-    endless_feel: Option<String>,
-    #[serde(default)]
-    endless_batch_size: Option<i64>,
-    #[serde(default)]
-    endless_trigger_remaining: Option<i64>,
-    #[serde(default)]
-    endless_include_discovery: Option<bool>,
+    supports_settings_preconditions: bool,
+    endless_enabled: bool,
+    endless_feel: EndlessFeel,
+    endless_batch_size: u32,
+    endless_trigger_remaining: u32,
+    endless_include_discovery: bool,
 }
 
 impl ServerEndlessSettingsWire {
-    fn merge_over(self, fallback: &EndlessSettings) -> EndlessSettings {
-        let enabled = self.endless_enabled.unwrap_or(fallback.enabled);
-        let feel = self
-            .endless_feel
-            .as_deref()
-            .map(EndlessFeel::from_str_lossy)
-            .unwrap_or(fallback.feel);
-        let batch_size = self
-            .endless_batch_size
-            .and_then(|v| u32::try_from(v).ok())
-            .unwrap_or(fallback.batch_size);
-        let trigger_remaining = self
-            .endless_trigger_remaining
-            .and_then(|v| u32::try_from(v).ok())
-            .unwrap_or(fallback.trigger_remaining);
-        let include_discovery = self
-            .endless_include_discovery
-            .unwrap_or(fallback.include_discovery);
-
+    fn settings(&self) -> EndlessSettings {
         EndlessSettings {
-            enabled,
-            feel,
-            batch_size,
-            trigger_remaining,
-            include_discovery,
+            enabled: self.endless_enabled,
+            feel: self.endless_feel,
+            batch_size: self.endless_batch_size,
+            trigger_remaining: self.endless_trigger_remaining,
+            include_discovery: self.endless_include_discovery,
         }
         .sanitized()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct EndlessCache {
+    base: EndlessSettings,
+    local: EndlessSettings,
+}
+
+impl EndlessCache {
+    fn confirmed(settings: EndlessSettings) -> Self {
+        Self {
+            base: settings.clone(),
+            local: settings,
+        }
+    }
+
+    fn state(&self, sync: EndlessSync) -> EndlessState {
+        EndlessState {
+            settings: self.local.clone(),
+            sync,
+        }
+    }
+
+    // Only the fields the listener touched belong to this edit. A queued edit can
+    // arrive with a stale snapshot of every other field.
+    fn apply(&mut self, before: &EndlessSettings, after: EndlessSettings) {
+        let after = after.sanitized();
+        macro_rules! field {
+            ($name:ident) => {
+                if before.$name != after.$name {
+                    if self.local.$name == self.base.$name {
+                        self.base.$name = before.$name;
+                    }
+                    self.local.$name = after.$name;
+                }
+            };
+        }
+        field!(enabled);
+        field!(feel);
+        field!(batch_size);
+        field!(trigger_remaining);
+        field!(include_discovery);
+    }
+
+    // Keep the original base for a conflict until the listener chooses a side.
+    fn reconcile(
+        &mut self,
+        remote: &ServerEndlessSettingsWire,
+        use_local: Option<bool>,
+    ) -> (serde_json::Value, bool) {
+        let mut update = json!({});
+        let mut conflict = false;
+        let server = remote.settings();
+        macro_rules! field {
+            ($name:ident) => {{
+                let local = self.local.$name;
+                let base = self.base.$name;
+                let current = server.$name;
+                if local == base
+                    || local == current
+                    || (base != current && use_local == Some(false))
+                {
+                    self.local.$name = current;
+                    self.base.$name = current;
+                } else if base != current && use_local.is_none() {
+                    conflict = true;
+                } else {
+                    self.base.$name = current;
+                    update[concat!("endless_", stringify!($name))] = json!(local);
+                    if remote.supports_settings_preconditions {
+                        update[concat!("expected_endless_", stringify!($name))] = json!(current);
+                    }
+                }
+            }};
+        }
+        field!(enabled);
+        field!(feel);
+        field!(batch_size);
+        field!(trigger_remaining);
+        field!(include_discovery);
+        (update, conflict)
     }
 }
 
@@ -126,6 +208,9 @@ pub struct EndlessEngine {
     http: Client,
     soulbeet_base_url: Option<String>,
     soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
+    settings_lock: Arc<Mutex<()>>,
+    offline_only: Arc<AtomicBool>,
+    playback_mirror: Arc<RwLock<Option<(String, EndlessSettings)>>>,
 }
 
 impl EndlessEngine {
@@ -142,7 +227,15 @@ impl EndlessEngine {
             http,
             soulbeet_base_url,
             soulbeet_auth,
+            settings_lock: Arc::new(Mutex::new(())),
+            offline_only: Arc::new(AtomicBool::new(false)),
+            playback_mirror: Arc::new(RwLock::new(None)),
         }
+    }
+
+    pub(crate) fn with_offline_only(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.offline_only = flag;
+        self
     }
 
     pub(crate) fn with_audio_storage(mut self, audio_storage: AudioStorage) -> Self {
@@ -176,19 +269,59 @@ impl EndlessEngine {
         }
     }
 
-    async fn load_cached_settings(&self) -> CoreResult<EndlessSettings> {
-        let raw = db::get_cursor(&self.pool, CURSOR_ENDLESS_SETTINGS_JSON).await?;
-        let parsed = raw
-            .as_deref()
-            .and_then(|s| serde_json::from_str::<EndlessSettings>(s).ok())
-            .map(EndlessSettings::sanitized)
-            .unwrap_or_default();
-        Ok(parsed)
+    fn cursor_key(&self, kind: &str, identity: &str) -> String {
+        let mut hash = Sha256::new();
+        hash.update(self.base_url().unwrap_or_default());
+        hash.update([0]);
+        hash.update(identity);
+        format!("endless_{kind}_{:x}", hash.finalize())
     }
 
-    async fn save_cached_settings(&self, settings: &EndlessSettings) -> CoreResult<()> {
-        let json = serde_json::to_string(settings)?;
-        db::set_cursor(&self.pool, CURSOR_ENDLESS_SETTINGS_JSON, &json).await
+    async fn load_account_cache(&self, user: &str) -> CoreResult<Option<EndlessCache>> {
+        db::get_cursor(&self.pool, &self.cursor_key("account", user))
+            .await?
+            .map(|value| serde_json::from_str(&value).map_err(Into::into))
+            .transpose()
+    }
+
+    async fn load_cached_settings(&self) -> CoreResult<EndlessSettings> {
+        if self.base_url().is_some() {
+            if let Some(auth) = self.soulbeet_auth.read().await.as_ref() {
+                let key = self.cursor_key("session", &auth.header_name_and_value().1);
+                if let Some(user) = db::get_cursor(&self.pool, &key).await? {
+                    if let Some(cache) = self.load_account_cache(&user).await? {
+                        return Ok(cache.local);
+                    }
+                }
+                if let Some((owner, previous)) = self.playback_mirror.read().await.as_ref() {
+                    if owner == &key {
+                        return Ok(previous.clone());
+                    }
+                }
+            }
+            return Ok(EndlessSettings::default());
+        }
+        if let Some(settings) = self.direct_settings().await? {
+            return Ok(settings);
+        }
+        Ok(self
+            .playback_mirror
+            .read()
+            .await
+            .as_ref()
+            .map(|(_, settings)| settings.clone())
+            .unwrap_or_default())
+    }
+
+    async fn direct_settings(&self) -> CoreResult<Option<EndlessSettings>> {
+        db::get_cursor(&self.pool, CURSOR_ENDLESS_SETTINGS_JSON)
+            .await?
+            .map(|raw| {
+                serde_json::from_str::<EndlessSettings>(&raw)
+                    .map(EndlessSettings::sanitized)
+                    .map_err(Into::into)
+            })
+            .transpose()
     }
 
     /// Generates the next batch of Endless tracks.
@@ -492,92 +625,162 @@ impl EndlessEngine {
         Ok(out)
     }
 
-    /// Returns Endless user settings, refreshing from `GET /api/settings` when online and
-    /// falling back to the local SQLite cursor cache when offline or unreachable.
-    pub async fn get_endless_settings(&self, offline_only: bool) -> CoreResult<EndlessSettings> {
-        let cached = self.load_cached_settings().await?;
-        if !offline_only {
-            if let Some(base) = self.base_url() {
-                let url = format!("{base}/api/settings");
-                let builder = self.http.get(&url).timeout(SETTINGS_HTTP_TIMEOUT);
-                let auth_req = self.attach_auth(builder).await;
-                match auth_req.send().await {
-                    Ok(resp) if resp.status().is_success() => {
-                        if let Ok(wire) = resp.json::<ServerEndlessSettingsWire>().await {
-                            let merged = wire.merge_over(&cached);
-                            self.save_cached_settings(&merged).await?;
-                            return Ok(merged);
-                        }
-                    }
-                    Ok(resp) => {
-                        tracing::debug!(
-                            status = resp.status().as_u16(),
-                            "GET /api/settings returned non-success; using cached Endless settings"
-                        );
-                    }
-                    Err(err) => {
-                        tracing::debug!(
-                            "GET /api/settings failed; using cached Endless settings: {err}"
-                        );
-                    }
-                }
-            }
-        }
-        Ok(cached)
-    }
-
-    /// Saves Endless user settings to the local SQLite cursor immediately and, when online,
-    /// pushes the 5 Endless fields via `POST /api/settings`.
-    pub async fn update_endless_settings(
+    /// Reads never submit a pending edit. Reconnect and explicit retries opt in to replay.
+    pub async fn sync_endless_settings(
         &self,
-        settings: EndlessSettings,
+        previous: EndlessSettings,
+        edit: Option<EndlessSettings>,
+        replay: bool,
+        use_local: Option<bool>,
         offline_only: bool,
-    ) -> CoreResult<EndlessSettings> {
-        let sanitized = settings.sanitized();
-        self.save_cached_settings(&sanitized).await?;
-
-        if !offline_only {
-            if let Some(base) = self.base_url() {
-                let url = format!("{base}/api/settings");
-                let body = json!({
-                    "update": {
-                        "endless_enabled": sanitized.enabled,
-                        "endless_feel": sanitized.feel.as_str(),
-                        "endless_batch_size": sanitized.batch_size,
-                        "endless_trigger_remaining": sanitized.trigger_remaining,
-                        "endless_include_discovery": sanitized.include_discovery,
-                    }
-                });
-                let builder = self
-                    .http
-                    .post(&url)
-                    .timeout(SETTINGS_HTTP_TIMEOUT)
-                    .json(&body);
-                let auth_req = self.attach_auth(builder).await;
-                match auth_req.send().await {
-                    Ok(resp) if resp.status().is_success() => {
-                        if let Ok(wire) = resp.json::<ServerEndlessSettingsWire>().await {
-                            let merged = wire.merge_over(&sanitized);
-                            self.save_cached_settings(&merged).await?;
-                            return Ok(merged);
-                        }
-                    }
-                    Ok(resp) => {
-                        tracing::warn!(
-                            status = resp.status().as_u16(),
-                            "POST /api/settings returned non-success; kept local Endless settings"
-                        );
-                    }
-                    Err(err) => {
-                        tracing::warn!(
-                            "POST /api/settings failed; kept local Endless settings: {err}"
-                        );
-                    }
+    ) -> CoreResult<EndlessState> {
+        let original_auth = self.soulbeet_auth.read().await.clone();
+        let _guard = self.settings_lock.lock().await;
+        let previous = previous.sanitized();
+        let Some(base) = self.base_url() else {
+            let settings = self
+                .direct_settings()
+                .await?
+                .unwrap_or_else(|| previous.clone());
+            let mut cache = EndlessCache::confirmed(settings);
+            if let Some(next) = edit {
+                cache.apply(&previous, next);
+                if cache.local != cache.base {
+                    db::set_cursor(
+                        &self.pool,
+                        CURSOR_ENDLESS_SETTINGS_JSON,
+                        &serde_json::to_string(&cache.local)?,
+                    )
+                    .await?;
                 }
             }
+            *self.playback_mirror.write().await = Some((String::new(), cache.local.clone()));
+            return Ok(cache.state(EndlessSync::Current));
+        };
+
+        // Pin both requests to the same credential, including during password rotation.
+        let auth = self.soulbeet_auth.read().await;
+        let unavailable = EndlessState {
+            settings: previous.clone(),
+            sync: EndlessSync::Unavailable,
+        };
+        if *auth != original_auth {
+            return Ok(unavailable);
+        }
+        let Some(auth) = auth.as_ref() else {
+            return Ok(unavailable);
+        };
+        let (header, token) = auth.header_name_and_value();
+        let session = self.cursor_key("session", &token);
+        let known_user = db::get_cursor(&self.pool, &session).await?;
+        let mut cached = match &known_user {
+            Some(user) => self.load_account_cache(user).await?,
+            None => None,
+        };
+        // An older installation can start offline before its first account-bound
+        // read. Use the platform mirror for playback without guessing a server base.
+        if cached.is_none() {
+            *self.playback_mirror.write().await = Some((session.clone(), previous.clone()));
+        }
+        let url = format!("{base}/api/settings");
+        let request = |req: reqwest::RequestBuilder| {
+            req.header(header, &token).timeout(SETTINGS_HTTP_TIMEOUT)
+        };
+        let send = edit.is_some() || replay || use_local.is_some();
+        if let (Some(user), Some(cache), Some(next)) = (&known_user, &mut cached, &edit) {
+            let old = cache.clone();
+            cache.apply(&previous, next.clone());
+            if *cache != old {
+                db::set_cursor(
+                    &self.pool,
+                    &self.cursor_key("account", user),
+                    &serde_json::to_string(cache)?,
+                )
+                .await?;
+            }
+        }
+        if offline_only || self.offline_only.load(Ordering::SeqCst) {
+            return Ok(cached
+                .map(|cache| cache.state(EndlessSync::Offline))
+                .unwrap_or(unavailable));
         }
 
-        Ok(sanitized)
+        let fetch = async {
+            request(self.http.get(&url))
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<ServerEndlessSettingsWire>()
+                .await
+        };
+        let remote = match fetch.await {
+            Ok(remote) if !remote.user_id.is_empty() => remote,
+            _ => {
+                return Ok(cached
+                    .map(|cache| cache.state(EndlessSync::Failed))
+                    .unwrap_or(unavailable))
+            }
+        };
+        if known_user
+            .as_ref()
+            .is_some_and(|user| user != &remote.user_id)
+        {
+            return Ok(unavailable);
+        }
+        let key = self.cursor_key("account", &remote.user_id);
+        if known_user.is_none() {
+            cached = self.load_account_cache(&remote.user_id).await?;
+            db::set_cursor(&self.pool, &session, &remote.user_id).await?;
+        }
+        let mut cache = cached
+            .clone()
+            .unwrap_or_else(|| EndlessCache::confirmed(remote.settings()));
+        if known_user.is_none() || cached.is_none() {
+            if let Some(next) = edit {
+                cache.apply(&previous, next);
+            }
+        }
+        let (mut update, conflict) = cache.reconcile(&remote, use_local);
+        if cached.as_ref() != Some(&cache) {
+            db::set_cursor(&self.pool, &key, &serde_json::to_string(&cache)?).await?;
+        }
+        if conflict {
+            return Ok(cache.state(EndlessSync::Conflict));
+        }
+        if cache.base == cache.local {
+            return Ok(cache.state(EndlessSync::Current));
+        }
+        if !send {
+            return Ok(cache.state(EndlessSync::Failed));
+        }
+
+        if self.offline_only.load(Ordering::SeqCst) {
+            return Ok(cache.state(EndlessSync::Offline));
+        }
+        update["expected_user_id"] = json!(remote.user_id);
+        let response = request(self.http.post(url))
+            .json(&json!({ "update": update }))
+            .send()
+            .await;
+        let response = match response {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r) if r.status() == reqwest::StatusCode::CONFLICT => {
+                return Ok(cache.state(EndlessSync::Conflict));
+            }
+            _ => return Ok(cache.state(EndlessSync::Failed)),
+        };
+        let Ok(saved) = response.json::<ServerEndlessSettingsWire>().await else {
+            return Ok(cache.state(EndlessSync::Failed));
+        };
+        if saved.user_id != remote.user_id {
+            return Ok(cache.state(EndlessSync::Failed));
+        }
+        cache.reconcile(&saved, None);
+        if cache.base != cache.local {
+            return Ok(cache.state(EndlessSync::Failed));
+        }
+        db::set_cursor(&self.pool, &key, &serde_json::to_string(&cache)?).await?;
+        Ok(cache.state(EndlessSync::Current))
     }
 
     /// Reports whether sonic analysis / offline sonic neighbor data is available.
@@ -1906,7 +2109,7 @@ mod tests {
         assert_eq!(resp.feel, EndlessFeel::Tight);
         assert_eq!(resp.tracks.len(), 3);
         assert_eq!(resp.tracks[0].song_id, "near-good");
-        assert_eq!(resp.tracks[0].reason_label, "Sonic match");
+        assert_eq!(resp.tracks[0].reason_label, "Similar sound");
         assert!(resp.tracks[0].replay_gain.is_some());
         // The track strongly similar to the skipped track must score lower than near-good.
         let good_score = resp
@@ -2385,7 +2588,7 @@ mod tests {
                         rating: 5,
                         starred: true,
                         is_discovery: false,
-                        reason_label: "Sonic match".into(),
+                        reason_label: "Similar sound".into(),
                         replay_gain: None,
                         score: 0.95,
                         suffix: None,
@@ -2444,7 +2647,6 @@ mod tests {
     #[tokio::test]
     async fn endless_next_honors_online_http_200_empty_batch_and_falls_back_on_http_error() {
         use axum::http::StatusCode;
-        use std::sync::atomic::{AtomicBool, Ordering};
 
         let pool = setup_pool().await;
         for id in ["seed", "local-1"] {
@@ -2521,73 +2723,268 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn endless_settings_persist_offline_and_sync_online() {
+    async fn endless_settings_direct_connection_keeps_desktop_config_without_a_cursor() {
         let pool = setup_pool().await;
+        let engine = EndlessEngine::new(pool.clone(), Client::new(), None, Arc::new(RwLock::new(None)));
+        let config = EndlessSettings {
+            batch_size: 13,
+            trigger_remaining: 6,
+            include_discovery: true,
+            ..Default::default()
+        };
+        let state = engine
+            .sync_endless_settings(config.clone(), None, true, None, false)
+            .await
+            .unwrap();
+        assert_eq!(state.settings, config);
+        assert_eq!(engine.load_cached_settings().await.unwrap(), config);
+        assert!(db::get_cursor(&pool, CURSOR_ENDLESS_SETTINGS_JSON)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn endless_settings_direct_connection_keeps_legacy_values_and_sparse_edits() {
+        let pool = setup_pool().await;
+        let raw = r#"{"enabled":false,"feel":"tight","batch_size":8,"trigger_remaining":3,"include_discovery":true}"#;
+        db::set_cursor(&pool, CURSOR_ENDLESS_SETTINGS_JSON, raw)
+            .await
+            .unwrap();
+        let engine = EndlessEngine::new(pool, Client::new(), None, Arc::new(RwLock::new(None)));
+        let before = EndlessSettings::default();
+        let edit = EndlessSettings {
+            batch_size: 99,
+            trigger_remaining: 0,
+            ..before.clone()
+        };
+        let saved = engine
+            .sync_endless_settings(before, Some(edit), false, None, true)
+            .await
+            .unwrap();
+        assert_eq!(saved.sync, EndlessSync::Current);
+        assert_eq!(saved.settings.batch_size, 20);
+        assert_eq!(saved.settings.trigger_remaining, 1);
+        assert_eq!(saved.settings.feel, EndlessFeel::Tight);
+        assert!(!saved.settings.enabled);
+        assert!(saved.settings.include_discovery);
+        assert_eq!(engine.load_cached_settings().await.unwrap(), saved.settings);
+    }
+
+    #[tokio::test]
+    async fn endless_settings_offline_upgrade_preserves_platform_mirror_for_local_radio() {
+        let pool = setup_pool().await;
+        let auth = Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer("first".into()))));
+        let engine = EndlessEngine::new(
+            pool,
+            Client::new(),
+            Some("https://music.example".into()),
+            auth.clone(),
+        );
+        let previous = EndlessSettings {
+            batch_size: 13,
+            include_discovery: true,
+            ..Default::default()
+        };
+        let state = engine
+            .sync_endless_settings(previous.clone(), None, false, None, true)
+            .await
+            .unwrap();
+        assert_eq!(state.sync, EndlessSync::Unavailable);
+        assert_eq!(engine.load_cached_settings().await.unwrap(), previous);
+        *auth.write().await = Some(SoulbeetAuth::Bearer("second".into()));
+        assert_eq!(
+            engine.load_cached_settings().await.unwrap(),
+            EndlessSettings::default()
+        );
+    }
+
+    #[tokio::test]
+    async fn endless_settings_replay_only_changed_fields_after_offline_restart_and_failed_post() {
+        use axum::http::StatusCode;
+        let pool = setup_pool().await;
+        let remote = Arc::new(Mutex::new(json!({
+            "user_id": "first",
+            "supports_settings_preconditions": true,
+            "endless_enabled": false,
+            "endless_feel": "adventurous",
+            "endless_batch_size": 8,
+            "endless_trigger_remaining": 3,
+            "endless_include_discovery": true
+        })));
+        let posts = Arc::new(Mutex::new(Vec::new()));
+        let read = remote.clone();
+        let write = remote.clone();
+        let requests = posts.clone();
+        let offline = Arc::new(AtomicBool::new(false));
+        let network = offline.clone();
+        let disconnect = Arc::new(AtomicBool::new(false));
+        let interrupt = disconnect.clone();
         let app = Router::new().route(
             "/api/settings",
-            get(|| async {
-                Json(json!({
-                    "endless_enabled": false,
-                    "endless_feel": "adventurous",
-                    "endless_batch_size": 8,
-                    "endless_trigger_remaining": 3,
-                    "endless_include_discovery": true
-                }))
-            })
-            .post(|Json(body): Json<serde_json::Value>| async move {
-                let u = body.get("update").cloned().unwrap_or(body);
-                Json(u)
-            }),
+            get(move || async move {
+                if interrupt.swap(false, Ordering::SeqCst) {
+                    network.store(true, Ordering::SeqCst);
+                }
+                Json(read.lock().await.clone())
+            }).post(
+                move |Json(body): Json<serde_json::Value>| async move {
+                    let update = body["update"].clone();
+                    let mut posts = requests.lock().await;
+                    posts.push(update.clone());
+                    let mut server = write.lock().await;
+                    if posts.len() == 1 {
+                        return (StatusCode::FORBIDDEN, Json(json!({})));
+                    }
+                    server["endless_feel"] = update["endless_feel"].clone();
+                    (StatusCode::OK, Json(server.clone()))
+                },
+            ),
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
-
-        let engine = EndlessEngine::new(
-            pool.clone(),
-            Client::new(),
-            Some(format!("http://{addr}")),
-            Arc::new(RwLock::new(None)),
-        );
-
-        // Online fetch refreshes local cache.
-        let fetched = engine.get_endless_settings(false).await.unwrap();
-        assert!(!fetched.enabled);
-        assert_eq!(fetched.feel, EndlessFeel::Adventurous);
-        assert_eq!(fetched.batch_size, 8);
-        assert_eq!(fetched.trigger_remaining, 3);
-        assert!(fetched.include_discovery);
-
-        // Offline read returns the cached values immediately.
-        let offline = engine.get_endless_settings(true).await.unwrap();
-        assert_eq!(offline, fetched);
-
-        // Update clamps out-of-range values, caches locally, and pushes online.
-        let updated = engine
-            .update_endless_settings(
-                EndlessSettings {
-                    enabled: true,
-                    feel: EndlessFeel::Tight,
-                    batch_size: 99,
-                    trigger_remaining: 0,
-                    include_discovery: false,
-                },
-                false,
+        let open = |token: &str| {
+            EndlessEngine::new(
+                pool.clone(),
+                Client::new(),
+                Some(format!("http://{addr}")),
+                Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer(token.to_owned())))),
             )
+        };
+        let original = open("first-session");
+        let fetched = original
+            .sync_endless_settings(EndlessSettings::default(), None, false, None, false)
             .await
             .unwrap();
-        assert!(updated.enabled);
-        assert_eq!(updated.feel, EndlessFeel::Tight);
-        assert_eq!(updated.batch_size, 20);
-        assert_eq!(updated.trigger_remaining, 1);
-        assert!(!updated.include_discovery);
+        assert_eq!(fetched.sync, EndlessSync::Current);
+        let mut next = fetched.settings.clone();
+        next.feel = EndlessFeel::Tight;
+        let pending = original
+            .sync_endless_settings(fetched.settings, Some(next.clone()), false, None, true)
+            .await
+            .unwrap();
+        assert_eq!(pending.sync, EndlessSync::Offline);
+        assert_eq!(pending.settings, next);
 
-        let reread_offline = engine.get_endless_settings(true).await.unwrap();
-        assert_eq!(reread_offline, updated);
+        let other = open("other-session");
+        let unknown = other
+            .sync_endless_settings(EndlessSettings::default(), None, true, None, true)
+            .await
+            .unwrap();
+        assert_eq!(unknown.sync, EndlessSync::Unavailable);
+        assert_ne!(unknown.settings, next);
 
+        let reopened = open("first-session").with_offline_only(offline.clone());
+        remote.lock().await["endless_batch_size"] = json!(17);
+        let read = reopened
+            .sync_endless_settings(next.clone(), None, false, None, false)
+            .await
+            .unwrap();
+        assert_eq!(read.settings.batch_size, 17);
+        assert_eq!(read.settings.feel, EndlessFeel::Tight);
+        assert!(posts.lock().await.is_empty());
+
+        disconnect.store(true, Ordering::SeqCst);
+        let interrupted = reopened
+            .sync_endless_settings(next.clone(), None, true, None, false)
+            .await
+            .unwrap();
+        assert_eq!(interrupted.sync, EndlessSync::Offline);
+        assert!(posts.lock().await.is_empty());
+        offline.store(false, Ordering::SeqCst);
+
+        let failed = reopened
+            .sync_endless_settings(next.clone(), None, true, None, false)
+            .await
+            .unwrap();
+        assert_eq!(failed.sync, EndlessSync::Failed);
+        assert_eq!(failed.settings.feel, EndlessFeel::Tight);
+        assert_eq!(
+            posts.lock().await[0],
+            json!({
+                "expected_user_id":"first",
+                "expected_endless_feel":"adventurous",
+                "endless_feel":"tight"
+            })
+        );
+        remote.lock().await["endless_feel"] = json!("balanced");
+        let conflict = reopened
+            .sync_endless_settings(next.clone(), None, true, None, false)
+            .await
+            .unwrap();
+        assert_eq!(conflict.sync, EndlessSync::Conflict);
+        assert_eq!(posts.lock().await.len(), 1);
+        let saved = reopened
+            .sync_endless_settings(next.clone(), None, true, Some(true), false)
+            .await
+            .unwrap();
+        assert_eq!(saved.sync, EndlessSync::Current);
+        assert_eq!(saved.settings.batch_size, 17);
+        assert_eq!(saved.settings.feel, EndlessFeel::Tight);
+        assert_eq!(posts.lock().await[1]["expected_endless_feel"], "balanced");
+        let again = reopened
+            .sync_endless_settings(next, None, true, None, false)
+            .await
+            .unwrap();
+        assert_eq!(saved, again);
+        assert_eq!(posts.lock().await.len(), 2);
         server.abort();
+    }
+
+    #[test]
+    fn endless_settings_read_finishing_after_an_edit_still_detects_the_conflict() {
+        let before = EndlessSettings::default();
+        let server = ServerEndlessSettingsWire {
+            user_id: "first".into(),
+            supports_settings_preconditions: true,
+            endless_enabled: false,
+            endless_feel: EndlessFeel::Adventurous,
+            endless_batch_size: 11,
+            endless_trigger_remaining: 3,
+            endless_include_discovery: true,
+        };
+        let mut cache = EndlessCache::confirmed(server.settings());
+        let next = EndlessSettings {
+            batch_size: 13,
+            ..before.clone()
+        };
+        cache.apply(&before, next);
+        let (patch, conflict) = cache.reconcile(&server, None);
+        assert!(conflict);
+        assert_eq!(patch, json!({}));
+        assert_eq!(cache.local.batch_size, 13);
+        assert_eq!(cache.local.feel, EndlessFeel::Adventurous);
+        assert_eq!(cache.base.batch_size, 5);
+    }
+
+    #[test]
+    fn endless_settings_use_server_discards_only_conflicting_fields() {
+        let mut cache = EndlessCache::confirmed(EndlessSettings::default());
+        cache.local.feel = EndlessFeel::Adventurous;
+        cache.local.trigger_remaining = 4;
+        let server = ServerEndlessSettingsWire {
+            user_id: "first".into(),
+            supports_settings_preconditions: true,
+            endless_enabled: false,
+            endless_feel: EndlessFeel::Tight,
+            endless_batch_size: 11,
+            endless_trigger_remaining: 2,
+            endless_include_discovery: true,
+        };
+        let (patch, conflict) = cache.reconcile(&server, Some(false));
+        assert!(!conflict);
+        assert_eq!(cache.local.feel, EndlessFeel::Tight);
+        assert_eq!(cache.local.batch_size, 11);
+        assert_eq!(
+            patch,
+            json!({
+                "expected_endless_trigger_remaining": 2,
+                "endless_trigger_remaining": 4
+            })
+        );
     }
 
     #[tokio::test]

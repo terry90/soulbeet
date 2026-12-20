@@ -100,6 +100,10 @@ pub struct WebStudioContext {
     pub recent_albums: Signal<Vec<SubsonicAlbumSummary>>,
     pub starred_tracks: Signal<Vec<PlayerTrack>>,
     pub triage_tracks: Signal<Vec<DiscoveryTrack>>,
+    /// A failed first fetch must not classify every track as owned.
+    pub triage_loaded_for: Signal<Option<String>>,
+    pub triage_request: Signal<u64>,
+    pub active_play: Signal<Option<shared::client::ActiveDiscoveryPlay>>,
     /// Derived O(1) lookup of pending discovery `song_id -> (discovery_track_id, days_remaining)`
     /// so playback and scrobble suppression work even when Navidrome `ReportRealPath` is disabled.
     pub pending_discovery_songs: Signal<HashMap<String, (String, Option<u32>)>>,
@@ -178,6 +182,51 @@ pub(super) fn spawn_acquire_request(
 }
 
 impl WebStudioContext {
+    pub async fn refresh_pending_tracks(mut self, auth: Auth) {
+        let Some(user) = auth.peek_user_id() else { return };
+        let session = *self.session_gen.peek();
+        let request = self.triage_request.peek().wrapping_add(1);
+        self.triage_request.set(request);
+        let tracks = auth.call(api::list_pending_discovery_tracks()).await;
+        if request != *self.triage_request.peek()
+            || session != *self.session_gen.peek()
+            || auth.peek_user_id().as_ref() != Some(&user)
+        {
+            return;
+        }
+        if let Ok(tracks) = tracks {
+            if *self.triage_tracks.peek() != tracks {
+                self.triage_tracks.set(tracks);
+            }
+            if self.triage_loaded_for.peek().as_ref() != Some(&user) {
+                self.triage_loaded_for.set(Some(user));
+            }
+        } else if self.triage_loaded_for.peek().is_some() {
+            self.triage_loaded_for.set(None);
+        }
+        if !*self.triage_loaded.peek() {
+            self.triage_loaded.set(true);
+        }
+    }
+
+    pub fn preview_can_count(&self) -> Option<bool> {
+        let play = self.active_play.read();
+        let play = play.as_ref()?;
+        if play.is_preview != Some(true) {
+            return None;
+        }
+        let current = self.bootstrap.read();
+        if play.expected_user_id != current.as_ref()?.user_id {
+            return None;
+        }
+        #[cfg(feature = "web")]
+        if web_sys::window()?.location().origin().ok()? != play.expected_server {
+            return None;
+        }
+        let generation = self.settings.and_then(|settings| settings.preview_history());
+        Some(play.submitted || (generation.is_some() && play.generation == generation))
+    }
+
     pub fn navidrome_info(&self) -> Option<NavidromeSessionInfo> {
         self.bootstrap
             .read()
@@ -470,6 +519,8 @@ impl WebStudioContext {
         self.recent_albums.set(Vec::new());
         self.starred_tracks.set(Vec::new());
         self.triage_tracks.set(Vec::new());
+        self.triage_loaded_for.set(None);
+        self.active_play.set(None);
         self.pending_discovery_songs.set(HashMap::new());
         self.discovery_lifetimes.set(HashMap::new());
         self.contextual_mixes.set(Vec::new());
@@ -1277,42 +1328,65 @@ impl WebStudioContext {
 
     /// Toggles Endless continuation on the active player and persists the preference in local mode.
     pub fn toggle_endless(&mut self, auth: Auth, player: PlayerContext, enabled: bool) {
-        let is_remote = self.controlled_device_id.peek().is_some();
+        let previous = player.endless();
         player.set_endless(enabled);
-        if is_remote {
-            return;
-        }
-        let settings_opt = self.settings;
-        spawn(async move {
-            let update = api::UpdateUserSettings {
+        self.save_endless(
+            auth,
+            api::UpdateUserSettings {
                 endless_enabled: Some(enabled),
                 ..Default::default()
-            };
-            if let Ok(saved) = auth.call(api::update_user_settings(update)).await {
-                if let Some(mut s) = settings_opt {
-                    s.set(saved);
+            },
+            move |saved| {
+                if player.endless() == enabled {
+                    player.set_endless(saved.map_or(previous, |s| s.endless_enabled));
                 }
-            }
-        });
+            },
+        );
     }
 
     /// Updates Endless feel on the active player and persists the preference in local mode.
     pub fn set_endless_feel(&mut self, auth: Auth, player: PlayerContext, feel: EndlessFeel) {
-        let is_remote = self.controlled_device_id.peek().is_some();
+        let previous = player.endless_feel();
         player.set_endless_feel(feel);
-        if is_remote {
-            return;
-        }
-        let settings_opt = self.settings;
-        spawn(async move {
-            let update = api::UpdateUserSettings {
+        self.save_endless(
+            auth,
+            api::UpdateUserSettings {
                 endless_feel: Some(feel.as_str().to_string()),
                 ..Default::default()
-            };
-            if let Ok(saved) = auth.call(api::update_user_settings(update)).await {
-                if let Some(mut s) = settings_opt {
-                    s.set(saved);
+            },
+            move |saved| {
+                if player.endless_feel() == feel {
+                    player.set_endless_feel(saved.map_or(previous, |s| {
+                        EndlessFeel::from_str_lossy(&s.endless_feel)
+                    }));
                 }
+            },
+        );
+    }
+
+    fn save_endless(
+        mut self,
+        auth: Auth,
+        mut update: api::UpdateUserSettings,
+        restore: impl FnOnce(Option<api::UserSettings>) + 'static,
+    ) {
+        if self.controlled_device_id.peek().is_some() {
+            return;
+        }
+        let (Some(mut settings), Some(user)) = (self.settings, auth.peek_user_id()) else {
+            return;
+        };
+        let session = *self.session_gen.peek();
+        update.expected_user_id = Some(user.clone());
+        spawn(async move {
+            if let Err(error) = settings.update(update).await {
+                if *self.session_gen.peek() != session || auth.peek_user_id().as_ref() != Some(&user) {
+                    return;
+                }
+                if self.controlled_device_id.peek().is_none() {
+                    restore(settings.get());
+                }
+                self.show_toast(friendly_error(&error));
             }
         });
     }

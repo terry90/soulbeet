@@ -349,7 +349,7 @@
   "android_player_preview_cd": {
     "slot": "android_a11y",
     "max_chars": 64,
-    "context": "Accessibility description explaining a preview track is not scrobbled until kept",
+    "context": "Accessibility label for a Discovery preview while the listening history setting is unknown",
     "android": "app"
   },
   "android_player_play_here": {
@@ -2370,7 +2370,7 @@
   },
   "android_mix_awaiting_body": {
     "slot": "android_subtitle",
-    "max_chars": 80,
+    "max_chars": 88,
     "context": "Body when mix awaits first fill",
     "android": "app"
   },
@@ -3248,10 +3248,7 @@
     "slot": "android_option",
     "max_chars": 36,
     "context": "OLED theme toggle title",
-    "android": "app",
-    "protected_terms": [
-      "OLED"
-    ]
+    "android": "app"
   },
   "android_settings_oled_sub": {
     "slot": "android_option_sub",
@@ -3262,20 +3259,14 @@
   "android_settings_wifi_lossless": {
     "slot": "android_status",
     "max_chars": 32,
-    "context": "Network status text when Wi-Fi Lossless is active",
-    "android": "app",
-    "protected_terms": [
-      "Lossless"
-    ]
+    "context": "Active playback quality based on the connection cost",
+    "android": "app"
   },
   "android_settings_cellular_opus": {
     "slot": "android_status",
     "max_chars": 40,
-    "context": "Network status text when cellular Opus 160 is active",
-    "android": "app",
-    "protected_terms": [
-      "Opus"
-    ]
+    "context": "Active playback quality based on the connection cost",
+    "android": "app"
   },
   "android_settings_quality_title": {
     "slot": "android_option",
@@ -3287,30 +3278,19 @@
     "slot": "android_option_sub",
     "max_chars": 88,
     "context": "Auto quality mode subtitle",
-    "android": "app",
-    "protected_terms": [
-      "Lossless",
-      "Opus"
-    ]
+    "android": "app"
   },
   "android_settings_quality_flac_sub": {
     "slot": "android_option_sub",
-    "max_chars": 64,
+    "max_chars": 72,
     "context": "Lossless FLAC quality mode subtitle",
-    "android": "app",
-    "protected_terms": [
-      "Lossless",
-      "FLAC"
-    ]
+    "android": "app"
   },
   "android_settings_quality_opus_sub": {
     "slot": "android_option_sub",
     "max_chars": 64,
     "context": "Opus 160 quality mode subtitle",
-    "android": "app",
-    "protected_terms": [
-      "Opus"
-    ]
+    "android": "app"
   },
   "android_settings_quality_auto": {
     "slot": "android_chip",
@@ -3321,29 +3301,20 @@
   "android_settings_quality_opus": {
     "slot": "android_chip",
     "max_chars": 14,
-    "context": "Quality segmented chip: Opus 160",
-    "android": "app",
-    "protected_terms": [
-      "Opus"
-    ]
+    "context": "Playback and download quality option",
+    "android": "app"
   },
   "android_settings_quality_lossless": {
     "slot": "android_chip",
     "max_chars": 14,
-    "context": "Quality segmented chip: Lossless",
-    "android": "app",
-    "protected_terms": [
-      "Lossless"
-    ]
+    "context": "Playback and download quality option",
+    "android": "app"
   },
   "android_settings_replaygain_title": {
     "slot": "android_option",
     "max_chars": 48,
     "context": "ReplayGain section title",
-    "android": "app",
-    "protected_terms": [
-      "ReplayGain"
-    ]
+    "android": "app"
   },
   "android_settings_rg_off": {
     "slot": "android_chip",
@@ -3401,7 +3372,7 @@
   },
   "android_settings_endless_title": {
     "slot": "android_option",
-    "max_chars": 28,
+    "max_chars": 32,
     "context": "Endless playback section title in Settings",
     "android": "app"
   },
@@ -3521,8 +3492,8 @@
   },
   "android_settings_autopin_wifi_sub": {
     "slot": "android_option_sub",
-    "max_chars": 68,
-    "context": "Wi-Fi only auto-cache toggle subtitle",
+    "max_chars": 136,
+    "context": "When automatic downloads are allowed",
     "android": "app"
   },
   "android_settings_clear_unpinned": {
@@ -3539,7 +3510,7 @@
   },
   "android_settings_auto_controls_sub": {
     "slot": "android_option_sub",
-    "max_chars": 88,
+    "max_chars": 128,
     "context": "Android Auto secondary action description",
     "android": "app"
   },
@@ -5492,6 +5463,252 @@
     "slot": "android_label",
     "max_chars": 12,
     "context": "Device platform label for Web in Connect sheet",
+    "android": "app"
+  },
+  "android_settings_search": {
+    "slot": "android_title",
+    "max_chars": 32,
+    "context": "Android settings and download controls",
+    "android": "app"
+  },
+  "android_settings_no_matches": {
+    "slot": "android_title",
+    "max_chars": 32,
+    "context": "Android settings and download controls",
+    "android": "app"
+  },
+  "android_settings_no_changes": {
+    "slot": "android_title",
+    "max_chars": 64,
+    "context": "Android settings and download controls",
+    "android": "app"
+  },
+  "android_settings_general_summary": {
+    "slot": "android_title",
+    "max_chars": 32,
+    "context": "Android settings and download controls",
+    "android": "app"
+  },
+  "android_settings_library_summary": {
+    "slot": "android_title",
+    "max_chars": 64,
+    "context": "Android settings and download controls",
+    "android": "app"
+  },
+  "android_settings_advanced_summary": {
+    "slot": "setting_label",
+    "max_chars": 64,
+    "context": "Advanced preferences",
+    "android": "app"
+  },
+  "android_settings_volume_switch": {
+    "slot": "android_title",
+    "max_chars": 32,
+    "context": "Android settings and download controls",
+    "android": "app"
+  },
+  "android_settings_history_sharing": {
+    "slot": "setting_description",
+    "max_chars": 224,
+    "context": "Listening history for pending Discovery picks",
+    "android": "app"
+  },
+  "android_settings_history_failed": {
+    "slot": "setting_description",
+    "max_chars": 120,
+    "context": "Listening history for pending Discovery picks",
+    "android": "app"
+  },
+  "android_settings_history_offline": {
+    "slot": "setting_description",
+    "max_chars": 96,
+    "context": "Listening history for pending Discovery picks",
+    "android": "app"
+  },
+  "android_settings_history_on": {
+    "slot": "setting_label",
+    "max_chars": 64,
+    "context": "Listening history for pending Discovery picks",
+    "android": "app"
+  },
+  "android_settings_history_off": {
+    "slot": "setting_label",
+    "max_chars": 64,
+    "context": "Listening history for pending Discovery picks",
+    "android": "app"
+  },
+  "android_settings_saving": {
+    "slot": "android_title",
+    "max_chars": 32,
+    "context": "Android settings and download controls",
+    "android": "app"
+  },
+  "android_settings_downloads": {
+    "slot": "android_title",
+    "max_chars": 32,
+    "context": "Android settings and download controls",
+    "android": "app"
+  },
+  "android_settings_limit_detail": {
+    "slot": "android_subtitle",
+    "max_chars": 168,
+    "context": "Android settings and download controls",
+    "android": "app"
+  },
+  "android_settings_lower_limit": {
+    "slot": "android_title",
+    "max_chars": 64,
+    "context": "Android settings and download controls",
+    "android": "app"
+  },
+  "android_settings_lower_detail": {
+    "slot": "android_subtitle",
+    "max_chars": 224,
+    "context": "Android settings and download controls",
+    "android": "app"
+  },
+  "android_player_preview_can_count": {
+    "slot": "tooltip",
+    "max_chars": 64,
+    "context": "Playback history notice for a Discovery pick",
+    "android": "app"
+  },
+  "android_player_preview_wont_count": {
+    "slot": "tooltip",
+    "max_chars": 64,
+    "context": "Playback history notice for a Discovery pick",
+    "android": "app"
+  },
+  "android_settings_endless_offline": {
+    "slot": "setting_description",
+    "max_chars": 96,
+    "context": "Queue continuation preferences and sync",
+    "android": "app"
+  },
+  "android_settings_endless_failed": {
+    "slot": "setting_description",
+    "max_chars": 120,
+    "context": "Queue continuation preferences and sync",
+    "android": "app"
+  },
+  "android_settings_endless_conflict": {
+    "slot": "setting_description",
+    "max_chars": 120,
+    "context": "Queue continuation preferences and sync",
+    "android": "app"
+  },
+  "android_settings_endless_unavailable": {
+    "slot": "setting_label",
+    "max_chars": 64,
+    "context": "Queue continuation preferences and sync",
+    "android": "app"
+  },
+  "android_settings_endless_keep_local": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Queue continuation preferences and sync",
+    "android": "app"
+  },
+  "android_settings_endless_use_server": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Queue continuation preferences and sync",
+    "android": "app"
+  },
+  "android_settings_storage_full": {
+    "slot": "android_subtitle",
+    "max_chars": 120,
+    "context": "Android settings and download controls",
+    "android": "app"
+  },
+  "android_settings_limit_too_low": {
+    "slot": "android_subtitle",
+    "max_chars": 128,
+    "context": "Android settings and download controls",
+    "android": "app"
+  },
+  "android_settings_download_save_failed": {
+    "slot": "android_subtitle",
+    "max_chars": 96,
+    "context": "Android settings and download controls",
+    "android": "app"
+  },
+  "android_settings_temporary_music_cleared": {
+    "slot": "android_title",
+    "max_chars": 32,
+    "context": "Android settings and download controls",
+    "android": "app"
+  },
+  "android_settings_temporary_music_empty": {
+    "slot": "android_subtitle",
+    "max_chars": 64,
+    "context": "Android settings and download controls",
+    "android": "app"
+  },
+  "android_settings_temporary_music_failed": {
+    "slot": "android_subtitle",
+    "max_chars": 96,
+    "context": "Android settings and download controls",
+    "android": "app"
+  },
+  "android_settings_download_resume_failed": {
+    "slot": "android_subtitle",
+    "max_chars": 96,
+    "context": "Android settings and download controls",
+    "android": "app"
+  },
+  "android_settings_mixes_offline": {
+    "slot": "setting_description",
+    "max_chars": 64,
+    "context": "Discovery mix preferences",
+    "android": "app"
+  },
+  "android_settings_mixes_failed": {
+    "slot": "setting_description",
+    "max_chars": 112,
+    "context": "Discovery mix preferences",
+    "android": "app"
+  },
+  "android_settings_mix_turn_off": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Discovery mix preferences",
+    "android": "app"
+  },
+  "android_settings_mix_count_range": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Discovery mix preferences",
+    "android": "app"
+  },
+  "android_settings_mix_days_range": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Discovery mix preferences",
+    "android": "app"
+  },
+  "android_settings_discovery_summary": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Discovery mix preferences",
+    "android": "app"
+  },
+  "android_settings_account_summary": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Listener settings",
+    "android": "app"
+  },
+  "android_settings_volume_reset": {
+    "slot": "setting_description",
+    "max_chars": 64,
+    "context": "Listener settings",
+    "android": "app"
+  },
+  "android_settings_queue_reset": {
+    "slot": "setting_description",
+    "max_chars": 72,
+    "context": "Listener settings",
     "android": "app"
   }
 }

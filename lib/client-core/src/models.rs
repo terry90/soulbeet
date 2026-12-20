@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+pub use shared::client::ActiveDiscoveryPlay;
 
 /// OpenSubsonic connection parameters scoped to a user (no plaintext password stored).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -762,6 +763,12 @@ pub struct PersistedPlaybackSession {
     /// Raw indices of generated occurrences, including repeated track IDs.
     #[serde(default)]
     pub endless_indices: Vec<u32>,
+    #[serde(
+        default,
+        deserialize_with = "ActiveDiscoveryPlay::deserialize_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub active_play: Option<ActiveDiscoveryPlay>,
 }
 
 // --- Sync Report ---
@@ -794,6 +801,10 @@ pub struct ClientBootstrapDto {
     pub auto_delete_enabled: bool,
     #[serde(default)]
     pub discovery_enabled: bool,
+    #[serde(default)]
+    pub scrobble_discovery_previews: Option<bool>,
+    #[serde(default)]
+    pub scrobble_discovery_generation: Option<i64>,
     #[serde(default)]
     pub locale: Option<String>,
 }
@@ -868,6 +879,12 @@ pub struct PlaybackSnapshotDto {
     pub volume: f32,
     #[serde(default)]
     pub is_pending_discovery: bool,
+    #[serde(
+        default,
+        deserialize_with = "ActiveDiscoveryPlay::deserialize_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub active_play: Option<ActiveDiscoveryPlay>,
     pub updated_at_unix: i64,
     #[serde(default)]
     pub updated_at_ms: i64,
@@ -1139,6 +1156,18 @@ mod tests {
             queue_window_start: 100,
             volume: 0.75,
             is_pending_discovery: false,
+            active_play: Some(ActiveDiscoveryPlay {
+                play_id: "play-1".into(),
+                song_id: "s1".into(),
+                discovery_track_id: Some("mix-1".into()),
+                started_at_ms: 1_700_000_000_000,
+                expected_server: "https://music.example".into(),
+                expected_user_id: "listener".into(),
+                generation: Some(2),
+                is_preview: Some(true),
+                listened_ms: 8_000,
+                submitted: false,
+            }),
             updated_at_unix: 1_700_000_000,
             updated_at_ms: 1_700_000_000_250,
             shuffle: true,
@@ -1173,6 +1202,7 @@ mod tests {
             parsed,
             shared::client::ConnectClientMessage::TransferTo { target_device_id, snapshot }
                 if target_device_id == "phone-1"
+                    && snapshot.active_play == dto_snap.active_play
                     && snapshot.queue_endless == [false, true]
                     && snapshot.shuffle
                     && snapshot.muted

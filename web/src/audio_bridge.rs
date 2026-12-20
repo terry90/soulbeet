@@ -5,7 +5,7 @@
 //! contract without requiring a browser runtime.
 
 use serde::{Deserialize, Serialize};
-use shared::client::NavidromeSessionInfo;
+use shared::client::{ActiveDiscoveryPlay, NavidromeSessionInfo};
 use shared::replaygain::compute_replay_gain_linear;
 use ui::{
     subsonic_cover_art_url, subsonic_stream_url, subsonic_stream_url_transcode, web_cover_art_url,
@@ -101,6 +101,7 @@ pub struct BridgeNextTrackSpec {
     pub artwork: Vec<BridgeArtworkEntry>,
     pub duration: f64,
     pub is_discovery: bool,
+    pub discovery_track_id: Option<String>,
     pub rg_linear: f32,
 }
 
@@ -125,6 +126,9 @@ pub struct BridgeLoadTrackSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seek_secs: Option<f64>,
     pub is_discovery: bool,
+    pub discovery_track_id: Option<String>,
+    pub active_play: Option<ActiveDiscoveryPlay>,
+    pub restoring: bool,
     pub volume: f32,
     pub muted: bool,
     pub rg_linear: f32,
@@ -193,6 +197,8 @@ pub struct BridgeEngineSnapshot {
     #[serde(default)]
     pub scrobble_accum_secs: f64,
     #[serde(default)]
+    pub active_play: Option<ActiveDiscoveryPlay>,
+    #[serde(default)]
     pub using_fallback: bool,
 }
 
@@ -257,9 +263,16 @@ pub enum AudioEngineEvent {
         message: String,
     },
     #[serde(rename_all = "camelCase")]
-    ScrobbleNowPlaying { track_id: String },
+    ScrobbleNowPlaying { track_id: String, user_id: String },
     #[serde(rename_all = "camelCase")]
-    ScrobbleSubmit { track_id: String },
+    ScrobbleSubmit { track_id: String, user_id: String },
+    DiscoveryPlay { play: ActiveDiscoveryPlay },
+    #[serde(rename_all = "camelCase")]
+    ClassifyPlay {
+        play_id: String,
+        track_id: String,
+        user_id: String,
+    },
     #[serde(rename_all = "camelCase")]
     MediaAction {
         action: String,
@@ -461,6 +474,7 @@ where
         artwork: build_bridge_artwork_entries(next, Some(info), origin),
         duration: next.duration_secs.map(f64::from).unwrap_or(0.0),
         is_discovery: next.is_discovery || is_pending_discovery(&next.id),
+        discovery_track_id: next.discovery_track_id.clone(),
         rg_linear: compute_track_rg_linear(next, state),
     })
 }
@@ -642,6 +656,32 @@ impl JsAudioBridge {
             .unwrap_or(0)
     }
 
+    pub fn set_history_context(
+        &self,
+        user_id: &str,
+        generation: Option<i64>,
+        resolved: bool,
+        incomplete: bool,
+        pending: &std::collections::HashMap<&str, &str>,
+        promoted: &[&str],
+    ) {
+        let _ = self.call_method_json("setHistoryContext", &serde_json::json!({
+            "userId": user_id,
+            "generation": generation,
+            "resolved": resolved,
+            "incomplete": incomplete,
+            "pending": pending,
+            "promoted": promoted,
+        }));
+    }
+
+    pub fn set_play_classification(&self, play_id: &str, preview: Option<bool>) {
+        let _ = self.call_method_json("setPlayClassification", &serde_json::json!({
+            "playId": play_id,
+            "preview": preview,
+        }));
+    }
+
     pub fn set_discovery(&self, track_id: &str, is_discovery: bool) {
         use wasm_bindgen::{JsCast, JsValue};
         let Ok(func_val) = js_sys::Reflect::get(&self.engine, &JsValue::from_str("setDiscovery"))
@@ -655,10 +695,6 @@ impl JsAudioBridge {
                 &JsValue::from_bool(is_discovery),
             );
         }
-    }
-
-    pub fn mark_discovery(&self, track_id: &str) {
-        self.set_discovery(track_id, true);
     }
 
     pub fn snapshot(&self) -> BridgeEngineSnapshot {
@@ -827,14 +863,25 @@ mod tests {
         );
 
         let scrob: AudioEngineEvent =
-            serde_json::from_str(r#"{"type":"scrobbleSubmit","trackId":"s42"}"#)
+            serde_json::from_str(r#"{"type":"scrobbleSubmit","trackId":"s42","userId":"a"}"#)
                 .expect("scrobbleSubmit");
         assert_eq!(
             scrob,
             AudioEngineEvent::ScrobbleSubmit {
-                track_id: "s42".to_string()
+                track_id: "s42".to_string(),
+                user_id: "a".to_string(),
             }
         );
+
+        let discovery: AudioEngineEvent = serde_json::from_str(
+            r#"{"type":"discoveryPlay","play":{"song_id":"p","play_id":"event","discovery_track_id":"row","generation":2,"expected_user_id":"a","expected_server":"https://music.test","started_at_ms":10000,"listened_ms":60000,"is_preview":true,"submitted":true}}"#,
+        )
+        .expect("discoveryPlay");
+        assert!(matches!(
+            discovery,
+            AudioEngineEvent::DiscoveryPlay { play }
+                if play.generation == Some(2) && play.submitted && play.song_id == "p"
+        ));
 
         let vis: AudioEngineEvent = serde_json::from_str(
             r#"{"type":"visibilitySync","gen":2,"trackId":"s1","paused":false,"ended":false,"readyState":4,"currentTime":45.2,"duration":210.0}"#,
@@ -876,6 +923,9 @@ mod tests {
             defer_autoplay_until_metadata: false,
             seek_secs: Some(12.5),
             is_discovery: false,
+            discovery_track_id: None,
+            active_play: None,
+            restoring: false,
             volume: 0.8,
             muted: false,
             rg_linear: 0.9,

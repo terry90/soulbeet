@@ -14,6 +14,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.soulbeet.core.FfiActiveDiscoveryPlay
 import org.soulbeet.core.FfiDownloadOutcome
 import org.soulbeet.core.FfiPersistedPlaybackSession
 import java.io.File
@@ -42,6 +43,26 @@ class PlaybackResumptionTest {
             ),
         )
         return file
+    }
+
+    @Test
+    fun resumeAndTransferPreserveOnlyTheActiveOccurrence() = runTest {
+        val core = FakeCoreClient()
+        val ids = listOf("a", "b", "a")
+        ids.forEach { core.tracksById[it] = FakeCoreClient.sampleTrack(it) }
+        val play = FfiActiveDiscoveryPlay(
+            "play", "a", "row", 100L, "https://music.test", "user", 2L, true, 60_000uL, false,
+        )
+        PlaybackSessionStore.enqueueSave(core, SessionSnapshot(ids, 2, 95_000L, true, "Mix", activePlay = play))
+        val restored = requireNotNull(PlaybackSessionStore.restoreSession(core, authority))
+        assertEquals(2, restored.startIndex)
+        assertEquals(play, restored.continuation?.activePlay)
+        val transfer = PlaybackContinuation(play).attachTo(restored.items.last())
+        assertEquals(play, PlaybackContinuation.from(transfer)?.activePlay)
+        assertNull(PlaybackContinuation.from(restored.items.first()))
+        core.cache("b")
+        val fallback = requireNotNull(PlaybackSessionStore.restoreSession(core, authority, offlineOnly = true))
+        assertNull(fallback.continuation)
     }
 
     @Test

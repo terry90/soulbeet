@@ -864,6 +864,8 @@ mod tests {
                 promote_threshold: 4,
                 auto_delete_enabled: false,
                 discovery_enabled: true,
+                scrobble_discovery_previews: None,
+                scrobble_discovery_generation: None,
                 active_culture_profile: None,
                 active_seasonal_packs: Vec::new(),
                 locale: None,

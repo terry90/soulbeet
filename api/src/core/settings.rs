@@ -7,7 +7,7 @@ use crate::core::playlists::{discovery_key, lock};
 use crate::models::discovery_playlist::DiscoveryTrackRow;
 use crate::models::folder::Folder;
 use crate::models::user_settings::{
-    UpdateUserSettings, UserSettings, ENDLESS_BATCH_SIZES, ENDLESS_FEELS,
+    PlaylistRepair, UpdateUserSettings, UserSettings, ENDLESS_BATCH_SIZES, ENDLESS_FEELS,
     ENDLESS_TRIGGER_REMAININGS, LIFETIME_DAYS, PROMOTE_THRESHOLDS, TRACK_COUNTS,
 };
 use serde_json::Value;
@@ -104,9 +104,57 @@ fn unknown_profile(profile: &str) -> Failure {
     ))
 }
 
-/// `update` with its discovery values checked against the bounds the Settings inputs carry, and
-/// its playlist names trimmed (D14). Each map must name all three profiles.
-pub(crate) fn checked(mut update: UpdateUserSettings) -> Result<UpdateUserSettings, NotSaved> {
+fn stale_settings(locale: Option<&str>) -> Failure {
+    use soulbeet_i18n::{Locale, Translator};
+    let locale = locale.and_then(Locale::from_bcp47).unwrap_or(Locale::En);
+    refused(Translator(locale).settings_save_conflict().into())
+}
+
+#[cfg(test)]
+fn checked(update: UpdateUserSettings) -> Result<UpdateUserSettings, NotSaved> {
+    checked_against(update, &UserSettings::default())
+}
+
+fn checked_against(
+    mut update: UpdateUserSettings,
+    old: &UserSettings,
+) -> Result<UpdateUserSettings, NotSaved> {
+    let history = update.scrobble_discovery_previews.is_some();
+    let user = update.expected_user_id.take();
+    let generation = update.expected_scrobble_discovery_generation.take();
+    if (history && (user.is_none() || generation.is_none()))
+        || user.is_some_and(|id| id != old.user_id)
+        || generation.is_some_and(|g| g != old.scrobble_discovery_generation)
+        || update
+            .expected_endless_enabled
+            .take()
+            .is_some_and(|v| v != old.endless_enabled)
+        || update
+            .expected_endless_feel
+            .take()
+            .is_some_and(|v| v != old.endless_feel)
+        || update
+            .expected_endless_batch_size
+            .take()
+            .is_some_and(|v| v != old.endless_batch_size)
+        || update
+            .expected_endless_trigger_remaining
+            .take()
+            .is_some_and(|v| v != old.endless_trigger_remaining)
+        || update
+            .expected_endless_include_discovery
+            .take()
+            .is_some_and(|v| v != old.endless_include_discovery)
+        || update
+            .expected_discovery_profiles
+            .take()
+            .is_some_and(|v| v != old.discovery_profiles)
+    {
+        return Err(NotSaved {
+            failure: stale_settings(old.locale.as_deref()),
+            setting: None,
+        });
+    }
     if let Some(profiles) = &update.discovery_profiles {
         let profiles_refused = NotSaved::of(Setting::DiscoveryProfiles);
         let names = || profiles.split(',').map(str::trim).filter(|p| !p.is_empty());
@@ -120,53 +168,36 @@ pub(crate) fn checked(mut update: UpdateUserSettings) -> Result<UpdateUserSettin
             return Err(profiles_refused(unknown_profile(profile)));
         }
     }
-    if let Some(counts) = &update.discovery_track_count {
-        let values = profile_values(counts, "track counts", Value::as_i64);
-        for (profile, n) in values.map_err(NotSaved::of(Setting::DiscoveryTrackCounts))? {
-            if !TRACK_COUNTS.contains(&n) {
-                let (min, max) = (TRACK_COUNTS.start(), TRACK_COUNTS.end());
-                return Err(NotSaved::of(Setting::DiscoveryTrackCounts)(refused(
-                    format!("Discovery track count for {profile} must be {min} to {max}, not {n}"),
-                )));
-            }
+    for (field, proposed, expected, current) in [
+        (
+            Setting::DiscoveryTrackCounts,
+            &mut update.discovery_track_count,
+            update.expected_discovery_track_count.take(),
+            &old.discovery_track_count,
+        ),
+        (
+            Setting::DiscoveryLifetimes,
+            &mut update.discovery_lifetime_days,
+            update.expected_discovery_lifetime_days.take(),
+            &old.discovery_lifetime_days,
+        ),
+        (
+            Setting::DiscoveryPlaylistNames,
+            &mut update.discovery_playlist_name,
+            update.expected_discovery_playlist_name.take(),
+            &old.discovery_playlist_name,
+        ),
+    ] {
+        if let Some(raw) = proposed {
+            *proposed = merge_mix_values(
+                field,
+                raw,
+                expected.as_deref(),
+                current,
+                old.locale.as_deref(),
+            )
+            .map_err(NotSaved::of(field))?;
         }
-    }
-    if let Some(lifetimes) = &update.discovery_lifetime_days {
-        let values = profile_values(lifetimes, "lifetimes", Value::as_i64);
-        for (profile, n) in values.map_err(NotSaved::of(Setting::DiscoveryLifetimes))? {
-            if !LIFETIME_DAYS.contains(&n) {
-                let (min, max) = (LIFETIME_DAYS.start(), LIFETIME_DAYS.end());
-                return Err(NotSaved::of(Setting::DiscoveryLifetimes)(refused(format!(
-                    "Discovery lifetime for {profile} must be {min} to {max} days, not {n}"
-                ))));
-            }
-        }
-    }
-    if let Some(names) = &update.discovery_playlist_name {
-        let names_refused = NotSaved::of(Setting::DiscoveryPlaylistNames);
-        let trimmed = profile_values(names, "playlist names", |v| {
-            v.as_str().map(|name| name.trim().to_string())
-        });
-        let trimmed = match trimmed {
-            Ok(trimmed) => trimmed,
-            Err(f) => return Err(names_refused(f)),
-        };
-        for (profile, name) in &trimmed {
-            if name.is_empty() {
-                return Err(names_refused(refused(format!(
-                    "The discovery playlist name for {profile} is empty"
-                ))));
-            }
-            if name.chars().count() > PLAYLIST_NAME_MAX_CHARS {
-                return Err(names_refused(refused(format!(
-                    "The discovery playlist name for {profile} is longer than {PLAYLIST_NAME_MAX_CHARS} characters"
-                ))));
-            }
-        }
-        let map: serde_json::Map<String, Value> = (trimmed.into_iter())
-            .map(|(profile, name)| (profile.to_string(), Value::String(name)))
-            .collect();
-        update.discovery_playlist_name = Some(Value::Object(map).to_string());
     }
     if let Some(n) = update.discovery_promote_threshold {
         if !PROMOTE_THRESHOLDS.contains(&n) {
@@ -220,20 +251,27 @@ pub(crate) fn checked(mut update: UpdateUserSettings) -> Result<UpdateUserSettin
     Ok(update)
 }
 
-/// The value of each profile in the JSON object `json`, in profile order, read by `read`.
-/// `what` names the map in a refusal.
-fn profile_values<T>(
-    json: &str,
-    what: &str,
-    read: impl Fn(&Value) -> Option<T>,
-) -> Result<Vec<(&'static str, T)>, Failure> {
-    let not_an_object = || {
+/// Compare effective values, including old integer totals. Only validate and replace edited keys.
+fn merge_mix_values(
+    field: Setting,
+    proposed: &str,
+    expected: Option<&str>,
+    current: &str,
+    locale: Option<&str>,
+) -> Result<Option<String>, Failure> {
+    let what = match field {
+        Setting::DiscoveryTrackCounts => "track counts",
+        Setting::DiscoveryLifetimes => "lifetimes",
+        Setting::DiscoveryPlaylistNames => "playlist names",
+        _ => unreachable!(),
+    };
+    let invalid = || {
         refused(format!(
             "Discovery {what} are not an object of profile to value"
         ))
     };
-    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(json) else {
-        return Err(not_an_object());
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(proposed) else {
+        return Err(invalid());
     };
     if let Some(profile) = map
         .keys()
@@ -241,23 +279,76 @@ fn profile_values<T>(
     {
         return Err(unknown_profile(profile));
     }
-    if DiscoveryProfile::NAMES
-        .iter()
-        .any(|p| !map.contains_key(*p))
-    {
-        return Err(refused(format!(
-            "Discovery {what} must name Conservative, Balanced and Adventurous"
-        )));
+    let expanded = |raw: &str| match field {
+        Setting::DiscoveryTrackCounts => serde_json::json!(UserSettings::track_counts(raw)),
+        Setting::DiscoveryLifetimes => serde_json::json!(UserSettings::lifetime_days(raw)),
+        _ => Value::Object(
+            DiscoveryProfile::NAMES
+                .into_iter()
+                .map(|key| {
+                    (
+                        key.to_owned(),
+                        Value::from(UserSettings::get_playlist_name_for_profile(raw, key)),
+                    )
+                })
+                .collect(),
+        ),
+    };
+    let live = expanded(current);
+    let base = expected.map(expanded).unwrap_or_else(|| live.clone());
+    // Leave missing, unknown or invalid keys alone when editing a different mix.
+    let mut stored = serde_json::from_str::<Value>(current)
+        .ok()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| live.clone());
+    let mut changed = false;
+    for key in DiscoveryProfile::NAMES {
+        let Some(value) = map.get(key) else {
+            return Err(refused(format!(
+                "Discovery {what} must name Conservative, Balanced and Adventurous"
+            )));
+        };
+        if *value == base[key] || *value == live[key] {
+            continue;
+        }
+        let desired = match field {
+            Setting::DiscoveryPlaylistNames => {
+                let name = value.as_str().ok_or_else(invalid)?.trim();
+                if name.is_empty() {
+                    return Err(refused(format!(
+                        "The discovery playlist name for {key} is empty"
+                    )));
+                }
+                if name.chars().count() > PLAYLIST_NAME_MAX_CHARS {
+                    return Err(refused(format!("The discovery playlist name for {key} is longer than {PLAYLIST_NAME_MAX_CHARS} characters")));
+                }
+                Value::from(name)
+            }
+            _ => {
+                let n = value.as_i64().ok_or_else(invalid)?;
+                let (bounds, label, unit) = if field == Setting::DiscoveryTrackCounts {
+                    (TRACK_COUNTS, "track count", "")
+                } else {
+                    (LIFETIME_DAYS, "lifetime", " days")
+                };
+                if !bounds.contains(&n) {
+                    let (min, max) = (bounds.start(), bounds.end());
+                    return Err(refused(format!(
+                        "Discovery {label} for {key} must be {min} to {max}{unit}, not {n}"
+                    )));
+                }
+                Value::from(n)
+            }
+        };
+        if desired != live[key] && desired != base[key] {
+            if live[key] != base[key] {
+                return Err(stale_settings(locale));
+            }
+            stored[key] = desired;
+            changed = true;
+        }
     }
-    DiscoveryProfile::NAMES
-        .iter()
-        .map(|p| {
-            map.get(*p)
-                .and_then(&read)
-                .map(|v| (*p, v))
-                .ok_or_else(not_an_object)
-        })
-        .collect()
+    Ok(changed.then(|| stored.to_string()))
 }
 
 /// Checks `update`, saves it, and syncs any Navidrome smart playlists it makes stale or re-enables.
@@ -284,12 +375,19 @@ pub(crate) async fn update_in_detailed(
     ctx: &UserCtx,
     update: UpdateUserSettings,
 ) -> Result<UpdateOutcome, NotSaved> {
-    let mut update = checked(update)?;
-    let unsaved = |failure| NotSaved {
-        failure,
+    let database = |e| NotSaved {
+        failure: database_failure(Stage::Input, e),
         setting: None,
     };
-    let old = get_in(db, ctx).await.map_err(unsaved)?;
+    // Read preconditions under the same writer lock as the sparse save.
+    let mut tx = db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| database(e.to_string()))?;
+    let old = UserSettings::read(&mut *tx, &ctx.user_id)
+        .await
+        .map_err(database)?;
+    let mut update = checked_against(update, &old)?;
     let effective_token = match update.listenbrainz_token.as_deref() {
         Some(token) => {
             let trimmed = token.trim();
@@ -312,16 +410,29 @@ pub(crate) async fn update_in_detailed(
     {
         update.listenbrainz_publish_feedback = Some(false);
     }
-    let result = UserSettings::upsert_in(db, &ctx.user_id, update.clone())
+    if !update.retain_changes(&old) {
+        tx.commit().await.map_err(|e| database(e.to_string()))?;
+        return Ok(UpdateOutcome {
+            settings: old,
+            empty_profiles_to_generate: Vec::new(),
+        });
+    }
+    UserSettings::write(&mut tx, &ctx.user_id, update.clone(), None)
         .await
-        .map_err(|e| unsaved(database_failure(Stage::Input, e)))?;
-    let empty_profiles_to_generate =
-        cleanup_stale_discovery_playlists(db, navidrome, music_path, ctx, &old, &update).await;
+        .map_err(database)?;
+    let mut saved = UserSettings::read(&mut *tx, &ctx.user_id)
+        .await
+        .map_err(database)?;
+    tx.commit().await.map_err(|e| database(e.to_string()))?;
 
-    // Re-read after cleanup/reconciliation so callers immediately see updated playlist IDs.
-    let saved = UserSettings::get_in(db, &ctx.user_id)
-        .await
-        .unwrap_or(result);
+    let (empty_profiles_to_generate, repairs) =
+        cleanup_stale_discovery_playlists(db, navidrome, music_path, ctx, &old, &update).await;
+    if update.discovery_profiles.is_some() || update.discovery_enabled.is_some() {
+        if let Ok(current) = UserSettings::get_in(db, &ctx.user_id).await {
+            saved.discovery_navidrome_playlist_id = current.discovery_navidrome_playlist_id;
+        }
+    }
+    saved.playlist_repairs = repairs;
 
     let discovery_changed = update.discovery_enabled.is_some()
         || update.discovery_profiles.is_some()
@@ -341,7 +452,14 @@ pub(crate) async fn update_in_detailed(
     } else {
         &[shared::events::StateDomain::Settings]
     };
-    crate::events::notify_user(&ctx.id(), domains, None, None);
+    let history_only = update.scrobble_discovery_previews.is_some()
+        && update
+            == (UpdateUserSettings {
+                scrobble_discovery_previews: update.scrobble_discovery_previews,
+                ..Default::default()
+            });
+    let resource = history_only.then(|| "scrobble_discovery_previews".to_owned());
+    crate::events::notify_user(&ctx.id(), domains, None, resource);
 
     Ok(UpdateOutcome {
         settings: saved,
@@ -349,17 +467,6 @@ pub(crate) async fn update_in_detailed(
     })
 }
 
-/// Sync Navidrome smart playlists after a settings change:
-/// - Re-reads live `UserSettings` under the per-user `discovery_key` lock so an older OFF
-///   request queued behind a reconcile can never delete playlists newly re-enabled by a later ON
-///   request.
-/// - Deletes rolling discovery playlists when discovery is off or profiles were dropped.
-/// - Reconciles renamed rolling playlists and re-enabled profiles with pending tracks on disk.
-/// - Returns any newly enabled rolling profiles that have 0 pending rolling tracks so the caller
-///   can kick off targeted rolling generation.
-/// - Deletes seasonal smart playlists (never Moment playlists) when seasonal mixes are off.
-/// - Reconciles seasonal smart playlists immediately when seasonal mixes are re-enabled and
-///   pending seasonal tracks already exist on disk.
 async fn cleanup_stale_discovery_playlists(
     db: &SqlitePool,
     navidrome: &dyn NavidromeOf,
@@ -367,289 +474,309 @@ async fn cleanup_stale_discovery_playlists(
     ctx: &UserCtx,
     old: &UserSettings,
     update: &UpdateUserSettings,
-) -> Vec<DiscoveryProfile> {
-    use crate::core::discovery::parse_profiles;
-    use dioxus::logger::tracing::{info, warn};
-
-    let discovery_disabled = update.discovery_enabled == Some(false) && old.discovery_enabled;
-    let discovery_enabled_now = update.discovery_enabled == Some(true) && !old.discovery_enabled;
-    let profiles_changed = update.discovery_profiles.is_some()
-        && update.discovery_profiles.as_deref() != Some(&old.discovery_profiles);
-    let names_changed = update
-        .discovery_playlist_name
-        .as_ref()
-        .is_some_and(|names| names != &old.discovery_playlist_name);
-    let seasonal_toggled = update.discovery_seasonal_enabled.is_some();
-
-    let sync_profiles =
-        discovery_disabled || discovery_enabled_now || profiles_changed || seasonal_toggled;
-    if !sync_profiles && !names_changed {
-        return Vec::new();
+) -> (Vec<DiscoveryProfile>, Vec<PlaylistRepair>) {
+    if update.discovery_enabled.is_none()
+        && update.discovery_profiles.is_none()
+        && update.discovery_playlist_name.is_none()
+        && update.discovery_seasonal_enabled.is_none()
+    {
+        return Default::default();
     }
-
-    let user_id = ctx.user_id.as_str();
-    // A reconcile or concurrent settings update may have changed settings or stored ids since
-    // `old` was read, so derive every deletion/reconciliation from live DB state under this lock.
-    let _reconciling = lock(&discovery_key(user_id)).await;
-
-    let mut current = match UserSettings::get_in(db, user_id).await {
-        Ok(settings) => settings,
-        Err(e) => {
-            warn!("Could not read current settings of user {user_id}: {e}");
-            return Vec::new();
-        }
+    let _guard = lock(&discovery_key(&ctx.user_id)).await;
+    let Ok(current) = UserSettings::get_in(db, &ctx.user_id).await else {
+        return Default::default();
     };
+    reconcile_changes(
+        db,
+        navidrome,
+        music_path,
+        ctx,
+        &current,
+        PlaylistChange::Save(old, update),
+    )
+    .await
+}
 
-    let enabled_profiles = parse_profiles(&current.discovery_profiles);
-    if sync_profiles {
+pub(crate) async fn retry_playlists(
+    ctx: &UserCtx,
+    expected_user_id: String,
+    repairs: Vec<PlaylistRepair>,
+) -> Result<Vec<PlaylistRepair>, Failure> {
+    if expected_user_id != ctx.user_id || repairs.len() > 3 * DiscoveryProfile::ALL.len() + 2 {
+        return Err(stale_settings(None));
+    }
+    let db = &crate::db::DB;
+    let _guard = lock(&discovery_key(&ctx.user_id)).await;
+    let current = get_in(db, ctx).await?;
+    let (_, failed) = reconcile_changes(
+        db,
+        &ServerNavidrome,
+        crate::config::CONFIG.navidrome_music_path(),
+        ctx,
+        &current,
+        PlaylistChange::Retry(&repairs),
+    )
+    .await;
+    Ok(failed)
+}
+
+enum PlaylistChange<'a> {
+    Save(&'a UserSettings, &'a UpdateUserSettings),
+    Retry(&'a [PlaylistRepair]),
+}
+
+/// Under the listener's lock, resolve every target from the current settings and stored IDs.
+async fn reconcile_changes(
+    db: &SqlitePool,
+    navidrome: &dyn NavidromeOf,
+    music_path: Option<&Path>,
+    ctx: &UserCtx,
+    current: &UserSettings,
+    change: PlaylistChange<'_>,
+) -> (Vec<DiscoveryProfile>, Vec<PlaylistRepair>) {
+    use crate::core::discovery::parse_profiles;
+    use PlaylistRepair::*;
+
+    let user_id = &ctx.user_id;
+    let enabled = parse_profiles(&current.discovery_profiles);
+    let (old, update, retry) = match change {
+        PlaylistChange::Save(old, update) => (old, Some(update), &[][..]),
+        PlaylistChange::Retry(actions) => (current, None, actions),
+    };
+    let profiles_changed = update.is_some_and(|u| {
+        u.discovery_enabled == Some(current.discovery_enabled)
+            || u.discovery_profiles.as_ref() == Some(&current.discovery_profiles)
+    });
+    let seasonal_changed = update
+        .is_some_and(|u| u.discovery_seasonal_enabled == Some(current.discovery_seasonal_enabled));
+    let names = update.and_then(|u| u.discovery_playlist_name.as_deref());
+    if profiles_changed {
         crate::server_fns::discovery::prune_pending_generation_profiles(
-            &ctx.user_id,
+            user_id,
             current.discovery_enabled,
-            &enabled_profiles,
+            &enabled,
         );
     }
 
-    let old_ids: std::collections::HashMap<String, String> = current
+    let ids: std::collections::HashMap<String, String> = current
         .discovery_navidrome_playlist_id
         .as_deref()
         .and_then(|s| serde_json::from_str(s).ok())
         .unwrap_or_default();
-
-    let profiles_to_delete: Vec<String> = if !sync_profiles || old_ids.is_empty() {
-        Vec::new()
-    } else if !current.discovery_enabled {
-        old_ids.keys().cloned().collect()
-    } else if profiles_changed {
-        let new_set: std::collections::HashSet<&str> = current
-            .discovery_profiles
-            .split(',')
-            .map(|s| s.trim())
-            .collect();
-        old_ids
-            .keys()
-            .filter(|p| !new_set.contains(p.as_str()))
-            .cloned()
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    // A rename applies even to an empty playlist. Only touch existing IDs whose
-    // effective names changed, and never start generation just for a rename.
-    let mut renames = Vec::new();
-    if names_changed && current.discovery_enabled {
-        for &profile in &enabled_profiles {
-            let key = profile.name();
-            let Some(id) = old_ids.get(key) else {
-                continue;
-            };
-            let name =
-                UserSettings::get_playlist_name_for_profile(&current.discovery_playlist_name, key);
-            let prior =
-                UserSettings::get_playlist_name_for_profile(&old.discovery_playlist_name, key);
-            if name != prior {
-                renames.push((id, name));
+    let mut failed = Vec::new();
+    let mut actions = Vec::new();
+    let mut empty = Vec::new();
+    let old_enabled = parse_profiles(&old.discovery_profiles);
+    let mut folder = None;
+    for profile in DiscoveryProfile::ALL {
+        let key = profile.name();
+        let active = current.discovery_enabled && enabled.contains(&profile);
+        let remove = Remove(key.into());
+        let was_active = old.discovery_enabled && old_enabled.contains(&profile);
+        if !active {
+            let removed = profiles_changed && (was_active || !current.discovery_enabled);
+            if ids.contains_key(key) && (removed || retry.contains(&remove)) {
+                actions.push(remove);
             }
+            continue;
         }
-    }
-
-    let newly_enabled_profiles: Vec<DiscoveryProfile> =
-        if sync_profiles && current.discovery_enabled && !old.discovery_enabled {
-            enabled_profiles
-        } else if current.discovery_enabled && profiles_changed {
-            let old_profiles = parse_profiles(&old.discovery_profiles);
-            enabled_profiles
-                .into_iter()
-                .filter(|p| !old_profiles.contains(p))
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-    let mut folder_opt: Option<Folder> = None;
-    let mut profiles_with_tracks: Vec<DiscoveryProfile> = Vec::new();
-    let mut empty_profiles: Vec<DiscoveryProfile> = Vec::new();
-    if !newly_enabled_profiles.is_empty() {
-        match Folder::get_for_user_in(db, user_id).await {
-            Ok(Some(folder)) => {
-                for profile in newly_enabled_profiles {
-                    let pending_count = DiscoveryTrackRow::get_pending_by_folder_and_profile_in(
-                        db,
-                        &folder.id,
-                        profile.name(),
-                    )
+        let restore = Restore(key.into());
+        let activated = profiles_changed && !was_active;
+        if activated || retry.contains(&restore) {
+            if folder.is_none() {
+                match Folder::get_for_user_in(db, user_id).await {
+                    Ok(found) => folder = found,
+                    Err(_) => {
+                        failed.push(restore);
+                        continue;
+                    }
+                }
+            }
+            if let Some(folder) = &folder {
+                match DiscoveryTrackRow::get_pending_by_folder_and_profile_in(db, &folder.id, key)
                     .await
-                    .map(|rows| rows.len())
-                    .unwrap_or(0);
-                    if pending_count > 0 {
-                        profiles_with_tracks.push(profile);
-                    } else {
-                        empty_profiles.push(profile);
+                {
+                    Ok(rows) if !rows.is_empty() => {
+                        actions.push(restore);
+                        continue;
                     }
+                    Ok(_) if activated => empty.push(profile),
+                    Err(_) => {
+                        failed.push(restore);
+                        continue;
+                    }
+                    _ => {}
                 }
-                folder_opt = Some(folder);
             }
-            Ok(None) => {}
-            Err(e) => {
-                warn!("Could not read discovery folder of user {user_id}: {e}");
-            }
+        }
+        let rename = Rename(key.into());
+        let renamed = names.is_some_and(|updated| {
+            let wanted = UserSettings::get_playlist_name_for_profile(updated, key);
+            wanted != UserSettings::get_playlist_name_for_profile(&old.discovery_playlist_name, key)
+                && wanted
+                    == UserSettings::get_playlist_name_for_profile(
+                        &current.discovery_playlist_name,
+                        key,
+                    )
+        });
+        if ids.contains_key(key) && (renamed || retry.contains(&rename)) {
+            actions.push(rename);
         }
     }
 
-    let should_cleanup_seasonal = sync_profiles
-        && !current.discovery_seasonal_enabled
-        && crate::core::contextual::has_stored_seasonal_playlist_ids_in(db, user_id)
-            .await
-            .unwrap_or(false);
-
-    let should_reconcile_seasonal = update.discovery_seasonal_enabled == Some(true)
-        && current.discovery_seasonal_enabled
-        && DiscoveryTrackRow::pending_for_user_in(db, user_id)
-            .await
-            .map(|rows| rows.iter().any(|t| t.pack_slug.is_some()))
-            .unwrap_or(false);
-
-    if profiles_to_delete.is_empty()
-        && profiles_with_tracks.is_empty()
-        && renames.is_empty()
-        && !should_cleanup_seasonal
-        && !should_reconcile_seasonal
+    if !current.discovery_seasonal_enabled && (seasonal_changed || retry.contains(&RemoveSeasonal))
     {
-        return empty_profiles;
+        match crate::core::contextual::has_stored_seasonal_playlist_ids_in(db, user_id).await {
+            Ok(true) => actions.push(RemoveSeasonal),
+            Ok(false) => {}
+            Err(_) => failed.push(RemoveSeasonal),
+        }
     }
-
-    let navi = match navidrome.navidrome_of(&ctx.id()).await {
-        Ok(c) => c,
-        Err(_) => return empty_profiles,
+    if current.discovery_seasonal_enabled && (seasonal_changed || retry.contains(&RestoreSeasonal))
+    {
+        match DiscoveryTrackRow::pending_for_user_in(db, user_id).await {
+            Ok(rows) if rows.iter().any(|t| t.pack_slug.is_some()) => actions.push(RestoreSeasonal),
+            Ok(_) => {}
+            Err(_) => failed.push(RestoreSeasonal),
+        }
+    }
+    if actions.is_empty() {
+        return (empty, failed);
+    }
+    let Ok(navi) = navidrome.navidrome_of(&ctx.id()).await else {
+        failed.extend(actions);
+        return (empty, failed);
     };
 
-    // A name-only PUT preserves all other fields and needs no library path.
-    for (id, name) in renames {
-        let change = soulbeet::navidrome::SmartPlaylistChange {
-            name: Some(&name),
-            rules: None,
-        };
-        if let Err(e) = navi.update_smart_playlist(id, &change).await {
-            warn!("Could not rename discovery playlist {id} for user {user_id}: {e}");
+    let needs_place = actions
+        .iter()
+        .any(|action| matches!(action, Restore(_) | RestoreSeasonal));
+    let place = if needs_place {
+        if folder.is_none() {
+            folder = Folder::get_for_user_in(db, user_id).await.ok().flatten();
         }
-    }
-
-    if !profiles_to_delete.is_empty() {
-        // An id is forgotten only once its playlist is gone, so a failed delete is tried again on
-        // the next change instead of leaving a playlist Soulful no longer knows.
-        let mut deleted = Vec::new();
-        for profile in &profiles_to_delete {
-            if let Some(playlist_id) = old_ids.get(profile) {
-                match navi.delete_smart_playlist(playlist_id).await {
-                    Ok(()) => {
-                        info!(
-                            "Deleted stale discovery playlist '{}' ({})",
-                            profile, playlist_id
-                        );
-                        deleted.push(profile);
-                    }
-                    // A non-admin's delete of an id Navidrome no longer has answers 500 "data not
-                    // found" (persistence/playlist_repository.go Delete), so a read tells.
-                    Err(e) => match navi.get_native_playlist(playlist_id).await {
-                        Ok(None) => deleted.push(profile),
-                        _ => warn!(
-                            "Failed to delete playlist '{}' ({}), its id is kept: {}",
-                            profile, playlist_id, e
-                        ),
-                    },
-                }
-            }
-        }
-
-        let remaining: std::collections::HashMap<String, String> = old_ids
-            .into_iter()
-            .filter(|(k, _)| !deleted.contains(&k))
-            .collect();
-        let new_json = if remaining.is_empty() {
-            None
-        } else {
-            Some(serde_json::to_string(&remaining).unwrap_or_default())
-        };
-        if let Err(e) = sqlx::query(
-            "UPDATE user_settings SET discovery_navidrome_playlist_id = ? WHERE user_id = ?",
-        )
-        .bind(&new_json)
-        .bind(user_id)
-        .execute(db)
-        .await
-        {
-            warn!("Could not clear the discovery playlist ids of user {user_id}: {e}");
-        } else {
-            current.discovery_navidrome_playlist_id = new_json;
-        }
-    }
-
-    // Resolve the Navidrome discovery place once when either rolling or seasonal playlists need
-    // immediate reconciliation.
-    let needs_discovery_place = !profiles_with_tracks.is_empty()
-        || (!should_cleanup_seasonal && should_reconcile_seasonal);
-    let discovery_place = if needs_discovery_place {
-        let folder = match folder_opt {
-            Some(f) => Some(f),
-            None => Folder::get_for_user_in(db, user_id).await.ok().flatten(),
-        };
         match folder {
-            Some(folder) => crate::core::discovery::discovery_place_in(
-                db, &navi, music_path, &folder,
-            )
-            .await
-            .ok()
-            .flatten(),
+            Some(folder) => {
+                crate::core::discovery::discovery_place_in(db, &navi, music_path, &folder)
+                    .await
+                    .ok()
+                    .flatten()
+            }
             None => None,
         }
     } else {
         None
     };
 
-    if !profiles_with_tracks.is_empty() {
-        if let Some(ref discovery) = discovery_place {
-            if let Err(e) = crate::server_fns::discovery::reconcile_rolling_profiles_unlocked(
-                db,
-                &navi,
-                user_id,
-                &current,
-                discovery,
-                &profiles_with_tracks,
-            )
-            .await
-            {
-                warn!(
-                    "Could not restore rolling discovery playlists after re-enabling for user {user_id}: {e}"
-                );
+    let mut removed = Vec::new();
+    for action in actions {
+        if update.is_none() {
+            if let Rename(key) | Remove(key) = &action {
+                match navi.get_native_playlist(&ids[key]).await {
+                    Ok(Some(playlist))
+                        if playlist.is_smart()
+                            && playlist.owner_name.eq_ignore_ascii_case(navi.username()) =>
+                    {
+                        if matches!(&action, Rename(_))
+                            && playlist.name
+                                == UserSettings::get_playlist_name_for_profile(
+                                    &current.discovery_playlist_name,
+                                    key,
+                                )
+                        {
+                            continue;
+                        }
+                    }
+                    Ok(None) if matches!(&action, Remove(_)) => {
+                        removed.push(key.clone());
+                        continue;
+                    }
+                    _ => {
+                        failed.push(action);
+                        continue;
+                    }
+                }
             }
         }
-    }
-
-    if should_cleanup_seasonal {
-        if let Err(e) =
-            crate::core::contextual::cleanup_stale_seasonal_playlists_in(db, &navi, user_id).await
-        {
-            warn!("Could not clean up disabled seasonal playlists for user {user_id}: {e}");
-        }
-    } else if should_reconcile_seasonal {
-        if let Some(ref discovery) = discovery_place {
-            if let Err(e) = crate::core::contextual::reconcile_seasonal_playlists_in(
-                db,
-                &navi,
-                user_id,
-                discovery,
-                chrono::Utc::now(),
+        let done = match &action {
+            Rename(key) => {
+                let name = UserSettings::get_playlist_name_for_profile(
+                    &current.discovery_playlist_name,
+                    key,
+                );
+                let change = soulbeet::navidrome::SmartPlaylistChange {
+                    name: Some(&name),
+                    rules: None,
+                };
+                navi.update_smart_playlist(&ids[key], &change).await.is_ok()
+            }
+            Remove(key) => {
+                let id = &ids[key];
+                // Some servers reject deletion of an already missing playlist.
+                let gone = navi.delete_smart_playlist(id).await.is_ok()
+                    || matches!(navi.get_native_playlist(id).await, Ok(None));
+                if gone {
+                    removed.push(key.clone());
+                }
+                gone
+            }
+            Restore(key) => match (&place, key.parse()) {
+                (Some(place), Ok(profile)) => {
+                    crate::server_fns::discovery::reconcile_rolling_profiles_unlocked(
+                        db,
+                        &navi,
+                        user_id,
+                        current,
+                        place,
+                        &[profile],
+                    )
+                    .await
+                    .is_ok()
+                }
+                _ => false,
+            },
+            RemoveSeasonal => crate::core::contextual::cleanup_stale_seasonal_playlists_in(
+                db, &navi, user_id,
             )
             .await
-            {
-                warn!(
-                    "Could not restore seasonal playlists after re-enabling for user {user_id}: {e}"
-                );
-            }
+            .is_ok(),
+            RestoreSeasonal => match &place {
+                Some(place) => crate::core::contextual::reconcile_seasonal_playlists_in(
+                    db,
+                    &navi,
+                    user_id,
+                    place,
+                    chrono::Utc::now(),
+                )
+                .await
+                .is_ok(),
+                None => false,
+            },
+        };
+        if !done {
+            failed.push(action);
         }
     }
-
-    empty_profiles
+    if !removed.is_empty() {
+        // Keep IDs stored by other successful actions in this same save.
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "UPDATE user_settings SET discovery_navidrome_playlist_id = NULLIF(json_remove(discovery_navidrome_playlist_id",
+        );
+        for key in &removed {
+            query.push(", ").push_bind(format!("$.{key}"));
+        }
+        query.push("), '{}') WHERE user_id = ").push_bind(user_id);
+        if query.build().execute(db).await.is_err() {
+            failed.extend(removed.into_iter().map(Remove));
+        }
+    }
+    if !failed.is_empty() {
+        tracing::warn!(
+            count = failed.len(),
+            "Could not update all managed Discovery playlists"
+        );
+    }
+    (empty, failed)
 }
 
 #[cfg(test)]
@@ -664,6 +791,242 @@ mod tests {
     };
 
     const NOT_LINKED: NavidromeFor = NavidromeFor(Err(|| NavidromeLookupError::NotLinked));
+
+    #[tokio::test]
+    async fn concurrent_history_updates_require_user_and_generation_and_notify_only_settings() {
+        use shared::{download::DownloadEvent, events::StateDomain};
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = test_db::migrated_file(dir.path()).await;
+        let ctx = test_ctx("history-race");
+        folder_of(&db, &ctx.user_id).await;
+        let mut events = crate::globals::get_or_create_user_channel(&ctx.id())
+            .await
+            .subscribe();
+        let update = UpdateUserSettings {
+            expected_user_id: Some(ctx.user_id.clone()),
+            expected_scrobble_discovery_generation: Some(0),
+            scrobble_discovery_previews: Some(true),
+            discovery_seasonal_enabled: Some(true),
+            ..Default::default()
+        };
+        for edit in [
+            UpdateUserSettings {
+                expected_user_id: None,
+                ..update.clone()
+            },
+            UpdateUserSettings {
+                expected_scrobble_discovery_generation: None,
+                ..update.clone()
+            },
+            UpdateUserSettings {
+                expected_user_id: Some("other".into()),
+                ..update.clone()
+            },
+            UpdateUserSettings {
+                expected_user_id: Some("other".into()),
+                accept_shares: Some(false),
+                ..Default::default()
+            },
+        ] {
+            assert!(update_in(&db, &NOT_LINKED, None, &ctx, edit).await.is_err());
+        }
+        let (a, b) = tokio::join!(
+            update_in(&db, &NOT_LINKED, None, &ctx, update.clone()),
+            update_in(&db, &NOT_LINKED, None, &ctx, update),
+        );
+        assert_ne!(a.is_ok(), b.is_ok());
+        let saved = a.or(b).unwrap();
+        assert!(saved.scrobble_discovery_previews && saved.accept_shares);
+        assert_eq!(saved.scrobble_discovery_generation, 1);
+        let mut observed = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let DownloadEvent::DomainChanged {
+                domain,
+                resource_id,
+                ..
+            } = event
+            {
+                observed.push((domain, resource_id));
+            }
+        }
+        assert_eq!(
+            observed,
+            [(
+                StateDomain::Settings,
+                Some("scrobble_discovery_previews".to_owned())
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn unchanged_settings_do_not_write_or_start_work() {
+        let db = test_db::migrated().await;
+        let ctx = test_ctx("unchanged");
+        folder_of(&db, &ctx.user_id).await;
+        let navi = NavidromeStub::start();
+        let of = NavidromeFor(Ok(navi.client()));
+        let edit = UpdateUserSettings {
+            expected_user_id: Some(ctx.user_id.clone()),
+            expected_scrobble_discovery_generation: Some(0),
+            scrobble_discovery_previews: Some(false),
+            discovery_enabled: Some(true),
+            discovery_seasonal_enabled: Some(true),
+            discovery_track_count: Some(
+                r#"{"Balanced":10,"Conservative":10,"Adventurous":10}"#.into(),
+            ),
+            auto_delete_enabled: Some(false),
+            endless_feel: Some(" Balanced ".into()),
+            ..Default::default()
+        };
+        for existing in [false, true] {
+            if existing {
+                UserSettings::upsert_in(&db, &ctx.user_id, UpdateUserSettings::default())
+                    .await
+                    .unwrap();
+            }
+            let changes = || sqlx::query_scalar::<_, i64>("SELECT total_changes()").fetch_one(&db);
+            let before = changes().await.unwrap();
+            let rev = crate::events::current_revisions(&ctx.id());
+            let result = update_in_detailed(&db, &of, None, &ctx, edit.clone())
+                .await
+                .unwrap();
+            assert!(result.empty_profiles_to_generate.is_empty());
+            assert!(result.settings.playlist_repairs.is_empty());
+            assert_eq!(changes().await.unwrap(), before);
+            assert_eq!(crate::events::current_revisions(&ctx.id()), rev);
+            assert!(navi.asked().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn disjoint_edits_merge_and_conflicts_leave_the_entire_edit_unsaved() {
+        let db = test_db::migrated().await;
+        let ctx = test_ctx("mixed");
+        folder_of(&db, &ctx.user_id).await;
+        sqlx::query(
+            "INSERT INTO user_settings(user_id, discovery_track_count) VALUES ('mixed', 32)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let edit = |values: &str| UpdateUserSettings {
+            expected_user_id: Some("mixed".into()),
+            expected_discovery_track_count: Some("32".into()),
+            discovery_track_count: Some(values.into()),
+            ..Default::default()
+        };
+        update_in(
+            &db,
+            &NOT_LINKED,
+            None,
+            &ctx,
+            edit(r#"{"Conservative":17,"Balanced":10,"Adventurous":12}"#),
+        )
+        .await
+        .unwrap();
+        let merged = update_in(
+            &db,
+            &NOT_LINKED,
+            None,
+            &ctx,
+            edit(r#"{"Conservative":10,"Balanced":2,"Adventurous":12}"#),
+        )
+        .await
+        .unwrap();
+        assert_eq!(merged.track_count_for_profile("Conservative"), 17);
+        assert_eq!(merged.track_count_for_profile("Balanced"), 2);
+        assert_eq!(merged.track_count_for_profile("Adventurous"), 12);
+        for conflict in [
+            UpdateUserSettings {
+                accept_shares: Some(false),
+                ..edit(r#"{"Conservative":10,"Balanced":8,"Adventurous":12}"#)
+            },
+            UpdateUserSettings {
+                expected_endless_feel: Some("tight".into()),
+                endless_feel: Some("adventurous".into()),
+                accept_shares: Some(false),
+                ..Default::default()
+            },
+        ] {
+            assert!(update_in(&db, &NOT_LINKED, None, &ctx, conflict)
+                .await
+                .is_err());
+        }
+        assert_eq!(get_in(&db, &ctx).await.unwrap(), merged);
+    }
+
+    #[test]
+    fn editing_one_mix_preserves_an_unusual_value_and_an_absent_profile() {
+        let old = UserSettings {
+            discovery_lifetime_days: r#"{"Balanced":112,"custom":-1}"#.into(),
+            ..Default::default()
+        };
+        let edit = UpdateUserSettings {
+            discovery_lifetime_days: Some(
+                r#"{"Conservative":7,"Balanced":112,"Adventurous":9}"#.into(),
+            ),
+            expected_discovery_lifetime_days: Some(old.discovery_lifetime_days.clone()),
+            ..Default::default()
+        };
+        let checked = checked_against(edit, &old).unwrap();
+        let map: Value =
+            serde_json::from_str(checked.discovery_lifetime_days.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            map,
+            serde_json::json!({"Balanced":112,"Adventurous":9,"custom":-1})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_retry_repairs_only_the_failed_action_and_skips_a_reenabled_playlist() {
+        let db = test_db::migrated().await;
+        let ctx = test_ctx("playlist-repairs");
+        folder_of(&db, &ctx.user_id).await;
+        UserSettings::update_discovery_playlist_id_in(&db, &ctx.user_id, "Balanced", ADVENT)
+            .await
+            .unwrap();
+        let rename = UpdateUserSettings {
+            discovery_playlist_name: Some(
+                r#"{"Conservative":"Comfort Zone","Balanced":"Home","Adventurous":"Deep Cuts"}"#
+                    .into(),
+            ),
+            ..Default::default()
+        };
+        let saved = update_in(&db, &NOT_LINKED, None, &ctx, rename.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            saved.playlist_repairs,
+            [PlaylistRepair::Rename("Balanced".into())]
+        );
+        let navi = NavidromeStub::start();
+        let path = format!("/api/playlist/{ADVENT}");
+        let existing = native_playlist(ADVENT, "Fresh Picks", 2, false, Some(DISCOVERY_RULES));
+        navi.answer(&path, &[&existing]);
+        let of = NavidromeFor(Ok(navi.client()));
+        let live = update_in(&db, &of, None, &ctx, rename).await.unwrap();
+        assert!(navi.asked().is_empty());
+        let changes = || sqlx::query_scalar::<_, i64>("SELECT total_changes()").fetch_one(&db);
+        let before = changes().await.unwrap();
+        let result = reconcile_changes(
+            &db,
+            &of,
+            None,
+            &ctx,
+            &live,
+            PlaylistChange::Retry(&saved.playlist_repairs),
+        )
+        .await;
+        assert_eq!(result, (vec![], vec![]));
+        assert_eq!(navi.posted(&path), ["", r#"{"name":"Home"}"#]);
+        let stale = [PlaylistRepair::Remove("Balanced".into())];
+        let result =
+            reconcile_changes(&db, &of, None, &ctx, &live, PlaylistChange::Retry(&stale)).await;
+        assert_eq!(result, (vec![], vec![]));
+        assert_eq!(navi.asked(), ["/auth/login", path.as_str(), path.as_str()]);
+        assert_eq!(changes().await.unwrap(), before);
+    }
 
     #[test]
     fn discovery_values_outside_the_settings_bounds_are_refused() {

@@ -42,6 +42,7 @@ fn connect_device_visible_equality_ignores_keepalive_timestamps() {
             queue_window_start: 0,
             volume: 1.0,
             is_pending_discovery: false,
+            active_play: None,
             updated_at_unix: 100,
             updated_at_ms: 100_000,
             shuffle: false,
@@ -631,12 +632,55 @@ fn persisted_web_session_roundtrip_rederives_cover_art_and_hydrates_state() {
     assert_eq!(
         pending,
         Some(PendingRestore {
+            active_play: None,
             track_id: "song-b".into(),
             position_secs: 84.5,
             autoplay: true,
         })
     );
     assert_eq!(hydrated.shuffle_order_snapshot(), st.shuffle_order_snapshot());
+}
+
+#[test]
+fn web_restore_scopes_active_play_and_tolerates_legacy_or_malformed_history() {
+    let mut session = serde_json::json!({
+        "user_id": "a",
+        "queue": [{"id": "p", "is_discovery": true, "duration_secs": 200}],
+        "queue_index": 0,
+        "position_secs": 160.0,
+        "was_playing": true,
+    });
+    let restore = |value: &serde_json::Value| {
+        let session = serde_json::from_value::<PersistedWebSession>(value.clone()).unwrap();
+        let (state, position, _, pending) =
+            hydrate_initial_player_state(None, Some(session), Some("a"));
+        assert_eq!(state.current_track.unwrap().id, "p");
+        assert_eq!(position, 160.0);
+        pending.unwrap().active_play
+    };
+    assert!(restore(&session).is_none());
+    session["active_play"] = serde_json::json!({"song_id": "p", "listened_ms": -1});
+    assert!(restore(&session).is_none());
+    session["active_play"] = serde_json::json!({
+        "play_id": "one",
+        "song_id": "p",
+        "discovery_track_id": "preview",
+        "started_at_ms": 1000,
+        "expected_server": "https://music.example.test",
+        "expected_user_id": "a",
+        "generation": 3,
+        "is_preview": true,
+        "listened_ms": 60000,
+        "submitted": false,
+    });
+    let play = restore(&session).unwrap();
+    assert_eq!(play.listened_ms, 60_000);
+    assert_eq!(play.generation, Some(3));
+    session["active_play"]["expected_user_id"] = "b".into();
+    assert!(restore(&session).is_none());
+    session["active_play"]["expected_user_id"] = "a".into();
+    session["active_play"]["song_id"] = "other".into();
+    assert!(restore(&session).is_none());
 }
 
 #[test]
@@ -819,6 +863,7 @@ fn remote_connect_active_prevents_persisting_was_playing_and_empty_queue_clears(
     assert_eq!(
         pending,
         Some(PendingRestore {
+            active_play: None,
             track_id: "s1".into(),
             position_secs: 42.0,
             autoplay: false,
@@ -880,6 +925,7 @@ fn needs_attention_counts_skipped_failed_and_manual_choice() {
 #[test]
 fn take_pending_restore_releases_borrow_before_if_let_body() {
     let cell = std::cell::RefCell::new(Some(PendingRestore {
+        active_play: None,
         track_id: "track-paused-1".into(),
         position_secs: 42.5,
         autoplay: false,
@@ -1207,6 +1253,7 @@ fn claim_active_suppression_and_playback_updated_prevent_snap_back() {
         queue_window_start: 0,
         volume: 1.0,
         is_pending_discovery: false,
+        active_play: None,
         updated_at_unix: 1_700_000_000,
         updated_at_ms: 1_700_000_000_000,
         shuffle: false,
@@ -1548,6 +1595,7 @@ fn snapshots_visibly_equal_detects_queue_window_offset_changes() {
         queue_window_start: 100,
         volume: 1.0,
         is_pending_discovery: false,
+        active_play: None,
         updated_at_unix: 1_700_000_000,
         updated_at_ms: 1_700_000_000_000,
         shuffle: false,

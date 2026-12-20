@@ -31,14 +31,14 @@ Long work goes on in Soulbeet after the chat ends: a batch of downloads keeps ru
 - **A public name, for hosted clients.** Hosted assistants such as claude.ai connect from their vendor's servers, not from your browser, so the name must resolve to public addresses. For claude.ai the name needs an `A` record, and every address it resolves to must be globally routable: not `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, loopback or link-local. A name with only an `AAAA` record does not work. A client that runs on your own machine or on your LAN only needs to reach the https address of Soulbeet. Soulbeet does not check that its own name is public: it requires https, or a loopback address.
 - **https with a certificate the client trusts.** Soulbeet refuses the OAuth and `/mcp` endpoints over plain http, except on a loopback address for local tests.
 - **Soulbeet at the root of that name.** Soulbeet cannot run under a sub-path: `https://music.example.com` works, `https://example.com/music` does not.
-- **The Security Checks in Settings > System & Health pass.** Until they do, the OAuth and `/mcp` endpoints answer `mcp_unavailable`. The two checks are:
-  - `SECRET_KEY` is unset (Soulbeet then generates a key) or at least 32 bytes. A shorter one is not used at all: Soulbeet signs sessions with the key in `secret.key` instead. Settings shows: "SECRET_KEY is shorter than 32 bytes, so Soulbeet does not use it and signs sessions with the key stored in secret.key next to the database. Remove SECRET_KEY, or set it to a random value of at least 32 bytes, for example the output of `openssl rand -hex 32`. Setting a new SECRET_KEY ends every session and makes the stored Navidrome passwords unreadable: each user enters theirs again once, by signing in with it or under Connect Navidrome in Settings > Users."
-  - The seeded `admin` account no longer has the password `admin`. Signing in with that password asks for a new one before anything else. Settings shows: "The seeded admin account still has the password 'admin'. Change it in Settings > Users."
+- **Security Checks** must pass in **Settings > System**. Until then, the OAuth and `/mcp` endpoints return `mcp_unavailable`.
+  - Leave `SECRET_KEY` unset to use a generated key or supply at least 32 bytes. A shorter value triggers a warning and Soulbeet uses the key in `secret.key` instead. Changing keys ends sessions and requires users to sign back in with Navidrome or re-enter their passwords under **Settings > Account > Connect Navidrome**.
+  - Change the seeded `admin` password when prompted at first sign-in.
 
 Two environment variables concern MCP access:
 
 - `MCP`: `on` or `off`, in any case, for the OAuth and `/mcp` endpoints MCP clients use; any other value turns them off and logs a warning. Unset is `on`.
-- `PUBLIC_URL`: optional. The public address, `https://host` or `https://host:port`, no path. When it is set, Soulbeet uses it as its address and does not read the address from request headers. If it is set and cannot be used, nobody can sign in until it is fixed or removed, and **Settings > System & Health** says why.
+- `PUBLIC_URL` optionally fixes the public address to `https://host` or `https://host:port`, without a path. This overrides request headers. An invalid value prevents sign-in. Check **Settings > System** for details.
 
 One more matters for deletion and for knowing whether Navidrome sees your folders:
 
@@ -161,7 +161,7 @@ Two Cloudflare limits:
 
 ## Check the address
 
-Admins find **Remote access** in **Settings > System & Health**. It shows:
+Admins can check the public address and connection status in **Settings > System > Remote access**.
 
 - the address Soulbeet derived for the page's own request ("Soulbeet sees this page's request at {address}"); open Settings at your public address, so the request passes through the same proxy as the MCP clients' requests;
 - where the host and the scheme came from: `forwarded`, `x_forwarded_host`, `host`, `authority`, `public_url` or `missing` for the host, and `forwarded`, `x_forwarded_proto`, `local_host_is_http`, `named_host_is_https`, `public_url` or `unread` for the scheme;
@@ -181,7 +181,7 @@ Admins find **Remote access** in **Settings > System & Health**. It shows:
 
 Any client that supports remote MCP servers over streamable HTTP with OAuth adds `{address}/mcp`. It can register itself with dynamic client registration, or identify itself with a client ID metadata document (an https URL that serves the client's name and redirect URIs; Soulbeet fetches it, so it must be on a public address). Redirect URIs must be https, or http on a loopback address. Soulbeet shows the consent page described below, and you click **Allow**. The steps below are the worked example for claude.ai.
 
-> **Guided setup for empty libraries**. Choose **Ask an AI assistant** on Home. Soulbeet reads the server address from its OAuth metadata and checks whether the selected assistant can use it. You can ask for song suggestions before linking Navidrome. Saving playlists requires a connected Navidrome account. File deletion and tag changes stay off until you enable them under **Settings > Account & Apps > Connected Apps**.
+> **Guided setup for empty libraries**. Choose **Ask an AI assistant** on Home. Soulbeet reads the server address from its OAuth metadata and checks whether the selected assistant can use it. You can ask for song suggestions before linking Navidrome. Saving playlists requires a connected Navidrome account. File deletion and tag changes stay off until you enable them under **Settings > Account > Connected apps**.
 
 ### claude.ai and the phone app
 
@@ -196,7 +196,7 @@ Any client that supports remote MCP servers over streamable HTTP with OAuth adds
    >
    > claude.ai wants to use Soulbeet as {your user name}.
    >
-   > Once allowed, it can see your library, downloads and settings, search for music, download into your folders, and manage your playlists and ratings. It cannot delete, move or re-tag library files unless you turn that on for it in Settings > Users > Connected apps.
+   > This app can see your library, downloads and settings, search for music, download into your folders, and manage your playlists and ratings. To let it delete, move or edit music files, grant access in Settings > Account > Connected apps.
    >
    > When you answer, Soulbeet sends you back to claude.ai.
 
@@ -212,7 +212,7 @@ Every person connects their own Soulbeet account, and an app connected by one pe
 
 ### Multi-account admin library access
 
-When a Soulbeet **Admin** wants an assistant to inspect libraries across household accounts or migrate retired legacy/shared folders into per-user personal libraries, they can turn on **Admin library access (all users' folders)** for their own connected app in **Settings > Account & Apps > Connected apps**. It starts off for every new connection and is only available on grants owned by an Admin account.
+When a Soulbeet **Admin** wants an assistant to inspect libraries across household accounts or migrate retired legacy/shared folders into per-user personal libraries, they can turn on **Admin library access (all users' folders)** for their own connected app in **Settings > Account > Connected apps**. It starts off for every new connection and is only available on grants owned by an Admin account.
 
 With **Admin library access (all users' folders)** enabled:
 
@@ -233,7 +233,7 @@ Soulbeet remembers what Navidrome said of each account for 15 minutes, so it doe
 
 ## Connected apps
 
-**Settings > Account & Apps > Connected apps** lists the apps you connected. Each row shows the app's host (for example `claude.ai`), "It calls itself "{name}"." when the app gave a name, "Last used {date}" or "Never used", the **Allow managing library files (delete, move, re-tag)** box (only on your own apps) and **Disconnect**.
+**Settings > Account > Connected apps** lists the apps you connected. Each row shows the app's host (for example `claude.ai`), "It calls itself "{name}"." when the app gave a name, "Last used {date}" or "Never used", the **Allow managing library files (delete, move, re-tag)** box (only on your own apps) and **Disconnect**.
 
 - **Allow managing library files (delete, move, re-tag)** is off for every new connection. Turning it on asks first:
 
@@ -252,7 +252,7 @@ When nothing is connected the panel says "No app is connected. Add {your address
 
 ## Deleting music
 
-File management (deleting and re-tagging) is off for every app until its owner turns on **Allow managing library files (delete, move, re-tag)** in **Settings > Account & Apps > Connected apps**. Track sharing (`share_tracks`) is additive and never deletes or alters the sender's files, so it does not require the file-management switch. With the switch on, an app can:
+File management (deleting and re-tagging) is off for every app until its owner turns on **Allow managing library files (delete, move, re-tag)** in **Settings > Account > Connected apps**. Track sharing (`share_tracks`) is additive and never deletes or alters the sender's files, so it does not require the file-management switch. Enabling file management allows an app to perform the following actions.
 
 - delete songs you confirmed: `preview_delete_tracks` checks up to 25 songs and says for each whether it may be deleted and, if not, why, with a confirmation token for exactly the songs it allows; the assistant shows you the preview and asks; `delete_tracks` with that token deletes them after your yes. `find_duplicates` finds songs your library holds more than once, to preview;
 - re-tag or re-match existing library tracks through beets (`retag_tracks`), in place by default so Navidrome keeps the same song id (or with `relocate: true` using a two-scan dance when an admin account can scan); hardlinked shared files are automatically detached via copy-on-write before writing tags; dry-run previews work without the switch;
@@ -264,7 +264,7 @@ File management (deleting and re-tagging) is off for every app until its owner t
 
 The last three delete without a preview. They count against the same daily limit and appear in the deletion history under the app's name.
 
-Without the switch, `preview_delete_tracks`, `delete_tracks`, `retag_tracks` (`dry_run: false`) and `migrate_legacy_folders` (`dry_run: false` with `remove_source_after: true`) answer `permission_not_granted` with "Managing library files (delete, move, re-tag) is turned off for this app" and the user action "Allow managing library files for this app" in "Settings > Users > Connected apps"; `ensure_in_library` refuses `replace_existing` the same way; `sync_ratings` skips auto-delete (the 6-hourly sync does it); `promote_discovery_track` and `resolve_import` replace no earlier copy and end `import_already_in_library`.
+With file management off in **Settings > Account > Connected apps**, `preview_delete_tracks`, `delete_tracks`, `retag_tracks` (`dry_run: false`) and `migrate_legacy_folders` (`dry_run: false` with `remove_source_after: true`) return `permission_not_granted`. The same applies to `ensure_in_library` with `replace_existing`. `sync_ratings` skips auto-delete, though the six-hourly sync still runs. When a prior copy exists, `promote_discovery_track` and `resolve_import` return `import_already_in_library` and keep that copy.
 
 Some changes are refused to every app, whether or not its deletion switch is on, because they would let a later sync delete files without a preview:
 
@@ -304,7 +304,7 @@ What each tool does, in the order an MCP client sees them. Every tool answers on
 ### Status, settings and folders
 
 - `get_status`: what Soulbeet can do for this user now: whether each enabled download backend and beets work (`download_backends`, one `{id, name, online, failure}` per backend, the default first; `download_backend` describes the default one, slskd), the Navidrome link and scan status, whether Soulbeet can start a Navidrome scan after the user's imports (`can_trigger_scan`, with `scan_note` saying how, see [Navidrome scans](#navidrome-scans)), `navidrome_library_warning` when the user's personal folder is not yet configured as a Navidrome library, the user's personal folder with free space and `in_navidrome` (`listed` when a Navidrome library Soulbeet has located on this machine holds the folder, so imports into it show up in Navidrome; `unknown` otherwise), the batches still running, whether this app may delete music and whether `allow_admin` is on, and Soulbeet's address.
-- `get_settings`: the user's settings: auto-delete, `accept_shares` (whether other household users can share tracks into this user's personal library), ListenBrainz name (never the token), discovery settings, with `discovery.deezer_recommendations` (whether the names of artists the user plays go to Deezer).
+- `get_settings` returns one-star deletion, `accept_shares`, `archival_upgrade_mode`, ListenBrainz name and feedback preferences, and Discovery settings including `discovery.deezer_recommendations`. It omits the ListenBrainz token and preview history choice.
 - `list_folders`: the user's personal library folder (or all users' personal folders when an admin app has `allow_admin`) with ids, paths, owner, `is_own`, free space and `in_navidrome`.
 
 ### Library
@@ -354,7 +354,7 @@ What each tool does, in the order an MCP client sees them. Every tool answers on
 
 - `set_rating`: sets the user's own rating of a song or album; a 1-star song rating and any rating of a pending discovery track other than clearing it are refused.
 - `set_star`: stars or unstars a song or album.
-- `update_settings`: turns auto-delete off, toggles `accept_shares`, and changes discovery's on/off, seasonal mixes (`discovery_seasonal_enabled`), profiles, track counts, lifetimes and playlist names.
+- `update_settings` turns one-star deletion off, toggles `accept_shares` and changes Discovery mixes, seasonal mixes, live recording preferences, profiles, track counts, review periods and playlist names. Connected apps cannot change [preview history](clients.md#discovery-previews-in-listening-history), enable deletion or adjust the minimum rating to keep a pick.
 
 ### Discovery
 
@@ -455,13 +455,13 @@ The sign-in started but did not finish. Two causes are common: Soulbeet's token 
 The OAuth and `/mcp` endpoints answer a refusal as `{"error": code, "message": text}`.
 
 - `mcp_disabled` (404): "MCP access is turned off: MCP=off is set", or "MCP access is turned off: MCP is set to '{value}', which is neither on nor off". Set `MCP=on` or remove it.
-- `mcp_unavailable` (503): "MCP access stays off until the security checks in Settings pass". The answer does not say which check fails: an admin sees that in **Settings > System & Health** under Security Checks, with the texts quoted under [Requirements](#requirements). Fix what it lists.
+- `mcp_unavailable` (503) reports that MCP access stays off until security checks pass. An admin can see the failed checks in **Settings > System** under **Security Checks**. See [Requirements](#requirements).
 - `address_unreadable` (400): "Cannot tell this request's address: {problem}", where the problem is one of "The request names no host (Forwarded host=, X-Forwarded-Host or Host)", "'{value}' is not a valid host", "'{value}' is not http or https", "The address must not contain a user name or password", "The address must not have a path: Soulbeet cannot run under a sub-path", or "PUBLIC_URL is not usable: {problem}". Fix the proxy header or `PUBLIC_URL` it names.
 - `https_required` (403): "Soulbeet derived the address {address} for this request. MCP clients connect only over https: have the proxy send X-Forwarded-Proto: https (or Forwarded: proto=https), or set PUBLIC_URL." The answer also gives `derived_base`, `host_from` and `scheme_from`.
 - `origin_not_allowed` (403): "Requests from {origin} are not accepted". A request to `/mcp` came with an `Origin` that is plain http and neither Soulbeet's own address nor loopback, or that is not an origin at all (`null`). MCP clients are not affected; this guards against DNS rebinding.
 - `settings_unreadable` (503): "Soulbeet's database is unavailable". Check the server's disk and log.
 
-When `PUBLIC_URL` is set but unusable, nobody can sign in, and **Settings > System & Health** says "PUBLIC_URL is not usable: {problem}. It must look like https://host or https://host:port. Nobody can sign in until it is fixed or removed."
+When `PUBLIC_URL` is set but unusable, nobody can sign in, and **Settings > System** says "PUBLIC_URL is not usable: {problem}. It must look like https://host or https://host:port. Nobody can sign in until it is fixed or removed."
 
 ### `/mcp` answers 401
 
@@ -491,7 +491,7 @@ Soulbeet's sign-in and consent pages show these texts:
 The registration and token endpoints answer `{"error", "error_description"}`:
 
 - `rate_limited` at registration: "Too many app registrations on this server. Try again in {n} seconds."
-- `too_many_clients`: "Soulbeet holds 100 registered apps, all connected. Disconnect one in Settings > Users > Connected apps."
+- `too_many_clients` means all 100 registered apps are connected. Disconnect one in **Settings > Account > Connected apps**.
 - `rate_limited` at the token endpoint: "Too many token requests for this Soulbeet account. Try again in {n} seconds." or "Too many refreshes for this connection. Try again in {n} seconds."
 - `invalid_target`: "resource must be {address}/mcp", as above, or "The refresh token was issued for another address of this server".
 - `invalid_grant`: "The refresh token is unknown, expired or revoked", or "The refresh token was already used; the connection is ended". Connect again.
@@ -524,19 +524,19 @@ The ones you are most likely to see:
 | `invalid_input` | `input` | An argument is missing, has the wrong type or range, or is one the tool does not take; `facts.expected` names what it takes. Also a request the state does not allow, such as running discovery while it is off. | The assistant corrects the call. |
 | `unknown_handle` | `input` | An id that names nothing this user may use: a job, batch, search, candidate, folder, song, album, discovery track, confirmation token or connected app. Another user's id reads the same. | Get the id again from the tool that lists it. |
 | `expired_handle` | `input`, `import`, `delete` | The id was valid but is no longer usable: a search older than 24 hours, a confirmation token used or older than 10 minutes, a replacement consent past its 24 hours, a discovery track no longer pending. | Start again from the step that gave it: a new search or a new preview. |
-| `permission_not_granted` | `input`, `delete`, `share`, `retag` | The app may not do this: file management is off for it (user action `enable_deletion`), admin library access is off (`allow_admin`), or no app may make the change: auto-delete on (`enable_auto_delete`), the promote threshold (`change_discovery_settings`), a 1-star song rating or a rating of a pending discovery track (`rate_in_navidrome`). | Do what the user action says: tick Allow managing library files or Admin library access in **Settings > Account & Apps > Connected apps**, change the setting in **Settings > Library & Quality** (or **Settings > Discovery & Taste** for discovery settings), or rate in Navidrome. |
-| `folder_required` | `input` | There is no personal library folder configured to download or import into. User action `add_folder` when one is missing. | Set your library folder in **Settings > Library & Quality**. |
+| `permission_not_granted` | `input`, `delete`, `share`, `retag` | The app lacks file management (`enable_deletion`) or admin access (`allow_admin`), or the action requires the listener (`enable_auto_delete`, `change_discovery_settings`, `rate_in_navidrome`). | Set permissions under **Settings > Account > Connected apps**. Manage one-star deletion in **My Library**, change the minimum rating in **Advanced > Ratings from other apps**, or rate the song in Navidrome. |
+| `folder_required` | `input` | There is no personal library folder configured to download or import into. User action `add_folder` when one is missing. | Set your library folder in **Settings > My Library**. |
 | `no_listening_data` | `input` | Discovery found nothing played or starred in Navidrome, and no ListenBrainz history, every history having answered. User action `listen_in_navidrome`. | Play or star music in Navidrome, then run discovery again. |
 | `rate_limited` | `input`, `source_search`, `enqueue`, `transfer` | Too many tool calls from this app, 3 source searches already waiting for this user, or 200 unfinished app jobs for this user; or YouTube rate-limited this server, which holds every YouTube Music download for an hour (`retry_after_seconds` says how long is left); or GD Studio refused a download's call for too many requests. | Wait; `retry_after_seconds` says how long where it is known. |
 | `metadata_unavailable` | `metadata`, `input` | MusicBrainz did not answer or answered with an error. At stage `input`, a discovery run had no listening data to start from while a listening history such as ListenBrainz failed; the message names it. | Try again later. |
 | `metadata_not_found` | `metadata` | MusicBrainz has no such recording, release or artist, or a download names an album from a Last.fm search, which Soulbeet no longer uses. | Search again with other words or another id. |
 | `metadata_rate_limited` | `metadata` | MusicBrainz refused for too many requests. | Try again later. |
 | `navidrome_unreachable` | `library_check`, `index`, `playlist`, `delete` | Navidrome did not answer, answered an HTTP error (often a proxy or a wrong `NAVIDROME_URL`), or answered something that is not its API. From `find_duplicates`: Navidrome's pages held fewer songs than it counts. | Check that Navidrome runs and `NAVIDROME_URL` is right; try again. |
-| `navidrome_auth_failed` | `library_check`, `index`, `playlist`, `delete` | Navidrome refused the stored Navidrome password. User action `relink_navidrome`. | Enter your current Navidrome password under Connect Navidrome, in **Settings > Account & Apps**. |
-| `navidrome_not_linked` | `library_check`, `index`, `playlist`, `delete` | The account is not linked to Navidrome or its stored password cannot be read (user action `relink_navidrome`), or `NAVIDROME_URL` is not set (user action `configure_navidrome`). | Enter your Navidrome password under Connect Navidrome, in **Settings > Account & Apps**, or set `NAVIDROME_URL`. |
+| `navidrome_auth_failed` | `library_check`, `index`, `playlist`, `delete` | Navidrome refused the stored Navidrome password. User action `relink_navidrome`. | Enter your current Navidrome password under Connect Navidrome, in **Settings > Account**. |
+| `navidrome_not_linked` | `library_check`, `index`, `playlist`, `delete` | The account is not linked to Navidrome or its stored password cannot be read (user action `relink_navidrome`), or `NAVIDROME_URL` is not set (user action `configure_navidrome`). | Enter your Navidrome password under Connect Navidrome, in **Settings > Account**, or set `NAVIDROME_URL`. |
 | `navidrome_circuit_open` | `library_check`, `index`, `playlist`, `delete` | Navidrome failed 5 times in a row, so Soulbeet sends it nothing for 60 seconds. | Wait a minute; check Navidrome. |
 | `navidrome_refused` | `library_check`, `index`, `playlist`, `delete` | Navidrome answered with an error other than a refused login, for example an account that may not do what was asked. | Read `cause`; trying again gives the same answer. |
-| `backend_not_configured` | `source_search`, `enqueue`, `transfer` | The slskd URL or API key is missing, does not parse, or slskd refused the key; or the download backend is turned off (user action `configure_backend`); or the Internet Archive or NetEase (GD Studio) backend cannot keep its partial files in `DOWNLOAD_PATH` (user action `fix_download_path`), or another Soulbeet server on the same database and downloads folder holds them; or the image lacks yt-dlp, ytmusicapi, deno or ffmpeg for YouTube Music ("Not in this image: use the :full image"); or the AirDC++ address, user or password of the Direct Connect backend is missing or refused, its web user lacks a permission, AirDC++ runs in another language than English, or it does not save into `DOWNLOAD_PATH` (user action `fix_download_path`). | An admin sets the slskd URL and API key, or turns the backend on, in **Settings > Connections & Backends**. |
+| `backend_not_configured` | `source_search`, `enqueue`, `transfer` | The source is off, slskd rejected the key or its address or key is invalid (`configure_backend`). Internet Archive or NetEase may lack access to `DOWNLOAD_PATH` or another instance may hold it. YouTube Music needs yt-dlp, ytmusicapi, deno and ffmpeg from `:full`. Direct Connect needs valid credentials, permissions, English responses and a matching download folder (`fix_download_path`). | An admin can check the source and credentials in **Settings > Connections**. Check `DOWNLOAD_PATH` for staging errors. |
 | `backend_unreachable` | `source_search`, `enqueue`, `transfer` | slskd did not answer, is not connected to the Soulseek network, or is not logged in (then user action `configure_backend`: check slskd's Soulseek user name and password); or archive.org, YouTube, GD Studio or AirDC++ did not answer (GD Studio is left alone for a minute after 5 failed calls in a row), YouTube asks this server to sign in, or AirDC++ is connected to no hub. At `source_search` also: slskd ended the search with an error before any peer answered. | Check slskd; try again later. |
 | `settings_unreadable` | any | Soulbeet could not read its own database. | Check the server's disk and log; try again later. |
 | `backend_response_unreadable` | `source_search`, `enqueue`, `transfer`, `metadata` | slskd, MusicBrainz or GD Studio answered something Soulbeet cannot read. For slskd, user action `update_soulful_or_backend`; for GD Studio too when its API refuses unsigned requests (401). GD Studio naming a file outside NetEase's servers fails the transfer with this code. For YouTube Music, yt-dlp failed on the track or its helper printed something Soulbeet cannot read: an image with a newer yt-dlp usually fixes it. | Update Soulbeet or slskd so that their versions match. |
@@ -585,7 +585,7 @@ The ones you are most likely to see:
 | `import_library_locked` | `import` | The beets library database stayed locked: another program had it open, or it sits on a network share, where SQLite cannot lock files. Soulbeet tries the import again by itself a few times; `retry_after_seconds` says when the next try is. | Wait for the next try. When the tries run out, close the other program, or keep Soulbeet's data folder on a local disk ([beets.md](beets.md#library-databases)), then retry. |
 | `import_idle_timeout` | `import` | beets printed nothing for too long and was stopped. | Try again later. |
 | `import_total_timeout` | `import` | beets ran past its time limit and was stopped. | Try again later. |
-| `importer_broken` | `import` | beets is not set up so that Soulbeet can run it. User action `fix_importer`. | Fix the beets setup; **Settings > System & Health** shows the problem. |
+| `importer_broken` | `import` | beets cannot run. User action `fix_importer`. | Check **Settings > System** for the setup problem. |
 | `import_as_is_missing_tags` | `import` | An as-is import was refused: some files lack artist and title tags (and album, in album mode). | Choose a match instead. |
 | `import_choice_invalid` | `input`, `import` | The chosen candidate is not one beets found, or a MusicBrainz link names the wrong kind of entry. | Choose again. |
 | `import_files_gone` | `import` | The downloaded files kept for the decision were deleted. | Dismiss the job, or download again. |
@@ -608,8 +608,8 @@ The ones you are most likely to see:
 | `delete_changed_since_preview` | `delete` | The file changed after the preview, or was not in it. | Preview again. |
 | `delete_failed` | `delete`, `import` | The system refused to remove a file every check allowed; the message gives its reason. | Fix the file's permissions. |
 | `delete_daily_limit` | `delete` | 100 tracks were deleted through apps in the last 24 hours, or more than 100 were asked at once. | Wait until the time the message names. |
-| `share_recipient_disabled` | `share` | The target user has disabled incoming track shares (`accept_shares` is off). | Choose another recipient or ask the user to enable incoming shares in **Settings > Library & Quality**. |
-| `share_no_target_folder` | `share` | The target user does not have a configured personal library folder yet. | Have an admin or the recipient ensure their personal library folder exists in **Settings > Library & Quality** (or **Settings > Users & Libraries** for admins). |
+| `share_recipient_disabled` | `share` | The target user has disabled incoming track shares (`accept_shares` is off). | Choose another recipient or ask the user to enable incoming shares in **Settings > My Library**. |
+| `share_no_target_folder` | `share` | The target user does not have a configured personal library folder yet. | Have an admin or the recipient ensure their personal library folder exists in **Settings > My Library** (or **Settings > Users & Libraries** for admins). |
 | `share_self_disallowed` | `share` | A user cannot share tracks to their own account. | Choose another household user from `list_share_recipients`. |
 | `share_target_exists` | `share` | A file already exists at the exact destination path in the recipient's library folder. | Nothing to overwrite; sharing never replaces existing files in another user's library. |
 | `share_already_in_library` | `share` | The recipient's library already holds a copy of this song (matching recording MBID or normalized artist and title). | Nothing to share; the recipient already has the track. |
@@ -629,20 +629,20 @@ A failure only a person can fix carries a `user_action` with a code, what to do 
 
 | Code | What | Where |
 |---|---|---|
-| `configure_backend` | "Set the slskd URL and API key", "Check the Soulseek username and password slskd signs in with", or "Turn on {backend}" | "Settings > Config", "slskd", or "Settings > Config > Connections" |
+| `configure_backend` | "Set the slskd URL and API key", "Check the Soulseek username and password slskd signs in with", or "Turn on {backend}" | "Settings > Connections" or "slskd" |
 | `upgrade_backend` | "Upgrade slskd to 0.26 or newer" | "slskd" |
 | `update_soulful_or_backend` | "Update Soulbeet or slskd so that Soulbeet can read slskd's answers again" | "Soulbeet and slskd" |
-| `fix_importer` | "Fix the beets setup: {problem}" | "Settings > Config" |
+| `fix_importer` | "Fix the beets setup: {problem}" | "Settings > System" |
 | `fix_download_path` | "Make the folder the download backend saves into readable by Soulbeet at {DOWNLOAD_PATH}" | "DOWNLOAD_PATH and the volume mounted there" |
 | `free_disk_space` | "Free disk space: {message}" | "The disk that holds the path in the message" |
-| `relink_navidrome` | "Enter your current Navidrome password under Connect Navidrome", "Sign in to Soulbeet once as a Navidrome admin, so Soulbeet can list Navidrome's users", or "Have every Navidrome user sign in to Soulbeet once, so Soulbeet can read their ratings" | "Soulbeet's Settings > Users" for the first, "Soulbeet sign-in" for the others |
+| `relink_navidrome` | "Enter your current Navidrome password under Connect Navidrome", "Sign in to Soulbeet once as a Navidrome admin, so Soulbeet can list Navidrome's users", or "Have every Navidrome user sign in to Soulbeet once, so Soulbeet can read their ratings" | "Soulbeet's Settings > Account" for the first, "Soulbeet sign-in" for the others |
 | `configure_navidrome` | "Set NAVIDROME_URL to the address of your Navidrome server", "Make Navidrome's music folder readable by Soulbeet at Navidrome's library path, or set NAVIDROME_MUSIC_PATH to where Soulbeet sees Navidrome's default library", or "Give every Navidrome account linked to Soulbeet access to this track's library, so Soulbeet can read their ratings of it" | "Soulbeet's environment", or "Navidrome's user settings" |
-| `enable_deletion` | "Allow managing library files for this app" | "Settings > Users > Connected apps" |
+| `enable_deletion` | "Allow managing library files for this app" | "Settings > Account > Connected apps" |
 | `enable_indexing` | "Sign in to Soulbeet once as a Navidrome admin, enable Navidrome's file watcher, or set a scan schedule" | "Soulbeet sign-in or Navidrome" |
-| `add_folder` | "Set your library folder" | "Settings > Library" |
+| `add_folder` | "Set your library folder" | "Settings > My Library" |
 | `rate_in_navidrome` | "Rate the song 1 star yourself in Navidrome", or "Rate the song yourself in Navidrome" | "Navidrome" |
-| `enable_auto_delete` | "Turn on auto-delete yourself" | "Soulbeet Settings > Library" |
-| `change_discovery_settings` | "Change the discovery promote threshold yourself" | "Soulbeet Settings > Library" |
+| `enable_auto_delete` | "Turn on auto-delete yourself" | "Soulbeet Settings > My Library" |
+| `change_discovery_settings` | "Change the discovery promote threshold yourself" | "Soulbeet Settings > Advanced > Ratings from other apps" |
 | `listen_in_navidrome` | "Play or star music in Navidrome" | "Navidrome" |
 
 ## Failure causes
@@ -681,7 +681,7 @@ Downloads and imports:
 Ratings, discovery and playlists:
 
 22. A connected app's rating is refused when it could lead to a deletion later, whatever its switch and your settings: a 1-star song rating, and any rating of a pending discovery track other than clearing it. No app can change the discovery promote threshold. While you have pending discovery tracks, a rating also needs Soulbeet to find the song's file, and is refused when it cannot (the music folder or `NAVIDROME_MUSIC_PATH` is wrong).
-23. Navidrome's scanner can give a newly staged discovery file the id and rating of a missing library song. An app's earlier 5-star rating of that song then reads as the track's, and the next sync, yours or the 6-hourly one, promotes the track and replaces any earlier copy as Soulbeet's own deletion, outside the app's daily limit. This is rare and not closed.
+23. Navidrome can give a new Discovery file the ID and rating of a missing library song. If ratings from other apps are enabled, a high rating can cause the next sync to keep the pick and replace an earlier copy. This happens outside the connected app’s daily limit.
 24. A batch whose playlist could not begin, and whose removal then failed, shows in `list_batches` until it is pruned, 30 days after it was made.
 
 The delete tools:
@@ -712,12 +712,12 @@ What exposing Soulbeet to MCP clients adds:
 
 The release that adds MCP access changes these on the first start:
 
-- `MCP` is on unless you set it off, but the endpoints stay closed until the Security Checks in **Settings > System & Health** pass.
+- `MCP` is on unless you set it off, but the endpoints stay closed until the Security Checks in **Settings > System** pass.
 - A `SECRET_KEY` under 32 bytes is no longer used, nor the key built into earlier versions for installs without `SECRET_KEY`: Soulbeet signs sessions with the key it generates in `secret.key`. Everyone is signed out once; stored Navidrome passwords are stored again under the new key on that start.
-- `NAVIDROME_MUSIC_PATH` now names where Soulbeet sees the root of Navidrome's default library, not Navidrome's own path. If you set it for an earlier version, change it to the path inside the Soulbeet container, or remove it. While it names no folder Soulbeet can see, the startup log and **Settings > Library & Quality > Deletion Checks** say so, and every deletion in that library is refused with `delete_path_unresolved`.
+- `NAVIDROME_MUSIC_PATH` now names where Soulbeet sees the root of Navidrome's default library, not Navidrome's own path. If you set it for an earlier version, change it to the path inside the Soulbeet container, or remove it. While it names no folder Soulbeet can see, the startup log and **Settings > My Library > Deletion Checks** say so, and every deletion in that library is refused with `delete_path_unresolved`.
 - The web page's download updates socket opens only from a page at the address the request was sent to or at `PUBLIC_URL`, so a reverse proxy must pass the public name in `Host` or `X-Forwarded-Host`, or `PUBLIC_URL` must be set.
 - A browser tab left open across the upgrade cannot read a Deletion History row of reason `cleanup` until it reloads.
-- The checks' messages no longer name file paths, in **Settings > Library & Quality** ("Kept by auto-delete") and in import notes.
+- The checks' messages no longer name file paths, in **Settings > My Library** ("Kept by auto-delete") and in import notes.
 - Turning on **Allow deleting music** for an app asks first, with the text quoted under [Connected apps](#connected-apps).
 
 The release that removes Last.fm changes the tools:

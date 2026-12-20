@@ -16,7 +16,7 @@ The Studio UI exposes enabled backends in two ways:
 
 - **Unified search and manual source picker**: the search view queries `GET /api/backends/enabled` to discover every active backend. When picking sources manually, results from all enabled backends appear together under **All Sources**, with dynamic per-backend filter pills so users can narrow down to any enabled source.
 - **1-tap Acquire & Play fast-path**: clicking play on an unowned track checks the user's Navidrome library first and starts playing immediately if the track is already owned. Otherwise Soulbeet splits enabled backends into a fast tier (`Delivery::LossyOnly` backends when `prefer_fast` is enabled) and an archival tier (`Delivery::AsFound` backends such as Soulseek and Internet Archive), searching the fast tier first so playback starts without waiting on a slow P2P sweep and falling back to the archival tier when no high-confidence match is found. Real-time stages (`Acquiring -> Importing -> Indexing -> Ready`) stream over the user WebSocket for automatic playback handoff.
-- **On-Keep archival FLAC upgrade**: lossy fast acquisitions are recorded in `fast_acquisitions` without auto-upgrading. Only when the user explicitly Keeps, Stars, or Promotes the track does Soulbeet enqueue a low-priority background upgrade job on an archival backend to replace the lossy file with a lossless FLAC copy.
+- **Quality upgrades** use `fast_acquisitions` to track eligible downloads. The `archival_upgrade_mode` account setting allows automatic FLAC replacements for all eligible songs (`all_lossy`, new accounts), limits them to favorites and kept tracks (`kept_only`), or disables automatic replacements (`off`). See [automatic quality upgrades](discovery.md#automatic-quality-upgrades).
 
 ## The contract
 
@@ -83,7 +83,7 @@ Each of these takes one block per backend:
 The switch is the app_config key `<id>_enabled`, `"true"` while on; no key is off. Only an admin changes it, through `set_backend_enabled`. Turning a backend off:
 
 1. deletes the key;
-2. drops the built backend (`reload_download_backend(id)`). This waits for a build in flight, so from then on every lookup reads the switch and answers "{name} is turned off in Settings > Config > Connections" (`backend_not_configured`, user action `configure_backend`);
+2. drops the built backend (`reload_download_backend(id)`). This waits for a build in flight, so from then on every lookup reads the switch and answers "{name} is turned off in Settings > Connections" (`backend_not_configured`, user action `configure_backend`).
 3. calls `stop_backend(id)`: every search and unfinished transfer it runs stops, their partial files are deleted and their transfer book entries forgotten. Entries of finished transfers stay. A handle taken before the drop is refused `download` and `start_search` from then on, until the backend is built again.
 
 Batches still on it then fail through the monitor's lookup with that text. Finished files and their records stay. Turning a backend on writes the key and drops the built backend, so the next lookup builds it. Saving the slskd settings drops only slskd.

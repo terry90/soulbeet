@@ -1388,7 +1388,7 @@ fn pick_reason_label(
         if c_sonic > best_contrib && sv >= 0.45 {
             best_contrib = c_sonic;
             best_label = if sv >= 0.72 {
-                "Sonic match"
+                "Similar sound"
             } else {
                 "Similar vibe"
             };
@@ -2292,7 +2292,7 @@ mod tests {
         assert!(used_sonic);
         assert_eq!(picked.len(), 2);
         assert_eq!(picked[0].song.id, "s-close");
-        assert_eq!(picked[0].reason_label, "Sonic match");
+        assert_eq!(picked[0].reason_label, "Similar sound");
         // Skipped artist ("Artist D") must be avoided in favor of non-skipped artists.
         assert!(!picked.iter().any(|p| p.song.id == "s-skip"));
         assert!(!picked.iter().any(|p| p.song.id == "s-skip-other"));

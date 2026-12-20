@@ -1,6 +1,6 @@
 # NetEase (GD Studio)
 
-This download source finds tracks in NetEase Cloud Music's catalogue through GD Studio's public API (`music-api.gdstudio.xyz`) and downloads them from NetEase's file servers inside Soulbeet. It needs no account, no key and nothing to install. It is off until an admin turns it on in Settings > Config > Connections.
+This download source finds tracks in NetEase Cloud Music's catalogue through GD Studio's public API (`music-api.gdstudio.xyz`) and downloads them from NetEase's file servers inside Soulbeet. It needs no account, no key and nothing to install. It is off until an admin turns it on in Settings > Connections.
 
 ## The operator's terms
 
@@ -62,7 +62,7 @@ Downloads are kept in memory. After a restart Soulbeet no longer has the unfinis
 
 ## Turning it off
 
-Turning it off stops its searches and its unfinished downloads and deletes their partial files. Downloads still waiting on it fail with "NetEase (GD Studio) is turned off in Settings > Config > Connections". Files it finished stay in their batch folders.
+Turning it off stops its searches and its unfinished downloads and deletes their partial files. Downloads still waiting on it fail with "NetEase (GD Studio) is turned off in Settings > Connections". Files it finished stay in their batch folders.
 
 ## What GD Studio and NetEase see
 

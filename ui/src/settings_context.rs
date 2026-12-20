@@ -1,6 +1,8 @@
 use crate::Auth;
 use api::{UpdateUserSettings, UserSettings};
 use dioxus::prelude::*;
+use futures::channel::{mpsc, oneshot};
+use futures::StreamExt;
 
 #[derive(PartialEq, Clone, Copy, Debug, Default)]
 pub enum SearchType {
@@ -27,13 +29,6 @@ impl From<&str> for SearchType {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum SettingsLoadState {
-    Idle,
-    Loading(String),
-    Loaded(String),
-}
-
 /// Shared live discovery progress pushed over WebSocket so `ui` components (like
 /// `DiscoveryOverview`) consume pushed progress and skip polling while WS is connected.
 #[derive(Clone, Copy, Debug)]
@@ -42,14 +37,93 @@ pub struct LiveDiscoverySync {
     pub ws_connected: Signal<bool>,
 }
 
-/// Settings context that provides access to user settings throughout the app.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum History {
+    Confirmed,
+    Saving,
+    AwaitingRefresh,
+}
+
+type SaveResult = Result<UserSettings, ServerFnError>;
+
+enum Request {
+    Refresh(u64),
+    Save(Box<UpdateUserSettings>, oneshot::Sender<SaveResult>),
+}
+
+#[derive(Clone, Debug)]
+struct Session {
+    user_id: String,
+    generation: u64,
+}
+
+impl Session {
+    fn current(&self, auth: Auth) -> bool {
+        auth.peek_session_generation() == self.generation
+            && auth.peek_user_id().as_ref() == Some(&self.user_id)
+    }
+}
+
+fn rejected() -> ServerFnError {
+    ServerFnError::ServerError {
+        code: api::REFUSAL_CODE,
+        message: crate::components::error_display::current_translator()
+            .errors_try_again()
+            .to_string(),
+        details: None,
+    }
+}
+
+/// Bind edits to the version the listener saw, before waiting for other saves.
+fn bind_update(update: &mut UpdateUserSettings, base: &UserSettings) -> Result<(), ServerFnError> {
+    if !base.supports_settings_preconditions
+        || update
+            .expected_user_id
+            .as_ref()
+            .is_some_and(|id| id != &base.user_id)
+    {
+        return Err(rejected());
+    }
+    update.expected_user_id = Some(base.user_id.clone());
+    if update.scrobble_discovery_previews.is_some() {
+        update
+            .expected_scrobble_discovery_generation
+            .get_or_insert(base.scrobble_discovery_generation);
+    }
+    if update.discovery_profiles.is_some() {
+        update
+            .expected_discovery_profiles
+            .get_or_insert_with(|| base.discovery_profiles.clone());
+    }
+    if update.discovery_track_count.is_some() {
+        update
+            .expected_discovery_track_count
+            .get_or_insert_with(|| base.discovery_track_count.clone());
+    }
+    if update.discovery_lifetime_days.is_some() {
+        update
+            .expected_discovery_lifetime_days
+            .get_or_insert_with(|| base.discovery_lifetime_days.clone());
+    }
+    if update.discovery_playlist_name.is_some() {
+        update
+            .expected_discovery_playlist_name
+            .get_or_insert_with(|| base.discovery_playlist_name.clone());
+    }
+    Ok(())
+}
+
+/// Confirmed account settings shared by the player and the settings panels.
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
     state: Signal<Option<UserSettings>>,
     loaded: Signal<bool>,
     auth: Option<Auth>,
-    load_state: Option<Signal<SettingsLoadState>>,
-    fetch_generation: Option<Signal<u64>>,
+    rendered_session: Option<u64>,
+    session: Signal<Option<Session>>,
+    requests: Signal<Option<mpsc::UnboundedSender<Request>>>,
+    fetch_generation: Signal<u64>,
+    history: Signal<History>,
 }
 
 impl Settings {
@@ -58,8 +132,11 @@ impl Settings {
             state,
             loaded,
             auth: None,
-            load_state: None,
-            fetch_generation: None,
+            rendered_session: None,
+            session: Signal::new(None),
+            requests: Signal::new(None),
+            fetch_generation: Signal::new(0),
+            history: Signal::new(History::Confirmed),
         }
     }
 
@@ -68,206 +145,323 @@ impl Settings {
         self
     }
 
-    fn with_load_state(mut self, load_state: Signal<SettingsLoadState>) -> Self {
-        self.load_state = Some(load_state);
-        self
+    fn invalidate_reads(&self) -> u64 {
+        let next = self.fetch_generation.peek().wrapping_add(1);
+        let mut generation = self.fetch_generation;
+        generation.set(next);
+        next
     }
 
-    fn with_fetch_generation(mut self, fetch_generation: Signal<u64>) -> Self {
-        self.fetch_generation = Some(fetch_generation);
-        self
-    }
-
-    /// Silently revalidates settings from the server without resetting `loaded` or clearing
-    /// current state, and writes only when the fetched settings differ.
+    /// Keep confirmed settings visible during refresh. A retry after a failed
+    /// initial load returns to the loading state.
     pub fn refresh_silently(&self) {
-        let auth = self.auth;
-        let expected_user = auth.and_then(|a| a.peek_user_id());
-        if auth.is_some() && expected_user.is_none() {
+        let Some(auth) = self.auth else { return };
+        if !self
+            .session
+            .peek()
+            .as_ref()
+            .is_some_and(|s| s.current(auth))
+        {
             return;
         }
-        let generation = self.fetch_generation.map(|mut fg| {
-            let next = fg.peek().wrapping_add(1);
-            fg.set(next);
-            next
-        });
-        let mut state_sig = self.state;
-        let fetch_gen_sig = self.fetch_generation;
-        spawn(async move {
-            let result = match auth {
-                Some(a) => a.call(api::get_user_settings()).await,
-                None => api::get_user_settings().await,
-            };
-            if let (Some(fg), Some(expected_gen)) = (fetch_gen_sig, generation) {
-                if *fg.peek() != expected_gen {
-                    return;
-                }
-            }
-            if let (Some(a), Some(ref uid)) = (auth, expected_user) {
-                if a.peek_user_id().as_deref() != Some(uid.as_str()) {
-                    return;
-                }
-            }
-            if let Ok(settings) = result {
-                if state_sig.peek().as_ref() != Some(&settings) {
-                    state_sig.set(Some(settings));
-                }
-            }
-        });
+        if self.state.peek().is_none() {
+            let mut loaded = self.loaded;
+            loaded.set(false);
+        }
+        if let Some(requests) = self.requests.peek().as_ref() {
+            let _ = requests.unbounded_send(Request::Refresh(self.invalidate_reads()));
+        }
     }
 
-    /// Get the current user settings, if loaded.
+    /// A remote change invalidates consent until this account is read again.
+    pub fn refresh_history(mut self) {
+        if *self.history.peek() != History::Saving {
+            self.history.set(History::AwaitingRefresh);
+        }
+        self.refresh_silently();
+    }
+
     pub fn get(&self) -> Option<UserSettings> {
+        if !self.is_loaded() {
+            return None;
+        }
         self.state.read().clone()
     }
 
-    /// Check if settings have finished loading.
-    ///
-    /// When an `Auth` context is attached, this returns `false` while logged out
-    /// or while the authenticated user's settings fetch is still in flight, and
-    /// returns `true` once the fetch completes (either with settings or a terminal
-    /// non-401 error).
+    /// A failed initial load completes with no snapshot. Callers must offer retry.
     pub fn is_loaded(&self) -> bool {
-        if !*self.loaded.read() {
-            return false;
-        }
         if let Some(auth) = self.auth {
-            let Some(current_user) = auth.user_id() else {
+            let generation = auth.session_generation();
+            let user_id = auth.user_id();
+            if !self
+                .session
+                .read()
+                .as_ref()
+                .is_some_and(|s| s.generation == generation && Some(&s.user_id) == user_id.as_ref())
+            {
                 return false;
-            };
-            if let Some(load_state) = self.load_state {
-                return matches!(
-                    &*load_state.read(),
-                    SettingsLoadState::Loaded(uid) if uid == &current_user
-                );
             }
         }
-        true
+        *self.loaded.read()
     }
 
-    /// Check if settings are still loading (inverse of is_loaded for convenience).
     pub fn is_loading(&self) -> bool {
         !self.is_loaded()
     }
 
-    /// Get the last used search type.
+    /// Playback may use only the confirmed generation for this login.
+    pub fn preview_history(&self) -> Option<i64> {
+        if self.auth.is_none() || !self.is_loaded() || *self.history.read() != History::Confirmed {
+            return None;
+        }
+        let state = self.state.read();
+        let s = state.as_ref()?;
+        (s.supports_settings_preconditions
+            && s.scrobble_discovery_previews
+            && s.scrobble_discovery_generation > 0)
+            .then_some(s.scrobble_discovery_generation)
+    }
+
     pub fn last_search_type(&self) -> SearchType {
-        self.state
-            .read()
+        self.get()
             .as_ref()
             .and_then(|s| s.last_search_type.as_deref())
             .map(SearchType::from)
             .unwrap_or_default()
     }
 
-    /// Update settings (call after successful API update).
-    pub fn set(&mut self, settings: UserSettings) {
-        self.state.set(Some(settings));
-    }
-
-    /// Update settings on the server and refresh local state.
-    pub async fn update(
+    fn install(
         &mut self,
-        update: UpdateUserSettings,
-    ) -> Result<UserSettings, ServerFnError> {
-        let result = match self.auth {
-            Some(auth) => auth.call(api::update_user_settings(update)).await?,
-            None => api::update_user_settings(update).await?,
-        };
-        self.state.set(Some(result.clone()));
-        Ok(result)
+        session: &Session,
+        mut settings: UserSettings,
+    ) -> Result<(), ServerFnError> {
+        if !self.auth.is_some_and(|auth| session.current(auth)) {
+            return Err(rejected());
+        }
+        if settings.user_id != session.user_id {
+            self.state.set(None);
+            return Err(rejected());
+        }
+        if settings.supports_settings_preconditions
+            && self.state.peek().as_ref().is_some_and(|s| {
+                settings.scrobble_discovery_generation < s.scrobble_discovery_generation
+            })
+        {
+            return Err(rejected());
+        }
+        if *self.history.peek() == History::AwaitingRefresh {
+            self.history.set(History::Confirmed);
+        }
+        settings.playlist_repairs.clear();
+        if self.state.peek().as_ref() != Some(&settings) {
+            self.state.set(Some(settings));
+        }
+        Ok(())
     }
 
-    /// Convenience method to update just the last search type.
+    fn fetch(mut self, auth: Auth, session: Session, generation: u64) {
+        spawn(async move {
+            if !session.current(auth) || *self.fetch_generation.peek() != generation {
+                return;
+            }
+            let result = auth.call(api::get_user_settings()).await;
+            if !session.current(auth) || *self.fetch_generation.peek() != generation {
+                return;
+            }
+            if let Ok(settings) = result {
+                let _ = self.install(&session, settings);
+            }
+            if !*self.loaded.peek() {
+                self.loaded.set(true);
+            }
+        });
+    }
+
+    async fn save<F: std::future::Future<Output = SaveResult>>(
+        &mut self,
+        session: &Session,
+        mut update: UpdateUserSettings,
+        submit: impl FnOnce(UpdateUserSettings) -> F,
+    ) -> SaveResult {
+        let base = self.state.peek().clone().ok_or_else(rejected)?;
+        if !base.supports_settings_preconditions || base.user_id != session.user_id {
+            return Err(rejected());
+        }
+        if update.scrobble_discovery_previews.is_some()
+            && update.expected_scrobble_discovery_generation
+                != Some(base.scrobble_discovery_generation)
+        {
+            return Err(rejected());
+        }
+        if !update.retain_changes(&base) {
+            return Ok(base);
+        }
+        if update.endless_enabled.is_some() {
+            update
+                .expected_endless_enabled
+                .get_or_insert(base.endless_enabled);
+        }
+        if update.endless_feel.is_some() {
+            update
+                .expected_endless_feel
+                .get_or_insert_with(|| base.endless_feel.clone());
+        }
+        if update.endless_batch_size.is_some() {
+            update
+                .expected_endless_batch_size
+                .get_or_insert(base.endless_batch_size);
+        }
+        if update.endless_trigger_remaining.is_some() {
+            update
+                .expected_endless_trigger_remaining
+                .get_or_insert(base.endless_trigger_remaining);
+        }
+        if update.endless_include_discovery.is_some() {
+            update
+                .expected_endless_include_discovery
+                .get_or_insert(base.endless_include_discovery);
+        }
+        self.invalidate_reads();
+        let history = update.scrobble_discovery_previews;
+        let saved = submit(update).await?;
+        if history.is_some_and(|enabled| {
+            !saved.supports_settings_preconditions
+                || saved.scrobble_discovery_previews != enabled
+                || base.scrobble_discovery_generation.checked_add(1)
+                    != Some(saved.scrobble_discovery_generation)
+        }) {
+            return Err(rejected());
+        }
+        self.install(session, saved.clone())?;
+        Ok(saved)
+    }
+
+    /// Writes belong to the provider, so closing the editor cannot cancel a save.
+    fn start_session(mut self, auth: Auth, user_id: String, generation: u64) {
+        let (requests, mut queue) = mpsc::unbounded();
+        let session = Session {
+            user_id,
+            generation,
+        };
+        self.session.set(Some(session.clone()));
+        self.requests.set(Some(requests));
+        self.refresh_silently();
+        spawn(async move {
+            while let Some(request) = queue.next().await {
+                if !session.current(auth) {
+                    break;
+                }
+                match request {
+                    Request::Refresh(generation) => self.fetch(auth, session.clone(), generation),
+                    Request::Save(update, reply) => {
+                        let history = update.scrobble_discovery_previews.is_some();
+                        let result = self
+                            .save(&session, *update, move |update| async move {
+                                auth.call(api::update_user_settings(update)).await
+                            })
+                            .await;
+                        if !session.current(auth) {
+                            break;
+                        }
+                        if history {
+                            self.history.set(if result.is_ok() {
+                                History::Confirmed
+                            } else {
+                                History::AwaitingRefresh
+                            });
+                        }
+                        if result.is_err() {
+                            self.refresh_silently();
+                        }
+                        let _ = reply.send(result);
+                    }
+                }
+            }
+        });
+    }
+
+    pub async fn update(&mut self, mut update: UpdateUserSettings) -> SaveResult {
+        let auth = self.auth.ok_or_else(rejected)?;
+        let session = self
+            .session
+            .peek()
+            .clone()
+            .filter(|s| {
+                s.current(auth)
+                    && self
+                        .rendered_session
+                        .is_none_or(|generation| generation == s.generation)
+            })
+            .ok_or_else(rejected)?;
+        let base = self.state.peek().clone().ok_or_else(rejected)?;
+        bind_update(&mut update, &base)?;
+        let history = update.scrobble_discovery_previews.is_some();
+        if history && *self.history.peek() == History::Saving {
+            return Err(rejected());
+        }
+        let (reply, result) = oneshot::channel();
+        self.requests
+            .peek()
+            .as_ref()
+            .ok_or_else(rejected)?
+            .unbounded_send(Request::Save(Box::new(update), reply))
+            .map_err(|_| rejected())?;
+        if history {
+            self.history.set(History::Saving);
+        }
+        let saved = result.await.map_err(|_| rejected())?;
+        if !session.current(auth) {
+            return Err(rejected());
+        }
+        saved
+    }
+
     pub async fn set_last_search_type(
         &mut self,
         search_type: SearchType,
     ) -> Result<(), ServerFnError> {
-        let update = UpdateUserSettings {
+        self.update(UpdateUserSettings {
             last_search_type: Some(search_type.as_str().to_string()),
             ..Default::default()
-        };
-        self.update(update).await?;
+        })
+        .await?;
         Ok(())
     }
 }
 
-/// Hook to access the settings context.
 pub fn use_settings() -> Settings {
-    use_context::<Settings>()
+    let mut settings = use_context::<Settings>();
+    // A callback that first runs after a login change still belongs to the old screen.
+    settings.rendered_session = settings.auth.map(|auth| auth.session_generation());
+    settings
 }
 
-/// Provider component that loads settings and makes them available via context.
-/// Tracks the authenticated user so logout resets cleanly and logging back in
-/// never exposes a stale `loaded == true` state while settings are still loading.
 #[component]
 pub fn SettingsProvider(children: Element) -> Element {
     let auth = try_use_context::<Auth>();
-
-    let mut settings_state = use_signal(|| None::<UserSettings>);
-    let mut loaded_signal = use_signal(|| false);
-    let mut load_state = use_signal(|| SettingsLoadState::Idle);
-    let mut fetch_generation = use_signal(|| 0u64);
-
+    let mut settings = use_context_provider(|| {
+        Settings::new(Signal::new(None), Signal::new(auth.is_none())).with_auth(auth)
+    });
     use_effect(move || {
-        let Some(auth) = auth else {
-            settings_state.set(None);
-            load_state.set(SettingsLoadState::Idle);
-            loaded_signal.set(true);
-            return;
-        };
-
-        let Some(user_id) = auth.user_id() else {
-            fetch_generation.with_mut(|g| *g = g.wrapping_add(1));
-            settings_state.set(None);
-            load_state.set(SettingsLoadState::Idle);
-            loaded_signal.set(false);
-            return;
-        };
-
-        let already_active = matches!(
-            &*load_state.peek(),
-            SettingsLoadState::Loading(uid) | SettingsLoadState::Loaded(uid) if uid == &user_id
-        );
-        if already_active {
+        let Some(auth) = auth else { return };
+        let generation = auth.session_generation();
+        let user_id = auth.user_id();
+        if settings
+            .session
+            .peek()
+            .as_ref()
+            .is_some_and(|s| s.current(auth))
+        {
             return;
         }
-
-        let generation = {
-            let mut g = fetch_generation.write();
-            *g = g.wrapping_add(1);
-            *g
-        };
-        settings_state.set(None);
-        loaded_signal.set(false);
-        load_state.set(SettingsLoadState::Loading(user_id.clone()));
-
-        spawn(async move {
-            let result = auth.call(api::get_user_settings()).await;
-            if *fetch_generation.peek() != generation {
-                return;
-            }
-            if auth.peek_user_id().as_deref() != Some(user_id.as_str()) {
-                return;
-            }
-            match result {
-                Ok(settings) => {
-                    settings_state.set(Some(settings));
-                }
-                Err(_) => {
-                    settings_state.set(None);
-                }
-            }
-            load_state.set(SettingsLoadState::Loaded(user_id));
-            loaded_signal.set(true);
-        });
-    });
-
-    use_context_provider(|| {
-        Settings::new(settings_state, loaded_signal)
-            .with_auth(auth)
-            .with_load_state(load_state)
-            .with_fetch_generation(fetch_generation)
+        settings.session.set(None);
+        settings.requests.set(None);
+        settings.state.set(None);
+        settings.loaded.set(false);
+        settings.history.set(History::Confirmed);
+        if let Some(user_id) = user_id {
+            settings.start_session(auth, user_id, generation);
+        }
     });
 
     rsx! { {children} }
@@ -303,66 +497,169 @@ mod tests {
         assert!(html.contains("ok"), "{html}");
     }
 
+    fn signed_in() -> (Settings, Auth, Session) {
+        let auth = Auth::new(Signal::new(Some(auth_response("u1"))));
+        let session = Session {
+            user_id: "u1".into(),
+            generation: auth.peek_session_generation(),
+        };
+        let mut settings = Settings::new(
+            Signal::new(Some(UserSettings::defaults("u1"))),
+            Signal::new(true),
+        )
+        .with_auth(Some(auth));
+        settings.session.set(Some(session.clone()));
+        (settings, auth, session)
+    }
+
     #[test]
     fn settings_is_loaded_stays_false_across_logout_and_relogin_until_user_fetch_completes() {
         let dom = VirtualDom::new(|| rsx! {});
         dom.in_scope(ScopeId::ROOT, || {
-            let mut auth_signal = Signal::new(None::<AuthResponse>);
-            let mut auth = Auth::new(auth_signal);
-            let mut state = Signal::new(None::<UserSettings>);
-            let mut loaded = Signal::new(false);
-            let mut load_state = Signal::new(SettingsLoadState::Idle);
-
-            let settings = Settings::new(state, loaded)
-                .with_auth(Some(auth))
-                .with_load_state(load_state);
-
-            // Logged out: not loaded.
-            assert!(!settings.is_loaded());
-
-            // Login starts: fetch in flight for u1 -> still not loaded.
-            auth.login(auth_response("u1"));
-            load_state.set(SettingsLoadState::Loading("u1".to_string()));
-            assert!(!settings.is_loaded());
-
-            // Fetch completes for u1 -> loaded.
-            state.set(Some(UserSettings::default()));
-            load_state.set(SettingsLoadState::Loaded("u1".to_string()));
-            loaded.set(true);
-            assert!(settings.is_loaded());
-
-            // Non-user auth mutation (e.g. navidrome status) keeps u1 loaded.
+            let (mut settings, mut auth, mut session) = signed_in();
             auth.set_navidrome_status(shared::system::NavidromeStatus::Connected);
             assert!(settings.is_loaded());
+            auth.sync_initial(None);
+            assert!(settings.is_loading());
+            assert!(settings.get().is_none());
 
-            // Logout immediately makes is_loaded() false even before effect clears signals.
-            auth_signal.set(None);
-            assert!(!settings.is_loaded());
-
-            // Logout effect resets state cleanly.
-            state.set(None);
-            load_state.set(SettingsLoadState::Idle);
-            loaded.set(false);
-            assert!(!settings.is_loaded());
-
-            // Re-login as u1 while fetch is still in flight -> must NOT report loaded.
             auth.login(auth_response("u1"));
-            load_state.set(SettingsLoadState::Loading("u1".to_string()));
-            assert!(!settings.is_loaded());
-
-            // Terminal error completion for u1 still marks loaded so UI does not hang.
-            state.set(None);
-            load_state.set(SettingsLoadState::Loaded("u1".to_string()));
-            loaded.set(true);
+            assert!(settings.is_loading());
+            assert!(settings
+                .install(&session, UserSettings::defaults("u1"))
+                .is_err());
+            session.generation = auth.peek_session_generation();
+            settings.loaded.set(false);
+            settings.state.set(None);
+            settings.session.set(Some(session));
+            assert!(settings.is_loading());
+            // A terminal load failure lets the screen show retry, with no editable defaults.
+            settings.loaded.set(true);
             assert!(settings.is_loaded());
+            assert!(settings.get().is_none());
 
-            // Direct user switch from u1 to u2 immediately reports not loaded.
             auth.login(auth_response("u2"));
             assert!(!settings.is_loaded());
+        });
+    }
 
-            // Once u2 finishes loading, is_loaded() becomes true again.
-            load_state.set(SettingsLoadState::Loaded("u2".to_string()));
-            assert!(settings.is_loaded());
+    #[test]
+    fn only_a_confirmed_current_generation_can_count_plays() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let (mut settings, mut auth, session) = signed_in();
+            let mut user = UserSettings::defaults("u1");
+            user.scrobble_discovery_previews = true;
+            settings.install(&session, user.clone()).unwrap();
+            assert_eq!(settings.preview_history(), None);
+            user.scrobble_discovery_generation = 3;
+            settings.install(&session, user.clone()).unwrap();
+            assert_eq!(settings.preview_history(), Some(3));
+            settings.refresh_history();
+            assert_eq!(settings.preview_history(), None);
+            let mut stale = user.clone();
+            stale.scrobble_discovery_generation = 1;
+            assert!(settings.install(&session, stale).is_err());
+            assert_eq!(settings.preview_history(), None);
+            settings.install(&session, user).unwrap();
+            assert_eq!(settings.preview_history(), Some(3));
+            auth.login(auth_response("u2"));
+            assert_eq!(settings.preview_history(), None);
+            assert!(settings.get().is_none());
+        });
+    }
+
+    #[test]
+    fn stale_owner_unsupported_server_and_changed_cookie_fail_closed() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let (mut settings, _, session) = signed_in();
+            let mut change = UpdateUserSettings {
+                scrobble_discovery_previews: Some(true),
+                expected_user_id: Some("u2".into()),
+                ..Default::default()
+            };
+            assert!(bind_update(&mut change, &settings.get().unwrap()).is_err());
+            change.expected_user_id = None;
+            assert!(bind_update(&mut change, &UserSettings::default()).is_err());
+            assert!(settings
+                .install(&session, UserSettings::defaults("u2"))
+                .is_err());
+            assert!(settings.get().is_none());
+        });
+    }
+
+    #[test]
+    fn saves_are_sparse_and_invalidate_old_reads_only_for_real_changes() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let (mut settings, _, session) = signed_in();
+            let mut change = UpdateUserSettings {
+                endless_enabled: Some(true),
+                endless_batch_size: Some(9),
+                ..Default::default()
+            };
+            bind_update(&mut change, &settings.get().unwrap()).unwrap();
+            let old_read = settings.invalidate_reads();
+            let result = futures::executor::block_on(settings.save(
+                &session,
+                change.clone(),
+                |sent| async move {
+                    assert_eq!(sent.expected_user_id.as_deref(), Some("u1"));
+                    assert_eq!(sent.endless_enabled, None);
+                    assert_eq!(sent.expected_endless_enabled, None);
+                    assert_eq!(sent.expected_endless_batch_size, Some(5));
+                    assert_eq!(sent.endless_batch_size, Some(9));
+                    Ok(UserSettings {
+                        endless_batch_size: 9,
+                        ..UserSettings::defaults("u1")
+                    })
+                },
+            ))
+            .unwrap();
+            let next_read = *settings.fetch_generation.peek();
+            assert_ne!(old_read, next_read);
+            let repeated =
+                futures::executor::block_on(settings.save(&session, change, |_| async {
+                    panic!("an unchanged setting must not be sent")
+                }))
+                .unwrap();
+            assert_eq!(repeated, result);
+            assert_eq!(*settings.fetch_generation.peek(), next_read);
+        });
+    }
+
+    #[test]
+    fn late_save_reply_cannot_cross_a_relogin_or_send_stale_consent() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let (mut settings, mut auth, session) = signed_in();
+            let mut change = UpdateUserSettings {
+                scrobble_discovery_previews: Some(true),
+                ..Default::default()
+            };
+            bind_update(&mut change, &settings.get().unwrap()).unwrap();
+            assert_eq!(change.expected_scrobble_discovery_generation, Some(0));
+            let mut current = UserSettings::defaults("u1");
+            current.scrobble_discovery_generation = 2;
+            settings.install(&session, current).unwrap();
+            let stale =
+                futures::executor::block_on(settings.save(&session, change.clone(), |_| async {
+                    panic!("a stale opt-in must not be retried")
+                }));
+            assert!(stale.is_err());
+            change.expected_scrobble_discovery_generation = Some(2);
+            let late =
+                futures::executor::block_on(settings.save(&session, change, |_| async move {
+                    auth.login(auth_response("u1"));
+                    Ok(UserSettings {
+                        scrobble_discovery_previews: true,
+                        scrobble_discovery_generation: 3,
+                        ..UserSettings::defaults("u1")
+                    })
+                }));
+            assert!(late.is_err());
+            assert!(settings.get().is_none());
         });
     }
 }

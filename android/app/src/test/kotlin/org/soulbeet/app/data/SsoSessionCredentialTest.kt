@@ -35,6 +35,26 @@ class SsoSessionCredentialTest {
     }
 
     @Test
+    fun endlessMirrorSurvivesRestartButCannotLeakIntoAnotherSession() = runTest {
+        val store = testStore()
+        store.saveSession("https://music.example", StoredAuthKind.BEARER, "first", "alice")
+        store.saveEndlessSettings(false, "tight", 13, 6, true) { true }
+        val restored = testStore().getSnapshot()
+        assertEquals(13, restored.endlessBatchSize)
+        assertEquals(6, restored.endlessTriggerRemaining)
+        assertTrue(restored.endlessIncludeDiscovery)
+        store.clearSession()
+        store.saveSession("https://music.example", StoredAuthKind.BEARER, "second", "bob")
+        store.saveEndlessSettings(false, "tight", 13, 6, true) { false }
+        val next = testStore().getSnapshot()
+        assertTrue(next.endlessEnabled)
+        assertEquals("balanced", next.endlessFeel)
+        assertEquals(5, next.endlessBatchSize)
+        assertEquals(2, next.endlessTriggerRemaining)
+        assertEquals(false, next.endlessIncludeDiscovery)
+    }
+
+    @Test
     fun appPreferencesStorePreservesEmptySubsonicTokenAcrossColdStartAndFfiConfig() = runTest {
         val store = testStore()
         val ssoNavidrome = FfiNavidromeCredentials(

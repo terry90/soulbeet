@@ -38,6 +38,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.soulbeet.core.FfiConnectQueueItem
 import org.soulbeet.core.FfiTrack
+import org.soulbeet.media.PlaybackContinuation
 import org.soulbeet.media.AutoBrowseTree
 import org.soulbeet.media.AutoCustomActions
 import org.soulbeet.media.CoverArtContentProvider
@@ -593,13 +594,14 @@ class MediaControllerBridge(
         repeatMode: Int? = null,
         isAlbumContext: Boolean = false,
         queueEndless: List<Boolean> = emptyList(),
+        continuation: PlaybackContinuation? = null,
     ) {
         if (tracks.isEmpty()) return
         queueResetGeneration.incrementAndGet()
         val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
         val safePos = startPositionMs.coerceAtLeast(0L)
         val mediaItems = tracks.mapIndexed { slot, track ->
-            AutoBrowseTree.mapTrack(
+            val item = AutoBrowseTree.mapTrack(
                 track = track,
                 artAuthority = artAuthority,
                 isOfflineCached = offlineIds.contains(track.id),
@@ -608,6 +610,7 @@ class MediaControllerBridge(
                 isAlbumContext = isAlbumContext,
                 isEndless = queueEndless.getOrNull(slot) == true,
             )
+            if (slot == safeIdx && continuation != null) continuation.attachTo(item) else item
         }
         withControllerOrQueue { active ->
             clearPendingSeek(updateRepo = false)
@@ -1017,6 +1020,7 @@ class MediaControllerBridge(
 
     fun setEndlessEnabled(enabled: Boolean) {
         val args = Bundle().apply {
+            putBoolean(AutoCustomActions.EXTRA_PLAYBACK_ONLY, true)
             putBoolean(AutoCustomActions.EXTRA_ENABLED, enabled)
         }
         withControllerOrQueue { active ->
@@ -1027,6 +1031,7 @@ class MediaControllerBridge(
 
     fun setEndlessFeel(feel: String) {
         val args = Bundle().apply {
+            putBoolean(AutoCustomActions.EXTRA_PLAYBACK_ONLY, true)
             putString(AutoCustomActions.EXTRA_FEEL, feel)
         }
         withControllerOrQueue { active ->

@@ -554,6 +554,10 @@ pub fn LibraryView() -> Element {
                                                                         s.eq_ignore_ascii_case(&m.slug)
                                                                     })
                                                             });
+                                                        let mut row = (*item).clone();
+                                                        if let Some(mix) = matched_mix {
+                                                            row.playlist.name = ui::format_mix_title(mix);
+                                                        }
                                                         let matched_prep = matched_mix.and_then(|m| {
                                                             ui::studio::i18n::format_mix_prep_status_localized(m, t)
                                                         });
@@ -576,7 +580,7 @@ pub fn LibraryView() -> Element {
                                                         rsx! {
                                                             DesktopPlaylistRow {
                                                                 key: "pl-mix-{item.playlist.id}",
-                                                                item: (*item).clone(),
+                                                                item: row,
                                                                 category: *category,
                                                                 is_selected: selected_playlist.as_deref() == Some(item.playlist.id.as_str()),
                                                                 is_playing_playlist: is_playing_pl,
@@ -702,7 +706,14 @@ pub fn LibraryView() -> Element {
                                     );
                                     let is_editable = !pl_item.playlist.is_smart && !category.is_soulbeet_mix();
                                     let pl_id = pl_item.playlist.id.clone();
-                                    let pl_name = pl_item.playlist.name.clone();
+                                    let matched_mix = overlaid_mixes.iter().find(|mix| {
+                                        category.is_soulbeet_mix()
+                                            && (mix.navidrome_playlist_id.as_deref() == Some(pl_id.as_str())
+                                                || pl_item.playlist.slug.as_deref() == Some(mix.slug.as_str()))
+                                    });
+                                    let pl_name = matched_mix
+                                        .map(ui::format_mix_title)
+                                        .unwrap_or_else(|| pl_item.playlist.name.clone());
                                     let pl_comment = pl_item
                                         .playlist
                                         .comment
@@ -737,16 +748,7 @@ pub fn LibraryView() -> Element {
                                         &pl_name,
                                         pl_item.playlist.comment.as_deref(),
                                     );
-                                    let matched_preparing_mix = overlaid_mixes.iter().find(|m| {
-                                        m.is_preparing()
-                                            && (m.navidrome_playlist_id.as_deref()
-                                                == Some(pl_item.playlist.id.as_str())
-                                                || pl_item
-                                                    .playlist
-                                                    .slug
-                                                    .as_deref()
-                                                    .is_some_and(|s| s.eq_ignore_ascii_case(&m.slug)))
-                                    });
+                                    let matched_preparing_mix = matched_mix.filter(|mix| mix.is_preparing());
                                     let src_slug_play = mix_slug.clone();
                                     let src_pid_play = pl_id.clone();
                                     let src_slug_shuffle = mix_slug.clone();

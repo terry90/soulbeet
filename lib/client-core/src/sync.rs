@@ -18,9 +18,7 @@ use crate::db::{
     upsert_playlist_authoritative_exec, upsert_playlist_exec, upsert_track_exec,
 };
 use crate::error::{CoreError, CoreResult};
-use crate::locale::{
-    LocaleState, CURSOR_RESOLVED_LOCALE, CURSOR_UI_LOCALE, CURSOR_UI_LOCALE_DIRTY,
-};
+use crate::locale::{normalize_preference_input, LocaleState, CURSOR_UI_LOCALE_DIRTY};
 use crate::models::{
     ClientBootstrapDto, LocalAlbum, LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack,
     NavidromeCredentials, SoulbeetAuth, SyncReport,
@@ -142,7 +140,8 @@ impl Drop for SingleSongSyncGuard {
 #[derive(Clone)]
 pub struct SyncEngine {
     pool: SqlitePool,
-    http: Client,
+    pub(crate) http: Client,
+    pub(crate) history: Arc<crate::history::HistoryState>,
     subsonic_http: Client,
     soulbeet_base_url: Option<String>,
     soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
@@ -167,6 +166,7 @@ impl SyncEngine {
         Self {
             pool,
             http,
+            history: Arc::default(),
             subsonic_http,
             soulbeet_base_url: crate::normalize_base_url(soulbeet_base_url),
             soulbeet_auth,
@@ -184,73 +184,51 @@ impl SyncEngine {
         self
     }
 
-    /// Best-effort push of a locale preference (`None` -> `"auto"`) to `POST /api/settings`.
-    /// Clears `CURSOR_UI_LOCALE_DIRTY` only if the server accepts the update AND no newer local
-    /// preference change occurred concurrently (`pref_generation() == expected_gen`).
-    pub(crate) async fn push_locale_if_current(
-        &self,
-        locale_tag: Option<&str>,
-        expected_gen: u64,
-    ) -> CoreResult<bool> {
+    /// Serialize POSTs without delaying newer local edits while the server replies.
+    pub(crate) async fn flush_dirty_locale(&self) -> CoreResult<()> {
         let Some(base) = self.soulbeet_base_url.as_deref() else {
-            return Ok(false);
+            return Ok(());
         };
-        let wire_locale = locale_tag.unwrap_or("auto");
-        let url = format!("{}/api/settings", base.trim_end_matches('/'));
-        let body = serde_json::json!({
-            "update": {
-                "locale": wire_locale,
+        let _push = self.locale.push.lock().await;
+        let auth = self.soulbeet_auth.read().await.clone();
+        let (edit, local) = {
+            let sync = self.locale.sync.lock().await;
+            if sync.unsupported
+                || get_cursor(&self.pool, CURSOR_UI_LOCALE_DIRTY)
+                    .await?
+                    .as_deref()
+                    != Some("1")
+            {
+                return Ok(());
             }
-        });
+            (sync.edit, self.locale.preference())
+        };
         let mut req = self
             .http
-            .post(&url)
+            .post(format!("{base}/api/settings"))
             .timeout(std::time::Duration::from_secs(5))
-            .json(&body);
-        if let Some(auth) = self.soulbeet_auth.read().await.as_ref() {
+            .json(&serde_json::json!({
+                "update": { "locale": local.as_deref().unwrap_or("auto") }
+            }));
+        if let Some(auth) = &auth {
             let (name, val) = auth.header_name_and_value();
             req = req.header(name, val);
         }
-        match req.send().await {
-            Ok(resp) if resp.status().is_success() => {
-                if self.locale.pref_generation() == expected_gen {
-                    set_cursor(&self.pool, CURSOR_UI_LOCALE_DIRTY, "0").await?;
-                    Ok(true)
-                } else {
-                    Ok(false)
-                }
-            }
-            Ok(resp) => {
-                tracing::warn!(
-                    status = resp.status().as_u16(),
-                    "POST /api/settings locale update returned non-success; keeping dirty flag"
-                );
-                Ok(false)
-            }
-            Err(err) => {
-                tracing::warn!(
-                    "POST /api/settings locale update failed; keeping dirty flag: {err}"
-                );
-                Ok(false)
+        let response = req.send().await?;
+        if !response.status().is_success() {
+            return Ok(());
+        }
+        let reply = response.json::<serde_json::Value>().await?;
+        let current = self.soulbeet_auth.read().await;
+        let mut sync = self.locale.sync.lock().await;
+        if *current == auth && sync.edit == edit {
+            // Older servers accept unknown settings and omit them from their reply.
+            sync.unsupported = reply.get("locale") != Some(&serde_json::json!(local));
+            if !sync.unsupported {
+                set_cursor(&self.pool, CURSOR_UI_LOCALE_DIRTY, "0").await?;
             }
         }
-    }
-
-    /// Flushes a locally dirty `ui_locale` preference to `POST /api/settings` before accepting
-    /// server state from `GET /api/client/bootstrap`.
-    /// Returns `Ok(true)` when no dirty preference remains (either none was dirty or flush succeeded).
-    pub(crate) async fn flush_dirty_locale(&self) -> CoreResult<bool> {
-        let dirty = get_cursor(&self.pool, CURSOR_UI_LOCALE_DIRTY)
-            .await?
-            .as_deref()
-            == Some("1");
-        if !dirty {
-            return Ok(true);
-        }
-        let expected_gen = self.locale.pref_generation();
-        let local_pref = get_cursor(&self.pool, CURSOR_UI_LOCALE).await?;
-        self.push_locale_if_current(local_pref.as_deref(), expected_gen)
-            .await
+        Ok(())
     }
 
     fn reset_recent_single_song_protection(&self) {
@@ -312,11 +290,19 @@ impl SyncEngine {
         let Some(base) = self.soulbeet_base_url.as_deref() else {
             return Ok(None);
         };
-        let flushed_locale = self.flush_dirty_locale().await.unwrap_or(false);
-        let locale_gen_before = self.locale.pref_generation();
+        let locale_request = {
+            let mut sync = self.locale.sync.lock().await;
+            sync.bootstrap += 1;
+            (sync.edit, sync.bootstrap)
+        };
+        let _ = self.flush_dirty_locale().await;
         let url = format!("{}/api/client/bootstrap", base.trim_end_matches('/'));
         let mut req = self.http.get(&url);
-        if let Some(auth) = self.soulbeet_auth.read().await.as_ref() {
+        let (auth, epoch) = {
+            let current = self.soulbeet_auth.read().await;
+            (current.clone(), self.history.epoch())
+        };
+        if let Some(auth) = &auth {
             let (name, val) = auth.header_name_and_value();
             req = req.header(name, val);
         }
@@ -325,7 +311,11 @@ impl SyncEngine {
         if !status.is_success() {
             let status_code = status.as_u16();
             if matches!(status_code, 401 | 403) {
-                *self.navidrome.write().await = None;
+                let current = self.soulbeet_auth.write().await;
+                if *current == auth && self.history.epoch() == epoch {
+                    self.history.invalidate(&self.pool).await?;
+                    *self.navidrome.write().await = None;
+                }
             }
             let body = resp.text().await.unwrap_or_default();
             return Err(CoreError::ServerHttp {
@@ -333,7 +323,41 @@ impl SyncEngine {
                 body,
             });
         }
-        let mut dto: ClientBootstrapDto = resp.json().await?;
+        let response = resp
+            .json::<serde_json::Value>()
+            .await
+            .map_err(CoreError::from)
+            .and_then(|body| {
+                // An omitted field carries no preference. An explicit null means Auto.
+                let has_locale = body.get("locale").is_some();
+                Ok((
+                    serde_json::from_value::<ClientBootstrapDto>(body)?,
+                    has_locale,
+                ))
+            });
+        let current = self.soulbeet_auth.write().await;
+        if *current != auth || self.history.epoch() != epoch {
+            return Err(CoreError::InvalidInput("Bootstrap session changed".into()));
+        }
+        let (mut dto, has_locale) = match response {
+            Ok(reply) => reply,
+            Err(error) => {
+                self.history.invalidate(&self.pool).await?;
+                return Err(error);
+            }
+        };
+        let policy = if let Some(auth) = &auth {
+            let reply = crate::history::HistoryReply {
+                user_id: dto.user_id.clone(),
+                scrobble_discovery_previews: dto.scrobble_discovery_previews,
+                scrobble_discovery_generation: dto.scrobble_discovery_generation,
+            };
+            self.history.confirm(&self.pool, auth, base, reply).await?
+        } else {
+            None
+        };
+        dto.scrobble_discovery_previews = policy.as_ref().map(|p| p.enabled);
+        dto.scrobble_discovery_generation = policy.map(|p| p.generation);
         if let Some(ref mut creds) = dto.navidrome {
             creds.resolve_against_server(Some(base));
             *self.navidrome.write().await = Some(creds.clone());
@@ -342,6 +366,7 @@ impl SyncEngine {
                 "bootstrap returned navidrome=None; preserving existing cached Navidrome credentials"
             );
         }
+        drop(current);
         set_cursor(
             &self.pool,
             CURSOR_PROMOTE_THRESHOLD,
@@ -359,30 +384,31 @@ impl SyncEngine {
         )
         .await?;
 
-        let still_dirty = !flushed_locale
-            || self.locale.pref_generation() != locale_gen_before
-            || get_cursor(&self.pool, CURSOR_UI_LOCALE_DIRTY)
-                .await?
-                .as_deref()
-                == Some("1");
-        if !still_dirty {
-            let adopted = dto
-                .locale
-                .as_deref()
-                .and_then(soulbeet_i18n::Locale::from_bcp47)
-                .filter(|loc| !loc.is_pseudo());
-            match adopted {
-                Some(loc) => {
-                    let tag = loc.bcp47();
-                    set_cursor(&self.pool, CURSOR_UI_LOCALE, tag).await?;
-                    set_cursor(&self.pool, CURSOR_RESOLVED_LOCALE, tag).await?;
-                    self.locale.set_preference_in_memory(Some(tag.to_string()));
-                    self.locale.set_active_in_memory(loc);
-                }
-                None => {
-                    delete_cursor(&self.pool, CURSOR_UI_LOCALE).await?;
-                    self.locale.set_preference_in_memory(None);
-                }
+        let current = self.soulbeet_auth.read().await;
+        let mut sync = self.locale.sync.lock().await;
+        if *current != auth || (sync.edit, sync.bootstrap) != locale_request {
+            return Ok(Some(dto));
+        }
+        let was_missing = std::mem::replace(&mut sync.bootstrap_missing, !has_locale);
+        if !has_locale {
+            return Ok(Some(dto));
+        }
+        if sync.unsupported && was_missing {
+            // The account server has been upgraded since the previous refresh.
+            sync.unsupported = false;
+            drop(sync);
+            drop(current);
+            let _ = self.flush_dirty_locale().await;
+        } else if get_cursor(&self.pool, CURSOR_UI_LOCALE_DIRTY)
+            .await?
+            .as_deref()
+            != Some("1")
+        {
+            let Ok(adopted) = normalize_preference_input(dto.locale.as_deref()) else {
+                return Ok(Some(dto));
+            };
+            if self.locale.preference().as_deref() != adopted.map(soulbeet_i18n::Locale::bcp47) {
+                self.locale.save_preference(&self.pool, adopted).await?;
             }
         }
 
@@ -2022,12 +2048,19 @@ impl SyncEngine {
         cancelled: &AtomicBool,
     ) -> CoreResult<usize> {
         let base_trimmed = base.trim_end_matches('/');
-        let auth_header = self
-            .soulbeet_auth
-            .read()
-            .await
-            .as_ref()
-            .map(SoulbeetAuth::header_name_and_value);
+        let (auth, epoch) = {
+            let current = self.soulbeet_auth.read().await;
+            (current.clone(), self.history.epoch())
+        };
+        let auth_header = auth.as_ref().map(SoulbeetAuth::header_name_and_value);
+        // Songs inserted while this request is in flight need the next map.
+        sqlx::query("INSERT OR IGNORE INTO sync_cursor (key, value, updated_at) VALUES ('discovery_map', '', ?)")
+            .bind(now)
+            .execute(&self.pool)
+            .await?;
+        let through: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM unchecked_discovery_tracks")
+            .fetch_one(&self.pool)
+            .await?;
 
         // Prefer `/api/discovery/pending` so local SQLite mirrors ALL pending discovery tracks
         // (both rolling and seasonal) for `is_discovery` flags, Keep/Drop curation, and scrobble
@@ -2038,6 +2071,7 @@ impl SyncEngine {
             req = req.header(name, val);
         }
         let mut resp = req.send().await?;
+        let includes_seasonal = resp.status().is_success();
         if matches!(
             resp.status(),
             reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::METHOD_NOT_ALLOWED
@@ -2092,6 +2126,10 @@ impl SyncEngine {
         }
 
         let items: Vec<TriageItem> = resp.json().await?;
+        let complete = includes_seasonal && items.iter().all(|item| {
+            !item.status.trim().eq_ignore_ascii_case("pending")
+                || item.song_id.as_deref().is_some_and(|id| !id.trim().is_empty())
+        });
         let count = items.len();
         let mut synced_ids = HashSet::with_capacity(count);
         let mut synced_pending_song_ids: HashSet<String> = HashSet::new();
@@ -2099,7 +2137,11 @@ impl SyncEngine {
         let mut removed_disappeared: Vec<(String, String)> = Vec::new();
 
         {
-            let mut tx = self.pool.begin().await?;
+            let current = self.soulbeet_auth.read().await;
+            if *current != auth || self.history.epoch() != epoch {
+                return Err(CoreError::InvalidInput("Discovery session changed".into()));
+            }
+            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
 
             for (idx, item) in items.into_iter().enumerate() {
                 synced_ids.insert(item.id.clone());
@@ -2261,6 +2303,18 @@ impl SyncEngine {
                 }
             }
 
+            if let Some(auth) = auth.as_ref().filter(|_| complete) {
+                sqlx::query("DELETE FROM unchecked_discovery_tracks WHERE seq <= ?")
+                    .bind(through)
+                    .execute(&mut *tx)
+                    .await?;
+                let owner = crate::discovery_play::map_owner(&mut tx, base, auth).await?;
+                sqlx::query("UPDATE sync_cursor SET value = ?1, updated_at = ?2 WHERE key = 'discovery_map' AND value != ?1")
+                    .bind(owner)
+                    .bind(now)
+                    .execute(&mut *tx)
+                    .await?;
+            }
             tx.commit().await?;
         }
 

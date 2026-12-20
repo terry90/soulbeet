@@ -2,7 +2,7 @@
 //! and OpenSubsonic media URLs derived from [`NavidromeSessionInfo`].
 
 use shared::client::NavidromeSessionInfo;
-use shared::navidrome::ProfilePhase;
+use shared::navidrome::{DiscoveryProgress, ProfilePhase};
 use shared::recommendation::{
     humanize_mix_slug, CandidateReason, ContextualMixKind, ContextualMixSummary,
     MixPreparationState, TasteIslandSpecialty,
@@ -13,9 +13,8 @@ use soulbeet_i18n::{format as i18n_format, Locale, Translator};
 /// a staged discovery track.
 pub const DISCOVERY_PREVIEW_BADGE_LABEL: &str = "Preview";
 
-/// Tooltip explaining why plays of discovery preview tracks are not added to listening history.
-pub const DISCOVERY_PREVIEW_BADGE_TOOLTIP: &str =
-    "Discovery preview: plays are not added to your history until you keep this track";
+/// Used when the player has not confirmed this preview's history setting.
+pub const DISCOVERY_PREVIEW_BADGE_TOOLTIP: &str = "Waiting for Keep or Drop";
 
 /// Label for the one-click resume pill shown when browser autoplay policy blocks reload resume.
 pub const AUTOPLAY_BLOCKED_RESUME_LABEL: &str = "Resume playback";
@@ -39,8 +38,12 @@ pub fn discovery_preview_badge_label(t: Translator) -> &'static str {
 }
 
 /// Localized tooltip for the Discovery Preview pill on the player bar.
-pub fn discovery_preview_badge_tooltip(t: Translator) -> &'static str {
-    t.discover_preview_tooltip()
+pub fn discovery_preview_badge_tooltip(t: Translator, can_count: Option<bool>) -> &'static str {
+    match can_count {
+        Some(true) => t.player_preview_can_count(),
+        Some(false) => t.player_preview_wont_count(),
+        None => t.discover_preview_tooltip(),
+    }
 }
 
 /// Localized label for the autoplay resume button on the player bar.
@@ -334,6 +337,84 @@ pub fn format_decade_label_localized(slug: &str, t: Translator) -> Option<String
 /// Maps a decade mix slug (e.g. `"decade_80s"`, `"decade_2000s"`) to a clean era label (`"1980s"`, `"2000s"`).
 pub fn format_decade_label(slug: &str) -> Option<String> {
     format_decade_label_localized(slug, active_translator())
+}
+
+pub fn discovery_progress_summary_localized(
+    progress: &DiscoveryProgress,
+    mixes: &[ContextualMixSummary],
+    t: Translator,
+) -> (String, u8) {
+    if progress.profiles.is_empty() {
+        return (t.discover_preparing_recs().to_string(), 8);
+    }
+    let total_profiles = progress.profiles.len() as f64;
+    let mut completed_units = 0.0f64;
+    let mut active_label: Option<String> = None;
+
+    for pp in &progress.profiles {
+        match pp.phase {
+            ProfilePhase::Done | ProfilePhase::Skipped => {
+                completed_units += 1.0;
+            }
+            ProfilePhase::Waiting => {}
+            _ => {
+                let frac = if pp.total > 0 {
+                    (pp.current as f64 / pp.total as f64).clamp(0.0, 1.0)
+                } else {
+                    0.25
+                };
+                completed_units += frac;
+                if active_label.is_none() {
+                    let display_profile = rolling_mix_label(&pp.profile, mixes, t);
+                    let phase_label = format_profile_phase_short_localized(pp.phase, t);
+                    if pp.total > 0 {
+                        active_label = Some(format!(
+                            "{}: {} ({}/{})",
+                            display_profile, phase_label, pp.current, pp.total
+                        ));
+                    } else {
+                        active_label = Some(format!("{}: {}", display_profile, phase_label));
+                    }
+                }
+            }
+        }
+    }
+
+    let pct = ((completed_units / total_profiles) * 100.0)
+        .round()
+        .clamp(6.0, 98.0) as u8;
+    let label = active_label.unwrap_or_else(|| t.discover_generating_fresh().to_string());
+    (label, pct)
+}
+
+pub fn rolling_mix_label<'a>(
+    profile: &'a str,
+    mixes: &'a [ContextualMixSummary],
+    t: Translator,
+) -> &'a str {
+    if profile.starts_with("Seasonal:") {
+        return profile;
+    }
+    mixes
+        .iter()
+        .find(|mix| mix.kind == ContextualMixKind::Rolling && mix.slug.eq_ignore_ascii_case(profile))
+        .and_then(|mix| mix.custom_name.as_deref())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| format_rolling_profile_label_localized(profile, t))
+}
+
+pub fn waiting_for_picks(mixes: &[ContextualMixSummary]) -> bool {
+    let mut rolling = mixes
+        .iter()
+        .filter(|mix| mix.kind == ContextualMixKind::Rolling)
+        .peekable();
+    rolling.peek().is_some()
+        && rolling.all(|mix| {
+            mix.track_count == 0
+                && mix.preparation_state == Some(MixPreparationState::Pending)
+                && mix.preparation_phase.is_none()
+        })
 }
 
 /// Maps a rolling discovery profile name to localized listener-facing copy.
@@ -794,6 +875,28 @@ mod tests {
                 Some("MOMENT MIX")
             );
         }
+    }
+
+    #[test]
+    fn idle_mixes_use_saved_names_without_implying_a_download_is_running() {
+        let t = Translator(Locale::En);
+        let mut mix = sample_summary(
+            "balanced",
+            ContextualMixKind::Rolling,
+            "mix.rolling.balanced",
+            None,
+        );
+        mix.custom_name = Some("On the road".into());
+        mix.track_count = 0;
+        mix.preparation_state = Some(MixPreparationState::Pending);
+        let mixes = std::slice::from_ref(&mix);
+        assert!(waiting_for_picks(mixes));
+        assert_eq!(rolling_mix_label("Balanced", mixes, t), "On the road");
+        assert_eq!(rolling_mix_label("Adventurous", mixes, t), "Deep Cuts");
+        assert_eq!(format_mix_title_localized(&mix, t), "On the road");
+        assert!(!waiting_for_picks(&[]));
+        mix.preparation_phase = Some(ProfilePhase::Waiting);
+        assert!(!waiting_for_picks(&[mix]));
     }
 
     #[test]

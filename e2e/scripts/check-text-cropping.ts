@@ -1,5 +1,5 @@
 // Standalone UX guard runner: audits all major routes across desktop (1280x800),
-// tablet (768x1024), and mobile (390x844, 360x640; plus 375x812 with --all-viewports)
+// tablet (768x1024), and mobile (390x844, 360x640, plus 320x640 and 375x812 with --all-viewports)
 // viewports for excessively cropped, overflowing, or overlapping text.
 // Uses SPA client-side link navigation after initial hydration so the full
 // multi-viewport sweep finishes in seconds.
@@ -70,6 +70,7 @@ const DEFAULT_VIEWPORTS: ViewportPreset[] = [
 ];
 
 const EXTRA_VIEWPORTS: ViewportPreset[] = [
+  { name: 'mobile-320', width: 320, height: 640, layout: 'mobile', isMobile: true, hasTouch: true },
   { name: 'mobile-375', width: 375, height: 812, layout: 'mobile', isMobile: true, hasTouch: true },
 ];
 
@@ -104,19 +105,28 @@ async function verifyDocumentLocale(page: Page, targetPath: string): Promise<voi
   }
 }
 
-async function hydrate(page: Page, path = '/', waitSelector = 'main'): Promise<void> {
+async function hydrate(page: Page, path = '/'): Promise<void> {
   const targetPath = withPseudoQuery(path);
   await page.goto(`${BASE_URL}${targetPath}`, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector(waitSelector, { timeout: 25_000 });
+  await page.waitForSelector('main', { timeout: 25_000 });
   await page.waitForTimeout(1200);
+  // Auto-login can replace the query before the account locale has loaded.
+  if (DETECT_PSEUDO && await page.locator('html').getAttribute('lang') !== EXPECTED_DOC_LANG) {
+    if (path !== '/settings') await page.locator('a[href="/settings"]:visible').first().click();
+    await page.locator('#web-settings-language').click();
+    await page.getByRole('option', { name: /Pseudo/ }).click();
+    if (path !== '/settings') await page.goBack();
+    await page.waitForURL((url) => url.pathname === path);
+  }
   await verifyDocumentLocale(page, targetPath);
 }
 
 async function navTo(page: Page, href: string, settleMs = 650): Promise<void> {
   const link = page.locator(`a[href="${href}"]:visible`).first();
   if ((await link.count()) > 0) {
-    await link.click({ timeout: 4000 }).catch(() => {});
+    await link.click({ timeout: 4000 });
     await page.waitForTimeout(settleMs);
+    await verifyDocumentLocale(page, href);
   } else {
     await hydrate(page, href);
   }
@@ -239,28 +249,33 @@ async function scanWithScroll(
   return baseReport;
 }
 
-const EXTRA_SETTINGS_TABS = [
-  ['library', '#settings-tab-library'],
-  ['discovery', '#settings-tab-discovery'],
-] as const;
-
 async function auditAdditionalSettingsTabs(
   page: Page,
   vpName: string,
   reports: TextCropReport[],
 ): Promise<void> {
-  for (const [tabName, selector] of EXTRA_SETTINGS_TABS) {
-    const tab = page.locator(`${selector}:visible`).first();
-    if ((await tab.count()) > 0) {
-      const clicked = await tab
-        .click({ timeout: 4000 })
-        .then(() => true)
-        .catch(() => false);
-      if (clicked) {
-        await page.waitForTimeout(500);
-        reports.push(await scanWithScroll(page, `${vpName}-settings-${tabName}`, SCAN_OPTIONS));
-      }
+  const picker = page.locator('#settings-section-picker');
+  await page.locator('#settings-panel-general').waitFor();
+  // The seeded stack signs in as admin, so every section must be reachable.
+  for (const name of ['library', 'discovery', 'account', 'users', 'connections', 'system', 'advanced']) {
+    if (await picker.isVisible()) {
+      await picker.selectOption(name);
+    } else {
+      await page.locator(`#settings-tab-${name}`).click();
     }
+    await page.locator(`#settings-panel-${name}`).waitFor();
+    await page.waitForTimeout(500);
+    reports.push(await scanWithScroll(page, `${vpName}-settings-${name}`, SCAN_OPTIONS));
+    if (name === 'discovery') {
+      await page.locator('#settings-focus-mix-Balanced').click();
+      await page.locator('#discovery-playlist-name').waitFor();
+      reports.push(await scanWithScroll(page, `${vpName}-settings-discovery-mix`, SCAN_OPTIONS));
+    }
+  }
+  for (const name of ['history', 'volume', 'queue', 'ratings']) {
+    await page.locator(`#settings-focus-${name}`).click();
+    await page.locator(`#settings-editor-${name}`).waitFor();
+    reports.push(await scanWithScroll(page, `${vpName}-settings-advanced-${name}`, SCAN_OPTIONS));
   }
 }
 
@@ -272,11 +287,12 @@ async function auditLoginView(
   const ctx = await createLocalizedContext(browser, vp);
   const page = await ctx.newPage();
   try {
-    await hydrate(page, '/login', 'form, main');
-    const pathname = new URL(page.url()).pathname;
-    if (!pathname.startsWith('/login')) {
-      return;
-    }
+    const target = withPseudoQuery('/login');
+    await page.goto(`${BASE_URL}${target}`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('form input[type="password"], main', { timeout: 25_000 });
+    await page.waitForTimeout(1200);
+    if (!new URL(page.url()).pathname.startsWith('/login')) return;
+    await verifyDocumentLocale(page, target);
 
     reports.push(await scanWithScroll(page, `${vp.name}-login`, SCAN_OPTIONS));
 

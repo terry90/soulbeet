@@ -65,28 +65,6 @@ impl AudioStorage {
         Ok(destination)
     }
 
-    pub(crate) async fn document_states(
-        &self,
-        pool: &SqlitePool,
-    ) -> CoreResult<Vec<(String, i64, Availability)>> {
-        let rows = sqlx::query_as::<_, (String, String, i64)>(
-            "SELECT track_id, local_path, size_bytes FROM offline_downloads
-             WHERE local_path GLOB 'content://*'",
-        )
-        .fetch_all(pool)
-        .await?;
-        let (tracks, files): (Vec<_>, Vec<_>) = rows
-            .into_iter()
-            .map(|(id, path, size)| ((id, size), (path, size)))
-            .unzip();
-        let states = self.inspect(files).await?;
-        Ok(tracks
-            .into_iter()
-            .zip(states)
-            .map(|((id, size), state)| (id, size, state))
-            .collect())
-    }
-
     /// One batch per offline request, shared by every query in that request.
     /// SQL excludes unavailable documents and missing or truncated private files
     /// before counting, ranking or paging. None means an unrestricted online query.
@@ -151,8 +129,7 @@ impl AudioStorage {
         .map_err(io::Error::other)?)
     }
 
-    /// Publish only a finished private staging file. The returned URI must
-    /// already be readable and complete before the database can point to it.
+    /// Return the URI even if verification fails so cleanup can account for it.
     pub(crate) async fn publish(
         &self,
         destination: String,
@@ -161,7 +138,7 @@ impl AudioStorage {
         title: String,
         format: String,
         size_bytes: u64,
-    ) -> CoreResult<String> {
+    ) -> CoreResult<(String, bool)> {
         let host = self
             .0
             .get()
@@ -172,11 +149,8 @@ impl AudioStorage {
                 .publish(destination, source_path, artist, title, format)
                 .filter(|uri| is_document(uri) && uri.len() > "content://".len())
                 .ok_or_else(|| io::Error::other("could not save shared audio"))?;
-            if host.sizes(vec![uri.clone()]) != [size_bytes as i64] {
-                host.remove(uri);
-                return Err(io::Error::other("could not verify shared audio"));
-            }
-            Ok(uri)
+            let verified = host.sizes(vec![uri.clone()]) == [size_bytes as i64];
+            Ok::<_, io::Error>((uri, verified))
         })
         .await
         .map_err(io::Error::other)??;

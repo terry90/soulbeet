@@ -189,7 +189,7 @@ impl BackendLookupError {
 
 /// Where an admin turns download backends on and off.
 #[cfg(feature = "server")]
-pub const SWITCHES_AT: &str = "Settings > Config > Connections";
+pub const SWITCHES_AT: &str = "Settings > Connections";
 
 #[cfg(feature = "server")]
 async fn init_download_backend(id: &str) -> Result<Arc<dyn DownloadBackend>, BackendLookupError> {
@@ -864,7 +864,7 @@ pub async fn evict_navidrome_admin_client() {
 }
 
 #[cfg(feature = "server")]
-pub const STORED_PASSWORD_UNREADABLE: &str = "The stored Navidrome password cannot be decrypted, probably because SECRET_KEY changed. Enter it again under Connect Navidrome in Settings > Users.";
+pub const STORED_PASSWORD_UNREADABLE: &str = "The stored Navidrome password cannot be decrypted, probably because SECRET_KEY changed. Enter it again under Connect Navidrome in Settings > Account.";
 
 /// The user's stored Navidrome password. One that cannot be decrypted
 /// (SECRET_KEY changed) marks the user to enter it again, once: a user
@@ -1151,7 +1151,7 @@ pub(crate) async fn bootstrap_slskd_from_env_in(
     AppConfig::set_in(&mut *tx, SLSKD_ENV_BOOTSTRAPPED_KEY, "true").await?;
     tx.commit().await.map_err(|e| e.to_string())?;
     tracing::info!(
-        "Bootstrapped slskd connection from SLSKD_URL environment variable (editable in Settings > Config > Connections)"
+        "Bootstrapped slskd connection from SLSKD_URL environment variable (editable in Settings > Connections)"
     );
     Ok(true)
 }
@@ -1209,7 +1209,7 @@ pub(crate) async fn bootstrap_navidrome_admin_from_env_in(
     AppConfig::set_in(&mut *tx, NAVIDROME_ADMIN_ENV_BOOTSTRAPPED_KEY, "true").await?;
     tx.commit().await.map_err(|e| e.to_string())?;
     tracing::info!(
-        "Bootstrapped Navidrome admin service account '{user}' from NAVIDROME_ADMIN_USER environment variable (editable in Settings > Library)"
+        "Bootstrapped Navidrome admin service account '{user}' from NAVIDROME_ADMIN_USER environment variable (editable in Settings > Connections)"
     );
     Ok(true)
 }
@@ -1972,7 +1972,7 @@ mod tests {
             Some("Enter your current Navidrome password under Connect Navidrome".to_string())
         );
         assert!(
-            text.contains("under Connect Navidrome in Settings > Users"),
+            text.contains("under Connect Navidrome in Settings > Account"),
             "{text}"
         );
         assert!(!text.contains("Sign in again"), "{text}");
@@ -2077,7 +2077,7 @@ mod tests {
         };
         assert_eq!(
             e.to_string(),
-            "Internet Archive is turned off in Settings > Config > Connections"
+            "Internet Archive is turned off in Settings > Connections"
         );
         let f = e.failure(Stage::Enqueue, e.to_string());
         assert_eq!(
@@ -2094,7 +2094,7 @@ mod tests {
             (
                 UserActionCode::ConfigureBackend,
                 "Turn on Internet Archive",
-                "Settings > Config > Connections"
+                "Settings > Connections"
             )
         );
         AppConfig::set_in(&db, "archive_enabled", "true")
@@ -2960,7 +2960,7 @@ mod tests {
         };
         assert_eq!(
             e.to_string(),
-            "NetEase (GD Studio) is turned off in Settings > Config > Connections"
+            "NetEase (GD Studio) is turned off in Settings > Connections"
         );
         let f = e.failure(Stage::SourceSearch, e.to_string());
         assert_eq!(

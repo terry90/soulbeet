@@ -663,7 +663,7 @@ fn fix_beets(problem: &str) -> UserAction {
     UserAction::new(
         UserActionCode::FixImporter,
         format!("Fix the beets setup: {problem}"),
-        "Settings > Config",
+        "Settings > System",
     )
 }
 
@@ -1817,7 +1817,7 @@ mod tests {
             Some(UserAction::new(
                 UserActionCode::FixImporter,
                 format!("Fix the beets setup: {start}"),
-                "Settings > Config",
+                "Settings > System",
             ))
         );
 
@@ -1888,7 +1888,7 @@ mod tests {
             Some(UserAction::new(
                 UserActionCode::FixImporter,
                 "Fix the beets setup: No metadata source plugin loaded",
-                "Settings > Config",
+                "Settings > System",
             ))
         );
     }

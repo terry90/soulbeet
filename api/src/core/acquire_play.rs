@@ -11,8 +11,7 @@
 //! 4. Streams real-time stage events over the user's download WebSocket channel:
 //!    `Acquiring -> Importing -> Indexing -> Ready { navidrome_song_id, codec, is_lossy }`,
 //!    allowing clients to animate the `seam-light` sweep and start streaming immediately.
-//! 5. Records lossy fast acquisitions in `fast_acquisitions` WITHOUT scheduling an archival
-//!    FLAC upgrade — archival upgrades trigger strictly on explicit Keep/Star/Promote.
+//! 5. Records indexed downloads and applies the listener's automatic upgrade preference.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -229,8 +228,7 @@ pub(crate) async fn acquire_and_play_in(
     //      searched as fallback, but a lossy-only candidate is never auto-picked without
     //      explicit user confirmation (`NeedsManualChoice`).
     //    - `LossyFallback::Ask` + `prefer_fast == true` (the explicit 1-tap fast-play path)
-    //      or `LossyFallback::Auto`: lossy-only fast backends may be auto-picked immediately
-    //      (and upgraded to archival FLAC later only on explicit Keep/Star/Promote).
+    //      or `LossyFallback::Auto`: lossy-only fast backends may be auto-picked immediately.
     let folder = resolve_target_folder_in(db, ctx).await?;
     let settings = UserSettings::get_in(db, &ctx.user_id)
         .await
@@ -950,7 +948,7 @@ pub(crate) struct StageRelayContext {
 
 /// Watches live `DownloadEvent`s and ledger slot state for `relay.job_id`, emitting
 /// deduplicated `AcquireAndPlayStage::{Importing, Indexing, Ready, Failed}` frames
-/// and recording lossy fast acquisitions in SQLite (without scheduling archival upgrades).
+/// and recording indexed acquisitions in SQLite.
 pub(crate) async fn relay_job_stages_until_terminal(
     db: &SqlitePool,
     ledger: &Ledger,
@@ -1350,8 +1348,7 @@ async fn poll_ledger_slot(
 
 /// Reads the indexed Navidrome song facts from the job's ledger slot (flushing the ledger
 /// writer first so `SlotResult::Imported { listed: Some(_) }` is never missed by a race),
-/// records a `fast_acquisitions` entry for freshly imported tracks (strictly without
-/// scheduling any archival upgrade yet), and builds `AcquireAndPlayStage::Ready`.
+/// records the indexed acquisition, and builds `AcquireAndPlayStage::Ready`.
 ///
 /// When the slot was skipped as `AlreadyInLibrary`, looks up the existing Navidrome song
 /// ID and format instead of returning `None` or recording a bogus `fast_acquisitions` row.
@@ -1457,43 +1454,49 @@ async fn finalize_ready(
 
     let is_lossy = relay.backend_lossy_only || codec.as_deref().is_some_and(is_lossy_format);
 
-    let resolved_mbid = if imported_as_is {
-        None
-    } else {
-        relay
-            .recording_mbid
-            .as_deref()
-            .or(listed_recording_mbid.as_deref())
-    };
-    let resolved_duration_s = listed_duration_s.or(relay.duration_s);
-
-    if let Err(f) = record_and_maybe_auto_upgrade_in(
-        db,
-        user_ctx,
-        NewFastAcquisition {
-            user_id: &user_ctx.user_id,
-            folder_id: &folder.id,
-            navidrome_song_id: navidrome_song_id.as_deref(),
-            discovery_track_id: None,
-            artist: &relay.artist,
-            title: &relay.title,
-            album: relay.album.as_deref(),
-            recording_mbid: resolved_mbid,
-            backend_id: &relay.backend_id,
-            codec: codec.as_deref().unwrap_or("unknown"),
-            is_lossy,
-            duration_s: resolved_duration_s,
-            imported_as_is,
-        },
-    )
-    .await
+    // A missing ledger result cannot establish that this was a new, tagged download.
+    if navidrome_song_id
+        .as_deref()
+        .is_some_and(|id| !id.trim().is_empty())
     {
-        warn!(
-            "Failed to record fast acquisition for '{} - {}': {}",
-            relay.artist,
-            relay.title,
-            crate::core::logged(&f)
-        );
+        let resolved_mbid = if imported_as_is {
+            None
+        } else {
+            relay
+                .recording_mbid
+                .as_deref()
+                .or(listed_recording_mbid.as_deref())
+        };
+        let resolved_duration_s = listed_duration_s.or(relay.duration_s);
+
+        if let Err(f) = record_and_maybe_auto_upgrade_in(
+            db,
+            user_ctx,
+            NewFastAcquisition {
+                user_id: &user_ctx.user_id,
+                folder_id: &folder.id,
+                navidrome_song_id: navidrome_song_id.as_deref(),
+                discovery_track_id: None,
+                artist: &relay.artist,
+                title: &relay.title,
+                album: relay.album.as_deref(),
+                recording_mbid: resolved_mbid,
+                backend_id: &relay.backend_id,
+                codec: codec.as_deref().unwrap_or("unknown"),
+                is_lossy,
+                duration_s: resolved_duration_s,
+                imported_as_is,
+            },
+        )
+        .await
+        {
+            warn!(
+                "Failed to record fast acquisition for '{} - {}': {}",
+                relay.artist,
+                relay.title,
+                crate::core::logged(&f)
+            );
+        }
     }
 
     AcquireAndPlayStage::Ready {
@@ -1836,9 +1839,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stage_relay_emits_importing_indexing_ready_and_records_lossy_without_upgrade() {
+    async fn stage_relay_records_lossy_without_upgrade_when_kept_only_is_selected() {
         let db = test_db::migrated().await;
         let (ctx, folder, _dir) = seed_user(&db, "relay-user").await;
+        UserSettings::upsert_in(
+            &db,
+            &ctx.user_id,
+            crate::models::user_settings::UpdateUserSettings {
+                archival_upgrade_mode: Some(
+                    crate::models::user_settings::ArchivalUpgradeMode::KeptOnly,
+                ),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         let ledger = Ledger::start(db.clone());
 
         let job_id = "job-relay-1".to_string();
@@ -1984,7 +1999,6 @@ mod tests {
             ]
         );
 
-        // Lossy fast acquisition was recorded...
         let fast = FastAcquisitionRow::find_matching_in(
             &db,
             &ctx.user_id,
@@ -1999,7 +2013,6 @@ mod tests {
         assert_eq!(fast.codec, "opus");
         assert_eq!(fast.is_lossy, 1);
 
-        // ...but NO archival FLAC upgrade was scheduled yet (strictly On-Keep only!).
         assert!(ArchivalUpgradeRow::list_for_user_in(&db, &ctx.user_id, 10)
             .await
             .unwrap()

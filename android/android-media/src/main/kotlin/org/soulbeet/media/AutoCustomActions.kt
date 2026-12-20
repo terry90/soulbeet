@@ -100,6 +100,7 @@ object AutoCustomActions {
     const val ACTION_DISLIKE_SKIP: String = "org.soulbeet.media.action.DISLIKE_SKIP"
     const val ACTION_START_RADIO: String = "org.soulbeet.media.action.START_RADIO"
 
+    const val EXTRA_PLAYBACK_ONLY: String = "org.soulbeet.media.extra.PLAYBACK_ONLY"
     const val ACTION_SET_ENDLESS: String = "org.soulbeet.media.action.SET_ENDLESS"
     const val ACTION_SET_ENDLESS_FEEL: String = "org.soulbeet.media.action.SET_ENDLESS_FEEL"
     const val ACTION_REFRESH_ENDLESS: String = "org.soulbeet.media.action.REFRESH_ENDLESS"

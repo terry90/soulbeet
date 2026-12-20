@@ -147,7 +147,7 @@ pub fn relink_navidrome() -> UserAction {
     UserAction::new(
         UserActionCode::RelinkNavidrome,
         "Enter your current Navidrome password under Connect Navidrome",
-        "Soulbeet's Settings > Users",
+        "Soulbeet's Settings > Account",
     )
 }
 

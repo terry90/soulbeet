@@ -4,7 +4,7 @@
 #[cfg(feature = "web")]
 use dioxus::prelude::ReadableExt;
 use serde::{Deserialize, Serialize};
-use shared::client::ConnectDevice;
+use shared::client::{ActiveDiscoveryPlay, ConnectDevice};
 use shared::endless::QueueItemOrigin;
 use shared::replaygain::{
     compute_replay_gain_linear, sanitize_preamp_db, ReplayGainInfo, ReplayGainMode,
@@ -275,6 +275,12 @@ impl PersistedPlayerTrack {
 /// Per-tab playback session persisted in `sessionStorage` (`soulbeet.web_player.session.v1`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PersistedWebSession {
+    #[serde(
+        default,
+        deserialize_with = "ActiveDiscoveryPlay::deserialize_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub active_play: Option<ActiveDiscoveryPlay>,
     #[serde(default)]
     pub user_id: String,
     #[serde(default)]
@@ -305,6 +311,7 @@ pub fn persisted_session_matches_user(
 /// Pending reload restore awaiting OpenSubsonic credentials from `GET /api/client/bootstrap`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PendingRestore {
+    pub active_play: Option<ActiveDiscoveryPlay>,
     pub track_id: String,
     pub position_secs: f64,
     pub autoplay: bool,
@@ -361,6 +368,7 @@ pub fn build_persisted_web_session(
         state.status.is_active() || pending_restore_autoplay
     };
     Some(PersistedWebSession {
+        active_play: None,
         user_id: uid.to_string(),
         queue: state.queue.iter().map(PersistedPlayerTrack::from).collect(),
         queue_index,
@@ -419,6 +427,9 @@ pub fn hydrate_initial_player_state(
     state.hydrate_restored_session_with_shuffle_order(tracks, idx, initial_status, saved_shuffle);
 
     let pending_restore = has_playable_id.then_some(PendingRestore {
+        active_play: sess.active_play.filter(|play| {
+            play.matches_song(Some(&current.id)) && play.expected_user_id == sess.user_id
+        }),
         track_id: current.id,
         position_secs: pos,
         autoplay: wants_autoplay,
@@ -514,13 +525,22 @@ pub(super) fn load_web_session() -> Option<PersistedWebSession> {
 }
 
 #[cfg(feature = "web")]
-pub(super) fn save_web_session(session: Option<&PersistedWebSession>) {
+pub(super) fn save_web_session(
+    mut session: Option<PersistedWebSession>,
+    active_play: Option<ActiveDiscoveryPlay>,
+) {
+    if let Some(s) = &mut session {
+        let song = s.queue_index.and_then(|i| s.queue.get(i)).map(|t| t.id.as_str());
+        s.active_play = active_play.filter(|play| {
+            play.matches_song(song) && play.expected_user_id == s.user_id
+        });
+    }
     let Some(window) = web_sys::window() else {
         return;
     };
     let session_store = window.session_storage().ok().flatten();
     let local_store = window.local_storage().ok().flatten();
-    match session {
+    match session.as_ref() {
         Some(sess) => {
             if let Ok(json) = serde_json::to_string(sess) {
                 if let Some(s) = session_store {
@@ -561,7 +581,11 @@ pub fn clear_persisted_web_session() {
 
 /// Persists the current player session with `was_playing = false` (used when handing off
 /// playback to another Soulbeet Connect device so reloading will not duplicate local audio).
-pub fn persist_web_session_paused(player: PlayerContext, user_id: Option<&str>) {
+pub fn persist_web_session_paused(
+    player: PlayerContext,
+    user_id: Option<&str>,
+    active_play: Option<ActiveDiscoveryPlay>,
+) {
     #[cfg(feature = "web")]
     {
         let state = player.state_signal().peek().clone();
@@ -577,10 +601,10 @@ pub fn persist_web_session_paused(player: PlayerContext, user_id: Option<&str>) 
             false,
             now_ms,
         );
-        save_web_session(built.as_ref());
+        save_web_session(built, active_play);
     }
     #[cfg(not(feature = "web"))]
     {
-        let _ = (player, user_id);
+        let _ = (player, user_id, active_play);
     }
 }

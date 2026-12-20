@@ -249,9 +249,9 @@ pub fn step_disk_mode(
         return LibraryImportMode::TagAndOrganize;
     }
     const ORDER: [LibraryImportMode; 3] = [
-        LibraryImportMode::TagAndOrganize,
-        LibraryImportMode::TagInPlace,
         LibraryImportMode::RegisterAsIs,
+        LibraryImportMode::TagInPlace,
+        LibraryImportMode::TagAndOrganize,
     ];
     let idx = ORDER.iter().position(|&m| m == current).unwrap_or(0);
     let next_idx = if forward {
@@ -326,7 +326,7 @@ pub fn EmptyLibraryWorkbench(
     let mut playlist_url = use_signal(String::new);
     let mut playlist_hint = use_signal(|| false);
 
-    let mut disk_mode = use_signal(|| LibraryImportMode::TagInPlace);
+    let mut disk_mode = use_signal(|| LibraryImportMode::RegisterAsIs);
     let mut use_external_folder = use_signal(|| false);
     let mut external_folder_path = use_signal(String::new);
     let mut disk_external_hint = use_signal(|| false);
@@ -831,6 +831,41 @@ pub fn EmptyLibraryWorkbench(
                                     class: "grid grid-cols-1 sm:grid-cols-3 gap-2.5 min-w-0",
 
                                     DiskModeRadioCard {
+                                        id: disk_mode_radio_id(LibraryImportMode::RegisterAsIs).to_string(),
+                                        selected: active_disk_mode == LibraryImportMode::RegisterAsIs,
+                                        disabled: ext_folder_active,
+                                        title: t.home_onboarding_disk_mode_asis_title().to_string(),
+                                        description: t.home_onboarding_disk_mode_asis_desc().to_string(),
+                                        badge: (!ext_folder_active).then(|| t.home_onboarding_disk_default_badge().to_string()),
+                                        on_select: move |_| disk_mode.set(LibraryImportMode::RegisterAsIs),
+                                        on_step: move |forward| {
+                                            let next = step_disk_mode(
+                                                LibraryImportMode::RegisterAsIs,
+                                                forward,
+                                                *use_external_folder.peek(),
+                                            );
+                                            disk_mode.set(next);
+                                            focus_element_by_id(disk_mode_radio_id(next));
+                                        },
+                                    }
+                                    DiskModeRadioCard {
+                                        id: disk_mode_radio_id(LibraryImportMode::TagInPlace).to_string(),
+                                        selected: active_disk_mode == LibraryImportMode::TagInPlace,
+                                        disabled: ext_folder_active,
+                                        title: t.home_onboarding_disk_mode_inplace_title().to_string(),
+                                        description: t.home_onboarding_disk_mode_inplace_desc().to_string(),
+                                        on_select: move |_| disk_mode.set(LibraryImportMode::TagInPlace),
+                                        on_step: move |forward| {
+                                            let next = step_disk_mode(
+                                                LibraryImportMode::TagInPlace,
+                                                forward,
+                                                *use_external_folder.peek(),
+                                            );
+                                            disk_mode.set(next);
+                                            focus_element_by_id(disk_mode_radio_id(next));
+                                        },
+                                    }
+                                    DiskModeRadioCard {
                                         id: disk_mode_radio_id(LibraryImportMode::TagAndOrganize).to_string(),
                                         selected: active_disk_mode == LibraryImportMode::TagAndOrganize,
                                         disabled: false,
@@ -853,41 +888,6 @@ pub fn EmptyLibraryWorkbench(
                                                 LibraryImportMode::TagAndOrganize,
                                                 forward,
                                                 false,
-                                            );
-                                            disk_mode.set(next);
-                                            focus_element_by_id(disk_mode_radio_id(next));
-                                        },
-                                    }
-                                    DiskModeRadioCard {
-                                        id: disk_mode_radio_id(LibraryImportMode::TagInPlace).to_string(),
-                                        selected: active_disk_mode == LibraryImportMode::TagInPlace,
-                                        disabled: ext_folder_active,
-                                        title: t.home_onboarding_disk_mode_inplace_title().to_string(),
-                                        description: t.home_onboarding_disk_mode_inplace_desc().to_string(),
-                                        badge: (!ext_folder_active).then(|| t.home_onboarding_disk_default_badge().to_string()),
-                                        on_select: move |_| disk_mode.set(LibraryImportMode::TagInPlace),
-                                        on_step: move |forward| {
-                                            let next = step_disk_mode(
-                                                LibraryImportMode::TagInPlace,
-                                                forward,
-                                                *use_external_folder.peek(),
-                                            );
-                                            disk_mode.set(next);
-                                            focus_element_by_id(disk_mode_radio_id(next));
-                                        },
-                                    }
-                                    DiskModeRadioCard {
-                                        id: disk_mode_radio_id(LibraryImportMode::RegisterAsIs).to_string(),
-                                        selected: active_disk_mode == LibraryImportMode::RegisterAsIs,
-                                        disabled: ext_folder_active,
-                                        title: t.home_onboarding_disk_mode_asis_title().to_string(),
-                                        description: t.home_onboarding_disk_mode_asis_desc().to_string(),
-                                        on_select: move |_| disk_mode.set(LibraryImportMode::RegisterAsIs),
-                                        on_step: move |forward| {
-                                            let next = step_disk_mode(
-                                                LibraryImportMode::RegisterAsIs,
-                                                forward,
-                                                *use_external_folder.peek(),
                                             );
                                             disk_mode.set(next);
                                             focus_element_by_id(disk_mode_radio_id(next));
@@ -1381,15 +1381,15 @@ mod tests {
     #[test]
     fn step_disk_mode_wraps_and_locks_for_external_folder() {
         assert_eq!(
-            step_disk_mode(LibraryImportMode::TagAndOrganize, true, false),
+            step_disk_mode(LibraryImportMode::RegisterAsIs, true, false),
             LibraryImportMode::TagInPlace
         );
         assert_eq!(
-            step_disk_mode(LibraryImportMode::RegisterAsIs, true, false),
+            step_disk_mode(LibraryImportMode::RegisterAsIs, false, false),
             LibraryImportMode::TagAndOrganize
         );
         assert_eq!(
-            step_disk_mode(LibraryImportMode::TagAndOrganize, false, false),
+            step_disk_mode(LibraryImportMode::TagAndOrganize, true, false),
             LibraryImportMode::RegisterAsIs
         );
         assert_eq!(
@@ -1512,7 +1512,7 @@ mod tests {
     }
 
     #[test]
-    fn ssr_renders_disk_tab_with_tag_in_place_checked_and_roving_tabindex() {
+    fn ssr_disk_tab_defaults_to_untouched_files_and_one_tab_stop() {
         #[component]
         fn Harness() -> Element {
             rsx! {
@@ -1534,29 +1534,25 @@ mod tests {
         assert!(html.contains("Bring your existing music folder into Soulbeet"));
         assert!(html.contains("/music/terry"));
         assert!(html.contains("Tag &#38; organize"));
-        assert!(html.contains("Default"));
-        assert!(html.contains("role=\"radio\""));
-        assert!(html.contains("id=\"onboarding-disk-mode-organize\""));
-        assert!(html.contains("id=\"onboarding-disk-mode-inplace\""));
-        assert!(html.contains("id=\"onboarding-disk-mode-asis\""));
-
-        let organize_idx = html
-            .find("Tag &#38; organize")
-            .expect("Tag & organize rendered");
-        let before_organize = &html[..organize_idx];
-        let radio_start = before_organize
-            .rfind("<button")
-            .expect("radio button precedes Tag & organize");
-        let organize_tag = &before_organize[radio_start..];
-        assert!(organize_tag.contains("aria-checked=\"false\""));
-        assert!(organize_tag.contains("tabindex=\"-1\""));
-
-        let inplace_idx = html
-            .find("id=\"onboarding-disk-mode-inplace\"")
-            .expect("Tag in place radio id");
-        let inplace_end = html[inplace_idx..].find('>').expect("closing >") + inplace_idx;
-        assert!(html[inplace_idx..inplace_end].contains("tabindex=\"0\""));
-        assert!(html[inplace_idx..inplace_end].contains("aria-checked=\"true\""));
+        let radio = |name| {
+            html.split_once(name)
+                .unwrap()
+                .1
+                .split_once("</button>")
+                .unwrap()
+                .0
+        };
+        let untouched = radio("onboarding-disk-mode-asis");
+        assert!(untouched.contains("Leave files untouched"));
+        assert!(untouched.contains("Default"));
+        assert!(untouched.contains("aria-checked=\"true\""));
+        assert!(untouched.contains("tabindex=\"0\""));
+        for id in ["onboarding-disk-mode-inplace", "onboarding-disk-mode-organize"] {
+            let other = radio(id);
+            assert!(!other.contains("Default"));
+            assert!(other.contains("aria-checked=\"false\""));
+            assert!(other.contains("tabindex=\"-1\""));
+        }
     }
 
     #[test]

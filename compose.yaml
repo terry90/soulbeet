@@ -32,7 +32,7 @@ services:
       # Optional (multi-user households): seed a dedicated Navidrome admin service account on
       # first start so household listeners stay non-admin in Navidrome (keeping libraries isolated)
       # while Soulbeet can still trigger scans, sync libraries, and run Delete Guard checks.
-      # Still editable in Settings > Connections & Backends.
+      # Still editable in Settings > Connections.
       # - NAVIDROME_ADMIN_USER=admin
       # - NAVIDROME_ADMIN_PASSWORD=
       # Set SONIC=false in .env to skip audio analysis while keeping all full-image plugins.

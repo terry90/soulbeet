@@ -15,7 +15,7 @@ use shared::download::DownloadEvent;
 use shared::download::{
     AcquireAndPlayInitialStatus, AcquireAndPlayRequest, AcquireAndPlayResponse, AcquireAndPlayStage,
 };
-#[cfg(feature = "web")]
+#[cfg(any(feature = "web", test))]
 use shared::events::StateDomain;
 #[cfg(feature = "web")]
 use shared::navidrome::{GenerationStatus, ProfilePhase};
@@ -186,6 +186,13 @@ fn apply_acquire_stage(
             None
         }
     }
+}
+
+#[cfg(any(feature = "web", test))]
+fn history_only(domain: StateDomain, previous: u64, rev: u64, resource_id: Option<&str>) -> bool {
+    domain == StateDomain::Settings
+        && previous.checked_add(1) == Some(rev)
+        && resource_id == Some("scrobble_discovery_previews")
 }
 
 /// Download, Acquire-and-Play & Reactive State Sync WebSocket (`/api/downloads/updates`).
@@ -382,8 +389,8 @@ pub(super) fn use_downloads_and_state_sync_ws(
                     s.dirty_domains.write().remove(&StateDomain::Discovery);
                     let next_rev = s.discovery_rev.peek().wrapping_add(1);
                     s.discovery_rev.set(next_rev);
-                    let (triage_res, upgrades_res) = futures::future::join(
-                        auth.call(api::list_pending_discovery_tracks()),
+                    let ((), upgrades_res) = futures::future::join(
+                        s.refresh_pending_tracks(auth),
                         auth.call(api::list_archival_upgrades()),
                     )
                     .await;
@@ -392,11 +399,6 @@ pub(super) fn use_downloads_and_state_sync_ws(
                         || auth.peek_user_id().as_deref() != Some(expected_user.as_str())
                     {
                         return;
-                    }
-                    if let Ok(tracks) = triage_res {
-                        if *s.triage_tracks.peek() != tracks {
-                            s.triage_tracks.set(tracks);
-                        }
                     }
                     if let Ok(upgrades) = upgrades_res {
                         if *s.archival_upgrades.peek() != upgrades {
@@ -427,6 +429,7 @@ pub(super) fn use_downloads_and_state_sync_ws(
                         if *gen_sig.peek() == my_gen
                             && *s.session_gen.peek() == expected_session
                             && auth.peek_user_id().as_deref() == Some(expected_user.as_str())
+                            && boot.user_id == expected_user
                             && s.bootstrap.peek().as_ref() != Some(&boot)
                         {
                             s.bootstrap.set(Some(boot));
@@ -605,7 +608,7 @@ pub(super) fn use_downloads_and_state_sync_ws(
                     domain,
                     rev,
                     curation_patch,
-                    ..
+                    resource_id,
                 } => {
                     let mut s = studio;
                     let current_rev = s.applied_revisions.peek().get(domain);
@@ -635,6 +638,17 @@ pub(super) fn use_downloads_and_state_sync_ws(
                         }
                     }
                     s.applied_revisions.write().set(domain, rev);
+                    if let Some(settings) = settings_ctx {
+                        if s.server_epoch.peek().is_some()
+                            && curation_patch.is_none()
+                            && history_only(domain, current_rev, rev, resource_id.as_deref())
+                        {
+                            if !s.dirty_domains.peek().contains(&domain) {
+                                settings.refresh_history();
+                            }
+                            return;
+                        }
+                    }
                     schedule_domain_refresh(domain);
                 }
                 DownloadEvent::DiscoveryProgress(progress) => {
@@ -714,4 +728,19 @@ pub(super) fn use_downloads_and_state_sync_ws(
         },
         crate::websocket::ReconnectConfig::default(),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_contiguous_history_change_can_skip_bootstrap() {
+        let history = Some("scrobble_discovery_previews");
+        assert!(history_only(StateDomain::Settings, 0, 1, history));
+        assert!(!history_only(StateDomain::Settings, 1, 3, history));
+        assert!(!history_only(StateDomain::Settings, 1, 2, None));
+        assert!(!history_only(StateDomain::Settings, 1, 2, Some("locale")));
+        assert!(!history_only(StateDomain::Discovery, 1, 2, history));
+    }
 }

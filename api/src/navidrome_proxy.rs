@@ -37,6 +37,7 @@ use axum::{
 };
 use futures::TryStreamExt;
 
+use crate::models::discovery_playlist::{DiscoveryTrackRow, ScrobblePolicy};
 use crate::navidrome_proxy_transcode::{
     audio_content_type, extract_auth_cache_key, extract_transcode_key, is_non_seekable_response,
     serve_cached_entry, sweep_stale_temp_dirs, wait_inflight, CacheLookup, ClaimMissResult,
@@ -217,47 +218,69 @@ enum DiscoverySongLookup {
     #[cfg(test)]
     Sqlite(sqlx::SqlitePool),
     #[cfg(test)]
+    WithNative(sqlx::SqlitePool, Arc<soulbeet::navidrome::NavidromeClient>),
+    #[cfg(test)]
     Static(std::sync::Arc<HashSet<String>>),
     #[cfg(test)]
     Failing,
 }
 
 impl DiscoverySongLookup {
-    async fn find_non_promoted(
+    async fn scrobble_policy(
         &self,
-        song_ids: &[String],
-        navidrome_username: Option<&str>,
-    ) -> Result<HashSet<String>, String> {
-        if song_ids.is_empty() {
-            return Ok(HashSet::new());
-        }
-        match self {
-            Self::Database => {
-                crate::models::discovery_playlist::DiscoveryTrackRow::non_promoted_song_ids_in(
-                    &crate::db::DB,
-                    song_ids,
-                    navidrome_username,
-                )
-                .await
+        song_ids: &[&str],
+        username: &str,
+        session_user_id: Option<&crate::auth::UserId>,
+    ) -> Result<ScrobblePolicy, String> {
+        let pool: &sqlx::SqlitePool = match self {
+            Self::Database => &crate::db::DB,
+            #[cfg(test)]
+            Self::Sqlite(pool) | Self::WithNative(pool, _) => pool,
+            #[cfg(test)]
+            Self::Static(ids) => {
+                let mut policy = ScrobblePolicy::default();
+                policy.excluded_ids.extend(ids.iter().cloned());
+                return Ok(policy);
             }
             #[cfg(test)]
-            Self::Sqlite(pool) => {
-                crate::models::discovery_playlist::DiscoveryTrackRow::non_promoted_song_ids_in(
-                    pool,
-                    song_ids,
-                    navidrome_username,
-                )
-                .await
-            }
+            Self::Failing => return Err("simulated database lookup error".into()),
+        };
+        DiscoveryTrackRow::scrobble_policy_in(pool, song_ids, Some(username), session_user_id)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn resolve_scan_gap(
+        &self,
+        policy: &mut ScrobblePolicy,
+        ids: &[&str],
+        username: &str,
+        session_user_id: Option<&crate::auth::UserId>,
+    ) -> Result<(), String> {
+        let user = policy.user_id.as_ref().ok_or("Unknown listener")?;
+        let (db, navi, music_path): (&sqlx::SqlitePool, _, _) = match self {
+            Self::Database => (
+                &crate::db::DB,
+                crate::services::navidrome_client_for_user(user.as_str())
+                    .await
+                    .map_err(|e| e.to_string())?,
+                crate::config::CONFIG.navidrome_music_path(),
+            ),
             #[cfg(test)]
-            Self::Static(ids) => Ok(song_ids
-                .iter()
-                .filter(|id| ids.contains(id.as_str()))
-                .cloned()
-                .collect()),
+            Self::WithNative(pool, navi) => (pool, Arc::clone(navi), None),
             #[cfg(test)]
-            Self::Failing => Err("simulated database lookup error".into()),
+            _ => return Err("No native client".into()),
+        };
+        let resolved = policy.resolve_missing_in(db, &navi, music_path).await?;
+        if self.scrobble_policy(ids, username, session_user_id).await? != *policy {
+            return Err("Discovery changed during song lookup".into());
         }
+        for id in &policy.unresolved_ids {
+            if *resolved.get(id).ok_or("Unresolved song identity")? {
+                policy.pending_ids.insert(id.clone());
+            }
+        }
+        Ok(())
     }
 
     async fn resolve_user_id(&self, username: &str) -> Option<crate::auth::UserId> {
@@ -268,7 +291,7 @@ impl DiscoverySongLookup {
         let pool: &sqlx::SqlitePool = match self {
             Self::Database => &crate::db::DB,
             #[cfg(test)]
-            Self::Sqlite(pool) => pool,
+            Self::Sqlite(pool) | Self::WithNative(pool, _) => pool,
             #[cfg(test)]
             Self::Static(_) | Self::Failing => return None,
         };
@@ -468,59 +491,66 @@ fn build_upstream_url(
     Ok(url)
 }
 
-enum ScrobbleDecision {
-    /// Every `id` in the scrobble request belongs to a non-promoted discovery track:
-    /// return a synthetic HTTP 200 OpenSubsonic `ok` response without contacting Navidrome.
-    ShortCircuit,
-    /// Forward the (possibly stripped) query pairs to upstream Navidrome.
-    Forward(Vec<(String, String)>),
-}
-
-fn filter_scrobble_query_pairs(
-    query_pairs: Vec<(String, String)>,
-    excluded_ids: &HashSet<String>,
-) -> ScrobbleDecision {
-    if excluded_ids.is_empty() {
-        return ScrobbleDecision::Forward(query_pairs);
-    }
-
-    let mut total_ids = 0usize;
-    let mut excluded_indices = HashSet::new();
-    for (k, v) in &query_pairs {
-        if k == "id" {
-            if excluded_ids.contains(v.as_str()) {
-                excluded_indices.insert(total_ids);
+/// Navidrome reads the first value of a scalar parameter. Reject conflicting identities
+/// before header authentication can strip credentials or a filtered request can become a ping.
+fn scrobble_submission(pairs: &mut [(String, String)]) -> Result<bool, StatusCode> {
+    let mut seen = HashSet::new();
+    let mut submission = true;
+    let mut password = false;
+    let mut token = false;
+    for (key, value) in pairs {
+        let name = key.to_ascii_lowercase();
+        match name.as_str() {
+            "submission" => {
+                key.make_ascii_lowercase();
+                submission = match value.to_ascii_lowercase().as_str() {
+                    "true" | "on" | "1" => true,
+                    "false" | "off" | "0" => false,
+                    _ => return Err(StatusCode::BAD_REQUEST),
+                };
             }
-            total_ids += 1;
+            "u" => {}
+            "p" => password = !value.is_empty(),
+            "t" | "s" => token |= !value.is_empty(),
+            "jwt" | "apikey" => return Err(StatusCode::BAD_REQUEST),
+            _ => continue,
+        }
+        if *key != name || !seen.insert(name) {
+            return Err(StatusCode::BAD_REQUEST);
         }
     }
-
-    if total_ids == 0 || excluded_indices.is_empty() {
-        return ScrobbleDecision::Forward(query_pairs);
+    if password && token {
+        return Err(StatusCode::BAD_REQUEST);
     }
-    if excluded_indices.len() == total_ids {
-        return ScrobbleDecision::ShortCircuit;
+    Ok(submission)
+}
+
+/// Keep each timestamp with its original song. Return false when only a ping is needed.
+fn filter_scrobble_query_pairs(
+    query_pairs: &mut Vec<(String, String)>,
+    excluded_ids: &HashSet<String>,
+) -> bool {
+    if excluded_ids.is_empty() {
+        return true;
     }
 
-    let mut id_idx = 0usize;
-    let mut time_idx = 0usize;
-    let filtered = query_pairs
-        .into_iter()
-        .filter(|(k, _)| match k.as_str() {
-            "id" => {
-                let keep = !excluded_indices.contains(&id_idx);
-                id_idx += 1;
-                keep
-            }
-            "time" => {
-                let keep = !excluded_indices.contains(&time_idx);
-                time_idx += 1;
-                keep
-            }
-            _ => true,
-        })
+    let keep: Vec<bool> = query_pairs
+        .iter()
+        .filter(|(k, _)| k == "id")
+        .map(|(_, v)| !excluded_ids.contains(v))
         .collect();
-    ScrobbleDecision::Forward(filtered)
+    if !keep.contains(&true) {
+        return false;
+    }
+
+    let mut ids = keep.iter().copied();
+    let mut times = ids.clone();
+    query_pairs.retain(|(k, _)| match k.as_str() {
+        "id" => ids.next().unwrap_or(false),
+        "time" => times.next().unwrap_or(false),
+        _ => true,
+    });
+    true
 }
 
 fn subsonic_username(query_pairs: &[(String, String)]) -> Option<&str> {
@@ -768,6 +798,7 @@ async fn notify_subsonic_mutation(
 ) {
     let resolved_uid = match authed_user_id {
         Some(uid) => Some(uid),
+        None if canonical == "scrobble" => None,
         None => match subsonic_username(query_pairs) {
             Some(u) => state.discovery.resolve_user_id(u).await,
             None => None,
@@ -879,6 +910,14 @@ async fn proxy_subsonic(
     let mut query_pairs: Vec<(String, String)> = url::form_urlencoded::parse(raw_query.as_bytes())
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
+    let submission = if canonical == "scrobble" {
+        match scrobble_submission(&mut query_pairs) {
+            Ok(value) => value,
+            Err(status) => return error_response(status),
+        }
+    } else {
+        false
+    };
 
     let configured_proxy_header = state
         .upstream
@@ -954,58 +993,82 @@ async fn proxy_subsonic(
         _ => return error_response(StatusCode::METHOD_NOT_ALLOWED),
     };
 
-    // Intercept `/rest/scrobble` (both NowPlaying `submission=false` and permanent scrobbles
-    // `submission=true`) for non-promoted discovery tracks so preview plays never inflate
-    // Navidrome play counts or leak out to ListenBrainz.
-    //
-    // On transient SQLite lookup errors we intentionally fail-open (log a warning and forward
-    // upstream) so normal owned-library scrobbling is never dropped during a DB hiccup;
-    // `CoreTasteExclusions` still filters discovery tracks server-side as defense in depth.
     if canonical == "scrobble" {
-        let scrobble_ids: Vec<String> = query_pairs
+        let Some(username) = subsonic_username(&query_pairs) else {
+            return error_response(StatusCode::UNAUTHORIZED);
+        };
+        let scrobble_ids: Vec<&str> = query_pairs
             .iter()
-            .filter(|(k, v)| k == "id" && !v.is_empty())
-            .map(|(_, v)| v.clone())
+            .filter(|(k, _)| k == "id")
+            .map(|(_, v)| v.as_str())
             .collect();
-        if !scrobble_ids.is_empty() {
-            let username = subsonic_username(&query_pairs).map(str::to_string);
-            match state
-                .discovery
-                .find_non_promoted(&scrobble_ids, username.as_deref())
-                .await
+        let times = query_pairs.iter().filter(|(k, _)| k == "time").count();
+        if scrobble_ids.is_empty()
+            || scrobble_ids.iter().any(|id| id.trim().is_empty())
+            || (times != 0 && times != scrobble_ids.len())
+        {
+            return error_response(StatusCode::BAD_REQUEST);
+        }
+        let mut policy = match state
+            .discovery
+            .scrobble_policy(&scrobble_ids, username, authed_user_id.as_ref())
+            .await
+        {
+            Ok(policy) => policy,
+            Err(err) => {
+                tracing::warn!("Could not classify Discovery scrobbles: {err}");
+                return error_response(StatusCode::SERVICE_UNAVAILABLE);
+            }
+        };
+        // Validate raw credentials before reading the listener's private native catalog.
+        let checked = !policy.unresolved_ids.is_empty();
+        if checked {
+            if let Err(resp) = verify_subsonic_auth_via_ping(
+                upstream_base,
+                &query_pairs,
+                injected_proxy_header.as_ref(),
+                &method,
+            )
+            .await
             {
-                Ok(excluded_ids) if !excluded_ids.is_empty() => {
-                    let format_ref = query_pairs.clone();
-                    match filter_scrobble_query_pairs(query_pairs, &excluded_ids) {
-                        ScrobbleDecision::ShortCircuit => {
-                            if let Err(err_resp) = verify_subsonic_auth_via_ping(
-                                upstream_base,
-                                &format_ref,
-                                injected_proxy_header.as_ref(),
-                                &method,
-                            )
-                            .await
-                            {
-                                return err_resp;
-                            }
-                            return subsonic_scrobble_ok_response(
-                                &format_ref,
-                                &method,
-                                injected_proxy_header.is_some(),
-                            );
-                        }
-                        ScrobbleDecision::Forward(filtered) => {
-                            query_pairs = filtered;
-                        }
-                    }
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    tracing::warn!(
-                        "Discovery scrobble guard DB lookup failed, failing open: {err}"
-                    );
+                return resp;
+            }
+            if state
+                .discovery
+                .resolve_scan_gap(
+                    &mut policy,
+                    &scrobble_ids,
+                    username,
+                    authed_user_id.as_ref(),
+                )
+                .await
+                .is_err()
+            {
+                return error_response(StatusCode::SERVICE_UNAVAILABLE);
+            }
+        }
+        authed_user_id = policy.user_id;
+        if !submission || policy.generation.is_none() {
+            policy.excluded_ids.extend(policy.pending_ids);
+        }
+        if !filter_scrobble_query_pairs(&mut query_pairs, &policy.excluded_ids) {
+            if !checked {
+                if let Err(resp) = verify_subsonic_auth_via_ping(
+                    upstream_base,
+                    &query_pairs,
+                    injected_proxy_header.as_ref(),
+                    &method,
+                )
+                .await
+                {
+                    return resp;
                 }
             }
+            return subsonic_scrobble_ok_response(
+                &query_pairs,
+                &method,
+                injected_proxy_header.is_some(),
+            );
         }
     }
 
@@ -1287,14 +1350,9 @@ async fn proxy_subsonic(
         }
     }
 
-    let is_now_playing_only = canonical == "scrobble"
-        && query_pairs
-            .iter()
-            .any(|(k, v)| k == "submission" && v.eq_ignore_ascii_case("false"));
     let should_verify_mutation = method == Method::GET
         && status.is_success()
-        && matches!(canonical, "scrobble" | "star" | "unstar" | "setRating")
-        && !is_now_playing_only;
+        && (submission || matches!(canonical, "star" | "unstar" | "setRating"));
 
     let body = if method == Method::HEAD {
         Body::empty()
@@ -2162,7 +2220,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn scrobble_fails_open_when_discovery_db_lookup_errors() {
+    async fn scrobble_returns_retryable_error_when_classification_fails() {
         let (base, recorded) = start_mock_navidrome().await;
         let app = router_with_failing_discovery_lookup(Some(base));
 
@@ -2176,10 +2234,278 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(recorded.lock().await.is_empty());
+    }
+
+    async fn proxy_scrobble(app: &Router, query: &str) -> Response {
+        app.clone()
+            .oneshot(
+                Request::get(format!("/api/navidrome-proxy/rest/scrobble?{query}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn preview_consent(db: &sqlx::SqlitePool, user: &str, enabled: bool, generation: i64) {
+        sqlx::query(
+            "INSERT INTO user_settings (user_id, scrobble_discovery_previews, scrobble_discovery_generation) \
+             VALUES (?1, ?2, ?3) ON CONFLICT(user_id) DO UPDATE SET \
+             scrobble_discovery_previews = ?2, scrobble_discovery_generation = ?3",
+        )
+        .bind(user)
+        .bind(enabled)
+        .bind(generation)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn scrobble_rejects_ambiguous_credentials_flags_and_unpaired_times() {
+        let (base, recorded) = start_mock_navidrome().await;
+        let app = router_with_discovery_ids(Some(base), HashSet::from(["preview".into()]));
+        for extra in [
+            "submission=",
+            "submission=%20",
+            "submission=yes",
+            "submission=true&submission=1",
+            "submission=off&Submission=on",
+            "u=bob",
+            "u=alice",
+            "U=alice",
+            "u=",
+            "t=invalid",
+            "s=other",
+            "p=wrong",
+            "jwt=other",
+            "apiKey=other",
+            "id=library&time=100",
+            "id=",
+        ] {
+            let resp = proxy_scrobble(&app, &format!("id=preview&{AUTH_QS}&{extra}")).await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{extra}");
+        }
+        assert!(recorded.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn scrobble_checks_missing_ids_once_per_batch_and_keeps_verified_library_plays() {
+        use crate::core::delete_guard::test_support::Library;
+        use crate::test_navidrome::{song_requests, subsonic_failed, NavidromeStub};
+
+        let lib = Library::new().await;
+        let root = lib.root.join("music");
+        let file = "alice/Discovery/Balanced/preview.flac";
+        lib.write(file, b"audio");
+        lib.pending_track("row", "alice-music", "Balanced", &root.join(file), None)
+            .await;
+        let song = |id: &str, path: &str| {
+            serde_json::json!({
+                "id": id, "title": "Title", "artist": "Artist", "albumArtist": "Artist",
+                "album": "Album", "path": path, "size": 5, "duration": 200.0,
+                "libraryId": 1, "libraryPath": root, "missing": false,
+                "updatedAt": "2026-01-01T12:00:00Z"
+            })
+        };
+        let stub = NavidromeStub::start();
+        let songs = serde_json::json!([song("s1", "alice/A/x.flac"), song("new", file)]);
+        stub.answer("/api/song", &[&songs.to_string()]);
+        stub.answer_when(
+            "/rest/ping",
+            "t=invalid",
+            200,
+            &subsonic_failed(40, "Denied"),
+        );
+        let app = router_with_state(ProxyState {
+            upstream: fixed_upstream(Some(stub.url.clone())),
+            discovery: DiscoverySongLookup::WithNative(lib.db.clone(), stub.client()),
+            transcode_cache: Arc::new(TranscodeCache::new()),
+        });
+
+        let denied = proxy_scrobble(&app, "id=new&u=alice&t=invalid&s=salt&v=1.16.1&c=app").await;
+        let body = to_bytes(denied.into_body(), usize::MAX).await.unwrap();
+        assert!(!subsonic_body_status_is_ok(&body));
+        assert_eq!(stub.asked(), ["/rest/ping"]);
+
+        let batch = format!("id=new&id=s1&time=100&time=200&{AUTH_QS}");
+        for (i, (enabled, submission)) in [(false, true), (true, false), (true, true)]
+            .into_iter()
+            .enumerate()
+        {
+            preview_consent(&lib.db, "alice", enabled, 1).await;
+            let resp = proxy_scrobble(&app, &format!("{batch}&submission={submission}")).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert_eq!(song_requests(&stub).len(), i + 1);
+            let log = stub.asked_with_queries();
+            let forwarded = log.last().unwrap();
+            assert!(forwarded.starts_with("/rest/scrobble?"));
+            assert!(forwarded.contains("id=s1") && forwarded.contains("time=200"));
+            assert_eq!(forwarded.contains("id=new"), enabled && submission);
+            assert_eq!(forwarded.contains("time=100"), enabled && submission);
+        }
+
+        stub.answer("/api/song", &["[]"]);
+        let before = stub.asked().len();
+        let retry = proxy_scrobble(&app, &batch).await;
+        assert_eq!(retry.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(&stub.asked()[before..], ["/rest/ping", "/api/song"]);
+        let row = DiscoveryTrackRow::get_by_id_in(&lib.db, "row")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.song_id, None);
+
+        DiscoveryTrackRow::update_song_id_in(&lib.db, "row", "new")
+            .await
+            .unwrap();
+        let before = stub.asked().len();
+        assert_eq!(proxy_scrobble(&app, &batch).await.status(), StatusCode::OK);
+        assert_eq!(&stub.asked()[before..], ["/rest/scrobble"]);
+    }
+
+    #[tokio::test]
+    async fn scrobble_applies_current_consent_only_to_permanent_pending_plays() {
+        let db = crate::db::test_db::migrated().await;
+        let name = "preview_listener";
+        let uid = crate::auth::UserId::new(name);
+        let folder = crate::core::folder_of(&db, name).await;
+        for status in [
+            "Pending",
+            "Removing",
+            "Removed",
+            "Promoting",
+            "Expired",
+            "Promoted",
+        ] {
+            sqlx::query(
+                "INSERT INTO discovery_tracks (id, song_id, title, artist, album, path, folder_id, profile, status) \
+                 VALUES (?1, ?1, 'Title', 'Artist', 'Album', ?1, ?2, 'Balanced', ?1)",
+            )
+            .bind(status)
+            .bind(&folder)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+        let (base, recorded) = start_mock_navidrome().await;
+        let app = router_with_db(Some(base), db.clone());
+        let auth = "u=Preview_Listener&p=ok&v=1.16.1&c=app";
+        preview_consent(&db, name, true, 1).await;
+
+        for (flag, permanent) in [
+            ("", true),
+            ("&submission=TrUe", true),
+            ("&submission=ON", true),
+            ("&submission=1", true),
+            ("&submission=FaLSe", false),
+            ("&submission=oFf", false),
+            ("&submission=0", false),
+        ] {
+            let before = crate::events::current_revisions(&uid);
+            let resp = proxy_scrobble(
+                &app,
+                &format!(
+                    "{auth}{flag}&id=Pending&time=10&id=Removing&time=20&id=Removed&time=30\
+                     &id=Promoting&time=40&id=Expired&time=50&id=Promoted&time=60&id=Library&time=70"
+                ),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let after = crate::events::current_revisions(&uid);
+            assert_eq!(after.curation, before.curation + u64::from(permanent));
+            assert_eq!(after.mixes, before.mixes + u64::from(permanent));
+            let mut log = recorded.lock().await;
+            assert_eq!(log.len(), 1);
+            let sent = log.pop().unwrap();
+            assert_eq!(sent.path, "/rest/scrobble");
+            let pending = if permanent { "&id=Pending&time=10" } else { "" };
+            assert_eq!(
+                sent.query.unwrap(),
+                format!("{auth}{flag}{pending}&id=Promoted&time=60&id=Library&time=70")
+            );
+        }
+
+        let before = crate::events::current_revisions(&uid);
+        let denied = proxy_scrobble(
+            &app,
+            "id=Pending&u=preview_listener&p=wrong&v=1.16.1&c=app&f=json",
+        )
+        .await;
+        let body = to_bytes(denied.into_body(), usize::MAX).await.unwrap();
+        assert!(std::str::from_utf8(&body).unwrap().contains("\"code\":40"));
+        assert_eq!(
+            crate::events::current_revisions(&uid).curation,
+            before.curation
+        );
+        assert_eq!(recorded.lock().await.pop().unwrap().path, "/rest/scrobble");
+
+        for (enabled, generation) in [(false, 2), (true, 0)] {
+            preview_consent(&db, name, enabled, generation).await;
+            let resp = proxy_scrobble(&app, &format!("{auth}&id=Pending&f=xml")).await;
+            assert_eq!(resp.headers()[CONTENT_TYPE], "application/xml");
+            assert_eq!(recorded.lock().await.pop().unwrap().path, "/rest/ping");
+        }
+    }
+
+    #[tokio::test]
+    async fn scrobble_requires_unique_account_or_pinned_session_for_preview_consent() {
+        let db = crate::db::test_db::colliding(&["listener", "Listener"]).await;
+        for (id, status, enabled) in [
+            ("id-listener", "Pending", true),
+            ("id-Listener", "Promoted", false),
+        ] {
+            sqlx::query("INSERT INTO folders (id, user_id, name, path) VALUES (?1, ?1, 'f', ?1)")
+                .bind(id)
+                .execute(&db)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO discovery_tracks (id, song_id, title, artist, album, path, folder_id, profile, status) \
+                 VALUES (?1, 'preview', 'Title', 'Artist', 'Album', ?1, ?1, 'Balanced', ?2)",
+            )
+            .bind(id)
+            .bind(status)
+            .execute(&db)
+            .await
+            .unwrap();
+            preview_consent(&db, id, enabled, 1).await;
+        }
+        let (base, recorded) = start_mock_navidrome().await;
+        let key = Arc::new(crate::secret_key::SecretKey::new("k".repeat(32)));
+        let token = crate::auth::create_token(&key, "id-listener", 0).unwrap();
+        let app = router_with_proxy_auth(Some(base), Some("Remote-User".into()), db, key);
+        for user in ["listener", "LISTENER", "missing"] {
+            let resp =
+                proxy_scrobble(&app, &format!("id=preview&u={user}&p=ok&v=1.16.1&c=app")).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert_eq!(recorded.lock().await.pop().unwrap().path, "/rest/ping");
+        }
+        for (extra, expected) in [
+            ("&u=Listener", StatusCode::FORBIDDEN),
+            ("&u=listener&u=listener", StatusCode::BAD_REQUEST),
+            ("", StatusCode::OK),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::get(format!(
+                        "/api/navidrome-proxy/rest/scrobble?id=preview&v=1.16.1&c=app{extra}"
+                    ))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), expected);
+        }
         let log = recorded.lock().await;
         assert_eq!(log.len(), 1);
-        assert!(log[0].query.as_deref().unwrap().contains("id=lib-1"));
+        assert_eq!(log[0].path, "/rest/scrobble");
+        assert_eq!(log[0].remote_user.as_deref(), Some("listener"));
     }
 
     #[tokio::test]
@@ -2298,6 +2624,7 @@ mod tests {
         let db = crate::db::test_db::migrated().await;
         let alice_folder = crate::core::folder_of(&db, "alice").await;
         let bob_folder = crate::core::folder_of(&db, "bob").await;
+        preview_consent(&db, "alice", true, 1).await;
 
         // s-repromoted has BOTH an old Expired row and a newer Promoted row for alice -> MUST NOT be suppressed.
         for (id, song_id, folder_id, status) in [

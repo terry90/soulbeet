@@ -1,7 +1,7 @@
-//! Plain-English System Readiness checklist for `Settings > System & Health`.
+//! Service status in Account and System settings.
 
 use dioxus::prelude::*;
-use shared::system::{ReadinessSeverity, SystemReadiness};
+use shared::system::{ReadinessCheckItem, ReadinessSeverity, SystemReadiness};
 use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
@@ -30,127 +30,186 @@ fn severity_badge(t: Translator, severity: ReadinessSeverity) -> (&'static str, 
     }
 }
 
-/// Renders a calm, plain-English System Readiness checklist backed by `GET /api/system/readiness`.
-/// Server-level technical diagnostics stay tucked inside a collapsible disclosure for admins.
+fn localize_check(t: Translator, item: &mut ReadinessCheckItem) {
+    if let (Some(route), Some(label)) = (&item.action_route, &mut item.action_label) {
+        let translated = match route.as_str() {
+            "/settings?tab=account" => t.settings_readiness_action_open_account(),
+            "/settings?tab=connections" => t.settings_readiness_action_open_connections(),
+            "/settings?tab=users" => t.settings_readiness_action_open_users(),
+            "/settings?tab=library" => t.settings_tab_library(),
+            _ => label.as_str(),
+        };
+        *label = translated.to_string();
+    }
+    if item.id == "library_paths" {
+        item.title = t.settings_readiness_item_library_paths_title().into();
+        match item.severity {
+            ReadinessSeverity::Ready => {
+                item.summary = t.settings_readiness_item_library_paths_ready().into();
+            }
+            ReadinessSeverity::Attention => {
+                item.summary = t.settings_readiness_item_library_paths_attention().into();
+                item.impact = None;
+                item.fix_hint = Some(t.settings_readiness_item_library_paths_hint().into());
+            }
+            _ => {}
+        }
+    } else if item.id == "music_server" {
+        item.title = t.settings_readiness_item_music_server_title().into();
+        match item.severity {
+            ReadinessSeverity::Ready => {
+                item.summary = t.settings_readiness_item_music_server_ready().into();
+            }
+            ReadinessSeverity::ActionNeeded => {
+                item.summary = t.settings_readiness_item_music_server_action().into();
+                item.impact = Some(t.settings_readiness_item_music_server_impact().into());
+                item.fix_hint = Some(t.settings_readiness_item_music_server_hint().into());
+            }
+            _ => {}
+        }
+    }
+}
+
 #[component]
 pub fn SystemReadinessPanel(
     #[props(default)] is_admin: bool,
     #[props(default)] on_navigate_route: Option<EventHandler<String>>,
 ) -> Element {
     let auth = use_auth();
-    let t = use_i18n();
-    let mut readiness = use_signal(|| None::<SystemReadiness>);
-    let mut loading = use_signal(|| true);
-    let mut error = use_signal(|| None::<String>);
-    let mut show_tech = use_signal(|| false);
-    let mut refresh_tick = use_signal(|| 0u64);
-    let mut req_id = use_signal(|| 0u64);
-
-    use_effect(move || {
-        let _ = refresh_tick();
-        let next_id = *req_id.peek() + 1;
-        req_id.set(next_id);
-        loading.set(true);
-        error.set(None);
-        spawn(async move {
-            match auth.call(api::get_system_readiness()).await {
-                Ok(data) => {
-                    if *req_id.peek() == next_id {
-                        readiness.set(Some(data));
-                    }
-                }
-                Err(e) => {
-                    if *req_id.peek() == next_id {
-                        error.set(Some(friendly_error(&e)));
-                    }
-                }
-            }
-            if *req_id.peek() == next_id {
-                loading.set(false);
-            }
-        });
+    let owner = use_memo(move || auth.user_id());
+    let mut readiness = use_resource(move || async move {
+        let user = owner();
+        let data = auth
+            .call(api::get_system_readiness())
+            .await
+            .map_err(|error| friendly_error(&error));
+        (user, data)
     });
 
-    let current = readiness();
-    let (overall_pill_cls, overall_title, overall_desc) = match current.as_ref().map(|r| r.overall) {
-        Some(ReadinessSeverity::Ready) | Some(ReadinessSeverity::Optional) => (
-            "bg-beet-leaf-surface border-beet-leaf-solid/30 text-beet-leaf-text",
-            t.care_readiness_good_title(),
-            t.care_readiness_good_body(),
-        ),
-        Some(ReadinessSeverity::Attention) => (
-            "bg-beet-gold-surface border-beet-gold/35 text-beet-gold",
-            t.care_readiness_warn_title(),
-            t.care_readiness_warn_body(),
-        ),
-        Some(ReadinessSeverity::ActionNeeded) => (
-            "bg-beet-crimson-surface border-beet-crimson-text/35 text-beet-crimson-text",
-            t.care_readiness_action(),
-            t.care_readiness_action_body(),
-        ),
-        None => (
-            "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
-            t.care_readiness_checking_title(),
-            t.care_readiness_checking_body(),
-        ),
+    let Some(user) = owner() else {
+        return rsx! {};
     };
+    let result = readiness
+        .read()
+        .as_ref()
+        .filter(|(id, _)| id.as_ref() == Some(&user))
+        .map(|(_, data)| data.clone());
 
+    rsx! {
+        ReadinessReport {
+            key: "{user}",
+            is_admin,
+            result,
+            loading: readiness.state().cloned() != UseResourceState::Ready,
+            on_recheck: move |_| readiness.restart(),
+            on_navigate_route,
+        }
+    }
+}
+
+#[component]
+fn ReadinessReport(
+    is_admin: bool,
+    result: Option<Result<SystemReadiness, String>>,
+    loading: bool,
+    on_recheck: EventHandler<()>,
+    on_navigate_route: Option<EventHandler<String>>,
+) -> Element {
+    let t = use_i18n();
+    let mut show_all = use_signal(|| false);
+    let mut show_tech = use_signal(|| false);
+    let (mut current, error) = match result {
+        Some(Ok(report)) if !report.checks.is_empty() => (Some(report), None),
+        Some(Ok(_)) | None => (None, None),
+        Some(Err(message)) => (None, Some(message)),
+    };
+    let mut has_details = false;
+    if let Some(report) = current.as_mut() {
+        for item in &mut report.checks {
+            localize_check(t, item);
+        }
+        report
+            .checks
+            .sort_by_key(|check| std::cmp::Reverse(check.severity));
+        has_details = report
+            .checks
+            .iter()
+            .any(|check| check.severity < ReadinessSeverity::Attention);
+    }
+    let overall = current.as_ref().map(|report| report.overall);
+    let (overall_cls, overall_title) = if loading {
+        (
+            "text-beet-text-secondary",
+            t.care_readiness_checking_title(),
+        )
+    } else if current.is_none() {
+        ("text-beet-crimson-text", t.care_readiness_failed())
+    } else {
+        match overall {
+            Some(ReadinessSeverity::ActionNeeded) => {
+                ("text-beet-crimson-text", t.care_readiness_action())
+            }
+            Some(ReadinessSeverity::Attention) => ("text-beet-gold", t.care_readiness_warn_title()),
+            _ => ("text-beet-leaf-text", t.care_readiness_good_title()),
+        }
+    };
     let has_tech_details = is_admin
         && current
             .as_ref()
             .is_some_and(|r| r.checks.iter().any(|c| c.technical_detail.is_some()));
 
     rsx! {
-        section { class: "rounded-[14px] bg-beet-surface-low border border-beet-border-subtle p-5 space-y-4",
-            div { class: "flex flex-wrap items-start justify-between gap-3",
-                div { class: "min-w-0 space-y-1",
-                    div { class: "flex flex-wrap items-center gap-2",
-                        h2 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                            "{t.care_readiness_title()}"
-                        }
-                        span { class: "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border tabular-nums-mono text-[11px] font-semibold {overall_pill_cls}",
-                            match current.as_ref().map(|r| r.overall) {
-                                Some(ReadinessSeverity::Ready) | Some(ReadinessSeverity::Optional) => rsx! { IconShieldCheck { size: 12 } },
-                                Some(ReadinessSeverity::Attention) | Some(ReadinessSeverity::ActionNeeded) => rsx! { IconShieldAlert { size: 12 } },
-                                None => rsx! { IconLoader { size: 12 } },
-                            }
-                            "{overall_title}"
-                        }
+        section { class: "rounded-[14px] bg-beet-surface-low border border-beet-border-subtle px-4 py-2 sm:px-5 space-y-3",
+            div { class: "flex flex-wrap items-center justify-between gap-x-3 gap-y-1",
+                div { class: "flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0",
+                    h2 { class: "text-[16px] font-semibold tracking-[-0.015em] text-beet-text-primary",
+                        "{t.care_readiness_title()}"
                     }
-                    p { class: "text-[13px] text-beet-text-secondary",
-                        "{overall_desc}"
+                    span { role: "status", class: "inline-flex items-center gap-1.5 text-[13px] {overall_cls}",
+                        if loading {
+                            IconLoader { size: 14 }
+                        } else if current.is_none() || overall.is_some_and(|s| s >= ReadinessSeverity::Attention) {
+                            IconShieldAlert { size: 14 }
+                        } else {
+                            IconShieldCheck { size: 14 }
+                        }
+                        "{overall_title}"
                     }
                 }
-                button {
-                    r#type: "button",
-                    disabled: loading(),
-                    class: "inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 sm:h-9 px-3.5 rounded-[8px] bg-beet-surface border border-beet-border-default hover:bg-beet-surface-high text-[12px] font-medium text-beet-text-primary disabled:opacity-50 transition-colors cursor-pointer shrink-0",
-                    onclick: move |_| refresh_tick += 1,
-                    if loading() {
-                        IconLoader { size: 13 }
-                    } else {
-                        IconRefreshCw { size: 13 }
+                div { class: "flex flex-wrap items-center gap-x-3",
+                    if has_details {
+                        button {
+                            r#type: "button",
+                            aria_expanded: if show_all() { "true" } else { "false" },
+                            class: "inline-flex items-center gap-1.5 min-h-[44px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary cursor-pointer",
+                            onclick: move |_| show_all.toggle(),
+                            if show_all() {
+                                IconChevronUp { size: 14 }
+                                span { "{t.settings_common_hide_details()}" }
+                            } else {
+                                IconChevronDown { size: 14 }
+                                span { "{t.settings_common_show_details()}" }
+                            }
+                        }
                     }
-                    span { "{t.care_readiness_recheck()}" }
+                    button {
+                        r#type: "button",
+                        disabled: loading,
+                        class: "inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-[8px] hover:bg-beet-surface-high text-[13px] font-medium text-beet-text-primary disabled:opacity-50 transition-colors cursor-pointer",
+                        onclick: move |_| on_recheck.call(()),
+                        IconRefreshCw { size: 13 }
+                        span { "{t.care_readiness_recheck()}" }
+                    }
                 }
             }
 
-            if let Some(err) = error() {
-                div { class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 p-3 text-[13px] text-beet-crimson-text",
+            if let Some(err) = error.filter(|_| !loading) {
+                div { role: "alert", class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 p-3 text-[13px] text-beet-crimson-text",
                     "{err}"
                 }
-            } else if loading() && current.is_none() {
-                div { class: "space-y-2",
-                    for idx in 0..4 {
-                        div {
-                            key: "{idx}",
-                            class: "h-16 rounded-[10px] bg-beet-surface border border-beet-border-subtle animate-pulse",
-                        }
-                    }
-                }
             } else if let Some(report) = current {
-                div { class: "space-y-2.5",
-                    for item in report.checks.iter() {
+                div { class: "space-y-2.5 empty:hidden",
+                    for item in report.checks.iter().filter(|item| show_all() || item.severity >= ReadinessSeverity::Attention) {
                         {
                             let (badge_cls, badge_text) = severity_badge(t, item.severity);
                             let action_route = item.action_route.clone();
@@ -160,14 +219,14 @@ pub fn SystemReadinessPanel(
                             rsx! {
                                 div {
                                     key: "{item.id}",
-                                    class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-3.5 space-y-2",
-                                    div { class: "flex flex-wrap items-start justify-between gap-2 min-w-0",
-                                        div { class: "min-w-0 flex-1 space-y-0.5",
+                                    class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-3.5 [overflow-wrap:anywhere]",
+                                    div { class: "flex flex-wrap items-start justify-between gap-3 min-w-0",
+                                        div { class: "min-w-0 flex-[1_1_20rem] space-y-1",
                                             div { class: "flex flex-wrap items-center gap-2",
                                                 p { class: "text-[14px] font-semibold text-beet-text-primary",
                                                     "{item.title}"
                                                 }
-                                                span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border tabular-nums-mono text-[10px] font-semibold shrink-0 {badge_cls}",
+                                                span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border tabular-nums-mono text-[10px] font-semibold max-w-full {badge_cls}",
                                                     match item.severity {
                                                         ReadinessSeverity::Ready => rsx! { IconCheck { size: 10 } },
                                                         ReadinessSeverity::Optional => rsx! { IconSparkles { size: 10 } },
@@ -179,6 +238,16 @@ pub fn SystemReadinessPanel(
                                             p { class: "text-[13px] text-beet-text-secondary leading-relaxed",
                                                 "{item.summary}"
                                             }
+                                            if let Some(impact) = item.impact.as_deref().filter(|s| !s.is_empty()) {
+                                                p { class: "text-[12.5px] text-beet-text-secondary leading-relaxed",
+                                                    "{impact}"
+                                                }
+                                            }
+                                            if let Some(hint) = item.fix_hint.as_deref().filter(|s| !s.is_empty()) {
+                                                p { class: "text-[12.5px] text-beet-text-secondary leading-relaxed",
+                                                    "{hint}"
+                                                }
+                                            }
                                         }
                                         if show_action {
                                             if let (Some(label), Some(route_target), Some(nav_cb)) = (
@@ -188,23 +257,11 @@ pub fn SystemReadinessPanel(
                                             ) {
                                                 button {
                                                     r#type: "button",
-                                                    class: "inline-flex items-center gap-1 min-h-[44px] sm:min-h-0 sm:h-8 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-[12px] font-medium text-beet-text-primary transition-colors cursor-pointer shrink-0",
+                                                    class: "inline-flex items-center justify-center gap-1 min-h-[44px] max-w-full px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-[13px] font-medium text-beet-text-primary transition-colors cursor-pointer",
                                                     onclick: move |_| nav_cb.call(route_target.clone()),
                                                     span { "{label}" }
                                                     IconArrowRight { size: 12 }
                                                 }
-                                            }
-                                        }
-                                    }
-                                    if let Some(impact) = item.impact.as_deref().filter(|s| !s.is_empty()) {
-                                        p { class: "text-[12px] text-beet-text-tertiary leading-relaxed",
-                                            "{impact}"
-                                        }
-                                    }
-                                    if let Some(hint) = item.fix_hint.as_deref().filter(|s| !s.is_empty()) {
-                                        if !item.admin_only_fix || is_admin {
-                                            p { class: "text-[12px] text-beet-text-secondary leading-relaxed pt-0.5",
-                                                "{hint}"
                                             }
                                         }
                                     }
@@ -214,12 +271,12 @@ pub fn SystemReadinessPanel(
                     }
                 }
 
-                if has_tech_details {
+                if has_tech_details && (show_all() || report.checks.iter().any(|item| item.severity >= ReadinessSeverity::Attention)) {
                     div { class: "pt-1",
                         button {
                             r#type: "button",
                             aria_expanded: if show_tech() { "true" } else { "false" },
-                            class: "inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-0 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-primary transition-colors cursor-pointer",
+                            class: "inline-flex items-center gap-1.5 min-h-[44px] text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-primary transition-colors cursor-pointer",
                             onclick: move |_| show_tech.toggle(),
                             if show_tech() {
                                 IconChevronUp { size: 14 }
@@ -251,5 +308,118 @@ pub fn SystemReadinessPanel(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::components::simple::{click, listeners};
+
+    fn item(name: &str, severity: ReadinessSeverity) -> ReadinessCheckItem {
+        ReadinessCheckItem {
+            id: name.into(),
+            title: name.into(),
+            severity,
+            summary: String::new(),
+            impact: None,
+            fix_hint: None,
+            action_label: None,
+            action_route: None,
+            admin_only_fix: false,
+            technical_detail: None,
+        }
+    }
+
+    fn panel(checks: Vec<ReadinessCheckItem>, admin: bool) -> VirtualDom {
+        let data = SystemReadiness {
+            overall: ReadinessSeverity::worst_actionable(checks.iter().map(|item| item.severity)),
+            checks,
+            ..Default::default()
+        };
+        VirtualDom::new_with_props(
+            |(data, admin): (SystemReadiness, bool)| {
+                rsx! {
+                    ReadinessReport {
+                        is_admin: admin,
+                        result: Some(Ok(data)),
+                        loading: false,
+                        on_recheck: |_| {},
+                        on_navigate_route: |_| {},
+                    }
+                }
+            },
+            (data, admin),
+        )
+    }
+
+    #[test]
+    fn healthy_checks_are_available_in_one_disclosure() {
+        let mut dom = panel(
+            vec![
+                item("Connected server", ReadinessSeverity::Ready),
+                item("Optional extra", ReadinessSeverity::Optional),
+            ],
+            false,
+        );
+        let controls = listeners(&mut dom, "click");
+        let text = dioxus_ssr::render(&dom);
+        assert!(text.contains("Everything looks good"));
+        assert!(!text.contains("Connected server") && !text.contains("Optional extra"));
+        assert_eq!(controls.len(), 2);
+        for button in controls {
+            click(&mut dom, button);
+        }
+        let text = dioxus_ssr::render(&dom);
+        assert!(text.contains("Connected server") && text.contains("Optional extra"));
+    }
+
+    #[test]
+    fn show_issues_first_and_restrict_repairs_to_the_authorized_role() {
+        let mut repair = item("Disconnected", ReadinessSeverity::ActionNeeded);
+        repair.action_label = Some("Server fallback".into());
+        repair.action_route = Some("/settings?tab=connections".into());
+        repair.admin_only_fix = true;
+        repair.technical_detail = Some("Diagnostic".into());
+        let checks = vec![
+            item("Connected server", ReadinessSeverity::Ready),
+            item("Partial setup", ReadinessSeverity::Attention),
+            repair,
+        ];
+        for admin in [false, true] {
+            let mut dom = panel(checks.clone(), admin);
+            dom.rebuild_in_place();
+            let text = dioxus_ssr::render(&dom);
+            assert!(text.find("Disconnected").unwrap() < text.find("Partial setup").unwrap());
+            assert!(!text.contains("Connected server") && !text.contains("Diagnostic"));
+            assert_eq!(text.contains("Open Connections"), admin);
+            assert!(!text.contains("Server fallback"));
+            assert_eq!(text.contains("Show admin technical details"), admin);
+        }
+    }
+
+    #[test]
+    fn folder_warning_explains_the_fix_before_its_admin_action() {
+        let mut warning = item("library_paths", ReadinessSeverity::Attention);
+        warning.action_label = Some("Server fallback".into());
+        warning.action_route = Some("/settings?tab=users".into());
+        warning.admin_only_fix = true;
+        warning.impact = Some("Duplicate impact".into());
+        let mut dom = panel(vec![warning], true);
+        dom.rebuild_in_place();
+        let text = dioxus_ssr::render(&dom);
+        assert!(text.contains("Library folders"));
+        assert!(!text.contains("Duplicate impact"));
+        let hint = text.find("Match your library path").unwrap();
+        assert!(hint < text.find("Open Users").unwrap());
+    }
+
+    #[test]
+    fn empty_report_never_claims_success() {
+        let mut dom = panel(vec![], false);
+        dom.rebuild_in_place();
+        let text = dioxus_ssr::render(&dom);
+        assert!(!text.contains("Everything looks good"));
+        assert!(text.contains("Re-check"));
     }
 }

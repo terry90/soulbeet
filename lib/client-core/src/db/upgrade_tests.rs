@@ -45,6 +45,23 @@ async fn verify_library(path: &Path) {
         let session = load_playback_session(&pool).await.unwrap().unwrap();
         assert_eq!(session.queue_track_ids, ["t"]);
         assert_eq!(session.position_ms, 42000);
+        assert!(session.active_play.is_none());
+        let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pending_discovery_plays")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(queued, 0);
+        let unchecked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM unchecked_discovery_tracks")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(unchecked, 0);
+        assert!(get_cursor(&pool, "discovery_map").await.unwrap().is_none());
+        let retained: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM retained_audio")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(retained, 0);
         let saved: (String, i64, String) = sqlx::query_as(
             "SELECT d.local_path, p.is_manual, o.idempotency_key FROM offline_downloads d
              JOIN offline_pins p ON p.target_id = d.track_id
@@ -56,6 +73,55 @@ async fn verify_library(path: &Path) {
         assert_eq!(saved, ("saved.flac".into(), 1, "pending".into()));
         pool.close().await;
     }
+}
+
+#[tokio::test]
+async fn playback_session_preserves_occurrence_across_upgrade_and_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("client_core.db");
+    let mut conn = old_connection(&path).await;
+    conn.ensure_migrations_table().await.unwrap();
+    for migration in MIGRATOR.iter().take_while(|m| m.version < 20261230000000) {
+        conn.apply(migration).await.unwrap();
+    }
+    seed_library(conn).await;
+    verify_library(&path).await;
+
+    let pool = open_pool(&path).await.unwrap();
+    let mut session = load_playback_session(&pool).await.unwrap().unwrap();
+    session.queue_track_ids = vec!["t".into(), "u".into(), "t".into()];
+    session.shuffle_order = vec![2, 0, 1];
+    session.endless_indices = vec![2];
+    session.current_index = 2;
+    session.active_play = Some(ActiveDiscoveryPlay {
+        play_id: "play-2".into(),
+        song_id: "t".into(),
+        discovery_track_id: Some("mix-1".into()),
+        started_at_ms: 1_700_000_000_000,
+        expected_server: "https://music.example".into(),
+        expected_user_id: "listener".into(),
+        generation: Some(3),
+        is_preview: Some(true),
+        listened_ms: 18_000,
+        submitted: false,
+    });
+    save_playback_session(&pool, &session).await.unwrap();
+    pool.close().await;
+    let pool = open_pool(&path).await.unwrap();
+    assert_eq!(load_playback_session(&pool).await.unwrap().unwrap(), session);
+    session.active_play.as_mut().unwrap().submitted = true;
+    save_playback_session(&pool, &session).await.unwrap();
+    pool.close().await;
+
+    let pool = open_pool(&path).await.unwrap();
+    assert_eq!(load_playback_session(&pool).await.unwrap().unwrap(), session);
+    session.current_index = 1;
+    save_playback_session(&pool, &session).await.unwrap();
+    session.active_play = None;
+    assert_eq!(load_playback_session(&pool).await.unwrap().unwrap(), session);
+    session.current_index = 0;
+    save_playback_session(&pool, &session).await.unwrap();
+    assert_eq!(load_playback_session(&pool).await.unwrap().unwrap(), session);
 }
 
 #[tokio::test]

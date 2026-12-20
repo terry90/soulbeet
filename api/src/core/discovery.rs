@@ -64,7 +64,7 @@ pub(crate) trait DiscoveryEffects: Send + Sync {
         target: &Path,
         actor: &UserId,
         replace: Replace,
-    ) -> Result<(), Failure>;
+    ) -> Result<Option<PathBuf>, Failure>;
 }
 
 pub(crate) fn generation_running() -> Failure {
@@ -98,7 +98,7 @@ pub(crate) fn choose_discovery_folder() -> UserAction {
     UserAction::new(
         UserActionCode::AddFolder,
         "Set your library folder",
-        "Settings > Library",
+        "Settings > My Library",
     )
 }
 
@@ -875,10 +875,13 @@ async fn promote_claimed(
     };
 
     let target = PathBuf::from(&target_folder.path);
-    if let Err(failure) = effects.import(&src, &target, user, replace).await {
-        back_to_pending().await;
-        return Err(failure);
-    }
+    let imported = match effects.import(&src, &target, user, replace).await {
+        Ok(imported) => imported,
+        Err(failure) => {
+            back_to_pending().await;
+            return Err(failure);
+        }
+    };
 
     let profile_root = staging_root(&source_folder, &track);
     if let Some(parent) = src.parent() {
@@ -888,9 +891,14 @@ async fn promote_claimed(
         forget_detached(queue, staged, profile_root);
     }
 
-    DiscoveryTrackRow::update_status_in(db, track_id, &DiscoveryStatus::Promoted)
-        .await
-        .map_err(|e| database_failure(Stage::Import, e))?;
+    DiscoveryTrackRow::update_status_with_path_in(
+        db,
+        track_id,
+        &DiscoveryStatus::Promoted,
+        imported.as_deref(),
+    )
+    .await
+    .map_err(|e| database_failure(Stage::Import, e))?;
 
     if let Some(song_id) = track.song_id.as_deref().filter(|s| !s.trim().is_empty()) {
         if let Err(e) =
@@ -1219,7 +1227,7 @@ pub(crate) mod test_support {
             target: &Path,
             _actor: &UserId,
             replace: Replace,
-        ) -> Result<(), Failure> {
+        ) -> Result<Option<PathBuf>, Failure> {
             let entry = (src.to_path_buf(), target.to_path_buf(), replace);
             self.imports.lock().unwrap().push(entry);
             let hold = self.hold.lock().unwrap().clone();
@@ -1229,7 +1237,7 @@ pub(crate) mod test_support {
             }
             match self.import_failure.lock().unwrap().clone() {
                 Some(failure) => Err(failure),
-                None => Ok(()),
+                None => Ok(Some(target.join("imported.flac"))),
             }
         }
     }
@@ -1413,6 +1421,16 @@ mod tests {
     async fn a_run_starts_only_when_discovery_is_on_with_a_folder_and_once_at_a_time() {
         let lib = Library::new().await;
         let (effects, ctx) = (TestDiscovery::default(), test_ctx("alice"));
+        UserSettings::upsert_in(
+            &lib.db,
+            "alice",
+            UpdateUserSettings {
+                discovery_enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(
             start_in(&lib.db, &effects, &ctx).await.unwrap_err().message,
             "Discovery is not enabled"
@@ -1661,6 +1679,15 @@ mod tests {
         release.notify_one();
         assert_eq!(promoting.await.unwrap().unwrap().id, "t1");
         assert_eq!(lib.track_status("t1").await, "Promoted");
+        let destination: String =
+            sqlx::query_scalar("SELECT promoted_path FROM discovery_tracks WHERE id = 't1'")
+                .fetch_one(&lib.db)
+                .await
+                .unwrap();
+        assert_eq!(
+            Path::new(&destination),
+            lib.root.join("music/alice/imported.flac")
+        );
         assert_eq!(stub.forgets_once(1).await, vec![(profile, canonical)]);
     }
 

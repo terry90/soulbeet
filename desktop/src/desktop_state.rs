@@ -20,7 +20,7 @@ use client_core::models::{
     RemoteCatalogTrack, SoulbeetAuth, SyncReport, TrackListQuery,
 };
 use client_core::{
-    EndlessSettings, ShareDirection, ShareHistoryPage, ShareRecipient, ShareTracksRequest,
+    EndlessSettings, EndlessSync, ShareDirection, ShareHistoryPage, ShareRecipient, ShareTracksRequest,
     ShareTracksResponse, SoulbeetCore, TransferEvent, TransferSnapshot,
 };
 use directories::ProjectDirs;
@@ -61,7 +61,10 @@ use crate::media_controls::{
 };
 use crate::mini_player::open_mini_player_window;
 
+mod history;
 pub(crate) mod lyrics;
+
+use history::ScrobbleTracker;
 
 /// Authentication scheme persisted for Soulbeet server calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -312,6 +315,8 @@ pub struct DesktopConfig {
     #[serde(default)]
     pub replaygain: ReplayGainMode,
     #[serde(default)]
+    last_enabled_replaygain: ReplayGainMode,
+    #[serde(default)]
     pub oled_mode: bool,
     #[serde(default)]
     pub offline_only: bool,
@@ -383,6 +388,7 @@ impl Default for DesktopConfig {
             device_id: default_device_id(),
             device_name: default_device_name(),
             replaygain: ReplayGainMode::Track,
+            last_enabled_replaygain: ReplayGainMode::Track,
             oled_mode: false,
             offline_only: false,
             cache_max_gb: default_cache_max_gb(),
@@ -401,6 +407,24 @@ impl Default for DesktopConfig {
 }
 
 impl DesktopConfig {
+    pub fn enabled_replaygain(&self) -> ReplayGainMode {
+        match (self.replaygain, self.last_enabled_replaygain) {
+            (ReplayGainMode::Album, _) | (ReplayGainMode::Off, ReplayGainMode::Album) => {
+                ReplayGainMode::Album
+            }
+            _ => ReplayGainMode::Track,
+        }
+    }
+
+    fn apply_replaygain(&mut self, mode: ReplayGainMode) {
+        self.last_enabled_replaygain = if mode == ReplayGainMode::Off {
+            self.enabled_replaygain()
+        } else {
+            mode
+        };
+        self.replaygain = mode;
+    }
+
     /// Returns the persisted explicit UI locale preference (`None` = Auto/System),
     /// rejecting any dev-only pseudo-locale tags.
     pub fn locale_preference(&self) -> Option<ui::Locale> {
@@ -605,153 +629,6 @@ fn default_app_dirs() -> (PathBuf, PathBuf) {
     }
 }
 
-/// Deterministic monotonic listening-time scrobbler following OpenSubsonic / Last.fm rules:
-/// - Tracks shorter than 30 seconds are never submitted as scrobbles.
-/// - Pending discovery preview tracks (`is_discovery == true`) never emit Now Playing
-///   (`submission = false`) or permanent scrobble (`submission = true`) mutations.
-/// - Threshold is `clamp(duration / 2.0, 30.0, 240.0)`.
-/// - Accumulates ONLY real monotonic wall-clock time elapsed while actively playing
-///   (seeking forward or pausing never inflates elapsed listening time).
-#[derive(Debug, Clone)]
-pub struct ScrobbleTracker {
-    active_song_id: Option<String>,
-    duration_secs: f64,
-    accumulated_secs: f64,
-    last_playing_tick: Option<Instant>,
-    started_at_unix: i64,
-    is_discovery: bool,
-    submitted: bool,
-}
-
-impl Default for ScrobbleTracker {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl ScrobbleTracker {
-    pub fn new() -> Self {
-        Self {
-            active_song_id: None,
-            duration_secs: 0.0,
-            accumulated_secs: 0.0,
-            last_playing_tick: None,
-            started_at_unix: 0,
-            is_discovery: false,
-            submitted: false,
-        }
-    }
-
-    pub fn scrobble_threshold_secs(duration_secs: f64) -> Option<f64> {
-        if !duration_secs.is_finite() || duration_secs < 30.0 {
-            return None;
-        }
-        Some((duration_secs * 0.5).clamp(30.0, 240.0))
-    }
-
-    /// Starts tracking a new song and returns a `NowPlaying` (`submission: false`) mutation,
-    /// or `None` when the song is a pending discovery preview track or has an empty ID.
-    pub fn start_track(
-        &mut self,
-        song_id: String,
-        duration_secs: f64,
-        started_at_unix: i64,
-        is_discovery: bool,
-    ) -> Option<OutboxMutation> {
-        if song_id.trim().is_empty() {
-            self.reset();
-            return None;
-        }
-        self.active_song_id = Some(song_id.clone());
-        self.duration_secs = if duration_secs.is_finite() {
-            duration_secs.max(0.0)
-        } else {
-            0.0
-        };
-        self.accumulated_secs = 0.0;
-        self.last_playing_tick = None;
-        self.started_at_unix = started_at_unix;
-        self.is_discovery = is_discovery;
-        self.submitted = false;
-
-        if is_discovery {
-            return None;
-        }
-
-        Some(OutboxMutation::Scrobble {
-            song_id,
-            submission: false,
-            played_at_unix: started_at_unix,
-        })
-    }
-
-    /// Advances monotonic elapsed time on state / progress ticks.
-    /// Returns `Some(OutboxMutation::Scrobble { submission: true, .. })` at most once per track,
-    /// and never for pending discovery preview tracks.
-    pub fn tick(
-        &mut self,
-        now: Instant,
-        is_playing: bool,
-        observed_duration_secs: f64,
-    ) -> Option<OutboxMutation> {
-        if observed_duration_secs.is_finite() && observed_duration_secs > 0.0 {
-            self.duration_secs = observed_duration_secs;
-        }
-
-        if self.is_discovery {
-            self.last_playing_tick = None;
-            return None;
-        }
-
-        if !is_playing {
-            self.last_playing_tick = None;
-            return None;
-        }
-
-        if let Some(prev) = self.last_playing_tick {
-            let delta = now.saturating_duration_since(prev).as_secs_f64();
-            if delta > 0.0 && delta <= 5.0 {
-                self.accumulated_secs += delta;
-            }
-        }
-        self.last_playing_tick = Some(now);
-
-        if self.submitted {
-            return None;
-        }
-        let song_id = self.active_song_id.as_ref()?;
-        let threshold = Self::scrobble_threshold_secs(self.duration_secs)?;
-        if self.accumulated_secs >= threshold {
-            self.submitted = true;
-            return Some(OutboxMutation::Scrobble {
-                song_id: song_id.clone(),
-                submission: true,
-                played_at_unix: self.started_at_unix,
-            });
-        }
-        None
-    }
-
-    #[cfg(test)]
-    pub fn accumulated_secs(&self) -> f64 {
-        self.accumulated_secs
-    }
-
-    #[cfg(test)]
-    pub fn is_submitted(&self) -> bool {
-        self.submitted
-    }
-
-    pub fn reset(&mut self) {
-        self.active_song_id = None;
-        self.duration_secs = 0.0;
-        self.accumulated_secs = 0.0;
-        self.last_playing_tick = None;
-        self.is_discovery = false;
-        self.submitted = false;
-    }
-}
-
 /// Fail-closed DeleteGuardPreview used while auditing or when the guard endpoint is unreachable.
 pub fn fail_closed_guard_preview(song_id: String, reason: String) -> DeleteGuardPreview {
     DeleteGuardPreview {
@@ -801,6 +678,7 @@ fn collection_queue(
 /// Live reactive snapshot pushed from the main Studio window to the `360×110` Mini-Player.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct MiniPlayerSnapshot {
+    pub preview_can_count: Option<bool>,
     pub current_track: Option<PlayerTrack>,
     pub status: PlaybackStatus,
     pub position_secs: f64,
@@ -1213,6 +1091,16 @@ fn apply_telemetry_codec_badge(
         true
     } else {
         false
+    }
+}
+
+fn desktop_playback_status(state: MpvPlaybackState) -> PlaybackStatus {
+    match state {
+        MpvPlaybackState::Idle => PlaybackStatus::Idle,
+        MpvPlaybackState::Loading => PlaybackStatus::Loading,
+        MpvPlaybackState::Buffering => PlaybackStatus::Buffering,
+        MpvPlaybackState::Playing => PlaybackStatus::Playing,
+        MpvPlaybackState::Paused => PlaybackStatus::Paused,
     }
 }
 
@@ -1823,6 +1711,7 @@ fn core_snapshot_to_shared(s: &PlaybackSnapshotDto) -> PlaybackSnapshot {
         queue_window_start: s.queue_window_start,
         volume: s.volume,
         is_pending_discovery: s.is_pending_discovery,
+        active_play: s.active_play.clone(),
         updated_at_unix: s.updated_at_unix,
         updated_at_ms: s.updated_at_ms,
         shuffle: s.shuffle,
@@ -1865,6 +1754,7 @@ fn shared_snapshot_to_core(s: &PlaybackSnapshot) -> PlaybackSnapshotDto {
         queue_window_start: s.queue_window_start,
         volume: s.volume,
         is_pending_discovery: s.is_pending_discovery,
+        active_play: s.active_play.clone(),
         updated_at_unix: s.updated_at_unix,
         updated_at_ms: s.updated_at_ms,
         shuffle: s.shuffle,
@@ -1975,6 +1865,7 @@ pub fn build_connect_snapshot_from_state(
         } else {
             1.0
         },
+        active_play: None,
         is_pending_discovery: st.current_track.as_ref().is_some_and(|t| t.is_discovery),
         updated_at_unix: now_ms / 1000,
         updated_at_ms: now_ms,
@@ -2292,6 +2183,7 @@ pub fn connect_devices_visibly_equal(a: &[ConnectDevice], b: &[ConnectDevice]) -
                             && sx.queue_window_start == sy.queue_window_start
                             && sx.volume.to_bits() == sy.volume.to_bits()
                             && sx.is_pending_discovery == sy.is_pending_discovery
+                            && sx.active_play == sy.active_play
                             && sx.shuffle == sy.shuffle
                             && sx.repeat_mode == sy.repeat_mode
                             && sx.muted == sy.muted
@@ -2367,6 +2259,7 @@ impl AccountTasks {
 #[derive(Default)]
 struct SessionWrites {
     revision: AtomicU64,
+    completed: watch::Sender<(u64, bool)>,
     writer: tokio::sync::Mutex<()>,
     shutdown: std::sync::OnceLock<()>,
 }
@@ -2382,11 +2275,24 @@ impl SessionWrites {
         tokio::spawn(async move {
             let _guard = writes.writer.lock().await;
             if writes.revision.load(Ordering::SeqCst) == revision {
-                if let Err(err) = core.save_playback_session(&session).await {
+                let result = core.save_playback_session(&session).await;
+                writes.completed.send_replace((revision, result.is_ok()));
+                if let Err(err) = result {
                     tracing::warn!("Failed to save desktop playback session: {err}");
                 }
             }
         })
+    }
+
+    fn saved(&self) -> impl std::future::Future<Output = bool> + 'static {
+        let revision = self.revision.load(Ordering::SeqCst);
+        let mut completed = self.completed.subscribe();
+        async move {
+            revision > 0 && completed
+                .wait_for(|&(done, _)| done >= revision)
+                .await
+                .is_ok_and(|status| status.1)
+        }
     }
 
     fn finish(&self, final_write: impl FnOnce() -> Option<tokio::task::JoinHandle<()>>) {
@@ -2409,6 +2315,7 @@ fn needs_exit_checkpoint(status: &PlaybackStatus) -> bool {
 
 fn desktop_session(state: &PlayerState, position_secs: f64) -> PersistedPlaybackSession {
     PersistedPlaybackSession {
+        active_play: None,
         queue_track_ids: state.queue.iter().map(|t| t.id.clone()).collect(),
         current_index: state.queue_index.unwrap_or(0),
         position_ms: if state.current_track.is_some() && position_secs.is_finite() {
@@ -2559,6 +2466,7 @@ impl PinDownloads {
             {
                 Ok(_) => completed += 1,
                 Err(_) if self.cancelled.load(Ordering::Relaxed) => return Ok(None),
+                Err(CoreError::AudioStorageFull) => return Err(CoreError::AudioStorageFull),
                 Err(err) => tracing::warn!("Failed to download pinned track {id}: {err}"),
             }
         }
@@ -2621,6 +2529,14 @@ fn use_desktop_server(config: Signal<DesktopConfig>) -> Memo<DesktopServer> {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StorageSave {
+    Idle,
+    Saving,
+    TooLow,
+    Failed,
+}
+
 /// Shared Dioxus context controlling the entire Desktop Studio app.
 #[derive(Clone, Copy)]
 pub struct DesktopStudio {
@@ -2652,6 +2568,7 @@ pub struct DesktopStudio {
     pub telemetry: Signal<Option<AudioTelemetry>>,
     pub sync_status: Signal<SyncUiStatus>,
     pub cache_stats: Signal<Option<CacheStats>>,
+    pub storage_save: Signal<StorageSave>,
     pub playlists: Signal<Vec<DesktopPlaylist>>,
     pub contextual_mixes: Signal<Vec<ContextualMixSummary>>,
     pub discovery_progress: Signal<Option<DiscoveryProgress>>,
@@ -2705,11 +2622,18 @@ pub struct DesktopStudio {
     pub endless_empty_key: Signal<Option<(u64, String, EndlessFeel)>>,
     pub resume_on_endless_append: Signal<bool>,
     pub endless_settings_gen: Signal<Arc<AtomicU64>>,
+    pub endless_sync: Signal<EndlessSync>,
     pub radio_req_gen: Signal<Arc<AtomicU64>>,
     pub mini_snapshot_tx: Signal<Arc<watch::Sender<MiniPlayerSnapshot>>>,
     pub mini_action_tx: Signal<mpsc::UnboundedSender<MiniPlayerAction>>,
     pub media_controls: Signal<Arc<Mutex<MediaControlsBridge>>>,
-    pub scrobbler: Signal<Arc<Mutex<ScrobbleTracker>>>,
+    scrobbler: Signal<ScrobbleTracker>,
+    pub discovery_history: Signal<Option<client_core::DiscoveryHistory>>,
+    pub history_saving: Signal<bool>,
+    pub history_loaded: Signal<bool>,
+    pub history_fetch_failed: Signal<bool>,
+    history_drain_id: Signal<u64>,
+    pub preview_can_count: Signal<Option<bool>>,
     pub locale_ctx: Option<ui::LocaleContext>,
 }
 
@@ -2831,49 +2755,6 @@ fn clear_triage_keys(
         kept.remove(key);
         in_flight.remove(key);
     }
-}
-
-/// Computes a human-readable status label and completion percentage for `DiscoveryProgress`.
-fn desktop_discovery_progress_summary(progress: &DiscoveryProgress) -> (String, u8) {
-    if progress.profiles.is_empty() {
-        return ("Preparing recommendations...".to_string(), 8);
-    }
-    let total_profiles = progress.profiles.len() as f64;
-    let mut completed_units = 0.0f64;
-    let mut active_label: Option<String> = None;
-
-    for pp in &progress.profiles {
-        match pp.phase {
-            ProfilePhase::Done | ProfilePhase::Skipped => {
-                completed_units += 1.0;
-            }
-            ProfilePhase::Waiting => {}
-            _ => {
-                let frac = if pp.total > 0 {
-                    (pp.current as f64 / pp.total as f64).clamp(0.0, 1.0)
-                } else {
-                    0.25
-                };
-                completed_units += frac;
-                if active_label.is_none() {
-                    if pp.total > 0 {
-                        active_label = Some(format!(
-                            "{}: {} ({}/{})",
-                            pp.profile, pp.phase, pp.current, pp.total
-                        ));
-                    } else {
-                        active_label = Some(format!("{}: {}", pp.profile, pp.phase));
-                    }
-                }
-            }
-        }
-    }
-
-    let pct = ((completed_units / total_profiles) * 100.0)
-        .round()
-        .clamp(6.0, 98.0) as u8;
-    let label = active_label.unwrap_or_else(|| "Generating fresh discovery tracks...".to_string());
-    (label, pct)
 }
 
 fn truncate_error_text(text: &str, max_chars: usize) -> String {
@@ -3270,11 +3151,19 @@ impl DesktopStudio {
             .map_err(|e| format_core_share_error(&e))
     }
 
-    pub async fn get_accept_shares(&self) -> Result<bool, String> {
+    pub async fn refresh_listener_settings(&mut self) -> Result<bool, String> {
         let core = self.require_online_share_core()?;
-        core.get_accept_shares()
-            .await
-            .map_err(|e| format_core_share_error(&e))
+        let result = core.refresh_listener_settings().await;
+        if !self.is_current_core(&core) {
+            return Err(self.settings_translator().settings_load_failed().into());
+        }
+        if !*self.history_saving.peek() {
+            self.history_fetch_failed.set(result.is_err());
+            self.adopt_history(&core);
+        }
+        result
+            .map_err(|e| format_core_share_error(&e))?
+            .ok_or_else(|| self.settings_translator().settings_load_failed().into())
     }
 
     pub async fn set_accept_shares(&self, accept_shares: bool) -> Result<bool, String> {
@@ -3359,7 +3248,9 @@ impl DesktopStudio {
                 }
                 Some(SidebarPlaylistItem {
                     id: p.playlist.id.clone(),
-                    name: p.playlist.name.clone(),
+                    name: matched_mix
+                        .map(ui::format_mix_title)
+                        .unwrap_or_else(|| p.playlist.name.clone()),
                     song_count,
                     is_smart: p.playlist.is_smart,
                     is_offline_pinned: p.is_pinned,
@@ -3494,6 +3385,11 @@ impl DesktopStudio {
             .map(|ctx| *ctx.locale.peek())
             .unwrap_or(ui::Locale::En);
         let snap = MiniPlayerSnapshot {
+            preview_can_count: if st.remote_device_id.is_none() {
+                *self.preview_can_count.peek()
+            } else {
+                None
+            },
             current_track: st.current_track.clone(),
             status: st.status.clone(),
             position_secs: pos,
@@ -3587,6 +3483,18 @@ impl DesktopStudio {
         start_paused: bool,
         start_position_secs: Option<f64>,
     ) {
+        self.load_track(player, track, start_paused, start_position_secs, false, None);
+    }
+
+    fn load_track(
+        &mut self,
+        player: PlayerContext,
+        track: PlayerTrack,
+        start_paused: bool,
+        start_position_secs: Option<f64>,
+        restored: bool,
+        active_play: Option<client_core::ActiveDiscoveryPlay>,
+    ) {
         let Some(core) = self.core.peek().clone() else {
             let mut st = player.state_signal();
             st.write().status =
@@ -3602,29 +3510,11 @@ impl DesktopStudio {
         let studio = *self;
         let mpv_tx = self.mpv_cmd_tx.peek().clone();
 
-        // Start monotonic scrobbler for this track (skip NowPlaying if loading paused on restore
-        // or when previewing a pending discovery track)
-        let now_playing = {
-            let sc_arc = self.scrobbler.peek().clone();
-            let mut sc = sc_arc.lock().unwrap_or_else(|e| e.into_inner());
-            let np = sc.start_track(
-                track.id.clone(),
-                track.duration_secs.map(f64::from).unwrap_or(0.0),
-                Utc::now().timestamp(),
-                track.is_discovery,
-            );
-            if start_paused || track.is_discovery {
-                None
-            } else {
-                np
-            }
-        };
+        self.scrobbler.write().prepare(&track, my_gen, restored, active_play);
+        self.preview_can_count.set(None);
+        self.resolve_play_origin(player);
 
         spawn(async move {
-            if let Some(np) = now_playing {
-                let _ = core.enqueue_mutation(np).await;
-            }
-
             let resolved = resolve_desktop_source(&core, &track.id).await;
             match resolved {
                 Ok(source) => {
@@ -4149,7 +4039,10 @@ impl DesktopStudio {
         if state.remote_device_id.is_some() || (!allow_empty && state.queue.is_empty()) {
             return;
         }
-        let session = desktop_session(&state, *player.position_signal().peek());
+        let mut session = desktop_session(&state, *player.position_signal().peek());
+        session.active_play = self.scrobbler.peek().active_for(
+            state.current_track.as_ref().map(|t| t.id.as_str()),
+        );
         let task = self.session_writes.peek().submit(core, session);
         self.pending_session.set(Some(task));
     }
@@ -4200,6 +4093,9 @@ impl DesktopStudio {
 
         let mut pos = *player.position_signal().peek();
         let mut dur = *player.duration_signal().peek();
+        if prev_status.is_playing() {
+            self.playback_progress(player, true, dur);
+        }
         {
             let mut st_sig = player.state_signal();
             st_sig
@@ -4276,6 +4172,7 @@ impl DesktopStudio {
                 self.resume_on_endless_append.set(false);
                 match next_state.status {
                     PlaybackStatus::Paused => {
+                        self.tick_play(player, false, dur);
                         self.send_mpv(MpvCommand::Pause);
                         if let Ok(mut mc) = self.media_controls.peek().lock() {
                             mc.update_playback(&PlaybackStatus::Paused, pos);
@@ -4290,7 +4187,13 @@ impl DesktopStudio {
                     }
                     PlaybackStatus::Loading => {
                         if let Some(track) = next_track {
-                            self.load_current_track_in_mpv(player, track, false, None);
+                            let retry = matches!(prev_status, PlaybackStatus::Error(_));
+                            let prior = self.scrobbler.peek().active_for(Some(&track.id));
+                            if retry && prior.is_some() {
+                                self.load_track(player, track, false, None, true, prior);
+                            } else {
+                                self.load_current_track_in_mpv(player, track, false, None);
+                            }
                             self.maybe_trigger_endless_refill(player);
                         }
                     }
@@ -4399,9 +4302,8 @@ impl DesktopStudio {
                     } else {
                         self.load_gen.peek().fetch_add(1, Ordering::SeqCst);
                         self.send_mpv(MpvCommand::Stop);
-                        if let Ok(mut sc) = self.scrobbler.peek().lock() {
-                            sc.reset();
-                        }
+                        self.scrobbler.set(ScrobbleTracker::default());
+                        self.preview_can_count.set(None);
                         if let Ok(mut mc) = self.media_controls.peek().lock() {
                             mc.update_playback(&PlaybackStatus::Idle, 0.0);
                         }
@@ -4425,9 +4327,8 @@ impl DesktopStudio {
                     } else {
                         self.load_gen.peek().fetch_add(1, Ordering::SeqCst);
                         self.send_mpv(MpvCommand::Stop);
-                        if let Ok(mut sc) = self.scrobbler.peek().lock() {
-                            sc.reset();
-                        }
+                        self.scrobbler.set(ScrobbleTracker::default());
+                        self.preview_can_count.set(None);
                         if let Ok(mut mc) = self.media_controls.peek().lock() {
                             mc.update_playback(&PlaybackStatus::Idle, 0.0);
                         }
@@ -4446,9 +4347,8 @@ impl DesktopStudio {
                 self.endless_empty_key.set(None);
                 self.load_gen.peek().fetch_add(1, Ordering::SeqCst);
                 self.send_mpv(MpvCommand::Stop);
-                if let Ok(mut sc) = self.scrobbler.peek().lock() {
-                    sc.reset();
-                }
+                self.scrobbler.set(ScrobbleTracker::default());
+                self.preview_can_count.set(None);
                 if let Ok(mut mc) = self.media_controls.peek().lock() {
                     mc.update_playback(&PlaybackStatus::Idle, 0.0);
                 }
@@ -4740,7 +4640,7 @@ impl DesktopStudio {
         }
         let mut settings = self.config.peek().endless_settings();
         settings.enabled = enabled;
-        self.persist_endless_settings(settings);
+        self.persist_endless_settings(player, settings);
     }
 
     /// Updates Endless feel on the active local player and persists the preference.
@@ -4751,7 +4651,7 @@ impl DesktopStudio {
         self.handle_player_command(player, PlayerCommand::SetEndlessFeel(feel));
         let mut settings = self.config.peek().endless_settings();
         settings.feel = feel;
-        self.persist_endless_settings(settings);
+        self.persist_endless_settings(player, settings);
     }
 
     /// Strips unplayed Endless tracks after the active track and fetches a fresh batch.
@@ -4767,8 +4667,16 @@ impl DesktopStudio {
     pub fn update_endless_settings(&mut self, player: PlayerContext, settings: EndlessSettings) {
         let clean = settings.sanitized();
         let prev = self.config.peek().endless_settings();
-        self.persist_endless_settings(clean.clone());
+        self.persist_endless_settings(player, clean.clone());
+        self.apply_endless_change(player, &prev, &clean);
+    }
 
+    fn apply_endless_change(
+        &mut self,
+        player: PlayerContext,
+        prev: &EndlessSettings,
+        clean: &EndlessSettings,
+    ) {
         if self.controlled_device_id.peek().is_none() {
             if prev.enabled != clean.enabled {
                 self.apply_local_player_command(player, PlayerCommand::SetEndless(clean.enabled));
@@ -4789,45 +4697,75 @@ impl DesktopStudio {
         }
     }
 
-    fn persist_endless_settings(&mut self, settings: EndlessSettings) {
+    fn persist_endless_settings(&mut self, player: PlayerContext, settings: EndlessSettings) {
+        let previous = self.config.peek().endless_settings();
         let clean = settings.sanitized();
+        if previous == clean {
+            return;
+        }
         {
             let mut cfg = self.config.write();
             cfg.apply_endless_settings(&clean);
             let _ = cfg.save_to_disk();
         }
-        let my_gen = self
-            .endless_settings_gen
-            .peek()
-            .fetch_add(1, Ordering::SeqCst)
-            + 1;
-        let gen_arc = self.endless_settings_gen.peek().clone();
-        if let Some(core) = self.core.peek().clone() {
-            let mut studio = *self;
-            spawn(async move {
-                match core.update_endless_settings(clean).await {
-                    Ok(saved) => {
-                        if gen_arc.load(Ordering::SeqCst) != my_gen {
-                            return;
-                        }
-                        let clean_saved = saved.sanitized();
-                        let mut cfg = studio.config.write();
-                        if cfg.endless_settings() != clean_saved {
-                            cfg.apply_endless_settings(&clean_saved);
-                            let _ = cfg.save_to_disk();
-                        }
-                    }
-                    Err(err) => {
-                        tracing::warn!("Failed to persist Endless settings to core: {err}");
-                    }
+        self.sync_endless_settings(player, previous, Some(clean), false, None);
+    }
+
+    pub fn retry_endless_settings(&mut self, player: PlayerContext) {
+        let previous = self.config.peek().endless_settings();
+        self.sync_endless_settings(player, previous, None, true, None);
+    }
+
+    pub fn resolve_endless_settings(&mut self, player: PlayerContext, use_local: bool) {
+        let previous = self.config.peek().endless_settings();
+        self.sync_endless_settings(player, previous, None, false, Some(use_local));
+    }
+
+    fn sync_endless_settings(
+        &mut self,
+        player: PlayerContext,
+        previous: EndlessSettings,
+        edit: Option<EndlessSettings>,
+        replay: bool,
+        use_local: Option<bool>,
+    ) {
+        let Some(core) = self.core.peek().clone() else {
+            self.endless_sync.set(EndlessSync::Unavailable);
+            return;
+        };
+        let generation = self.endless_settings_gen.peek().clone();
+        let id = generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut studio = *self;
+        AccountTasks::run(self.account_tasks, async move {
+            let result = core
+                .sync_endless_settings(previous, edit, replay, use_local)
+                .await;
+            if generation.load(Ordering::SeqCst) != id {
+                return;
+            }
+            let Ok(saved) = result else {
+                studio.endless_sync.set(EndlessSync::Failed);
+                return;
+            };
+            studio.endless_sync.set(saved.sync);
+            let prev = studio.config.peek().endless_settings();
+            if saved.sync != EndlessSync::Unavailable && prev != saved.settings {
+                {
+                    let mut cfg = studio.config.write();
+                    cfg.apply_endless_settings(&saved.settings);
+                    let _ = cfg.save_to_disk();
                 }
-            });
-        }
+                studio.apply_endless_change(player, &prev, &saved.settings);
+            }
+        });
     }
 
     /// Advance the queue and release the signal before triggering a refill,
     /// which can immediately write the same player state.
-    fn advance_gapless_track(mut player: PlayerContext) -> Option<PlayerTrack> {
+    fn advance_gapless_track(
+        mut player: PlayerContext,
+        status: PlaybackStatus,
+    ) -> Option<PlayerTrack> {
         let mut pos = *player.position_signal().peek();
         let mut dur = *player.duration_signal().peek();
         let current = {
@@ -4835,7 +4773,7 @@ impl DesktopStudio {
             let mut st = st_sig.write();
             st.apply_local_command(&PlayerCommand::TrackEnded, &mut pos, &mut dur);
             if st.current_track.is_some() {
-                st.status = PlaybackStatus::Playing;
+                st.status = status;
             }
             st.current_track.clone()
         };
@@ -4844,27 +4782,23 @@ impl DesktopStudio {
     }
 
     /// Handles a seamless gapless transition emitted by `libmpv` without re-issuing `LoadTrack`.
-    pub fn handle_gapless_advance(&mut self, player: PlayerContext) {
-        let current = Self::advance_gapless_track(player);
-        self.checkpoint_session(player, false);
+    fn handle_gapless_advance(&mut self, player: PlayerContext, state: MpvPlaybackState) {
+        let status = desktop_playback_status(state);
+        let current = Self::advance_gapless_track(player, status.clone());
         if let Some(track) = current {
-            let now_playing = {
-                let sc_arc = self.scrobbler.peek().clone();
-                let mut sc = sc_arc.lock().unwrap_or_else(|e| e.into_inner());
-                sc.start_track(
-                    track.id.clone(),
-                    track.duration_secs.map(f64::from).unwrap_or(0.0),
-                    Utc::now().timestamp(),
-                    track.is_discovery,
-                )
-            };
+            let load_gen = self.load_gen.peek().load(Ordering::SeqCst);
+            self.scrobbler.write().prepare(&track, load_gen, false, None);
+            self.resolve_play_origin(player);
+            if status.is_playing() {
+                self.tick_play(player, true, 0.0);
+            } else {
+                self.preview_can_count.set(None);
+                self.checkpoint_session(player, false);
+            }
             let core_opt = self.core.peek().clone();
             let mc_arc = self.media_controls.peek().clone();
             spawn(async move {
                 if let Some(core) = core_opt {
-                    if let Some(np) = now_playing {
-                        let _ = core.enqueue_mutation(np).await;
-                    }
                     let local_art = match track.cover_art_id.as_deref() {
                         Some(cid) => core
                             .cache()
@@ -4882,7 +4816,7 @@ impl DesktopStudio {
                             local_cover_art_path: local_art,
                             fallback_cover_url: None,
                         });
-                        mc.update_playback(&PlaybackStatus::Playing, 0.0);
+                        mc.update_playback(&status, 0.0);
                     }
                 }
             });
@@ -4935,6 +4869,7 @@ impl DesktopStudio {
             }
         } else {
             self.drain_outbox_bg();
+            self.retry_endless_settings(player);
             if let Some(core) = core_opt {
                 self.refresh_pinned_downloads(core.clone(), None);
                 if self.config.peek().soulbeet_base_url.is_some() {
@@ -5079,6 +5014,9 @@ impl DesktopStudio {
                 }
 
                 if became_connected {
+                    if matches!(*studio.endless_sync.peek(), EndlessSync::Failed | EndlessSync::Unavailable) {
+                        studio.retry_endless_settings(player);
+                    }
                     studio.publish_local_connect_snapshot(player);
                 }
             };
@@ -5263,6 +5201,7 @@ impl DesktopStudio {
                         && gen_arc_sync.load(Ordering::SeqCst) == my_gen
                         && !core_sync.is_offline_only()
                     {
+                        studio_sync.adopt_history(&core_sync);
                         studio_sync.sync_locale_from_core(&core_sync, Some(player));
                         studio_sync.refresh_cache_and_playlists().await;
                         studio_sync.bump_library();
@@ -5393,9 +5332,15 @@ impl DesktopStudio {
                                 domain,
                                 rev,
                                 curation_patch,
-                                ..
+                                resource_id,
                             }) => {
-                                if rev <= applied_revisions.get(domain) {
+                                let previous = applied_revisions.get(domain);
+                                if rev <= previous {
+                                    continue;
+                                }
+                                if history::history_only(domain, previous, rev, resource_id.as_deref()) {
+                                    applied_revisions.set(domain, rev);
+                                    studio.refresh_discovery_history();
                                     continue;
                                 }
                                 if let Some(ref patch) = curation_patch {
@@ -5409,6 +5354,10 @@ impl DesktopStudio {
                                 applied_revisions.set(domain, rev);
                                 if domain == StateDomain::Notifications {
                                     continue;
+                                }
+                                if domain == StateDomain::Settings {
+                                    let previous = studio.config.peek().endless_settings();
+                                    studio.sync_endless_settings(player, previous, None, false, None);
                                 }
                                 if matches!(
                                     domain,
@@ -5454,8 +5403,11 @@ impl DesktopStudio {
                                     });
                                 let became_terminal = next_progress.is_terminal()
                                     && prev.as_ref().is_none_or(|old| !old.is_terminal());
-                                let (label, pct) =
-                                    desktop_discovery_progress_summary(&next_progress);
+                                let (label, pct) = ui::i18n::discovery_progress_summary_localized(
+                                    &next_progress,
+                                    &studio.contextual_mixes.peek(),
+                                    studio.settings_translator(),
+                                );
                                 let running = next_progress.status == GenerationStatus::Running;
                                 let next_label = running.then_some(label);
                                 let next_pct = running.then_some(pct);
@@ -5600,11 +5552,12 @@ impl DesktopStudio {
         });
     }
 
+    /// A successful password change can still fail to save the renewed session on disk.
     pub async fn change_account_password(
         &mut self,
         current_password: String,
         new_password: String,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let Some(core) = self.core.peek().clone() else {
             return Err("Connect a Soulbeet server first.".into());
         };
@@ -5612,26 +5565,99 @@ impl DesktopStudio {
             .change_password(&current_password, &new_password)
             .await
             .map_err(|e| e.to_string())?;
+        if !self.is_current_core(&core) {
+            return Err(self.settings_translator().settings_desktop_save_failed().into());
+        }
         if let Some(new_token) = renewed {
             let mut cfg = self.config.peek().clone();
             cfg.auth_kind = DesktopAuthKind::SessionCookie;
             cfg.auth_token = Some(new_token);
-            let _ = cfg.save_to_disk();
+            let saved = cfg.save_to_disk();
             self.config.set(cfg);
+            return Ok(saved.is_ok());
         }
-        Ok(())
+        Ok(true)
+    }
+
+    fn settings_translator(&self) -> ui::Translator {
+        ui::Translator(
+            self.locale_ctx
+                .map(|ctx| *ctx.locale.peek())
+                .unwrap_or(ui::Locale::En),
+        )
+    }
+
+    fn save_device_settings(&mut self, next: DesktopConfig) -> bool {
+        if next.save_to_disk().is_err() {
+            self.show_notice(self.settings_translator().settings_desktop_save_failed());
+            return false;
+        }
+        self.config.set(next);
+        true
     }
 
     pub fn set_replaygain(&mut self, mode: ReplayGainMode) {
-        self.config.write().replaygain = mode;
-        let _ = self.config.peek().save_to_disk();
-        self.send_mpv(MpvCommand::SetReplayGain(mode));
+        let mut next = self.config.peek().clone();
+        if next.replaygain == mode {
+            return;
+        }
+        next.apply_replaygain(mode);
+        if self.save_device_settings(next) {
+            self.send_mpv(MpvCommand::SetReplayGain(mode));
+        }
     }
 
     pub fn set_oled_mode(&mut self, enabled: bool, player: PlayerContext) {
-        self.config.write().oled_mode = enabled;
-        let _ = self.config.peek().save_to_disk();
-        self.push_mini_snapshot(player);
+        let mut next = self.config.peek().clone();
+        next.oled_mode = enabled;
+        if self.save_device_settings(next) {
+            self.push_mini_snapshot(player);
+        }
+    }
+
+    pub fn set_storage_limit(&mut self, gb: u64) {
+        let Some(core) = self.core.peek().clone() else { return };
+        let gb = gb.clamp(1, 512);
+        if *self.storage_save.peek() == StorageSave::Saving || self.config.peek().cache_max_gb == gb {
+            return;
+        }
+        self.storage_save.set(StorageSave::Saving);
+        let mut studio = *self;
+        AccountTasks::run(self.account_tasks, async move {
+            let previous = core.cache_policy().await;
+            let mut policy = previous.clone();
+            policy.max_bytes = gb * 1024 * 1024 * 1024;
+            let raised = policy.max_bytes > previous.max_bytes;
+            let result = core.set_cache_policy(policy).await;
+            if !studio.is_current_core(&core) {
+                return;
+            }
+            match result {
+                Ok(()) => {
+                    let mut cfg = studio.config.peek().clone();
+                    cfg.cache_max_gb = gb;
+                    if studio.save_device_settings(cfg) {
+                        studio.storage_save.set(StorageSave::Idle);
+                        if raised {
+                            studio.refresh_pinned_downloads(core.clone(), None);
+                        }
+                    } else {
+                        let _ = core.set_cache_policy(previous).await;
+                        studio.storage_save.set(StorageSave::Failed);
+                    }
+                }
+                Err(CoreError::AudioStorageFull) => {
+                    studio.storage_save.set(StorageSave::TooLow);
+                }
+                Err(_) => {
+                    studio.storage_save.set(StorageSave::Failed);
+                }
+            }
+            if let Ok(stats) = core.cache_stats().await {
+                studio.cache_stats.set(Some(stats));
+                studio.bump_library();
+            }
+        });
     }
 
     /// Updates Desktop's UI language preference, persisting non-pseudo choices to `DesktopConfig`
@@ -6887,7 +6913,11 @@ impl DesktopStudio {
                             GenerationStatus::Running => {
                                 consecutive_idle = 0;
                                 observed_running = true;
-                                let (label, pct) = desktop_discovery_progress_summary(&progress);
+                                let (label, pct) = ui::i18n::discovery_progress_summary_localized(
+                                    &progress,
+                                    &studio.contextual_mixes.peek(),
+                                    studio.settings_translator(),
+                                );
                                 studio.discovery_progress_label.set(Some(label));
                                 studio.discovery_progress_pct.set(Some(pct));
                             }
@@ -7034,11 +7064,16 @@ impl DesktopStudio {
                 }
                 studio.bootstrap.set(Some(boot));
             }
+            studio.drain_preview_history(core.clone());
             let drain = core.drain_outbox().await;
             if let Err(err) = drain {
                 tracing::warn!("outbox drain before sync failed: {err}");
             }
             let sync_result = core.sync_now(force_full).await;
+            if sync_result.is_ok() {
+                studio.history_fetch_failed.set(false);
+            }
+            studio.adopt_history(&core);
             studio.sync_locale_from_core(&core, None);
             match sync_result {
                 Ok(report) => {
@@ -7076,6 +7111,7 @@ impl DesktopStudio {
         if core.is_offline_only() {
             return;
         }
+        self.drain_preview_history(core.clone());
         let mut studio = *self;
         spawn(async move {
             let _ = core.drain_outbox().await;
@@ -7131,6 +7167,18 @@ impl DesktopStudio {
                     match downloads.download_pinned_tracks(&core, &target).await {
                         Ok(None) => continue,
                         Ok(Some(result)) => result,
+                        Err(CoreError::AudioStorageFull) => {
+                            if !studio.is_current_core(&core) {
+                                return;
+                            }
+                            if requested.is_some() {
+                                let t = studio.settings_translator();
+                                studio.show_notice(t.settings_desktop_storage_full());
+                            }
+                            // The batch can have finished earlier songs before reaching the limit.
+                            changed = true;
+                            break;
+                        }
                         Err(err) => {
                             tracing::warn!("Failed to check offline pin: {err}");
                             continue;
@@ -7211,6 +7259,7 @@ impl DesktopStudio {
                     studio.pin_downloads.peek().cancel(Some(&target));
                     studio.show_notice(format!("Unpinned “{label}”"));
                     studio.refresh_pin_state(&core).await;
+                    studio.refresh_pinned_downloads(core, None);
                 }
                 Err(err) => {
                     tracing::warn!("Failed to unpin music: {err}");
@@ -7598,7 +7647,7 @@ impl DesktopStudio {
             return;
         }
         let now_ms = Utc::now().timestamp_millis();
-        let snap = if self.controlled_device_id.peek().is_some() {
+        let mut snap = if self.controlled_device_id.peek().is_some() {
             if let Some(saved) = self.saved_local_player.peek().as_ref() {
                 build_connect_snapshot_from_state(
                     &saved.state,
@@ -7617,6 +7666,7 @@ impl DesktopStudio {
             let dur = *player.duration_signal().peek();
             build_connect_snapshot_from_state(&st, pos, dur, now_ms)
         };
+        snap.active_play = self.scrobbler.peek().active_for(snap.song_id.as_deref());
         spawn(async move {
             let _ = core.connect_update_state(snap).await;
         });
@@ -7674,9 +7724,7 @@ impl DesktopStudio {
                     let mut st_sig = player.state_signal();
                     st_sig.write().status = PlaybackStatus::Paused;
                 }
-                if let Ok(mut sc) = self.scrobbler.peek().lock() {
-                    let _ = sc.tick(Instant::now(), false, dur);
-                }
+                self.tick_play(player, false, dur);
                 if let Ok(mut mc) = self.media_controls.peek().lock() {
                     mc.update_playback(&PlaybackStatus::Paused, pos);
                 }
@@ -7849,9 +7897,10 @@ impl DesktopStudio {
         if clean.is_empty() {
             return;
         }
-        self.config.write().device_name = clean.clone();
-        if let Err(err) = self.config.peek().save_to_disk() {
-            tracing::warn!("Failed to persist renamed device name: {err}");
+        let mut next = self.config.peek().clone();
+        next.device_name = clean.clone();
+        if !self.save_device_settings(next) {
+            return;
         }
         let local_id = self.config.peek().device_id.clone();
         {
@@ -7912,7 +7961,7 @@ impl DesktopStudio {
         let pos = *player.position_signal().peek();
         let dur = *player.duration_signal().peek();
         let devices_before = self.connect_devices.peek().clone();
-        let snap = resolve_transfer_snapshot(
+        let mut snap = resolve_transfer_snapshot(
             &devices_before,
             was_remote.as_deref(),
             &st,
@@ -7920,6 +7969,10 @@ impl DesktopStudio {
             dur,
             now_ms,
         );
+        if was_remote.is_none() {
+            self.tick_play(player, false, dur);
+            snap.active_play = self.scrobbler.peek().active_for(snap.song_id.as_deref());
+        }
         let shared_snap = core_snapshot_to_shared(&snap);
 
         // Immediately pause local libmpv playback when transferring from local Desktop playback,
@@ -7936,9 +7989,6 @@ impl DesktopStudio {
                 if w.status.is_active() {
                     w.status = PlaybackStatus::Paused;
                 }
-            }
-            if let Ok(mut sc) = self.scrobbler.peek().lock() {
-                let _ = sc.tick(Instant::now(), false, dur);
             }
             if let Ok(mut mc) = self.media_controls.peek().lock() {
                 mc.update_playback(&PlaybackStatus::Paused, pos);
@@ -8022,11 +8072,14 @@ impl DesktopStudio {
             });
         if let Some((track, position)) = restored {
             player.set_progress(position, track.duration_secs.map(f64::from).unwrap_or(0.0));
-            self.load_current_track_in_mpv(
+            let restored = session.queue_track_ids.get(session.current_index) == Some(&track.id);
+            self.load_track(
                 player,
                 track,
                 true,
                 (position > 0.0).then_some(position),
+                restored,
+                session.active_play,
             );
         }
         Ok(())
@@ -8047,6 +8100,7 @@ impl DesktopStudio {
         }
         self.prefetch_cancel.peek().store(true, Ordering::SeqCst);
         self.load_gen.peek().fetch_add(1, Ordering::SeqCst);
+        self.reset_discovery_history();
         self.config.set(next_config.clone());
         let mut client_cfg = next_config.to_client_config();
         if let Some(nav) = initial_bootstrap
@@ -8076,7 +8130,9 @@ impl DesktopStudio {
                     studio.in_flight_triage.write().clear();
                     studio.optimistic_kept.write().clear();
                     studio.pending_drops.set(PendingDropQueue::new());
+                    studio.endless_sync.set(EndlessSync::Loading);
                     studio.core.set(Some(core.clone()));
+                    studio.adopt_history(&core);
                     // Align embedded SoulbeetCore locale with DesktopConfig / initial bootstrap.
                     // On explicit sign-in (`has_initial_bootstrap`), the server's bootstrap locale
                     // is authoritative: adopt it locally without ever pushing a prior user's stale
@@ -8126,21 +8182,30 @@ impl DesktopStudio {
                             });
                         core.set_active_locale(effective.bcp47().to_string());
                     }
-                    if let Ok(endless_settings) = core.get_endless_settings().await {
-                        let clean = endless_settings.sanitized();
-                        {
-                            let mut cfg = studio.config.write();
-                            cfg.apply_endless_settings(&clean);
-                            let _ = cfg.save_to_disk();
-                        }
-                        if studio.controlled_device_id.peek().is_none() {
-                            let mut st_sig = player.state_signal();
-                            let mut w = st_sig.write();
-                            w.endless = clean.enabled;
-                            w.endless_feel = clean.feel;
-                        } else if let Some(ref mut saved) = *studio.saved_local_player.write() {
-                            saved.state.endless = clean.enabled;
-                            saved.state.endless_feel = clean.feel;
+                    let previous = studio.config.peek().endless_settings();
+                    let generation = studio.endless_settings_gen.peek().clone();
+                    let id = generation.load(Ordering::SeqCst);
+                    let fetched = core.sync_endless_settings(previous.clone(), None, true, None).await;
+                    if id == generation.load(Ordering::SeqCst) {
+                        if let Ok(state) = fetched {
+                            studio.endless_sync.set(state.sync);
+                            let clean = state.settings;
+                            if previous != clean {
+                                let mut cfg = studio.config.write();
+                                cfg.apply_endless_settings(&clean);
+                                let _ = cfg.save_to_disk();
+                            }
+                            if studio.controlled_device_id.peek().is_none() {
+                                let mut st_sig = player.state_signal();
+                                let mut w = st_sig.write();
+                                w.endless = clean.enabled;
+                                w.endless_feel = clean.feel;
+                            } else if let Some(ref mut saved) = *studio.saved_local_player.write() {
+                                saved.state.endless = clean.enabled;
+                                saved.state.endless_feel = clean.feel;
+                            }
+                        } else {
+                            studio.endless_sync.set(EndlessSync::Unavailable);
                         }
                     }
                     studio.refresh_cache_and_playlists().await;
@@ -8175,6 +8240,8 @@ impl DesktopStudio {
     }
 
     pub fn disconnect_server(&mut self, player: PlayerContext) {
+        self.endless_sync.set(EndlessSync::Unavailable);
+        self.endless_settings_gen.peek().fetch_add(1, Ordering::SeqCst);
         // An undoable drop must not enter the shared outbox during a switch of accounts.
         self.pending_drops.set(PendingDropQueue::new());
         self.in_flight_triage.write().clear();
@@ -8201,6 +8268,7 @@ impl DesktopStudio {
         let old_core = self.core.peek().clone();
         AccountTasks::finish(self.account_tasks, async move {
             if let Some(core) = old_core {
+                core.set_soulbeet_auth(None).await;
                 if let Err(err) = core.clear_locale_state().await {
                     tracing::warn!("Failed to clear locale state on disconnect: {err}");
                 }
@@ -8224,6 +8292,14 @@ impl DesktopStudio {
         self.apply_local_player_command(player, PlayerCommand::ClearQueue);
         self.close_mini_player();
         let mut cfg = self.config.peek().clone();
+        if cfg.soulbeet_base_url.is_some() {
+            let defaults = EndlessSettings::default();
+            cfg.apply_endless_settings(&defaults);
+            let mut st_sig = player.state_signal();
+            let mut local = st_sig.write();
+            local.endless = defaults.enabled;
+            local.endless_feel = defaults.feel;
+        }
         cfg.soulbeet_base_url = None;
         cfg.auth_token = None;
         cfg.navidrome = None;
@@ -8238,8 +8314,11 @@ impl DesktopStudio {
             }
         }
         self.bootstrap.set(None);
+        self.reset_discovery_history();
         self.pin_downloads.peek().cancel(None);
         self.core.set(None);
+        self.storage_save.set(StorageSave::Idle);
+        self.cache_stats.set(None);
         self.playlists.set(Vec::new());
         self.selected_playlist_id.set(None);
         self.selected_album_id.set(None);
@@ -9516,7 +9595,6 @@ fn apply_connect_command(
                     player,
                     my_cmd_gen,
                 );
-                studio.checkpoint_session(player, false);
                 if let Some(track) = current {
                     studio.load_current_track_in_mpv(
                         player,
@@ -9524,6 +9602,7 @@ fn apply_connect_command(
                         !autoplay,
                         (start_pos > 0.0).then_some(start_pos),
                     );
+                    studio.checkpoint_session(player, false);
                     if autoplay {
                         studio.maybe_trigger_endless_refill(player);
                     }
@@ -9631,16 +9710,18 @@ fn apply_connect_command(
                     player,
                     my_cmd_gen,
                 );
-                studio.checkpoint_session(player, false);
                 studio.send_mpv(MpvCommand::SetVolume(target_vol));
                 studio.send_mpv(MpvCommand::SetMute(snapshot.muted));
                 if let Some(track) = current {
-                    studio.load_current_track_in_mpv(
+                    studio.load_track(
                         player,
                         track,
                         !snapshot.is_playing,
                         (start_pos > 0.0).then_some(start_pos),
+                        true,
+                        snapshot.active_play,
                     );
+                    studio.checkpoint_session(player, false);
                     if snapshot.is_playing {
                         studio.maybe_trigger_endless_refill(player);
                     }
@@ -9806,6 +9887,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let telemetry = use_signal(|| None::<AudioTelemetry>);
     let sync_status = use_signal(SyncUiStatus::default);
     let cache_stats = use_signal(|| None::<CacheStats>);
+    let storage_save = use_signal(|| StorageSave::Idle);
     let playlists = use_signal(Vec::<DesktopPlaylist>::new);
     let contextual_mixes = use_signal(Vec::<ContextualMixSummary>::new);
     let discovery_progress = use_signal(|| None::<DiscoveryProgress>);
@@ -9852,6 +9934,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let endless_retry_after = use_signal(|| None::<Instant>);
     let endless_empty_key = use_signal(|| None::<(u64, String, EndlessFeel)>);
     let resume_on_endless_append = use_signal(|| false);
+    let endless_sync = use_signal(|| EndlessSync::Loading);
     let endless_settings_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
     let radio_req_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
     let discover_panel = use_signal(|| ui::DiscoverSubPanel::ForYou);
@@ -9903,7 +9986,13 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         move || mc
     });
     let os_media_rx_slot = os_media_pair.1.clone();
-    let scrobbler = use_signal(|| Arc::new(Mutex::new(ScrobbleTracker::new())));
+    let scrobbler = use_signal(ScrobbleTracker::default);
+    let discovery_history = use_signal(|| None);
+    let history_saving = use_signal(|| false);
+    let history_loaded = use_signal(|| false);
+    let history_fetch_failed = use_signal(|| false);
+    let history_drain_id = use_signal(|| 0u64);
+    let preview_can_count = use_signal(|| None);
 
     // Reset LC_NUMERIC=C right after GTK3 initializes the window and before libmpv starts!
     let mpv_events_slot = use_hook(|| {
@@ -9976,6 +10065,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         telemetry,
         sync_status,
         cache_stats,
+        storage_save,
         playlists,
         contextual_mixes,
         discovery_progress,
@@ -10029,11 +10119,18 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         endless_empty_key,
         resume_on_endless_append,
         endless_settings_gen,
+        endless_sync,
         radio_req_gen,
         mini_snapshot_tx,
         mini_action_tx,
         media_controls,
         scrobbler,
+        discovery_history,
+        history_saving,
+        history_loaded,
+        history_fetch_failed,
+        history_drain_id,
+        preview_can_count,
         locale_ctx,
     };
     use_context_provider(|| studio);
@@ -10096,6 +10193,16 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         studio.push_mini_snapshot(player_ctx);
     });
 
+    use_effect(move || {
+        let _ = (studio.library_revision)();
+        studio.resolve_play_origin(player_ctx);
+    });
+
+    use_effect(move || {
+        let _ = (studio.preview_can_count)();
+        studio.push_mini_snapshot(player_ctx);
+    });
+
     // 2. Pump `MpvEvent` stream into `PlayerContext`, Telemetry, Scrobbler, MPRIS2, and Mini-Player
     let mpv_rx_slot = mpv_events_slot.2.clone();
     use_future(move || {
@@ -10122,38 +10229,11 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                             continue;
                         }
                         p_ctx.set_progress(pos, dur);
-                        let (is_playing, is_discovery) = {
-                            let st_now = player_state.peek();
-                            (
-                                st_now.status.is_playing(),
-                                st_now.current_track.as_ref().is_some_and(|t| t.is_discovery),
-                            )
-                        };
+                        let is_playing = player_state.peek().status.is_playing();
+                        st.playback_progress(p_ctx, is_playing, dur);
                         if is_playing && last_checkpoint.elapsed() >= Duration::from_secs(10) {
                             st.checkpoint_session(p_ctx, false);
                             last_checkpoint = Instant::now();
-                        }
-                        let scrobble_due = if is_discovery {
-                            None
-                        } else {
-                            st.scrobbler
-                                .peek()
-                                .lock()
-                                .ok()
-                                .and_then(|mut sc| sc.tick(Instant::now(), is_playing, dur))
-                        };
-                        if let Some(mutation) = scrobble_due {
-                            if let Some(c) = st.core.peek().clone() {
-                                spawn(async move {
-                                    let _ = c.enqueue_mutation(mutation).await;
-                                    if !c.is_offline_only() {
-                                        let _ = c.drain_outbox().await;
-                                    }
-                                    if st.is_current_core(&c) {
-                                        st.refresh_outbox_counts().await;
-                                    }
-                                });
-                            }
                         }
                         st.push_mini_snapshot(p_ctx);
                     }
@@ -10181,14 +10261,8 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                             st.push_mini_snapshot(p_ctx);
                         }
                     }
-                    MpvEvent::StateChanged(mpv_st) => {
-                        let mapped = match mpv_st {
-                            MpvPlaybackState::Idle => PlaybackStatus::Idle,
-                            MpvPlaybackState::Loading => PlaybackStatus::Loading,
-                            MpvPlaybackState::Buffering => PlaybackStatus::Buffering,
-                            MpvPlaybackState::Playing => PlaybackStatus::Playing,
-                            MpvPlaybackState::Paused => PlaybackStatus::Paused,
-                        };
+                    MpvEvent::StateChanged(mpv_st, load_gen) => {
+                        let mapped = desktop_playback_status(mpv_st);
                         if in_remote_mode {
                             let status_differs = st
                                 .saved_local_player
@@ -10200,12 +10274,6 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                                     saved.state.status = mapped.clone();
                                 }
                             }
-                            let _ = st
-                                .scrobbler
-                                .peek()
-                                .lock()
-                                .ok()
-                                .and_then(|mut sc| sc.tick(Instant::now(), false, 0.0));
                             continue;
                         }
                         let pos = *position_secs.peek();
@@ -10213,16 +10281,10 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                         let just_paused = mapped == PlaybackStatus::Paused
                             && player_state.peek().status.is_playing();
                         let status_changed = apply_mpv_status_update(&mut player_state, &mapped);
+                        st.playback_state(p_ctx, load_gen, mapped.is_playing(), dur);
                         if just_paused {
                             st.checkpoint_session(p_ctx, false);
                         }
-                        let is_playing = mapped.is_playing();
-                        let _ = st
-                            .scrobbler
-                            .peek()
-                            .lock()
-                            .ok()
-                            .and_then(|mut sc| sc.tick(Instant::now(), is_playing, dur));
                         if let Ok(mut mc) = st.media_controls.peek().lock() {
                             mc.update_playback(&mapped, pos);
                         }
@@ -10240,6 +10302,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                     }
                     MpvEvent::TrackEnded {
                         load_gen,
+                        state,
                         advanced_to,
                     } => {
                         if in_remote_mode {
@@ -10253,8 +10316,12 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                         );
                         match action {
                             TrackEndAction::Ignore => continue,
-                            TrackEndAction::Advance => st.handle_gapless_advance(p_ctx),
+                            TrackEndAction::Advance => {
+                                st.tick_play(p_ctx, false, 0.0);
+                                st.handle_gapless_advance(p_ctx, state);
+                            }
                             TrackEndAction::StopAndReload | TrackEndAction::End => {
+                                st.tick_play(p_ctx, false, 0.0);
                                 if action == TrackEndAction::StopAndReload {
                                     st.send_mpv(MpvCommand::Stop);
                                 }
@@ -10266,6 +10333,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                         if in_remote_mode {
                             continue;
                         }
+                        st.tick_play(p_ctx, false, 0.0);
                         let err_status = PlaybackStatus::Error(msg);
                         if apply_mpv_status_update(&mut player_state, &err_status) {
                             st.push_mini_snapshot(p_ctx);
@@ -10581,102 +10649,6 @@ mod tests {
     }
 
     #[test]
-    fn scrobble_tracker_enforces_opensubsonic_duration_and_monotonic_time() {
-        let mut tracker = ScrobbleTracker::new();
-        let t0 = Instant::now();
-
-        let np_short = tracker.start_track("short-1".into(), 22.0, 1_700_000_000, false);
-        assert!(matches!(
-            np_short,
-            Some(OutboxMutation::Scrobble {
-                submission: false,
-                ..
-            })
-        ));
-        for step in 1..=20 {
-            assert!(tracker
-                .tick(t0 + Duration::from_secs(step * 2), true, 22.0)
-                .is_none());
-        }
-        assert!(!tracker.is_submitted());
-
-        let _ = tracker.start_track("song-200".into(), 200.0, 1_700_000_100, false);
-        assert_eq!(ScrobbleTracker::scrobble_threshold_secs(200.0), Some(100.0));
-        assert_eq!(ScrobbleTracker::scrobble_threshold_secs(900.0), Some(240.0));
-        assert_eq!(ScrobbleTracker::scrobble_threshold_secs(45.0), Some(30.0));
-
-        let mut cursor = t0;
-        assert!(tracker.tick(cursor, true, 200.0).is_none());
-        let mut submitted = None;
-        for _ in 0..25 {
-            cursor += Duration::from_secs(4);
-            if let Some(m) = tracker.tick(cursor, true, 200.0) {
-                submitted = Some(m);
-            }
-        }
-        assert!(tracker.accumulated_secs() >= 100.0);
-        assert!(matches!(
-            submitted,
-            Some(OutboxMutation::Scrobble {
-                ref song_id,
-                submission: true,
-                played_at_unix: 1_700_000_100,
-            }) if song_id == "song-200"
-        ));
-
-        cursor += Duration::from_secs(4);
-        assert!(tracker.tick(cursor, true, 200.0).is_none());
-    }
-
-    #[test]
-    fn scrobble_tracker_suppresses_now_playing_and_scrobble_for_discovery_tracks() {
-        let mut tracker = ScrobbleTracker::new();
-        let t0 = Instant::now();
-
-        // Pending discovery preview must NOT emit NowPlaying (submission = false)
-        let np_disc = tracker.start_track("disc-1".into(), 200.0, 1_700_000_000, true);
-        assert!(np_disc.is_none());
-
-        // Listening well past the 50% (100s) and 240s thresholds must NOT emit submission = true
-        let mut cursor = t0;
-        for _ in 0..80 {
-            cursor += Duration::from_secs(4);
-            assert!(tracker.tick(cursor, true, 200.0).is_none());
-        }
-        assert!(!tracker.is_submitted());
-        assert_eq!(tracker.accumulated_secs(), 0.0);
-
-        // Transitioning to an owned track must resume normal NowPlaying + permanent scrobbling
-        let np_owned = tracker.start_track("owned-1".into(), 120.0, 1_700_000_500, false);
-        assert!(matches!(
-            np_owned,
-            Some(OutboxMutation::Scrobble {
-                ref song_id,
-                submission: false,
-                played_at_unix: 1_700_000_500,
-            }) if song_id == "owned-1"
-        ));
-
-        assert!(tracker.tick(cursor, true, 120.0).is_none());
-        let mut submitted = None;
-        for _ in 0..20 {
-            cursor += Duration::from_secs(4);
-            if let Some(m) = tracker.tick(cursor, true, 120.0) {
-                submitted = Some(m);
-            }
-        }
-        assert!(tracker.is_submitted());
-        assert!(matches!(
-            submitted,
-            Some(OutboxMutation::Scrobble {
-                ref song_id,
-                submission: true,
-                played_at_unix: 1_700_000_500,
-            }) if song_id == "owned-1"
-        ));
-    }
-
-    #[test]
     fn local_track_to_player_track_preserves_discovery_status_across_sources() {
         let cached = HashSet::new();
         let mut disc_map = HashMap::new();
@@ -10932,6 +10904,31 @@ mod tests {
     }
 
     #[test]
+    fn device_volume_method_survives_legacy_upgrade_off_and_two_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let old = r#"{"replaygain":"album","volume":0.42,"cache_max_gb":12}"#;
+        std::fs::write(&path, old).unwrap();
+        let mut upgraded = DesktopConfig::load_from_path(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        assert_eq!(upgraded.enabled_replaygain(), ReplayGainMode::Album);
+        upgraded.apply_replaygain(ReplayGainMode::Off);
+        upgraded.save_to_path(&path).unwrap();
+        let mut restarted = DesktopConfig::load_from_path(&path).unwrap();
+        assert_eq!(restarted.replaygain, ReplayGainMode::Off);
+        restarted.apply_replaygain(restarted.enabled_replaygain());
+        restarted.save_to_path(&path).unwrap();
+        let restored = DesktopConfig::load_from_path(&path).unwrap();
+        assert_eq!(restored.replaygain, ReplayGainMode::Album);
+        assert_eq!(restored.volume, 0.42);
+        assert_eq!(restored.cache_max_gb, 12);
+        let old_off: DesktopConfig = serde_json::from_str(r#"{"replaygain":"off"}"#).unwrap();
+        assert_eq!(old_off.replaygain, ReplayGainMode::Off);
+        assert_eq!(old_off.enabled_replaygain(), ReplayGainMode::Track);
+        assert_eq!(DesktopConfig::default().replaygain, ReplayGainMode::Track);
+    }
+
+    #[test]
     fn desktop_config_roundtrips_json_sets_0600_permissions_and_normalizes_tokens() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let cfg_path = tmp.path().join("subdir").join("config.json");
@@ -11094,6 +11091,7 @@ mod tests {
                 queue_window_start: 0,
                 volume: 0.85,
                 is_pending_discovery: false,
+                active_play: None,
                 updated_at_unix: 1_000,
                 updated_at_ms: 1_000_000,
                 shuffle: false,
@@ -11318,6 +11316,7 @@ mod tests {
                 queue_window_start: 0,
                 volume: 1.0,
                 is_pending_discovery: false,
+                active_play: None,
                 updated_at_unix: 100,
                 updated_at_ms: 100_000,
                 shuffle: false,
@@ -11432,6 +11431,7 @@ mod tests {
             queue_window_start: 0,
             volume: 0.9,
             is_pending_discovery: true,
+            active_play: None,
             updated_at_unix: 1_700_000_000,
             updated_at_ms: 0,
             shuffle: false,
@@ -11497,8 +11497,12 @@ mod tests {
             ],
             ..Default::default()
         };
-        let (label, pct) = desktop_discovery_progress_summary(&running);
-        assert_eq!(label, "Adventurous: Downloading (5/10)");
+        let (label, pct) = ui::i18n::discovery_progress_summary_localized(
+            &running,
+            &[],
+            ui::Translator(ui::Locale::En),
+        );
+        assert_eq!(label, "Deep Cuts: Downloading (5/10)");
         assert_eq!(pct, 75);
 
         let already_json = serde_json::json!({
@@ -12144,7 +12148,7 @@ mod tests {
                 Memo::new(|| false),
                 Callback::new(|_| ()),
             );
-            if let Some(track) = DesktopStudio::advance_gapless_track(player) {
+            if let Some(track) = DesktopStudio::advance_gapless_track(player, PlaybackStatus::Playing) {
                 assert_eq!(track.id, "b");
                 player.state_signal().write().apply_local_command(
                     &PlayerCommand::SetEndlessLoading(true),
@@ -12206,11 +12210,13 @@ mod tests {
         let guard = writes.writer.lock().await;
         let previous = writes.submit(core.clone(), saved);
         state.apply_local_command(&PlayerCommand::ClearQueue, &mut pos, &mut dur);
+        let saved = writes.saved();
         let clear = writes.submit(core.clone(), desktop_session(&state, pos));
         drop(guard);
         writes.finish(|| Some(clear));
         writes.finish(|| panic!("termination and window close must drain the session only once"));
         previous.await.unwrap();
+        assert!(saved.await);
         core.pool().close().await;
         let reopened = SoulbeetCore::init(test_client_config(tmp.path()))
             .await
@@ -12617,6 +12623,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn album_download_stops_at_the_limit_and_resumes_only_missing_songs() {
+        let (_tmp, core, album, listener) = pinned_album_fixture().await;
+        let downloads = PinDownloads::default();
+        let _guard = downloads.serial.lock().await;
+        let mut policy = core.cache_policy().await;
+        policy.max_bytes = 4;
+        core.set_cache_policy(policy.clone()).await.unwrap();
+        let (first, ()) = tokio::join!(
+            downloads.download_pinned_tracks(&core, &album),
+            serve_download(&listener, || {})
+        );
+        assert!(matches!(first, Err(CoreError::AudioStorageFull)));
+        assert_eq!(core.cache_stats().await.unwrap().pinned_audio_bytes, 4);
+        policy.max_bytes = 8;
+        core.set_cache_policy(policy).await.unwrap();
+        let (resumed, ()) = tokio::join!(
+            downloads.download_pinned_tracks(&core, &album),
+            serve_download(&listener, || {})
+        );
+        assert_eq!(resumed.unwrap(), Some((1, 0)));
+        assert_eq!(core.cache_stats().await.unwrap().pinned_audio_bytes, 8);
+    }
+
+    #[tokio::test]
     async fn album_download_protects_only_the_separately_pinned_song_after_unpin() {
         let (_tmp, core, album, listener) = pinned_album_fixture().await;
         let server = tokio::spawn(async move {
@@ -12634,8 +12664,20 @@ mod tests {
         server.await.unwrap();
         core.pin(&PinTarget::Track("b".into())).await.unwrap();
         core.unpin(&album).await.unwrap();
+        let pinned = core.cache_stats().await.unwrap().pinned_audio_bytes;
+        let previous = core.cache_policy().await.max_bytes;
+        assert!(pinned > 0);
+        let too_low = CachePolicy {
+            max_bytes: pinned - 1,
+            ..Default::default()
+        };
+        assert!(matches!(
+            core.set_cache_policy(too_low).await,
+            Err(CoreError::AudioStorageFull)
+        ));
+        assert_eq!(core.cache_policy().await.max_bytes, previous);
         core.set_cache_policy(CachePolicy {
-            max_bytes: 1,
+            max_bytes: pinned,
             ..Default::default()
         })
         .await

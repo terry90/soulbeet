@@ -7,7 +7,7 @@ use shared::failure::{
 };
 
 /// Where an admin sets AirDC++ up in Soulbeet.
-const SETTINGS_AT: &str = "Settings > Config > Connections, Direct Connect";
+const SETTINGS_AT: &str = "Settings > Connections, Direct Connect";
 
 /// A setting Soulbeet needs to reach the sidecar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,7 +211,7 @@ impl AirdcppError {
             AirdcppError::TurnedOff => failure.with_user_action(UserAction::new(
                 UserActionCode::ConfigureBackend,
                 format!("Turn on {}", shared::backends::AIRDCPP.name),
-                "Settings > Config > Connections",
+                "Settings > Connections",
             )),
             AirdcppError::OtherFolder { .. } | AirdcppError::FolderNotWritable { .. } => failure
                 .with_user_action(UserAction::new(

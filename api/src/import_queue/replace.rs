@@ -605,6 +605,32 @@ impl Remover<'_> {
         if let Some(previewed) = self.previewed {
             previewed_at(&self.target.join(&item.path), previewed).await?;
         }
+        if let Some(archival) = self.archival {
+            let original = &archival.original;
+            if crate::core::archival::imported_as_is_in(self.guard.db, self.actor.as_str(), original)
+                .await
+                .map_err(|e| crate::core::database_failure(Stage::Delete, e))?
+            {
+                // Only an explicit upgrade of this song can replace a registered file.
+                let [job_id] = self.exempt_jobs else {
+                    return Err(archival_mismatch());
+                };
+                let manual: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM archival_upgrade_jobs \
+                     WHERE job_id = ? AND user_id = ? AND navidrome_song_id = ? \
+                       AND trigger_reason = 'manual')",
+                )
+                .bind(job_id)
+                .bind(self.actor.as_str())
+                .bind(&original.song_id)
+                .fetch_one(self.guard.db)
+                .await
+                .map_err(|e| crate::core::database_failure(Stage::Delete, e))?;
+                if !manual {
+                    return Err(archival_mismatch());
+                }
+            }
+        }
         let checked = (self.guard)
             .check_file_with_upgrade(
                 self.actor,

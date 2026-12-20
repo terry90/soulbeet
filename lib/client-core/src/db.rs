@@ -3,6 +3,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use chrono::Utc;
+use shared::client::ActiveDiscoveryPlay;
 use shared::endless::SonicNeighborsEntry;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{Executor, QueryBuilder, Sqlite, SqlitePool, Transaction};
@@ -1615,11 +1616,16 @@ pub async fn save_playback_session(
     session: &PersistedPlaybackSession,
 ) -> CoreResult<()> {
     let queue_json = serde_json::to_string(&session.queue_track_ids)?;
+    let active_play_json = session
+        .active_play
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
     sqlx::query(
         r#"
         INSERT INTO playback_session (id, queue_json, current_index, position_ms, is_playing, source_label,
-                                      updated_at, shuffle_order_json, endless_indices_json)
-        VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+                                      updated_at, shuffle_order_json, endless_indices_json, active_play_json)
+        VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             queue_json = excluded.queue_json,
             current_index = excluded.current_index,
@@ -1628,6 +1634,7 @@ pub async fn save_playback_session(
             source_label = excluded.source_label,
             shuffle_order_json = excluded.shuffle_order_json,
             endless_indices_json = excluded.endless_indices_json,
+            active_play_json = excluded.active_play_json,
             updated_at = excluded.updated_at
         "#,
     )
@@ -1639,6 +1646,7 @@ pub async fn save_playback_session(
     .bind(session.updated_at)
     .bind(serde_json::to_string(&session.shuffle_order)?)
     .bind(serde_json::to_string(&session.endless_indices)?)
+    .bind(active_play_json)
     .execute(pool)
     .await?;
     Ok(())
@@ -1652,6 +1660,7 @@ pub async fn load_playback_session(
         queue_json: String,
         shuffle_order_json: String,
         endless_indices_json: String,
+        active_play_json: Option<Vec<u8>>,
         current_index: i64,
         position_ms: i64,
         is_playing: bool,
@@ -1661,7 +1670,7 @@ pub async fn load_playback_session(
 
     let Some(row) = sqlx::query_as::<_, Row>(
         "SELECT queue_json, shuffle_order_json, endless_indices_json, current_index, position_ms,
-                is_playing, source_label, updated_at FROM playback_session WHERE id = 1",
+                is_playing, source_label, updated_at, active_play_json FROM playback_session WHERE id = 1",
     )
     .fetch_optional(pool)
     .await?
@@ -1679,11 +1688,18 @@ pub async fn load_playback_session(
             return Ok(None);
         }
     };
+    let current_index = row.current_index.max(0) as usize;
+    let active_play = row
+        .active_play_json
+        .as_deref()
+        .and_then(|json| serde_json::from_slice::<ActiveDiscoveryPlay>(json).ok())
+        .filter(|play| play.matches_song(queue_track_ids.get(current_index).map(String::as_str)));
     Ok(Some(PersistedPlaybackSession {
+        active_play,
         queue_track_ids,
         shuffle_order: serde_json::from_str(&row.shuffle_order_json).unwrap_or_default(),
         endless_indices: serde_json::from_str(&row.endless_indices_json).unwrap_or_default(),
-        current_index: row.current_index.max(0) as usize,
+        current_index,
         position_ms: row.position_ms.max(0) as u64,
         is_playing: row.is_playing,
         source_label: row.source_label,
@@ -1921,6 +1937,20 @@ mod tests {
         assert_eq!(session.position_ms, 42_000);
         assert!(session.shuffle_order.is_empty());
         assert!(session.endless_indices.is_empty());
+        assert!(session.active_play.is_none());
+
+        for invalid in ["{", r#"{"play_id":"missing fields"}"#] {
+            sqlx::query("UPDATE playback_session SET active_play_json = ?")
+                .bind(invalid)
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert_eq!(load_playback_session(&pool).await.unwrap().unwrap(), session);
+        }
+        pool.execute("UPDATE playback_session SET active_play_json = X'FF'")
+            .await
+            .unwrap();
+        assert_eq!(load_playback_session(&pool).await.unwrap().unwrap(), session);
     }
 
     #[tokio::test]

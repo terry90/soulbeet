@@ -8,14 +8,15 @@ Your Soulbeet folder paths must point to the same physical directories that Navi
 
 ## Soulbeet configuration
 
-1. Go to **Settings > Discovery & Taste** in the Soulbeet web UI.
-2. Optionally add your **ListenBrainz username**. Soulbeet then reads your ListenBrainz history too. The token is optional: with one, ListenBrainz allows more requests and ranks an artist's top tracks itself.
-3. Optionally turn on **Also use Deezer for recommendations**. This sends the names of artists you play to Deezer, which has not approved this use, so it is off until you turn it on.
-4. **Enable Discovery** for your library and pick your rolling profiles (`Conservative`, `Balanced`, `Adventurous`).
-5. Optionally customize playlist names for each profile, set your cultural preferences (home country, preferred languages, and local/international ratio) for Seasonal Packs, and optionally set a city for weather-reactive Moment Mixes.
-6. Hit **Generate** to run the first batch.
+Open **Settings > Discovery** on web, desktop or Android while connected to a compatible Soulbeet server. Discovery downloads songs for you to try in your personal music folder. New accounts start with **Comfort Zone**, **Fresh Picks** and **Deep Cuts** on. Each mix aims for ten songs with seven days to review each pick. **Skip live recordings** starts on for new searches and picks. Seasonal mixes start on too, with their own calendar. New seasonal downloads also require Discovery mixes to be on.
 
-Discovery starts from the songs you played, starred, or rated 4 or 5 stars in Navidrome. Songs you rated 1 or 2 stars never count. With nothing played or starred yet, a run stops and the Discover page notes that no listening data is available yet. The page also lists the sources that fed the last run and any that failed.
+Discovery stays pending until there is enough listening data. On the web, check your music folder in **My Library** and link Navidrome in **Account**. Then play, favorite or rate some songs. Discovery uses plays, favorites and ratings of four or five stars. One- and two-star songs are excluded. Discover shows which sources contributed or failed.
+
+In **Discovery**, select a mix to change its name, number of songs (1 to 50) or days to review (1 to 90). For example, you can give yourself 14 days to try **Fresh Picks** without changing the other mixes. Saved changes follow your account.
+
+Reducing the number of songs limits future refills. Shortening the review period can delete existing unkept picks on the next check. Turning off one mix removes its playlist from Navidrome. Its songs stay for now and can still expire while Discovery runs. To stop all mixes, turn off **Discovery mixes**.
+
+On the web, go to **Discovery > Connected services** to add a ListenBrainz username and use its history. Publishing feedback is a separate, optional choice that requires a token. Favorites and ratings of four or five stars can become public likes. Drops and ratings of one or two stars can become public dislikes. **Recommendations from Deezer** sends artist names to Deezer only when enabled. Neither setting controls [preview listening history](clients.md#discovery-previews-in-listening-history).
 
 ## Discover Studio modes
 
@@ -60,7 +61,7 @@ Built-in **Moment Mixes** (such as Drive, Morning, Focus, Late Night, and weathe
 To match current conditions without blocking Discover, local weather resolution uses a strict 2.5-second timeout, rounds coordinates to `0.1` degrees for privacy and cache sharing, caches forecasts for 30 minutes, and resolves location in this priority order:
 
 1. **Opt-in live coarse client coordinates** (when enabled on Android or Web), following a moving listener without using IP geolocation.
-2. **Saved city coordinates** set in your Taste profile (`Settings > Discovery & Taste`, geocoded via Open-Meteo), skipping IP geolocation entirely.
+2. **Saved city** under **Settings > Discovery > Region, languages and weather**. Open-Meteo looks up the coordinates, so the server can skip IP geolocation.
 3. **IP geolocation fallback** via GeoJS (`https://get.geojs.io`), using the client's public IP from reverse-proxy headers (or server egress IP on a private LAN), paired with live weather from **Open-Meteo** (`https://api.open-meteo.com`).
 
 ### Track Sound Profile (`Sounds Like This` & `Drift From Here`)
@@ -89,7 +90,7 @@ Open **Sound Profile & Similar** from any track menu or the Now Playing sheet (`
 Seasonal Packs are calendar-windowed contextual collections (such as `winter_holiday` and `new_years_eve`, plus custom admin or user mixes) reconciled as Navidrome smart playlists under `Discovery/Seasonal/<slug>/`, with automatic post-expiry cleanup once a seasonal window ends.
 
 - **Cultural Taste DNA and steering:** Each user has a `UserCultureProfile` (`home_country`, `preferred_languages`, `local_culture_ratio`, plus inferred regional weights and tags from listening history). You can steer any active Seasonal Pack between more local, balanced, or more international mixes.
-- **Core taste isolation (`exclude_from_core_taste`):** Tracks staged for Seasonal Packs are marked `exclude_from_core_taste = 1`, keeping holiday or seasonal listening out of your core rolling profiles so December plays do not skew your January recommendations.
+- **Seasonal listening** is excluded from the tracks used to build your regular Discovery mixes. Reported plays can still affect listening statistics and suggestions based on artists.
 
 ### Triage Mode (Keep / Drop with 5-second undo)
 
@@ -101,9 +102,9 @@ Pending discovery tracks can be triaged directly inside the Web Studio Player, D
 
 These preferences also apply when Soulbeet reuses earlier suggestions to refill a playlist. They can change the order of tracks waiting for review. Music already downloaded for review stays available until you act on it or it expires.
 
-### On-Keep archival FLAC upgrade
+### Automatic quality upgrades
 
-Tracks acquired via a fast lossy path are recorded in `fast_acquisitions` without scheduling any automatic replacement. Only when you explicitly **Keep**, **Star**, or **Promote** a track does Soulbeet enqueue a low-priority background archival upgrade job (polled every 120 seconds, up to 3 attempts) to search for a lossless FLAC copy on an archival backend (Soulseek by default) and import it with guarded replacement, preserving Navidrome song identity, ratings, and playlist memberships.
+In **Settings > My Library > Download quality**, choose which downloads Soulbeet may replace with lossless FLAC in the background. **All eligible songs** is the default for new accounts. **Favorites and kept songs** waits until you favorite or keep a song. **Off** stops new automatic upgrades. Work already in progress may finish. Manual upgrades remain available. Better copies can take more space. Automatic upgrades skip music imported with **Leave files untouched**.
 
 ### Unified Start Radio & Endless Integration
 
@@ -111,15 +112,21 @@ Start an on-demand radio queue from any track or artist across Web (track menus,
 
 - On `:full` servers, Start Radio blends local audio analysis (style, mood, tempo, Camelot key, and energy), ListenBrainz Labs similar recordings and similar artists, optional Deezer related artists, and Navidrome metadata.
 - On `:light` and `:medium` servers, it uses the same music graph and library metadata scoring without local audio analysis.
-- **Opt-in staged Discovery in Endless:** By default, Endless only queues permanent library tracks (`endless_include_discovery = false`) so unreviewed staged Discovery files do not interrupt regular listening. Enable **Include staged Discovery tracks** in **Settings > General & Playback > Endless Playback** (or **Settings** on Android) to let Endless weave pending Discovery tracks into your continuous playback sessions.
+- Endless and radio skip previews by default. To include them, open **Settings > Advanced > Queue and radio**. This leaves [listening history](clients.md#discovery-previews-in-listening-history) unchanged.
 
 ## How background runs and reconciliation work
 
 - The Soulseek server silently drops searches that contain a phrase on its exclusion list, often a well-known artist name or title. A search no peer answers is sent again with wildcards in place of some words ([mcp.md, Known limits](mcp.md#known-limits) explains how). A track whose search found nothing in 3 runs in a row is not searched again.
 - After a run imports tracks, Soulbeet starts a Navidrome scan and waits up to two minutes for it. Navidrome lets only admins start one, so for a user whose Navidrome account is not an admin, Soulbeet starts it with your configured Navidrome Admin Service Account (or another linked admin account). When no linked account may scan, the tracks appear at Navidrome's next own scan (file watcher or scan schedule). [mcp.md, "Navidrome scans"](mcp.md#navidrome-scans) says more.
 - **`song_id` reconciliation:** If a newly imported pending discovery track is not yet linked to its Navidrome `song_id` (for example while Navidrome finishes scanning), Soulbeet reconciles pending tracks against Navidrome's index right after generation scans and lazily whenever triage queues, discovery tracks, or contextual mixes are loaded.
-- Every 6 hours, an automation task syncs ratings, creates playlists if missing, cleans up expired seasonal packs, and regenerates expired discovery batches. A pending track expires only when that cycle's rating sync read it and found it below your promote threshold: when the sync fails, or the promote of a track you rated fails, the track stays until a later cycle. Recommendations for the profiles you selected are refreshed on their own 6-hour cycle, only for users with discovery enabled and a personal library folder configured. The cycle starts at a random point in the first 6 hours after Soulbeet starts.
+- The server checks for gaps, expired picks and rating changes about every six hours. Each song has its own review period. A failed rating check can delay expiry. Seasonal picks follow their own dates.
+
+## Ratings from other apps
+
+**Settings > My Library > Use ratings from other apps** starts off for new accounts. When enabled, the default rule keeps a Discovery pick rated three stars or higher in another app, leaves two stars pending and removes a one-star pick. Keeping a pick can replace an earlier copy. A matching rating made in Soulbeet alone does not trigger this rule.
+
+On the web, change the minimum under **Advanced > Ratings from other apps**. At a minimum of one star, even a one-star rating keeps a pick. The separate library deletion rule can still remove it later.
 
 ## Auto-delete
 
-When enabled (**Settings > Library & Quality > Auto-delete**), 1-star tracks are deleted from disk during rating sync. Soulbeet finds each track's file from Navidrome's library path, so it needs the library root (learned from imports, or `NAVIDROME_MUSIC_PATH`). A track another listener rated above 1 star, starred, or keeps in a playlist is kept, and so is any track Soulbeet cannot check; **Settings > Library & Quality > Deletion Checks** lists what was kept and why. [mcp.md, "What every deletion checks"](mcp.md#what-every-deletion-checks) lists every check.
+**Delete library songs I rate one star** in **Settings > My Library** starts off. It works independently of Discovery and ratings from other apps. Enabling it can permanently delete files during rating sync, including songs already rated one star. Check **Deletion Checks** in **My Library** for protected songs and permission problems. See [what every deletion checks](mcp.md#what-every-deletion-checks).

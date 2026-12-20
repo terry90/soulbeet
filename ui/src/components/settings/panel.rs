@@ -1,37 +1,20 @@
-//! Shared primitives and height-locked visual vocabulary for all Settings panels.
-//!
-//! Height & rhythm contract:
-//! - Primary form controls (`TextInput`, `SecretInput`, `NumberStepper`, `SegmentedControl`,
-//!   primary/secondary form buttons): `h-10` (40px).
-//! - Inline row actions (`COMPACT_*`, `REMOVE_BUTTON_CLASS`): `h-9` (36px).
-//! - All status pills and micro tags (`SettingBadge`): `h-[22px]` with uniform `10px` uppercase
-//!   type and vertical centering.
-//! - Setting rows (`SettingRow`): `px-5 py-4` with hairline dividers (`divide-y`) inside a single
-//!   elevated `SettingList` surface (zero nested cards).
+//! Shared settings controls keep a 44px touch target and wrap long labels.
 
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
 pub(super) const LABEL_CLASS: &str =
     "block text-[12px] leading-[1.4] font-medium text-beet-text-secondary mb-1.5";
-/// Standard 40px text/secret input styling inside settings panels.
-pub(super) const SETTINGS_INPUT_CLASS: &str = "w-full h-10 min-h-[40px] px-3 rounded-[8px] bg-beet-sunken border border-beet-border-default focus:border-beet-leaf-solid focus:bg-beet-surface text-beet-text-primary text-[13px] placeholder:text-beet-text-tertiary transition-colors disabled:opacity-50 disabled:cursor-not-allowed";
-/// Primary positive action pill (40px min-height, aligned with inputs and steppers).
-pub(super) const PRIMARY_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-2 px-4 py-1.5 min-h-10 text-[13px] font-semibold rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-[0.98] transition-[color,background-color,border-color,filter,transform] duration-150 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
-/// Compact primary action button (36px min-height, for section headers and inline list actions).
-pub(super) const COMPACT_PRIMARY_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-9 text-[12.5px] font-semibold rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-[0.98] transition-[color,background-color,border-color,filter,transform] duration-150 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
-/// Secondary action button aligned to 40px form height.
-pub(super) const FORM_SECONDARY_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-10 text-[13px] font-medium rounded-[8px] bg-beet-surface border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-high hover:border-beet-border-strong transition-colors duration-150 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
-/// Secondary action button aligned to 36px inline row height.
-pub(super) const SECONDARY_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-9 text-[12.5px] font-medium rounded-[8px] bg-beet-surface border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-high hover:border-beet-border-strong transition-colors duration-150 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
-/// Compact secondary action button (36px min-height).
+pub(super) const SETTINGS_INPUT_CLASS: &str = "w-full min-w-0 min-h-[44px] px-3 rounded-[8px] bg-beet-sunken border border-beet-border-default focus:border-beet-leaf-solid focus:bg-beet-surface text-beet-text-primary text-[13px] placeholder:text-beet-text-tertiary transition-colors disabled:opacity-50 disabled:cursor-not-allowed";
+pub(super) const PRIMARY_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-2 px-4 py-1.5 min-h-[44px] text-[13px] font-semibold rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-[0.98] transition-[color,background-color,border-color,filter,transform] duration-150 cursor-pointer max-w-full whitespace-normal [overflow-wrap:anywhere] disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
+pub(super) const COMPACT_PRIMARY_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-[44px] text-[12.5px] font-semibold rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-[0.98] transition-[color,background-color,border-color,filter,transform] duration-150 cursor-pointer max-w-full whitespace-normal [overflow-wrap:anywhere] disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
+pub(super) const FORM_SECONDARY_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-[44px] text-[13px] font-medium rounded-[8px] bg-beet-surface border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-high hover:border-beet-border-strong transition-colors duration-150 cursor-pointer max-w-full whitespace-normal [overflow-wrap:anywhere] disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
+pub(super) const SECONDARY_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-[44px] text-[12.5px] font-medium rounded-[8px] bg-beet-surface border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-high hover:border-beet-border-strong transition-colors duration-150 cursor-pointer max-w-full whitespace-normal [overflow-wrap:anywhere] disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
 pub(super) const COMPACT_SECONDARY_BUTTON_CLASS: &str = SECONDARY_BUTTON_CLASS;
-/// Quiet destructive action button aligned to 40px form height (for Clear next to Save/Test).
-pub(super) const FORM_REMOVE_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-10 text-[13px] font-medium rounded-[8px] border border-beet-border-subtle bg-transparent text-beet-text-tertiary hover:bg-beet-crimson-surface hover:border-beet-crimson-text/35 hover:text-beet-crimson-text active:scale-[0.98] transition-[color,background-color,border-color,transform] duration-150 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
-/// Quiet destructive action button (36px min-height, tinted only on hover).
-pub(super) const REMOVE_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-1.5 px-3 py-1.5 min-h-9 text-[12.5px] font-medium rounded-[8px] border border-beet-border-subtle bg-transparent text-beet-text-tertiary hover:bg-beet-crimson-surface hover:border-beet-crimson-text/35 hover:text-beet-crimson-text active:scale-[0.98] transition-[color,background-color,border-color,transform] duration-150 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
+pub(super) const FORM_REMOVE_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-[44px] text-[13px] font-medium rounded-[8px] border border-beet-border-subtle bg-transparent text-beet-text-tertiary hover:bg-beet-crimson-surface hover:border-beet-crimson-text/35 hover:text-beet-crimson-text active:scale-[0.98] transition-[color,background-color,border-color,transform] duration-150 cursor-pointer max-w-full whitespace-normal [overflow-wrap:anywhere] disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
+pub(super) const REMOVE_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-1.5 px-3 py-1.5 min-h-[44px] text-[12.5px] font-medium rounded-[8px] border border-beet-border-subtle bg-transparent text-beet-text-tertiary hover:bg-beet-crimson-surface hover:border-beet-crimson-text/35 hover:text-beet-crimson-text active:scale-[0.98] transition-[color,background-color,border-color,transform] duration-150 cursor-pointer max-w-full whitespace-normal [overflow-wrap:anywhere] disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
 
-/// Semantic color tone for uniform `22px` Settings badges/tags.
+/// Semantic color tone for settings badges.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum BadgeTone {
     #[default]
@@ -68,7 +51,7 @@ impl BadgeTone {
     }
 }
 
-/// Uniform `22px` pill badge/tag used across all Settings headers, rows, and metadata.
+/// Status badge for settings headers and rows.
 #[component]
 pub fn SettingBadge(
     label: String,
@@ -81,7 +64,7 @@ pub fn SettingBadge(
     let font_cls = if mono { "tabular-nums-mono" } else { "" };
     rsx! {
         span {
-            class: "inline-flex items-center justify-center gap-1.5 h-[22px] px-2.5 rounded-full border text-[10px] font-semibold uppercase tracking-[0.06em] leading-none whitespace-nowrap shrink-0 {tone_cls} {font_cls}",
+            class: "inline-flex items-center justify-center gap-1.5 min-h-[22px] max-w-full px-2.5 rounded-full border text-[10px] font-semibold uppercase tracking-[0.06em] leading-tight text-center [overflow-wrap:anywhere] {tone_cls} {font_cls}",
             if dot {
                 span { class: "w-1.5 h-1.5 rounded-full shrink-0 {dot_cls}" }
             }
@@ -102,18 +85,18 @@ pub fn SettingsSection(
     rsx! {
         section {
             aria_label: "{title}",
-            class: "space-y-3",
+            class: "min-w-0 space-y-3",
             div { class: "space-y-1",
                 div { class: "flex flex-wrap items-center justify-between gap-x-3 gap-y-2 min-h-[24px]",
-                    h2 { class: "text-[16px] font-semibold tracking-[-0.015em] leading-[1.3] text-beet-text-primary font-display",
+                    h2 { class: "min-w-0 text-[16px] font-semibold tracking-[-0.015em] leading-[1.3] text-beet-text-primary font-display [overflow-wrap:anywhere]",
                         "{title}"
                     }
                     if let Some(right) = header_right {
-                        div { class: "flex items-center gap-2 shrink-0", {right} }
+                        div { class: "flex flex-wrap items-center gap-2 max-w-full", {right} }
                     }
                 }
                 if let Some(sub) = subtitle {
-                    p { class: "text-[13px] leading-[1.45] text-beet-text-tertiary max-w-[64ch]",
+                    p { class: "text-[13px] leading-[1.45] text-beet-text-secondary max-w-[64ch] [overflow-wrap:anywhere]",
                         "{sub}"
                     }
                 }
@@ -125,9 +108,14 @@ pub fn SettingsSection(
 
 /// Single elevated surface container with hairline dividers between rows.
 #[component]
-pub fn SettingList(children: Element) -> Element {
+pub fn SettingList(#[props(default)] allow_popover: bool, children: Element) -> Element {
+    let overflow = if allow_popover {
+        "overflow-visible"
+    } else {
+        "overflow-hidden"
+    };
     rsx! {
-        div { class: "bg-beet-surface-low border border-beet-border-subtle rounded-[12px] divide-y divide-beet-border-subtle overflow-hidden",
+        div { class: "min-w-0 bg-beet-surface-low border border-beet-border-subtle rounded-[12px] divide-y divide-beet-border-subtle {overflow}",
             {children}
         }
     }
@@ -146,13 +134,12 @@ pub fn SettingRow(
         "flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-5"
     };
     rsx! {
-        div { class: "px-4 sm:px-5 py-4 {layout} {class}",
+        div { class: "min-w-0 px-4 sm:px-5 py-4 {layout} {class}",
             {children}
         }
     }
 }
 
-/// Uniform height-locked (`40px`) segmented selector for 2 to 5 mutually exclusive options.
 #[derive(Clone, PartialEq)]
 pub struct SegmentOption {
     pub value: String,
@@ -171,35 +158,33 @@ impl SegmentOption {
 #[component]
 pub fn SegmentedControl(
     #[props(into)] aria_label: String,
+    #[props(default, into)] aria_describedby: Option<String>,
     value: String,
     options: Vec<SegmentOption>,
     on_change: EventHandler<String>,
     #[props(default)] disabled: bool,
     #[props(default)] full_width_mobile: bool,
 ) -> Element {
-    let layout_cls = if full_width_mobile {
-        "flex flex-wrap w-full xl:w-auto"
+    // Fit the choices even when the parent is a stretching column.
+    let width = if full_width_mobile {
+        "w-full sm:w-fit"
     } else {
-        "inline-flex flex-wrap w-auto"
+        "w-fit"
     };
     rsx! {
         div {
             role: "radiogroup",
             aria_label: "{aria_label}",
-            class: "{layout_cls} items-center min-h-[40px] min-w-0 max-w-full p-[3px] rounded-[10px] bg-beet-sunken border border-beet-border-subtle gap-0.5 shrink-0",
+            aria_describedby: aria_describedby,
+            class: "inline-flex flex-wrap items-stretch min-w-0 max-w-full p-[3px] rounded-[10px] bg-beet-sunken/70 border border-beet-border-subtle gap-0.5 {width}",
             for opt in options {
                 {
                     let active = opt.value == value;
                     let val = opt.value.clone();
                     let btn_cls = if active {
-                        "bg-beet-leaf-solid text-beet-leaf-ink font-semibold"
+                        "border-beet-leaf-solid/45 bg-beet-leaf-surface text-beet-leaf-text font-semibold"
                     } else {
-                        "text-beet-text-secondary hover:text-beet-text-primary font-medium"
-                    };
-                    let flex_cls = if full_width_mobile {
-                        "flex-auto xl:flex-initial"
-                    } else {
-                        ""
+                        "border-transparent text-beet-text-secondary hover:bg-beet-surface hover:text-beet-text-primary font-medium"
                     };
                     rsx! {
                         button {
@@ -208,7 +193,7 @@ pub fn SegmentedControl(
                             role: "radio",
                             aria_checked: if active { "true" } else { "false" },
                             disabled,
-                            class: "inline-flex items-center justify-center min-h-[40px] sm:min-h-0 sm:h-8 py-1.5 px-2.5 sm:px-3 rounded-lg text-[12.5px] leading-tight whitespace-nowrap transition-colors duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed {flex_cls} {btn_cls}",
+                            class: "inline-flex flex-[1_1_min-content] sm:flex-auto items-center justify-center min-h-[44px] min-w-[44px] max-w-full py-1.5 px-2 sm:px-3 rounded-[7px] border text-[12.5px] leading-tight whitespace-normal [overflow-wrap:break-word] transition-colors duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed {btn_cls}",
                             onclick: move |_| {
                                 if !active {
                                     on_change.call(val.clone());
@@ -223,8 +208,6 @@ pub fn SegmentedControl(
     }
 }
 
-/// Uniform height-locked (`40px`) tactile numeric stepper (`-` [value + unit] `+`).
-/// Matches `SETTINGS_INPUT_CLASS` (`h-10`) pixel-for-pixel when placed beside text inputs.
 #[component]
 pub fn NumberStepper(
     #[props(default, into)] id: Option<String>,
@@ -262,24 +245,24 @@ pub fn NumberStepper(
             role: "group",
             aria_label: if aria_labelledby.is_none() { Some(aria_label.clone()) } else { None },
             aria_labelledby: aria_labelledby,
-            class: "inline-flex items-center h-10 min-h-[40px] rounded-[8px] bg-beet-sunken border border-beet-border-default overflow-hidden {outer_w}",
+            class: "inline-flex items-stretch max-w-full rounded-[8px] bg-beet-sunken border border-beet-border-default overflow-hidden {outer_w}",
             button {
                 r#type: "button",
                 aria_label: t.settings_stepper_decrease(&aria_label),
                 disabled: at_min,
-                class: "inline-flex items-center justify-center w-9 h-full shrink-0 text-[15px] font-semibold text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed",
+                class: "inline-flex items-center justify-center w-[44px] min-h-[44px] shrink-0 text-[15px] font-semibold text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed",
                 onclick: move |_| on_change.call((value - 1).clamp(min, max)),
                 "-"
             }
             span {
-                class: "inline-flex items-center justify-center h-full px-2.5 border-x border-beet-border-subtle tabular-nums-mono text-[13px] font-semibold text-beet-text-primary select-none whitespace-nowrap {val_w}",
+                class: "inline-flex items-center justify-center px-2.5 border-x border-beet-border-subtle tabular-nums-mono text-[13px] font-semibold text-beet-text-primary select-none whitespace-nowrap {val_w}",
                 "{display}"
             }
             button {
                 r#type: "button",
                 aria_label: t.settings_stepper_increase(&aria_label),
                 disabled: at_max,
-                class: "inline-flex items-center justify-center w-9 h-full shrink-0 text-[15px] font-semibold text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed",
+                class: "inline-flex items-center justify-center w-[44px] min-h-[44px] shrink-0 text-[15px] font-semibold text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed",
                 onclick: move |_| on_change.call((value + 1).clamp(min, max)),
                 "+"
             }
@@ -287,7 +270,6 @@ pub fn NumberStepper(
     }
 }
 
-/// Uniform `40px` secret/password input with built-in reveal toggle.
 #[component]
 pub fn SecretInput(
     #[props(default, into)] id: Option<String>,
@@ -295,6 +277,7 @@ pub fn SecretInput(
     #[props(default, into)] value: Option<String>,
     #[props(default, into)] placeholder: Option<String>,
     #[props(default, into)] aria_label: Option<String>,
+    #[props(default, into)] aria_describedby: Option<String>,
     #[props(default)] autocomplete: Option<&'static str>,
     #[props(default)] mono: bool,
     #[props(default)] disabled: bool,
@@ -320,12 +303,13 @@ pub fn SecretInput(
                 value: value,
                 placeholder: placeholder,
                 aria_label: aria_label,
+                aria_describedby: aria_describedby,
                 autocomplete: autocomplete,
                 autocapitalize: "none",
                 "autocorrect": "off",
                 spellcheck: "false",
                 disabled,
-                class: "{SETTINGS_INPUT_CLASS} pr-10 {font_cls}",
+                class: "{SETTINGS_INPUT_CLASS} pr-[48px] {font_cls}",
                 oninput: move |e: Event<FormData>| {
                     if let Some(handler) = oninput {
                         handler.call(e.value());
@@ -342,7 +326,7 @@ pub fn SecretInput(
                 aria_label: toggle_label,
                 aria_pressed: if revealed() { "true" } else { "false" },
                 disabled,
-                class: "absolute right-1.5 inline-flex items-center justify-center w-7 h-7 rounded-[6px] text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer disabled:opacity-40",
+                class: "absolute right-0 inline-flex items-center justify-center w-[44px] h-[44px] rounded-[6px] text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer disabled:opacity-40",
                 onclick: move |_| revealed.toggle(),
                 if revealed() {
                     svg {
@@ -472,5 +456,23 @@ pub(super) fn ListRow(children: Element) -> Element {
         li { class: "py-3 border-b border-beet-border-subtle last:border-b-0",
             {children}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_secret_help_describes_the_input() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! { SecretInput { aria_describedby: "saved-secret-hint" } }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        let (_, field) = html.split_once("<input").unwrap();
+        let (input, _) = field.split_once('>').unwrap();
+        assert!(input.contains(r#"type="password""#));
+        assert!(input.contains(r#"aria-describedby="saved-secret-hint""#));
     }
 }

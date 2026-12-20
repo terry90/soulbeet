@@ -25,7 +25,7 @@ pub fn importer_chip_localized(level: HealthLevel, t: Translator) -> (&'static s
 }
 
 /// What to do about an account that has no Navidrome login yet.
-pub const NOT_LINKED_HINT: &str = "Not connected yet: use Connect Navidrome in Settings > Account & Apps";
+pub const NOT_LINKED_HINT: &str = "Choose Connect Navidrome in Settings > Account.";
 
 /// The Navidrome chip's hint: why Navidrome is offline when the health check
 /// says so, else what the user's link status says.

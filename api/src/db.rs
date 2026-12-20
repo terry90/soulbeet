@@ -104,10 +104,29 @@ pub(crate) async fn migrate(
     .await?;
     MIGRATOR.run(pool).await?;
     if new {
+        let mut tx = pool.begin().await?;
         sqlx::query("UPDATE users SET changelog_seen = ?")
             .bind(running.to_string())
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
+        // The original migrations seed the administrator with an older mix size and policies.
+        let defaults =
+            crate::models::user_settings::UserSettings::defaults(crate::security::SEEDED_ADMIN_ID);
+        sqlx::query(
+            "UPDATE user_settings SET last_search_type = ?, discovery_enabled = ?,
+             discovery_track_count = ?, discovery_skip_live_recordings = ?,
+             archival_upgrade_mode = ?, external_rating_sync_enabled = ? WHERE user_id = ?",
+        )
+        .bind(defaults.last_search_type)
+        .bind(defaults.discovery_enabled)
+        .bind(defaults.discovery_track_count)
+        .bind(defaults.discovery_skip_live_recordings)
+        .bind(defaults.archival_upgrade_mode)
+        .bind(defaults.external_rating_sync_enabled)
+        .bind(defaults.user_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
     }
     Ok(())
 }
@@ -280,6 +299,111 @@ mod tests {
                 .await
                 .unwrap()
                 .is_empty());
+            db.close().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn listener_settings_upgrade_preserves_absent_partial_and_customized_rows() {
+        use crate::models::user_settings::{ArchivalUpgradeMode, UserSettings};
+
+        let db = test_db::migrated_before(20261230000000).await;
+        for id in ["absent", "partial", "custom"] {
+            insert_user(&db, id, id).await;
+        }
+        sqlx::raw_sql(
+            r#"INSERT INTO user_settings(user_id, discovery_last_generated_at) VALUES ('partial', 'yesterday');
+               INSERT INTO user_settings(user_id, discovery_track_count, discovery_lifetime_days,
+                   discovery_playlist_name, discovery_navidrome_playlist_id, discovery_profiles,
+                   discovery_enabled, auto_delete_enabled, external_rating_sync_enabled, accept_shares,
+                   archival_upgrade_mode, endless_batch_size, listenbrainz_token, locale)
+               VALUES ('custom', 32, '{"Balanced":112}', '{"Balanced":"Home"}', '{"Balanced":"id-1"}',
+                   'Balanced', 1, 1, 0, 0, 'off', 19, 'saved', 'fr');"#,
+        ).execute(&db).await.unwrap();
+        test_db::apply_from(&db, 20261230000000).await;
+        let absent = UserSettings::get_in(&db, "absent").await.unwrap();
+        assert_eq!(
+            absent,
+            UserSettings {
+                discovery_enabled: false,
+                discovery_skip_live_recordings: false,
+                external_rating_sync_enabled: true,
+                archival_upgrade_mode: ArchivalUpgradeMode::KeptOnly,
+                ..UserSettings::defaults("absent")
+            }
+        );
+        let partial = UserSettings::get_in(&db, "partial").await.unwrap();
+        assert_eq!(partial.last_search_type.as_deref(), Some("track"));
+        assert_eq!(
+            partial.discovery_last_generated_at.as_deref(),
+            Some("yesterday")
+        );
+        assert_eq!(partial.discovery_track_count, "20");
+        assert_eq!(partial.discovery_lifetime_days, "7");
+        assert_eq!(partial.track_count_for_profile("Conservative"), 6);
+        assert_eq!(partial.track_count_for_profile("Adventurous"), 8);
+        assert_eq!(partial.parse_lifetime_days()["Balanced"], 7);
+        let custom = UserSettings::get_in(&db, "custom").await.unwrap();
+        assert_eq!(custom.track_count_for_profile("Adventurous"), 12);
+        assert_eq!(custom.parse_lifetime_days()["Balanced"], 112);
+        assert_eq!(custom.discovery_playlist_name, r#"{"Balanced":"Home"}"#);
+        assert_eq!(
+            custom.discovery_navidrome_playlist_id.as_deref(),
+            Some(r#"{"Balanced":"id-1"}"#)
+        );
+        assert_eq!(custom.discovery_profiles, "Balanced");
+        assert!(custom.auto_delete_enabled && custom.discovery_enabled);
+        assert!(!custom.external_rating_sync_enabled && !custom.accept_shares);
+        assert_eq!(custom.archival_upgrade_mode, ArchivalUpgradeMode::Off);
+        assert_eq!(custom.endless_batch_size, 19);
+        assert_eq!(custom.listenbrainz_token.as_deref(), Some("saved"));
+        assert_eq!(custom.locale.as_deref(), Some("fr"));
+        for row in [absent, partial, custom] {
+            assert!(!row.scrobble_discovery_previews);
+            assert_eq!(row.scrobble_discovery_generation, 0);
+        }
+        for invalid in [
+            "scrobble_discovery_previews = 2",
+            "scrobble_discovery_generation = -1",
+        ] {
+            assert!(sqlx::query(&format!("UPDATE user_settings SET {invalid}"))
+                .execute(&db)
+                .await
+                .is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn fresh_accounts_and_history_choices_survive_restarts() {
+        use crate::core::{settings::update_in, test_ctx};
+        use crate::models::user_settings::{UpdateUserSettings, UserSettings};
+        use crate::services::NavidromeLookupError;
+        use crate::test_navidrome::NavidromeFor;
+        let dir = tempfile::tempdir().unwrap();
+        let running = shared::changelog::running_version();
+        let ctx = test_ctx("listener");
+        let navi = NavidromeFor(Err(|| NavidromeLookupError::NotLinked));
+        for generation in 0..=3 {
+            let db = server_pool(dir.path()).await;
+            super::migrate(&db, running).await.unwrap();
+            let admin = UserSettings::get_in(&db, SEEDED).await.unwrap();
+            assert_eq!(admin, UserSettings::defaults(SEEDED));
+            if generation == 0 {
+                insert_user(&db, "listener", "listener").await;
+            }
+            let saved = UserSettings::get_in(&db, "listener").await.unwrap();
+            assert_eq!(saved.scrobble_discovery_generation, generation);
+            assert_eq!(saved.scrobble_discovery_previews, generation % 2 == 1);
+            if generation < 3 {
+                let edit = UpdateUserSettings {
+                    expected_user_id: Some(ctx.user_id.clone()),
+                    expected_scrobble_discovery_generation: Some(generation),
+                    scrobble_discovery_previews: Some(!saved.scrobble_discovery_previews),
+                    ..Default::default()
+                };
+                let result = update_in(&db, &navi, None, &ctx, edit).await.unwrap();
+                assert_eq!(result.scrobble_discovery_generation, generation + 1);
+            }
             db.close().await;
         }
     }

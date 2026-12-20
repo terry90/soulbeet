@@ -1,6 +1,6 @@
 use dioxus::prelude::*;
 
-pub use crate::models::user_settings::{UpdateUserSettings, UserSettings};
+pub use crate::models::user_settings::{PlaylistRepair, UpdateUserSettings, UserSettings};
 
 #[cfg(feature = "server")]
 use crate::models::app_config::AppConfig;
@@ -8,7 +8,7 @@ use crate::models::app_config::AppConfig;
 use crate::{AdminSession, AuthSession};
 
 #[cfg(feature = "server")]
-use super::{failure_error, server_error};
+use super::{failure_error, forbidden_error, is_cross_site_fetch, server_error};
 
 /// Get current user's settings
 #[get("/api/settings", auth: AuthSession)]
@@ -19,11 +19,27 @@ pub async fn get_user_settings() -> Result<UserSettings, ServerFnError> {
 }
 
 /// Update current user's settings
-#[post("/api/settings", auth: AuthSession)]
+#[post("/api/settings", auth: AuthSession, headers: axum::http::HeaderMap)]
 pub async fn update_user_settings(
     update: UpdateUserSettings,
 ) -> Result<UserSettings, ServerFnError> {
+    if is_cross_site_fetch(&headers) {
+        return Err(forbidden_error("Cross-site requests are not allowed."));
+    }
     crate::core::settings::update(&auth.0, update)
+        .await
+        .map_err(failure_error)
+}
+
+#[post("/api/settings/retry-playlists", auth: AuthSession, headers: axum::http::HeaderMap)]
+pub async fn retry_settings_playlists(
+    expected_user_id: String,
+    repairs: Vec<PlaylistRepair>,
+) -> Result<Vec<PlaylistRepair>, ServerFnError> {
+    if is_cross_site_fetch(&headers) {
+        return Err(forbidden_error("Cross-site requests are not allowed."));
+    }
+    crate::core::settings::retry_playlists(&auth.0, expected_user_id, repairs)
         .await
         .map_err(failure_error)
 }

@@ -1,4 +1,4 @@
-//! The switches of the download backends an admin turns on, under Settings > Config > Connections.
+//! The switches of the download backends an admin turns on, under Settings > Connections.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -16,19 +16,7 @@ use super::panel::{
 };
 use super::toggle::{save_switch, Toggle};
 use crate::components::error_display::friendly_failure_message;
-use crate::{friendly_error, use_auth, use_i18n, use_system_health};
-
-fn backend_tag(meta: &BackendMeta, t: Translator) -> (&'static str, BadgeTone) {
-    if meta.delivery == shared::backends::Delivery::LossyOnly {
-        (t.settings_backends_tag_lossy(), BadgeTone::Gold)
-    } else if meta.id == shared::airdcpp::BACKEND_ID {
-        (t.settings_backends_tag_sidecar(), BadgeTone::Muted)
-    } else if meta.id == "archive" {
-        (t.settings_backends_tag_free_lossless(), BadgeTone::Muted)
-    } else {
-        (t.settings_backends_tag_third_party(), BadgeTone::Muted)
-    }
-}
+use crate::{friendly_error, use_auth, use_i18n, use_system_health, IconChevronDown};
 
 fn backend_about(meta: &BackendMeta, t: Translator) -> Vec<&'static str> {
     let matches_canonical =
@@ -157,7 +145,6 @@ fn BackendSwitchRow(
     let mut saving = use_signal(|| false);
     let id = meta.id;
     let store = move |value: bool| save.call((id.to_string(), value));
-    let (tag_label, tag_tone) = backend_tag(meta, t);
     let about_lines = backend_about(meta, t);
     let summary_line = about_lines.first().copied().unwrap_or("");
     let extra_lines: Vec<&'static str> = if about_lines.len() > 1 {
@@ -171,21 +158,27 @@ fn BackendSwitchRow(
 
     rsx! {
         SettingRow { stack: true,
-            div { role: "group", aria_label: "{meta.name}", class: "space-y-3",
+            div { role: "group", aria_label: "{meta.name}", class: "space-y-1 [overflow-wrap:anywhere]",
                 div { class: "flex items-start sm:items-center justify-between gap-4",
                 div { class: "min-w-0 flex-1 space-y-1",
                     div { class: "flex items-center gap-2 flex-wrap",
                         h3 { class: "text-[14px] font-medium text-beet-text-primary leading-snug", "{meta.name}" }
-                        SettingBadge { label: tag_label, tone: tag_tone, mono: true }
+                        if meta.delivery == shared::backends::Delivery::LossyOnly {
+                            SettingBadge { label: t.settings_backends_tag_lossy(), tone: BadgeTone::Gold }
+                        }
+                        if on() {
+                            {status_line(health.as_ref(), t)}
+                        }
                     }
                     if !summary_line.is_empty() {
-                        p { class: "text-[12.5px] text-beet-text-secondary leading-[1.45] max-w-[60ch]", "{summary_line}" }
+                        p { id: "source-summary-{id}", class: "text-[12.5px] text-beet-text-secondary leading-[1.45] max-w-[60ch]", "{summary_line}" }
                     }
                 }
                 Toggle {
                     on: on(),
                     on_class: "bg-beet-leaf-solid",
                     aria_label: t.settings_backends_enable_aria(meta.name),
+                    aria_describedby: (!summary_line.is_empty()).then(|| format!("source-summary-{id}")),
                     disabled: saving(),
                     onclick: move |_| {
                         if *saving.peek() {
@@ -222,8 +215,9 @@ fn BackendSwitchRow(
                         }
                     }
                 } else {
-                    details { class: "text-[12.5px] text-beet-text-tertiary",
-                        summary { class: "cursor-pointer select-none hover:text-beet-text-primary transition-colors list-none [&::-webkit-details-marker]:hidden inline-flex items-center gap-1.5 font-medium",
+                    details { class: "group text-[12.5px] text-beet-text-secondary",
+                        summary { class: "min-h-[44px] cursor-pointer select-none hover:text-beet-text-primary transition-colors list-none [&::-webkit-details-marker]:hidden inline-flex items-center gap-1.5 font-medium",
+                            IconChevronDown { size: 14, class: "group-open:rotate-180" }
                             "{t.settings_backends_notes_summary()}"
                         }
                         div { class: "mt-2 space-y-1.5 pl-0.5 text-beet-text-secondary",
@@ -274,9 +268,6 @@ fn BackendSwitchRow(
             }
             if !error().is_empty() {
                 p { class: "text-[12.5px] text-beet-crimson-text", "{error}" }
-            }
-            if on() {
-                {status_line(health.as_ref(), t)}
             }
             if let Some(form) = extra_settings(id) {
                 {form}
@@ -375,6 +366,19 @@ mod tests {
         let switch = crate::listeners(dom, "click");
         assert_eq!(switch.len(), 1, "only the switch listens before a click");
         crate::click_and_find(dom, switch[0], "click")
+    }
+
+    #[test]
+    fn source_summaries_do_not_claim_enabled_sources_are_off() {
+        let t = crate::components::error_display::current_translator();
+        for meta in shared::backends::ALL
+            .iter()
+            .filter(|m| m.switch == Switch::AdminToggle)
+        {
+            let lines = backend_about(meta, t);
+            assert!(!lines[0].starts_with("Off until"), "{}", meta.name);
+            assert!(lines.len() > 1, "retain notes for {}", meta.name);
+        }
     }
 
     #[test]

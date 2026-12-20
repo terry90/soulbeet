@@ -54,6 +54,7 @@ import org.soulbeet.core.FfiUserNotification
 import org.soulbeet.core.TransferEventListener
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
+import org.soulbeet.media.PlaybackContinuation
 import org.soulbeet.media.AutoBrowseTree
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.QueueTrackMeta
@@ -148,6 +149,7 @@ internal interface ConnectPlaybackBridge {
         repeatMode: Int? = null,
         isAlbumContext: Boolean = false,
         queueEndless: List<Boolean> = emptyList(),
+        continuation: PlaybackContinuation? = null,
     )
 }
 
@@ -189,6 +191,7 @@ private class MediaControllerConnectBridge(
         repeatMode: Int?,
         isAlbumContext: Boolean,
         queueEndless: List<Boolean>,
+        continuation: PlaybackContinuation?,
     ) = delegate.playQueueAtPosition(
         tracks = tracks,
         startIndex = startIndex,
@@ -200,6 +203,7 @@ private class MediaControllerConnectBridge(
         repeatMode = repeatMode,
         isAlbumContext = isAlbumContext,
         queueEndless = queueEndless,
+        continuation = continuation,
     )
 }
 
@@ -472,6 +476,15 @@ class SoulbeetConnectController internal constructor(
         }
     }
 
+    // Android Auto can be the only client of the service, without a view model.
+    private fun refreshHeadlessHistory() {
+        if (appContext == null || _events.subscriptionCount.value > 0) return
+        appScope.launch(ioDispatcher) {
+            val core = coreGetProvider() ?: return@launch
+            if (!core.isOfflineOnly()) runCatching { core.refreshDiscoveryHistory() }
+        }
+    }
+
     private fun observeLocalPlaybackForConnect() {
         // Observe MediaPlaybackUiState changes (track, play/pause, queue, index) and run periodic 5s ticker while playing.
         appScope.launch {
@@ -608,6 +621,7 @@ class SoulbeetConnectController internal constructor(
                 }
 
                 override fun onSyncCompleted(report: FfiSyncReport) {
+                    mediaRepository.notifyMixesSynced()
                     _events.tryEmit(ConnectControllerEvent.SyncCompleted(report))
                 }
 
@@ -640,6 +654,12 @@ class SoulbeetConnectController internal constructor(
                     revisions: FfiDomainRevisions,
                 ) {
                     if (!attached.get()) return
+                    val previous = _lastRevisionsSync.value
+                    if (previous == null || previous.serverEpoch != serverEpoch ||
+                        previous.revisions.settings != revisions.settings
+                    ) {
+                        refreshHeadlessHistory()
+                    }
                     _lastRevisionsSync.value = RevisionsSyncSnapshot(
                         serverEpoch = serverEpoch,
                         revisions = revisions,
@@ -655,6 +675,7 @@ class SoulbeetConnectController internal constructor(
                 ) {
                     if (!attached.get()) return
                     _pendingDomainRefreshEpoch.update { it + 1L }
+                    if (domain == "settings") refreshHeadlessHistory()
                     if (domain == "notifications") {
                         notifyNotificationsChanged()
                         reconcileNotificationsFromDomainChange()
@@ -775,7 +796,7 @@ class SoulbeetConnectController internal constructor(
                 return@launch
             }
             val notificationsEnabled = if (store != null) {
-                runCatching { store.isNotificationsEnabled() }.getOrDefault(true)
+                runCatching { store.isNotificationsEnabled() }.getOrDefault(false)
             } else {
                 true
             }
@@ -1353,6 +1374,9 @@ class SoulbeetConnectController internal constructor(
                 repeatMode = repeatMode,
                 isAlbumContext = AutoBrowseTree.inferAlbumContext(tracks),
                 queueEndless = resolved.queueEndless,
+                continuation = if (isTransfer && tracks[resolvedTrackIndex].id == (activeSongId ?: resolved.targetSongId)) {
+                    PlaybackContinuation(fallbackSnapshot?.activePlay, activeIsPendingDiscovery)
+                } else null,
             )
             if (endless == true) {
                 playbackBridge.setEndlessEnabled(true)
@@ -1581,6 +1605,7 @@ internal fun buildPlaybackSnapshotFromState(
         queueWindowStart = idWindow.offset.toUInt(),
         volume = volume.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1.0f,
         isPendingDiscovery = pb.isPendingDiscovery,
+        activePlay = pb.activePlay?.takeIf { it.songId == pb.currentTrackId },
         updatedAtUnix = nowMs / 1_000L,
         updatedAtMs = nowMs,
         shuffle = shuffle,

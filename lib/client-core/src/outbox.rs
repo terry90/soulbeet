@@ -11,9 +11,8 @@ use tokio::sync::{Mutex as TokioMutex, RwLock};
 use uuid::Uuid;
 
 use crate::cache::CacheManager;
-use crate::db::{
-    delete_tracks_local_tx, is_song_pending_discovery, is_song_pending_discovery_exec, now_unix,
-};
+use crate::db::{delete_tracks_local_tx, now_unix};
+use crate::discovery_play::classify_song;
 use crate::error::{CoreError, CoreResult};
 use crate::models::{
     DrainReport, NavidromeCredentials, OutboxMutation, OutboxRow, OutboxSummary, SoulbeetAuth,
@@ -127,7 +126,16 @@ impl MutationOutbox {
             None
         };
 
-        let mut tx = self.pool.begin().await?;
+        let auth = if matches!(mutation, OutboxMutation::Scrobble { .. }) {
+            Some(self.soulbeet_auth.read().await)
+        } else {
+            None
+        };
+        let mut tx = if auth.is_some() {
+            self.pool.begin_with("BEGIN IMMEDIATE").await?
+        } else {
+            self.pool.begin().await?
+        };
 
         // Defense-in-depth: never enqueue or locally increment play counts for pending discovery
         // preview tracks (both Now Playing submission=false and permanent submission=true).
@@ -137,11 +145,18 @@ impl MutationOutbox {
             ..
         } = &mutation
         {
-            if is_song_pending_discovery_exec(&mut *tx, song_id).await? {
+            let preview = classify_song(
+                &mut tx,
+                song_id,
+                self.soulbeet_base_url.as_deref(),
+                auth.as_deref().and_then(Option::as_ref),
+            )
+            .await?;
+            if preview != Some(false) {
                 tracing::debug!(
                     song_id = %song_id,
                     submission = *submission,
-                    "suppressing scrobble for pending discovery track at outbox enqueue"
+                    "suppressing scrobble until library ownership is known"
                 );
                 tx.commit().await?;
                 return Ok(0);
@@ -535,25 +550,45 @@ impl MutationOutbox {
                 ..
             } = &mutation
             {
-                let mut preview = is_song_pending_discovery(&self.pool, song_id).await?;
-                if !preview && self.navidrome.read().await.is_some() {
+                let mut preview = self.preview_status(song_id).await?;
+                if preview == Some(false) && self.navidrome.read().await.is_some() {
                     drain.credentials_retry_at = None;
-                } else if !preview && drain.credentials_retry_at.is_none() && !stopped() {
+                } else if preview == Some(false)
+                    && drain.credentials_retry_at.is_none()
+                    && !stopped()
+                {
                     if let Some(session) = &self.session {
                         if let Err(err) = session.sync.fetch_bootstrap().await {
                             tracing::debug!("bootstrap for pending scrobbles failed: {err}");
                         }
                         // A sync may have identified this song as a preview during the request.
-                        preview =
-                            !stopped() && is_song_pending_discovery(&self.pool, song_id).await?;
+                        preview = self.preview_status(song_id).await?;
                     }
                 }
-                if preview {
+                if preview.is_none() {
+                    // Legacy permanent plays may await sync, but never block an edit or
+                    // become eligible because a later Keep rewrote the track.
+                    let can_wait: bool = sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT 1 FROM tracks WHERE id = ?1)
+                         AND NOT EXISTS(SELECT 1 FROM mutation_outbox WHERE song_id = ?1
+                             AND dead_letter = 0 AND kind != 'scrobble')",
+                    )
+                    .bind(song_id)
+                    .fetch_one(&self.pool)
+                    .await?;
+                    if *submission && can_wait && now.saturating_sub(row.created_at) < 30 * 86_400 {
+                        schedule_retry(now.saturating_add(CREDENTIAL_RETRY_SECS));
+                        blocked_songs.insert(song_id.clone());
+                        report.remaining += 1;
+                        continue;
+                    }
+                }
+                if preview != Some(false) {
                     tracing::debug!(
                         seq = row.seq,
                         song_id = %song_id,
                         submission = *submission,
-                        "dropping queued scrobble for pending discovery track during outbox drain"
+                        "dropping queued scrobble without confirmed library ownership"
                     );
                     sqlx::query("DELETE FROM mutation_outbox WHERE seq = ?")
                         .bind(row.seq)
@@ -662,6 +697,18 @@ impl MutationOutbox {
         }
 
         Ok(report)
+    }
+
+    pub(crate) async fn preview_status(&self, song_id: &str) -> CoreResult<Option<bool>> {
+        let auth = self.soulbeet_auth.read().await;
+        let mut tx = self.pool.begin().await?;
+        classify_song(
+            &mut tx,
+            song_id,
+            self.soulbeet_base_url.as_deref(),
+            auth.as_ref(),
+        )
+        .await
     }
 
     async fn dispatch(
@@ -847,7 +894,7 @@ impl MutationOutbox {
     }
 }
 
-fn parse_retry_after_header(headers: &HeaderMap) -> Option<i64> {
+pub(crate) fn parse_retry_after_header(headers: &HeaderMap) -> Option<i64> {
     let raw = headers
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())

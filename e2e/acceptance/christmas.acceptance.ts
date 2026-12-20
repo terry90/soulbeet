@@ -13,7 +13,14 @@ import { basename, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { expect, test } from '@playwright/test';
 import { fenwickCarols, wytheChapelCarols, type FixtureRelease, type FixtureTrack } from '../fixtures/dataset.js';
-import { confirmIn, loginViaUi, openSettings, seededFolder, uniqueUser } from '../helpers/app.js';
+import {
+  confirmIn,
+  disableBackgroundDownloads,
+  loginViaUi,
+  openSettings,
+  seededFolder,
+  uniqueUser,
+} from '../helpers/app.js';
 import { resetStubs, setNavidromeDown } from '../helpers/control.js';
 import { mcpAdminPassword, mcpMusicDirForApp, navidromeAdminPassword, navidromeAdminUser } from '../helpers/env.js';
 import { libraryItems, listFilesRecursive } from '../helpers/files.js';
@@ -168,6 +175,7 @@ test('the Christmas playlist is filled through every injected failure by followi
     const pageA = await contextA.newPage();
     // Her first sign-in makes her account (REGISTRATION defaults to navidrome).
     const a = await connectAs(pageA, alice);
+    await disableBackgroundDownloads(contextA);
     return { alice, bob, contextA, pageA, a };
   });
 
@@ -525,7 +533,7 @@ test('the Christmas playlist is filled through every injected failure by followi
       user_action: {
         code: 'enable_deletion',
         what: 'Allow managing library files for this app',
-        where: 'Settings > Users > Connected apps',
+        where: 'Settings > Account > Connected apps',
       },
       next: [],
     };
@@ -560,7 +568,7 @@ test('the Christmas playlist is filled through every injected failure by followi
     // The switch, with its confirmation.
     await pageA.goto('/');
     await openSettings(pageA);
-    await pageA.getByRole('tab', { name: 'Account & Apps', exact: true }).click();
+    await pageA.getByRole('tab', { name: 'Account', exact: true }).click();
     const allow = pageA.getByRole('switch', { name: 'Allow managing library files (delete, move, re-tag)' });
     await allow.click();
     await expect(pageA.getByRole('button', { name: 'Allow managing files', exact: true })).toBeVisible();
@@ -579,8 +587,8 @@ test('the Christmas playlist is filled through every injected failure by followi
       const adminPage = await adminContext.newPage();
       await loginViaUi(adminPage, { username: 'admin', password: mcpAdminPassword });
       await openSettings(adminPage);
-      await adminPage.getByRole('tab', { name: 'Account & Apps', exact: true }).click();
-      const aliceApp = adminPage.getByRole('region', { name: 'Connected Apps (MCP)' }).locator('li').filter({ hasText: `(${alice.username})` });
+      await adminPage.getByRole('tab', { name: 'Account', exact: true }).click();
+      const aliceApp = adminPage.getByRole('region', { name: 'Connected apps' }).locator('li').filter({ hasText: `(${alice.username})` });
       await expect(aliceApp).toContainText('127.0.0.1');
       await expect(aliceApp.getByRole('button', { name: 'Disconnect' })).toBeVisible();
       await expect(
@@ -767,7 +775,7 @@ test('the Christmas playlist is filled through every injected failure by followi
   await test.step('disconnecting ends the connection', async () => {
     await pageA.goto('/');
     await openSettings(pageA);
-    await pageA.getByRole('tab', { name: 'Account & Apps', exact: true }).click();
+    await pageA.getByRole('tab', { name: 'Account', exact: true }).click();
     await pageA.getByRole('button', { name: 'Disconnect' }).click();
     await confirmIn(pageA, 'Disconnect 127.0.0.1? It will have to be connected again from the app.');
     // The SDK meets a 401 and cannot sign in without the page.

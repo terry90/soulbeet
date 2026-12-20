@@ -266,7 +266,9 @@ pub(crate) async fn start_targeted_rolling_generation(
     use futures::FutureExt;
 
     let unique_profiles = filter_live_enabled_profiles_in(&crate::db::DB, user_id, profiles).await;
-    if unique_profiles.is_empty() {
+    if unique_profiles.is_empty()
+        || !automatic_discovery_ready(user_id, DiscoveryStart::Automatic).await
+    {
         return;
     }
 
@@ -977,6 +979,8 @@ use crate::core::discovery::{
     parse_profiles, promote, remove_in_with_mbid, start_in, DiscoveryEffects, Replace,
 };
 #[cfg(feature = "server")]
+use crate::core::recommend::{automatic_discovery_ready, DiscoveryStart};
+#[cfg(feature = "server")]
 use crate::core::{database_failure, target_unwritable};
 #[cfg(feature = "server")]
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
@@ -1329,6 +1333,20 @@ pub(crate) struct LiveDiscovery;
 #[async_trait::async_trait]
 impl DiscoveryEffects for LiveDiscovery {
     async fn claim(&self, user: &UserId, progress: DiscoveryProgress) -> Result<(), Failure> {
+        if self.current(user).await.is_some_and(|p| !p.is_terminal()) {
+            return Err(generation_running());
+        }
+        if !crate::core::recommend::ready_in(
+            &crate::db::DB,
+            &crate::core::index::ServerNavidrome,
+            &crate::core::recommend::DiscoveryServices::live(),
+            user.as_str(),
+            DiscoveryStart::Manual,
+        )
+        .await?
+        {
+            return Err(crate::core::recommend::no_listening_data());
+        }
         let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
         claim_run(&mut map, &user.to_string(), progress.clone())?;
         drop(map);
@@ -1372,7 +1390,7 @@ impl DiscoveryEffects for LiveDiscovery {
         target: &std::path::Path,
         actor: &UserId,
         replace: Replace,
-    ) -> Result<(), Failure> {
+    ) -> Result<Option<std::path::PathBuf>, Failure> {
         let duplicates = match replace {
             Replace::Guarded(origin) => Duplicates::Guarded {
                 actor: actor.clone(),
@@ -2782,8 +2800,10 @@ pub async fn generate_discovery_playlist_for_profiles(
     if include_seasonal {
         let seasonal_still_enabled = UserSettings::get(user_id)
             .await
-            .map(|s| s.discovery_seasonal_enabled)
-            .unwrap_or(settings.discovery_seasonal_enabled);
+            .is_ok_and(|s| s.discovery_enabled && s.discovery_seasonal_enabled)
+            && !engine_issue
+                .as_ref()
+                .is_some_and(|e| e.code == FailureCode::NoListeningData);
         if importer_issue.is_none() && seasonal_still_enabled {
             match generate_seasonal_packs_unlocked(user_id, &settings, &folder, &backend, &searched)
                 .await
@@ -3005,7 +3025,7 @@ async fn generate_seasonal_packs_scoped(
     let (stored_culture, work) =
         collect_seasonal_work_for_slugs_in(&crate::db::DB, user_id, &folder.id, now, slug_filter)
             .await?;
-    if work.is_empty() {
+    if work.is_empty() || !automatic_discovery_ready(user_id, DiscoveryStart::Automatic).await {
         return Ok(SeasonalGenerationOutcome::default());
     }
 
@@ -3222,39 +3242,25 @@ async fn generate_seasonal_packs_with_work(
     let pool = Arc::new(ListenBrainzPlaylistPool::new(listenbrainz));
     let metadata: Arc<dyn soulbeet::MetadataProvider> = Arc::new(MusicBrainzProvider::new());
 
-    // Build user's taste profile + known tracks from Navidrome (best-effort so seasonal packs
-    // still generate even for a fresh library with few or no plays).
-    let mut profile: UserMusicProfile = match crate::services::navidrome_client_for_user(user_id)
+    // A failed library read must not turn a seasonal refill into an unfiltered download.
+    let navi = crate::services::navidrome_client_for_user(user_id)
         .await
-    {
-        Ok(navi) => {
-            let exclusions =
-                crate::core::recommend::CoreTasteExclusions::load_in(&crate::db::DB, user_id)
-                    .await
-                    .unwrap_or_default();
-
-            match soulbeet::history::navidrome::read(&navi).await {
-                Ok(lib) => {
-                    let filtered = lib.exclude_from_core_taste(move |song| {
-                        exclusions.matches_song(song)
-                    });
-                    let histories: Vec<Arc<dyn soulbeet::ListeningHistory>> =
-                        vec![Arc::new(filtered)];
-                    soulbeet::engine::build_profile(&histories, knowledge.as_ref())
-                        .await
-                        .profile
-                }
-                Err(e) => {
-                    warn!(
-                        "Could not read Navidrome history for seasonal generation (user {}): {}",
-                        user_id, e
-                    );
-                    UserMusicProfile::default()
-                }
-            }
-        }
-        Err(_) => UserMusicProfile::default(),
-    };
+        .map_err(|e| e.failure(Stage::Input, e.to_string()))?;
+    let exclusions = crate::core::recommend::CoreTasteExclusions::load_in(&crate::db::DB, user_id)
+        .await
+        .map_err(|e| run_database_failure(Stage::Input, e))?;
+    let filtered = soulbeet::history::navidrome::read(&navi)
+        .await
+        .map_err(|e| crate::core::recommend::library_failure(e).1)?
+        .exclude_from_core_taste(|song| exclusions.matches_song(song));
+    let histories: Vec<Arc<dyn soulbeet::ListeningHistory>> = vec![Arc::new(filtered)];
+    let mut profile: UserMusicProfile =
+        soulbeet::engine::build_profile(&histories, knowledge.as_ref())
+            .await
+            .profile;
+    if !profile.has_seeds() && plan.listenbrainz_user.is_none() {
+        return Err(crate::core::recommend::no_listening_data());
+    }
 
     // Never re-download tracks already pending in discovery.
     if let Ok(pending_all) = DiscoveryTrackRow::pending_for_user_in(&crate::db::DB, user_id).await {
@@ -4049,6 +4055,20 @@ async fn reconcile_in(
         return Ok(());
     };
 
+    let pending = DiscoveryTrackRow::get_pending_by_folder_in(db, &folder.id).await?;
+    let mut selected_profiles = parse_profiles(&settings.discovery_profiles);
+    selected_profiles.retain(|profile| {
+        pending
+            .iter()
+            .any(|track| track.pack_slug.is_none() && track.profile == profile.name())
+    });
+    let needs_seasonal = (settings.discovery_seasonal_enabled
+        && pending.iter().any(DiscoveryTrack::is_seasonal))
+        || crate::core::contextual::has_stored_seasonal_playlist_ids_in(db, &user_id).await?;
+    if selected_profiles.is_empty() && !needs_seasonal {
+        return Ok(());
+    }
+
     let navi = match navidrome.navidrome_of(user).await {
         Ok(c) => c,
         Err(e) => {
@@ -4081,7 +4101,6 @@ async fn reconcile_in(
         return Ok(());
     };
 
-    let selected_profiles = parse_profiles(&settings.discovery_profiles);
     let rolling_result = reconcile_rolling_profiles_unlocked(
         db,
         &navi,
@@ -4222,20 +4241,24 @@ async fn reconcile_playlist(
     name: &str,
     comment: &str,
     place: &crate::core::library::NavidromePlace,
-) -> Result<Reconciled, soulbeet::NavidromeError> {
+) -> Result<Reconciled, String> {
     use soulbeet::navidrome::{filepath_rules, SmartPlaylistChange};
 
     let prefix = place.song_prefix();
     let existing = match stored_id {
-        Some(id) => navi.get_native_playlist(id).await?,
+        Some(id) => navi.get_native_playlist(id).await.map_err(|e| e.to_string())?,
         None => None,
     };
     let Some(playlist) = existing else {
         let id = navi
             .create_smart_playlist(name, comment, place.library_id, &prefix)
-            .await?;
+            .await
+            .map_err(|e| e.to_string())?;
         return Ok(Reconciled::Created(id));
     };
+    if !playlist.is_smart() || !playlist.owner_name.eq_ignore_ascii_case(navi.username()) {
+        return Err("The stored playlist is no longer this listener's smart playlist".into());
+    }
     let rules = filepath_rules(place.library_id, &prefix);
     let change = SmartPlaylistChange {
         name: (playlist.name != name).then_some(name),
@@ -4244,7 +4267,9 @@ async fn reconcile_playlist(
     if change.name.is_none() && change.rules.is_none() {
         return Ok(Reconciled::Unchanged);
     }
-    navi.update_smart_playlist(&playlist.id, &change).await?;
+    navi.update_smart_playlist(&playlist.id, &change)
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(Reconciled::Updated)
 }
 
@@ -4629,7 +4654,7 @@ mod tests {
             (
                 UserActionCode::AddFolder,
                 "Set your library folder",
-                "Settings > Library"
+                "Settings > My Library"
             )
         );
     }
@@ -5598,7 +5623,15 @@ mod tests {
         /// alice with discovery on for Balanced in her folder, `ids` stored as her playlists.
         async fn discovering(ids: &str) -> SqlitePool {
             let db = crate::db::test_db::migrated().await;
-            let _folder = crate::core::folder_of(&db, "alice").await;
+            let folder = crate::core::folder_of(&db, "alice").await;
+            sqlx::query(
+                "INSERT INTO discovery_tracks (id, title, artist, album, path, folder_id, profile)
+                 VALUES ('pending', 'Song', 'Artist', 'Album', '/music/alice/Discovery/Balanced/song.flac', ?, 'Balanced')",
+            )
+            .bind(folder)
+            .execute(&db)
+            .await
+            .unwrap();
             let update = UpdateUserSettings {
                 discovery_enabled: Some(true),
                 discovery_profiles: Some("Balanced".into()),
@@ -5638,6 +5671,22 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn enabled_empty_mixes_make_no_playlists_or_navidrome_requests() {
+            let db = crate::db::test_db::migrated().await;
+            crate::core::folder_of(&db, "alice").await;
+            let navi = NavidromeStub::start();
+            let of = NavidromeFor(Ok(navi.client()));
+            for _ in 0..2 {
+                reconcile(&db, &of).await.unwrap();
+            }
+            assert!(navi.asked().is_empty());
+            let settings = UserSettings::get_in(&db, "alice").await.unwrap();
+            assert!(settings.discovery_enabled);
+            assert_eq!(settings.discovery_navidrome_playlist_id, None);
+            assert_eq!(settings.discovery_last_generated_at, None);
+        }
+
+        #[tokio::test]
         async fn a_discovery_playlist_that_matches_is_left_alone() {
             let db = discovering(&format!(r#"{{"Balanced":"{ADVENT}"}}"#)).await;
             let navi = NavidromeStub::start();
@@ -5648,6 +5697,28 @@ mod tests {
             reconcile(&db, &of).await.unwrap();
             assert_eq!(navi.asked(), ["/auth/login", path.as_str()]);
             assert_eq!(sent(&navi, &path), [Value::Null]);
+            assert_eq!(stored_ids(&db).await, only_advent());
+        }
+
+        #[tokio::test]
+        async fn reconciliation_refuses_another_listeners_playlist_or_a_static_playlist() {
+            let db = discovering(&format!(r#"{{"Balanced":"{ADVENT}"}}"#)).await;
+            let navi = NavidromeStub::start();
+            let path = format!("/api/playlist/{ADVENT}");
+            let mut other: Value = serde_json::from_str(&native_playlist(
+                ADVENT, "Other mix", 2, false, Some(DISCOVERY_RULES),
+            ))
+            .unwrap();
+            other["ownerName"] = json!("bob");
+            let manual = native_playlist(ADVENT, "My playlist", 2, false, None);
+            navi.answer(&path, &[&other.to_string(), &manual]);
+            let of = NavidromeFor(Ok(navi.client()));
+            for _ in 0..2 {
+                let error = reconcile(&db, &of).await.unwrap_err();
+                assert!(error.contains("this listener's smart playlist"), "{error}");
+            }
+            assert_eq!(navi.asked(), ["/auth/login", path.as_str(), path.as_str()]);
+            assert_eq!(sent(&navi, &path), [Value::Null, Value::Null]);
             assert_eq!(stored_ids(&db).await, only_advent());
         }
 
@@ -5820,9 +5891,13 @@ mod tests {
         #[tokio::test]
         async fn a_discovery_folder_with_no_known_place_leaves_its_playlists_alone() {
             let db = discovering(&format!(r#"{{"Balanced":"{ADVENT}"}}"#)).await;
+            sqlx::query("UPDATE discovery_tracks SET path = '/other/song.flac'")
+                .execute(&db)
+                .await
+                .unwrap();
             let navi = NavidromeStub::start();
             let of = NavidromeFor(Ok(navi.client()));
-            // No NAVIDROME_MUSIC_PATH, no learned root and no pending track to learn one from.
+            // No known root and no pending track inside this folder to learn one from.
             reconcile_in(&db, &of, None, &UserId::new("alice"))
                 .await
                 .unwrap();

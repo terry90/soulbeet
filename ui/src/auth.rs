@@ -40,6 +40,7 @@ fn write_logged_out_flag(logged_out: bool) {
 pub struct Auth {
     state: Signal<Option<AuthResponse>>,
     logged_out: Signal<bool>,
+    generation: Signal<u64>,
 }
 
 impl Auth {
@@ -47,6 +48,7 @@ impl Auth {
         Self {
             state,
             logged_out: Signal::new(read_logged_out_flag()),
+            generation: Signal::new(0),
         }
     }
 
@@ -55,18 +57,31 @@ impl Auth {
         write_logged_out_flag(value);
     }
 
+    fn replace_session(&mut self, response: Option<AuthResponse>) {
+        self.generation.with_mut(|g| *g = g.wrapping_add(1));
+        self.state.set(response);
+    }
+
+    pub(crate) fn session_generation(&self) -> u64 {
+        *self.generation.read()
+    }
+
+    pub(crate) fn peek_session_generation(&self) -> u64 {
+        *self.generation.peek()
+    }
+
     /// Synchronizes the initial server session probe result on app boot.
     /// Clears any previous explicit sign-out flag if a valid session exists.
     pub fn sync_initial(&mut self, response: Option<AuthResponse>) {
         if response.is_some() {
             self.set_logged_out(false);
         }
-        self.state.set(response);
+        self.replace_session(response);
     }
 
     pub fn login(&mut self, response: AuthResponse) {
         self.set_logged_out(false);
-        self.state.set(Some(response));
+        self.replace_session(Some(response));
     }
 
     /// Follows a change of the account's Navidrome connection made while
@@ -81,13 +96,18 @@ impl Auth {
     /// the session, its token still works, so the user stays signed in here
     /// too and the error is returned for display.
     pub async fn logout(&mut self) -> Result<(), ServerFnError> {
-        self.signed_out(api::logout().await)
+        let session = self.peek_session_generation();
+        let result = api::logout().await;
+        if self.peek_session_generation() != session {
+            return result;
+        }
+        self.signed_out(result)
     }
 
     fn signed_out(&mut self, server: Result<(), ServerFnError>) -> Result<(), ServerFnError> {
         server?;
         self.set_logged_out(true);
-        self.state.set(None);
+        self.replace_session(None);
         Ok(())
     }
 
@@ -106,7 +126,7 @@ impl Auth {
             ServerFnError::ServerError { code: 401, .. }
                 | ServerFnError::Request(dioxus::fullstack::RequestError::Status(_, 401))
         ) {
-            self.state.set(None);
+            self.replace_session(None);
             return true;
         }
         false
@@ -117,10 +137,13 @@ impl Auth {
         mut self,
         fut: impl std::future::Future<Output = Result<T, ServerFnError>>,
     ) -> Result<T, ServerFnError> {
+        let session = self.peek_session_generation();
         match fut.await {
             Ok(val) => Ok(val),
             Err(e) => {
-                self.handle_error(&e);
+                if self.peek_session_generation() == session {
+                    self.handle_error(&e);
+                }
                 Err(e)
             }
         }
@@ -264,6 +287,32 @@ mod tests {
             assert!(auth.password_change_required());
             auth.password_chosen();
             assert!(!auth.password_change_required());
+            assert!(auth.is_logged_in());
+        });
+    }
+
+    #[test]
+    fn delayed_unauthorized_reply_does_not_clear_a_new_login_for_the_same_user() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let user = AuthResponse {
+                username: "ann".into(),
+                user_id: "u1".into(),
+                navidrome_status: Default::default(),
+                role: Default::default(),
+                rename_allowed: false,
+                password_change_required: false,
+            };
+            let mut auth = Auth::new(Signal::new(Some(user.clone())));
+            let old_call = auth.call(async move {
+                auth.login(user);
+                Err::<(), _>(ServerFnError::ServerError {
+                    message: "Unauthorized".into(),
+                    code: 401,
+                    details: None,
+                })
+            });
+            assert!(futures::executor::block_on(old_call).is_err());
             assert!(auth.is_logged_in());
         });
     }

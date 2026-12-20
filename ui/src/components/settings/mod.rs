@@ -22,7 +22,10 @@ pub use choose_password::ChoosePassword;
 pub use connected_apps::ConnectedAppsPanel;
 pub use deletion_checks::DeletionChecksPanel;
 pub use folder_admin::{FolderAdminPanel, NavidromeAdminServicePanel};
-pub use folder_manager::{DiscoverySettingsPanel, LibrarySettingsPanel};
+pub use folder_manager::{
+    ratings_summary, use_mix_drafts, DiscoverySettingsPanel, LibrarySettingsPanel,
+    RatingsEditor,
+};
 pub use library_import_modal::LibraryImportModal;
 pub use link_device::LinkDevicePanel;
 pub use panel::{

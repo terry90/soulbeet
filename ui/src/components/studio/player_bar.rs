@@ -880,6 +880,7 @@ pub fn StudioPlayerBar(
     #[props(default)] connect_status: ConnectHubStatus,
     #[props(default)] local_device_id: String,
     #[props(default)] acquiring_in_flight: bool,
+    #[props(default)] preview_can_count: Option<bool>,
     on_keep: EventHandler<PlayerTrack>,
     on_drop: EventHandler<PlayerTrack>,
     on_star: EventHandler<(PlayerTrack, bool)>,
@@ -903,6 +904,20 @@ pub fn StudioPlayerBar(
     let t = use_i18n();
     let player = use_player();
     let state = player.snapshot();
+    let short_song = use_memo(move || {
+        let duration = player.duration_secs();
+        if duration.is_finite() && duration > 0.0 {
+            duration < 30.0
+        } else {
+            player
+                .state_signal()
+                .read()
+                .current_track
+                .as_ref()
+                .and_then(|track| track.duration_secs)
+                .is_some_and(|seconds| (1..30).contains(&seconds))
+        }
+    });
     let mut connect_open = use_signal(move || initial_connect_open);
     let mut now_playing_open = use_signal(move || initial_mobile_sheet_open);
     let mut rating_popover_open = use_signal(|| false);
@@ -977,6 +992,12 @@ pub fn StudioPlayerBar(
     };
 
     let is_remote_mode = remote_banner_info.is_some();
+    let preview_hint = super::i18n::discovery_preview_badge_tooltip(
+        t,
+        preview_can_count
+            .filter(|_| !is_remote_mode && effective_controlled_id.is_none())
+            .map(|enabled| enabled && !short_song()),
+    );
     let can_transfer = has_track || !state.queue.is_empty();
 
     let open_inspector = move || {
@@ -1094,8 +1115,9 @@ pub fn StudioPlayerBar(
                                 if track.is_discovery {
                                     span {
                                         class: "hidden min-[380px]:inline-flex items-center gap-0.5 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0",
-                                        title: "{t.player_preview_tooltip()}",
-                                        aria_label: "{t.player_preview_tooltip()}",
+                                        role: "img",
+                                        title: "{preview_hint}",
+                                        aria_label: "{preview_hint}",
                                         IconDiscover { size: 10 }
                                         "{t.player_preview_badge()}"
                                     }
@@ -1424,8 +1446,9 @@ pub fn StudioPlayerBar(
                                             let disc_label = format_discovery_badge_localized(track.days_remaining, t);
                                             rsx! {
                                                 span {
-                                                    title: "{t.player_preview_tooltip()}",
-                                                    aria_label: "{t.player_preview_tooltip()}",
+                                                    role: "img",
+                                                    title: "{preview_hint}",
+                                                    aria_label: "{preview_hint}",
                                                     class: "inline-flex items-center gap-1 max-w-[110px] truncate px-1.5 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0 leading-none",
                                                     IconDiscover { size: 10 }
                                                     span { class: "min-w-0 truncate", "{disc_label}" }
@@ -1816,8 +1839,9 @@ pub fn StudioPlayerBar(
                                         let disc_label = format_discovery_badge_localized(track.days_remaining, t);
                                         rsx! {
                                             span {
-                                                title: "{t.player_preview_tooltip()}",
-                                                aria_label: "{t.player_preview_tooltip()}",
+                                                role: "img",
+                                                title: "{preview_hint}",
+                                                aria_label: "{preview_hint}",
                                                 class: "mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold",
                                                 IconDiscover { size: 10 }
                                                 "{disc_label}"
@@ -2347,14 +2371,20 @@ mod tests {
         assert_eq!(compute_volume_pct(f32::NAN, false), 0);
     }
 
-    fn render_player_bar(track: PlayerTrack, sheet_open: bool) -> String {
+    fn render_player_bar(
+        track: PlayerTrack,
+        sheet_open: bool,
+        preview_can_count: Option<bool>,
+    ) -> String {
         #[derive(Props, PartialEq, Clone)]
         struct Harness {
             track: PlayerTrack,
             sheet_open: bool,
+            preview_can_count: Option<bool>,
         }
         let mut dom = VirtualDom::new_with_props(
             |h: Harness| {
+                let duration = h.track.duration_secs.map(f64::from).unwrap_or_default();
                 let state = use_signal(move || {
                     let mut s = crate::PlayerState::default();
                     s.current_track = Some(h.track.clone());
@@ -2362,7 +2392,7 @@ mod tests {
                     s
                 });
                 let pos = use_signal(|| 64.0f64);
-                let dur = use_signal(|| 210.0f64);
+                let dur = use_signal(move || duration);
                 let offline = crate::use_offline_only_memo(state);
                 let dispatcher = Callback::new(|_| {});
                 use_context_provider(|| {
@@ -2379,13 +2409,41 @@ mod tests {
                         on_rate: |_| {},
                         on_start_radio: |_| {},
                         initial_mobile_sheet_open: h.sheet_open,
+                        preview_can_count: h.preview_can_count,
                     }
                 }
             },
-            Harness { track, sheet_open },
+            Harness {
+                track,
+                sheet_open,
+                preview_can_count,
+            },
         );
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn preview_hint_explains_the_active_play_in_all_player_sizes() {
+        let can = "This preview can count in your listening history.";
+        let cannot = "This preview won’t count in your listening history.";
+        for (can_count, duration_secs, hint) in [
+            (None, Some(60), crate::DISCOVERY_PREVIEW_BADGE_TOOLTIP),
+            (Some(true), None, can),
+            (Some(true), Some(29), cannot),
+            (Some(true), Some(30), can),
+            (Some(false), Some(60), cannot),
+        ] {
+            let track = PlayerTrack {
+                id: "preview".into(),
+                is_discovery: true,
+                duration_secs,
+                ..Default::default()
+            };
+            let html = render_player_bar(track, true, can_count);
+            assert_eq!(html.matches(&format!(r#"title="{hint}""#)).count(), 3);
+            assert_eq!(html.matches(&format!(r#"aria-label="{hint}""#)).count(), 3);
+        }
     }
 
     #[test]
@@ -2400,7 +2458,7 @@ mod tests {
             rating: 4,
             ..Default::default()
         };
-        let html = render_player_bar(track, false);
+        let html = render_player_bar(track, false, None);
         assert!(html.contains("aria-label=\"Expand Now Playing\""), "{html}");
         assert!(html.contains("min-w-[44px] min-h-[44px]"), "{html}");
         assert!(html.contains("Midnight Telemetry"), "{html}");
@@ -2422,7 +2480,7 @@ mod tests {
             rating: 4,
             ..Default::default()
         };
-        let html = render_player_bar(track, true);
+        let html = render_player_bar(track, true, None);
         assert!(html.contains("role=\"dialog\""), "{html}");
         assert!(html.contains("NOW PLAYING"), "{html}");
         assert!(html.contains("aria-label=\"Keep in library\""), "{html}");
@@ -2491,11 +2549,11 @@ mod tests {
     }
 
     #[test]
-    fn connect_popup_shows_reverse_proxy_hint_when_unavailable() {
+    fn connect_popup_points_to_service_status_when_unavailable() {
         let html = render_connect_popup(ConnectHubStatus::Unavailable);
         assert!(html.contains("OFFLINE"), "{html}");
         assert!(html.contains("Could not connect for multi-device playback. Retrying..."), "{html}");
-        assert!(html.contains("System &#38; Health"), "{html}");
+        assert!(html.contains("Service status in Settings &#62; Account"), "{html}");
     }
 
     #[test]
@@ -2550,6 +2608,7 @@ mod tests {
                             is_active: true,
                             last_seen_unix: 100,
                             snapshot: Some(PlaybackSnapshot {
+                                active_play: None,
                                 song_id: Some("s1".into()),
                                 title: Some("Signal Path".into()),
                                 artist: Some("Analog Wave".into()),
@@ -2638,13 +2697,23 @@ mod tests {
             title: "Nightcall".into(),
             artist: "Kavinsky".into(),
             album: Some("OutRun".into()),
+            duration_secs: Some(210),
             is_discovery: true,
             days_remaining: Some(4),
             codec_badge: Some("FLAC".into()),
             ..Default::default()
         };
 
-        let html = render_player_bar(disc, true);
+        let html = render_player_bar(disc, true, None);
+        let sheet = html.split_once(r#"role="dialog""#).unwrap().1;
+        let seek = sheet
+            .split("<input")
+            .filter_map(|input| input.split_once('>').map(|(attrs, _)| attrs))
+            .find(|attrs| attrs.contains(r#"aria-label="Seek playback position""#))
+            .expect("Mobile Now Playing includes a seek control");
+        assert!(seek.contains(r#"max="210.0""#), "{seek}");
+        assert!(seek.contains(r#"value="64.0""#), "{seek}");
+        assert!(!seek.contains(" disabled="), "{seek}");
         assert!(
             html.contains("fixed inset-0 h-dvh z-50 bg-beet-canvas flex flex-col overflow-hidden"),
             "Mobile Now Playing dialog must lock to h-dvh with overflow-hidden: {html}"
@@ -2718,6 +2787,7 @@ mod tests {
                                 on_start_radio: |_| {},
                                 on_claim_active_device: |_| {},
                                 on_control_device: |_| {},
+                                preview_can_count: Some(true),
                                 initial_mobile_sheet_open: true,
                             }
                         }
@@ -2730,6 +2800,7 @@ mod tests {
         };
 
         let fr = render_in(Locale::Fr);
+        assert!(fr.contains(Translator(Locale::Fr).discover_preview_tooltip()), "{fr}");
         assert!(fr.contains("Écoute sur Studio Mac"), "{fr}");
         assert!(fr.contains("Lire ici"), "{fr}");
         assert!(fr.contains(">Garder<"), "{fr}");

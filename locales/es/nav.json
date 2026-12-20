@@ -113,7 +113,7 @@
   "setup.default_password_error": "Esta cuenta sigue usando la contraseña predeterminada. Cámbiala primero en Soulbeet Web y vuelve a iniciar sesión aquí.",
   "setup.default_password_pair_error": "Esta cuenta sigue usando la contraseña predeterminada. Cámbiala primero en Soulbeet Web y vuelve a enlazar.",
   "setup.pairing_instructions_prefix": "Abre Soulbeet Web en un dispositivo conectado y ve a ",
-  "setup.pairing_instructions_path": "Ajustes > Cuenta y apps > Enlazar dispositivo",
+  "setup.pairing_instructions_path": "Ajustes > Cuenta > Vincular un dispositivo",
   "setup.pairing_input_aria": "Código de enlace de 8 caracteres o enlace de vinculación",
   "setup.pairing_submit": "Enlazar este equipo",
   "setup.pairing_submitting": "Enlazando equipo...",

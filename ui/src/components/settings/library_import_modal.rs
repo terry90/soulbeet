@@ -79,7 +79,7 @@ fn effective_import_mode(
     if preview.is_some_and(|p| !p.in_place) {
         LibraryImportMode::TagAndOrganize
     } else {
-        personal_mode.unwrap_or(LibraryImportMode::TagInPlace)
+        personal_mode.unwrap_or(LibraryImportMode::RegisterAsIs)
     }
 }
 
@@ -97,7 +97,7 @@ fn is_mode_recommended(
         Some(true) if total_units == 0 && enrich_total_units > 0 => {
             mode == LibraryImportMode::EnrichInPlace
         }
-        Some(true) => mode == LibraryImportMode::TagInPlace,
+        Some(true) => mode == LibraryImportMode::RegisterAsIs,
         Some(false) => mode == LibraryImportMode::TagAndOrganize,
         None => false,
     }
@@ -115,7 +115,8 @@ pub fn LibraryImportModal(
     let auth = use_auth();
     let t = use_i18n();
 
-    let mut prev_open = use_signal(|| false);
+    let session = auth.session_generation();
+    let mut open_session = use_signal(|| None::<u64>);
     let mut scan_req_id = use_signal(|| 0u64);
     let mut scanning = use_signal(|| false);
     let mut starting = use_signal(|| false);
@@ -130,16 +131,26 @@ pub fn LibraryImportModal(
     let mut personal_mode = use_signal(|| initial_mode);
     let mut show_sample = use_signal(|| false);
 
+    let owner = move || {
+        let session = auth.peek_session_generation();
+        if *open_session.peek() != Some(session) {
+            return None;
+        }
+        Some((session, auth.peek_user_id()?))
+    };
     let run_scan = use_callback(move |source_path: Option<String>| {
+        let Some((session, user_id)) = owner() else {
+            return;
+        };
         let req_id = scan_req_id.peek().wrapping_add(1);
         scan_req_id.set(req_id);
         scanning.set(true);
         error.set(None);
         spawn(async move {
             let res = auth
-                .call(api::scan_unimported_files(source_path.clone()))
+                .call(api::scan_unimported_files(source_path.clone(), Some(user_id)))
                 .await;
-            if *scan_req_id.peek() != req_id {
+            if *scan_req_id.peek() != req_id || auth.peek_session_generation() != session {
                 return;
             }
             match res {
@@ -158,14 +169,18 @@ pub fn LibraryImportModal(
     });
 
     use_effect(use_reactive(
-        &(initial_mode, initial_source_path),
-        move |(init_mode, init_source_path)| {
+        &(initial_mode, initial_source_path, session),
+        move |(init_mode, init_source_path, session)| {
             let is_open = open();
-            let was_open = *prev_open.peek();
-            if is_open == was_open {
+            let previous = *open_session.peek();
+            if is_open && previous.is_some_and(|s| s != session) {
+                open.set(false);
                 return;
             }
-            prev_open.set(is_open);
+            if is_open == previous.is_some() {
+                return;
+            }
+            open_session.set(is_open.then_some(session));
 
             scanned_source.set(None);
             show_sample.set(false);
@@ -189,7 +204,7 @@ pub fn LibraryImportModal(
         },
     ));
 
-    if !open() {
+    if !open() || open_session() != Some(session) {
         return rsx! {};
     }
 
@@ -242,6 +257,9 @@ pub fn LibraryImportModal(
     };
 
     let handle_start = move |_| {
+        let Some((session, user_id)) = owner() else {
+            return;
+        };
         if *scanning.peek() || *starting.peek() {
             return;
         }
@@ -268,7 +286,13 @@ pub fn LibraryImportModal(
         starting.set(true);
         error.set(None);
         spawn(async move {
-            match auth.call(api::start_library_import(source, mode)).await {
+            let result = auth
+                .call(api::start_library_import(source, mode, Some(user_id)))
+                .await;
+            if auth.peek_session_generation() != session {
+                return;
+            }
+            match result {
                 Ok(batch) => {
                     starting.set(false);
                     if let Some(handler) = on_started {
@@ -344,6 +368,11 @@ pub fn LibraryImportModal(
 
     let mode_options: [(LibraryImportMode, &str, &str); 4] = [
         (
+            LibraryImportMode::RegisterAsIs,
+            t.settings_import_mode_register_title(),
+            t.settings_import_mode_register_desc(),
+        ),
+        (
             LibraryImportMode::TagInPlace,
             t.settings_import_mode_tag_in_place_title(),
             t.settings_import_mode_tag_in_place_desc(),
@@ -357,11 +386,6 @@ pub fn LibraryImportModal(
             LibraryImportMode::TagAndOrganize,
             t.settings_import_mode_organize_title(),
             t.settings_import_mode_organize_desc(),
-        ),
-        (
-            LibraryImportMode::RegisterAsIs,
-            t.settings_import_mode_register_title(),
-            t.settings_import_mode_register_desc(),
         ),
     ];
 
@@ -780,7 +804,7 @@ mod tests {
     fn recommended_mode_matches_source_location() {
         assert!(is_mode_recommended(
             Some(true),
-            LibraryImportMode::TagInPlace,
+            LibraryImportMode::RegisterAsIs,
             3,
             10,
         ));
@@ -810,7 +834,7 @@ mod tests {
         ));
         assert!(!is_mode_recommended(
             Some(true),
-            LibraryImportMode::RegisterAsIs,
+            LibraryImportMode::TagInPlace,
             3,
             10,
         ));
@@ -879,12 +903,12 @@ mod tests {
     }
 
     #[test]
-    fn personal_subfolders_default_to_tag_in_place_and_always_warn_before_moving() {
+    fn personal_subfolders_default_to_untouched_files_and_warn_before_moving() {
         let mut scan = personal_scan();
         for indexed in [0, 15] {
             scan.already_indexed_files = indexed;
             let mode = effective_import_mode(None, Some(&scan));
-            assert_eq!(mode, LibraryImportMode::TagInPlace);
+            assert_eq!(mode, LibraryImportMode::RegisterAsIs);
             assert!(!moves_files(mode, Some(&scan)));
             let organize =
                 effective_import_mode(Some(LibraryImportMode::TagAndOrganize), Some(&scan));
@@ -900,13 +924,13 @@ mod tests {
             in_place: false,
             ..personal_scan()
         };
-        let choice = Some(LibraryImportMode::RegisterAsIs);
+        let choice = Some(LibraryImportMode::TagInPlace);
         let mode = effective_import_mode(choice, Some(&external));
         assert_eq!(mode, LibraryImportMode::TagAndOrganize);
         assert!(!moves_files(mode, Some(&external)));
         assert_eq!(
             effective_import_mode(choice, Some(&personal)),
-            LibraryImportMode::RegisterAsIs
+            LibraryImportMode::TagInPlace
         );
     }
 
@@ -919,6 +943,9 @@ mod tests {
             already_indexed_files: 12,
             ..personal_scan()
         };
+        let default = effective_import_mode(None, Some(&scan));
+        assert_eq!(default, LibraryImportMode::RegisterAsIs);
+        assert_eq!(effective_unit_count(&scan, default), 0);
         for choice in [
             LibraryImportMode::RegisterAsIs,
             LibraryImportMode::TagInPlace,

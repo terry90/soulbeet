@@ -536,7 +536,7 @@ mod tests {
         let action = UserAction::new(
             UserActionCode::FixImporter,
             "Fix the beets setup: No metadata source plugin loaded",
-            "Settings > Config",
+            "Settings > System",
         );
         let f = import_failure(&refused.with_user_action(action.clone())).unwrap();
         assert_eq!(f.code, FailureCode::ImporterBroken);

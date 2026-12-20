@@ -196,5 +196,15 @@
     "slot": "compact_pill",
     "max_chars": 18,
     "context": "Compact uppercase pill indicating a Discovery track in queue row"
+  },
+  "player.preview_can_count": {
+    "slot": "tooltip",
+    "max_chars": 64,
+    "context": "Playback history notice for a Discovery pick"
+  },
+  "player.preview_wont_count": {
+    "slot": "tooltip",
+    "max_chars": 64,
+    "context": "Playback history notice for a Discovery pick"
   }
 }

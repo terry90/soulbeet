@@ -1,6 +1,6 @@
 # Direct Connect
 
-The Direct Connect download source searches the Direct Connect hubs an AirDC++ Web Client is connected to, and has AirDC++ download the files. You run AirDC++ next to Soulbeet, as you run slskd; Soulbeet talks to it over its Web API. It is off until an admin turns it on in Settings > Config > Connections.
+The Direct Connect download source searches hubs through AirDC++ Web Client, which downloads the files. Run AirDC++ alongside Soulbeet and connect its Web API. An administrator can enable the source in **Settings > Connections**.
 
 ## What it offers
 
@@ -42,7 +42,7 @@ Soulbeet only ever asks AirDC++ to remove a bundle with `remove_finished` off: f
 4. Change the `admin` password. Create a web user for Soulbeet with exactly these permissions: `search`, `download`, `transfers`, `queue_view`, `queue_edit`, `hubs_view`, `settings_view`, `share_view`, `filelists_view`, `filelists_edit`, `filesystem_view`, `filesystem_edit`. Not an admin, no `share_edit`, no `settings_edit`: Soulbeet never changes AirDC++'s settings, hubs or share. Soulbeet refuses the image's default `admin`/`password` login.
 5. In AirDC++: a nickname that does not name you, an empty description and email; partial sharing off; following redirects off; language English (Soulbeet reads AirDC++'s English messages); passive mode unless you publish its ports 21248 TCP and UDP and 21249 (active mode reaches more peers).
 6. Add favorite hubs that admit a client sharing nothing, each with its encoding (CP1251 for Cyrillic hubs, CP1250 for Central European ones, CP1252 otherwise) and auto connect on, so AirDC++ connects them again after a restart. Read each hub's rules and set AirDC++'s minimum search interval to the strictest one.
-7. In Soulbeet, Settings > Config > Connections, under Direct Connect: the AirDC++ address (for example `http://airdcpp:5600`), the user name and the password. The password is stored encrypted under `SECRET_KEY` and never shown again. **Check AirDC++** shows what Soulbeet sees: the AirDC++ version, the hubs connected, passive or active mode, the files shared, partial sharing, and whether AirDC++ saves into Soulbeet's downloads folder (Soulbeet has AirDC++ make a folder there and looks for it). Then turn Direct Connect on.
+7. In **Settings > Connections > Direct Connect**, enter the AirDC++ address (for example `http://airdcpp:5600`), username and password. Soulbeet encrypts the password using `SECRET_KEY`. **Check AirDC++** shows the version, hub count, connection mode, shared files and whether the client can save into Soulbeet’s downloads folder. This check creates a folder there. Then turn Direct Connect on.
 
 Soulbeet sends the user name and password with every request (HTTP Basic auth), several times a second while files download. Over plain `http://` they cross the network unencrypted, so use an `http://` address only on the private container network of the compose file or on the same machine. Reach an AirDC++ on another host over `https://`: through a TLS proxy in front of it, or AirDC++'s own TLS web port (5601) once it holds a certificate Soulbeet trusts (the one AirDC++ makes for itself is self-signed, and Soulbeet refuses it).
 
@@ -50,7 +50,7 @@ The status line under the search bar shows DIRECT CONNECT ONLINE once AirDC++ an
 
 ## Turning it off
 
-Turning it off stops its searches and removes its unfinished downloads from AirDC++'s queue, which deletes their partial files. Downloads still waiting on it fail with "Direct Connect is turned off in Settings > Config > Connections". Files it finished stay in their batch folders.
+Turning it off stops its searches and removes its unfinished downloads from AirDC++'s queue, which deletes their partial files. Downloads still waiting on it fail with "Direct Connect is turned off in Settings > Connections". Files it finished stay in their batch folders.
 
 ## What the hubs see
 

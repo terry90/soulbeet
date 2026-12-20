@@ -4,6 +4,10 @@ use shared::navidrome::{DiscoveryStatus, DiscoveryTrack};
 #[cfg(feature = "server")]
 use crate::db::DB;
 #[cfg(feature = "server")]
+use std::collections::{HashMap, HashSet};
+#[cfg(feature = "server")]
+use std::path::Path;
+#[cfg(feature = "server")]
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -65,6 +69,82 @@ pub struct DiscoveryTrackContext<'a> {
     pub reason_json: Option<&'a str>,
     pub culture_bucket: Option<&'a str>,
     pub pack_slug: Option<&'a str>,
+}
+
+#[cfg(feature = "server")]
+#[derive(Default, PartialEq, Eq)]
+pub(crate) struct ScrobblePolicy {
+    pub user_id: Option<crate::auth::UserId>,
+    pub excluded_ids: HashSet<String>,
+    pub unresolved_ids: Vec<String>,
+    pub generation: Option<i64>,
+    pub pending_ids: HashSet<String>,
+    gaps: Vec<ScanGap>,
+}
+
+#[cfg(feature = "server")]
+#[derive(sqlx::FromRow, PartialEq, Eq)]
+struct ScanGap {
+    id: String,
+    path: String,
+    folder: String,
+    pending: bool,
+}
+
+#[cfg(feature = "server")]
+impl ScrobblePolicy {
+    /// Resolve only unclassified IDs, with no writes to folder mappings or Discovery.
+    pub(crate) async fn resolve_missing_in(
+        &self,
+        db: &sqlx::SqlitePool,
+        navi: &soulbeet::navidrome::NavidromeClient,
+        music_path: Option<&Path>,
+    ) -> Result<HashMap<String, bool>, String> {
+        use crate::core::delete_guard::paths;
+
+        let songs = navi
+            .get_native_songs(&self.unresolved_ids)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut seen = HashSet::new();
+        let mut classified = HashMap::new();
+        for song in songs {
+            if self.unresolved_ids.binary_search(&song.id).is_err() || !seen.insert(song.id.clone())
+            {
+                return Err("Unexpected native song identity".into());
+            }
+            let Ok((path, _)) = paths::local_file_in(db, &song, music_path).await else {
+                continue;
+            };
+            if let Some(preview) = self.preview_at(&path, &song.path).await {
+                classified.insert(song.id, preview);
+            }
+        }
+        Ok(classified)
+    }
+
+    async fn preview_at(&self, path: &Path, relative: &str) -> Option<bool> {
+        let mut matched = false;
+        for row in &self.gaps {
+            if Path::new(&row.path).file_name() != path.file_name() {
+                continue;
+            }
+            if tokio::fs::canonicalize(&row.path).await.ok()? != path {
+                continue;
+            }
+            if matched
+                || !row.pending
+                || !path.starts_with(tokio::fs::canonicalize(&row.folder).await.ok()?)
+            {
+                return None;
+            }
+            matched = true;
+        }
+        if !matched && shared::recommendation::is_discovery_path(relative) {
+            return None;
+        }
+        Some(matched)
+    }
 }
 
 #[cfg(feature = "server")]
@@ -207,82 +287,105 @@ impl DiscoveryTrackRow {
         .map_err(|e| e.to_string())
     }
 
-    /// Returns the subset of `song_ids` that belong to non-promoted discovery tracks
-    /// (`LOWER(status) != 'promoted' AND song_id IS NOT NULL`), excluding any `song_id` that
-    /// also has a `Promoted` row.
-    ///
-    /// When `navidrome_username` matches a Soulbeet user (`users.username`, case-insensitive),
-    /// the lookup is scoped to that user's folders; otherwise it falls back to all folders.
-    pub(crate) async fn non_promoted_song_ids_in(
+    /// Resolve consent and classify the whole batch against one snapshot.
+    pub(crate) async fn scrobble_policy_in(
         db: &sqlx::SqlitePool,
-        song_ids: &[String],
-        navidrome_username: Option<&str>,
-    ) -> Result<std::collections::HashSet<String>, String> {
-        let unique: Vec<&str> = {
-            let mut seen = std::collections::HashSet::new();
-            song_ids
-                .iter()
-                .map(String::as_str)
-                .filter(|s| !s.is_empty() && seen.insert(*s))
-                .collect()
-        };
-        if unique.is_empty() {
-            return Ok(std::collections::HashSet::new());
+        song_ids: &[&str],
+        username: Option<&str>,
+        session_user_id: Option<&crate::auth::UserId>,
+    ) -> Result<ScrobblePolicy, sqlx::Error> {
+        let mut tx = db.begin().await?;
+        // Navidrome uses NOCASE even for exact spellings of legacy case collisions.
+        let users = sqlx::query_as::<_, (String, Option<i64>)>(
+            "SELECT u.id, CASE WHEN s.scrobble_discovery_previews = 1
+                AND s.scrobble_discovery_generation > 0 THEN s.scrobble_discovery_generation END
+             FROM users u LEFT JOIN user_settings s ON s.user_id = u.id
+             WHERE (?1 IS NULL OR u.username = ?1 COLLATE NOCASE)
+               AND (?2 IS NULL OR u.id = ?2) LIMIT 2",
+        )
+        .bind(username)
+        .bind(session_user_id.map(crate::auth::UserId::as_str))
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut policy = ScrobblePolicy::default();
+        if let [(id, generation)] = users.as_slice() {
+            policy.user_id = Some(crate::auth::UserId::new(id));
+            policy.generation = *generation;
         }
 
-        let scoped_user_id: Option<String> = match navidrome_username
-            .map(str::trim)
-            .filter(|u| !u.is_empty())
-        {
-            Some(username) => match crate::models::user::User::find_by_name_in(db, username).await?
-            {
-                crate::models::user::NameMatch::One(user) => Some(user.id),
-                crate::models::user::NameMatch::None | crate::models::user::NameMatch::Several => {
-                    None
+        // A promotion wins only within the same folder, including for unknown listeners.
+        let owner = policy.user_id.as_ref().map(crate::auth::UserId::as_str);
+        let rows = sqlx::query_as::<_, (String, bool, bool)>(
+            "SELECT song_id, MAX(LOWER(status) = 'promoted'), MIN(LOWER(status) = 'pending')
+             FROM discovery_tracks WHERE song_id IN (SELECT value FROM json_each(?1))
+             AND (?2 IS NULL OR folder_id IN (SELECT id FROM folders WHERE user_id = ?2))
+             GROUP BY folder_id, song_id",
+        )
+        .bind(sqlx::types::Json(song_ids))
+        .bind(owner)
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut unknown: HashSet<_> = song_ids.iter().copied().collect();
+        for (id, promoted, pending) in rows {
+            unknown.remove(id.as_str());
+            if !promoted {
+                if pending {
+                    policy.pending_ids.insert(id);
+                } else {
+                    policy.excluded_ids.insert(id);
                 }
-            },
-            None => None,
-        };
-
-        let mut matched = std::collections::HashSet::new();
-        for chunk in unique.chunks(500) {
-            let mut qb = sqlx::QueryBuilder::new(
-                "SELECT DISTINCT song_id FROM discovery_tracks \
-                 WHERE LOWER(status) != 'promoted' \
-                   AND song_id IS NOT NULL ",
-            );
-            if let Some(ref user_id) = scoped_user_id {
-                qb.push("AND folder_id IN (SELECT id FROM folders WHERE user_id = ");
-                qb.push_bind(user_id.as_str());
-                qb.push(") ");
-            }
-            qb.push(
-                "AND NOT EXISTS ( \
-                    SELECT 1 FROM discovery_tracks d2 \
-                    WHERE d2.song_id = discovery_tracks.song_id \
-                      AND LOWER(d2.status) = 'promoted'",
-            );
-            if let Some(ref user_id) = scoped_user_id {
-                qb.push(" AND d2.folder_id IN (SELECT id FROM folders WHERE user_id = ");
-                qb.push_bind(user_id.as_str());
-                qb.push(")");
-            }
-            qb.push(") AND song_id IN (");
-            let mut separated = qb.separated(", ");
-            for id in chunk {
-                separated.push_bind(*id);
-            }
-            separated.push_unseparated(")");
-            let rows: Vec<(String,)> = qb
-                .build_query_as()
-                .fetch_all(db)
-                .await
-                .map_err(|e| e.to_string())?;
-            for (song_id,) in rows {
-                matched.insert(song_id);
             }
         }
-        Ok(matched)
+        if !unknown.is_empty() {
+            policy.gaps = sqlx::query_as(
+                "SELECT t.id, t.path, f.path AS folder, LOWER(t.status) = 'pending' AS pending
+                 FROM discovery_tracks t JOIN folders f ON f.id = t.folder_id
+                 WHERE (t.song_id IS NULL OR t.song_id = '')
+                   AND LOWER(t.status) IN ('pending', 'promoting', 'removing')
+                   AND (?1 IS NULL OR f.user_id = ?1) ORDER BY t.id",
+            )
+            .bind(owner)
+            .fetch_all(&mut *tx)
+            .await?;
+            if !policy.gaps.is_empty() {
+                policy.unresolved_ids = unknown.into_iter().map(str::to_owned).collect();
+                policy.unresolved_ids.sort_unstable();
+            }
+        }
+        tx.commit().await?;
+        Ok(policy)
+    }
+
+    /// During a rescan only the native API exposes real paths for every player.
+    /// Omit unresolved or historical songs so callers cannot mistake them for library plays.
+    pub(crate) async fn classify_discovery_songs_in(
+        db: &sqlx::SqlitePool,
+        navi: &soulbeet::navidrome::NavidromeClient,
+        music_path: Option<&Path>,
+        user_id: &crate::auth::UserId,
+        song_ids: &[String],
+    ) -> Result<HashMap<String, bool>, String> {
+        let ids: Vec<_> = song_ids.iter().map(String::as_str).collect();
+        let read = || Self::scrobble_policy_in(db, &ids, None, Some(user_id));
+        let policy = read().await.map_err(|e| e.to_string())?;
+        if policy.user_id.as_ref() != Some(user_id) {
+            return Ok(HashMap::new());
+        }
+        let mut classified = HashMap::new();
+        for id in song_ids {
+            if !policy.excluded_ids.contains(id) && policy.unresolved_ids.binary_search(id).is_err()
+            {
+                classified.insert(id.clone(), policy.pending_ids.contains(id));
+            }
+        }
+        if policy.unresolved_ids.is_empty() {
+            return Ok(classified);
+        }
+        classified.extend(policy.resolve_missing_in(db, navi, music_path).await?);
+        if read().await.map_err(|e| e.to_string())? != policy {
+            return Err("Discovery changed during song lookup".into());
+        }
+        Ok(classified)
     }
 
     pub async fn get_pending_by_folder_and_profile(
@@ -364,10 +467,21 @@ impl DiscoveryTrackRow {
         id: &str,
         status: &DiscoveryStatus,
     ) -> Result<(), String> {
+        Self::update_status_with_path_in(db, id, status, None).await
+    }
+
+    pub(crate) async fn update_status_with_path_in(
+        db: &sqlx::SqlitePool,
+        id: &str,
+        status: &DiscoveryStatus,
+        promoted_path: Option<&std::path::Path>,
+    ) -> Result<(), String> {
         let updated = sqlx::query_as::<_, (String, Option<String>)>(
-            "UPDATE discovery_tracks SET status = ? WHERE id = ? RETURNING folder_id, song_id",
+            "UPDATE discovery_tracks SET status = ?, promoted_path = ?
+             WHERE id = ? RETURNING folder_id, song_id",
         )
         .bind(status.to_string())
+        .bind(promoted_path.and_then(std::path::Path::to_str))
         .bind(id)
         .fetch_optional(db)
         .await

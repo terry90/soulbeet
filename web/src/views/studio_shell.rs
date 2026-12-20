@@ -19,8 +19,10 @@ use ui::{
 
 use crate::auth::use_auth;
 use crate::shortcuts::use_studio_shortcuts;
+use crate::views::settings::{focus_settings_group, SettingsFocus};
 use crate::views::{
-    LiveNotificationToast, NotificationsDrawer, SearchRouteQuery, SharedBatchModal, SsoLinkNotice,
+    LiveNotificationToast, NotificationsDrawer, SearchRouteQuery, SettingsTab, SharedBatchModal,
+    SsoLinkNotice,
 };
 use crate::web_player::{
     clear_persisted_web_session, is_remote_connect_device_active, use_studio, AcquireTrackState,
@@ -215,6 +217,7 @@ pub fn StudioShell() -> Element {
 fn StudioShellContent() -> Element {
     let t = use_i18n();
     let mut auth = use_auth();
+    let settings = ui::use_settings();
     let player = use_player();
     let mut studio = use_studio();
     let nav = use_navigator();
@@ -413,7 +416,9 @@ fn StudioShellContent() -> Element {
             }
             Some(SidebarPlaylistItem {
                 id: p.id.clone(),
-                name: p.name.clone(),
+                name: matched_mix
+                    .map(ui::format_mix_title)
+                    .unwrap_or_else(|| p.name.clone()),
                 song_count: p.song_count,
                 is_smart: p.is_smart,
                 is_offline_pinned: false,
@@ -463,8 +468,15 @@ fn StudioShellContent() -> Element {
         })
     };
 
-    // Build dynamic Command Palette items
-    let palette_commands = build_palette_commands(&studio, &player, t);
+    let palette_open = (studio.cmdk_open)();
+    let palette_commands = if palette_open {
+        let account_edits = settings
+            .get()
+            .is_some_and(|s| s.supports_settings_preconditions);
+        build_palette_commands(&studio, &player, t, auth.is_admin(), account_edits)
+    } else {
+        Vec::new()
+    };
 
     let active_drop = studio.pending_drops.read().active().cloned();
     let current_guard_modal = studio.guard_modal.read().clone();
@@ -487,7 +499,8 @@ fn StudioShellContent() -> Element {
         // visible viewport height, pushing `StudioMobileNav` off the bottom edge of the screen.
         div {
             "data-oled": if oled_mode() { "true" } else { "false" },
-            class: "fixed inset-0 overflow-hidden flex flex-col bg-beet-canvas text-beet-text-primary",
+            // A focus jump may scroll the main pane, never the player or header.
+            class: "fixed inset-0 overflow-clip flex flex-col bg-beet-canvas text-beet-text-primary",
             // Main 3-Pane Body (Left Rail + Center Stage + Right Drawer)
             div { class: "flex-1 min-h-0 flex overflow-hidden",
                 StudioSidebar {
@@ -708,6 +721,9 @@ fn StudioShellContent() -> Element {
 
             // Persistent 84px Bottom Player Bar
             StudioPlayerBar {
+                preview_can_count: studio.preview_can_count().filter(|_| {
+                    studio.active_play.read().as_ref().is_some_and(|play| player.is_track_current(&play.song_id))
+                }),
                 active_drawer_tab: (studio.drawer_tab)(),
                 on_toggle_drawer: move |tab| studio.toggle_drawer(tab),
                 on_inspect_current: move |_| {
@@ -1002,13 +1018,13 @@ fn StudioShellContent() -> Element {
 
             // Ctrl+K Command Palette
             CommandPalette {
-                is_open: (studio.cmdk_open)(),
+                is_open: palette_open,
                 commands: palette_commands,
                 on_select: move |cmd_id: String| {
                     if cmd_id == "auth.logout" {
                         do_logout();
                     } else {
-                        execute_palette_command(&cmd_id, nav, auth, player, studio);
+                        execute_palette_command(&cmd_id, &route, nav, auth, player, studio);
                     }
                 },
                 on_search_query: move |q| {
@@ -1150,15 +1166,141 @@ fn navigate_to_section(nav: Navigator, section: StudioNavSection) {
             nav.push(Route::ActivityPage { tab: None });
         }
         StudioNavSection::Settings => {
-            nav.push(Route::SettingsPage { tab: None });
+            nav.push(Route::SettingsPage {
+                query: Default::default(),
+            });
         }
     }
+}
+
+fn settings_palette_commands(
+    t: Translator,
+    is_admin: bool,
+    account_edits: bool,
+) -> Vec<PaletteCommand> {
+    let mut commands = PaletteCommand::advanced_settings(t, account_edits);
+    if account_edits {
+        let advanced = Some(t.settings_tab_advanced());
+        commands.push(PaletteCommand::setting(
+            "settings.mixes",
+            t.settings_advanced_mixes(),
+            Some(t.settings_tab_discovery()),
+            &[
+                "discovery mixes playlist name length expiry",
+                t.settings_discovery_playlist_name_label(),
+                t.settings_discovery_track_count_label(),
+                t.settings_discovery_expires_after_label(),
+            ],
+        ));
+        commands.push(PaletteCommand::setting(
+            "settings.ratings",
+            t.settings_advanced_ratings(),
+            advanced,
+            &[
+                "ratings threshold stars",
+                t.settings_sharing_promote_threshold_title(),
+            ],
+        ));
+    } else {
+        commands.retain(|cmd| cmd.id != "settings.queue");
+    }
+    let mut playback = vec![t.settings_volume_consistent()];
+    if account_edits {
+        playback.extend([
+            t.settings_endless_continuation_label(),
+            t.settings_endless_feel_label(),
+        ]);
+    }
+    commands.push(PaletteCommand::setting(
+        "settings.playback",
+        t.palette_cat_playback(),
+        Some(t.settings_tab_general()),
+        &playback,
+    ));
+    if !is_admin {
+        commands.push(PaletteCommand::setting(
+            "settings.status",
+            t.care_readiness_title(),
+            Some(t.settings_tab_account()),
+            &[
+                "service status readiness health system",
+                t.settings_sonic_title(),
+            ],
+        ));
+    }
+
+    for &tab in SettingsTab::visible(is_admin) {
+        let keywords: &[&str] = match tab {
+            SettingsTab::Library | SettingsTab::Discovery if !account_edits => continue,
+            SettingsTab::General => &[
+                t.settings_language_section(),
+                t.settings_appearance_section(),
+                t.settings_appearance_oled_label(),
+                t.settings_notifications_section(),
+                t.settings_notifications_shared_title(),
+                "oled theme",
+            ],
+            SettingsTab::Library => &[
+                t.settings_library_title(),
+                t.settings_quality_title(),
+                t.settings_quality_flac_title(),
+                t.settings_sharing_accept_title(),
+                t.settings_sharing_ext_ratings_title(),
+                t.settings_sharing_auto_delete_title(),
+                "import flac upgrades auto-delete",
+            ],
+            SettingsTab::Discovery => &[
+                t.settings_discovery_seasonal_title(),
+                t.settings_discovery_skip_live_title(),
+                t.settings_discovery_sources_title(),
+                t.settings_discovery_lb_publish_title(),
+                "listenbrainz deezer",
+            ],
+            SettingsTab::Account => &[
+                t.settings_link_device_title(),
+                t.settings_connected_apps(),
+                t.settings_password_section(),
+                t.settings_navidrome_creds_section(),
+                "pair qr sso navidrome",
+            ],
+            SettingsTab::Advanced => &[t.settings_advanced_changed()],
+            SettingsTab::Users => &[t.settings_folder_admin_title()],
+            SettingsTab::Connections => &["backend slskd direct connect"],
+            SettingsTab::System => &[
+                "service status readiness health",
+                t.care_readiness_title(),
+                t.settings_sonic_title(),
+                t.settings_storage_title(),
+            ],
+        };
+        commands.push(PaletteCommand::setting(
+            &format!("settings.{}", tab.id()),
+            tab.label(t),
+            None,
+            keywords,
+        ));
+    }
+    commands
+}
+
+fn settings_palette_route(target: &str, is_admin: bool) -> Option<(Route, Option<SettingsFocus>)> {
+    for &tab in SettingsTab::visible(is_admin) {
+        if target == tab.id() {
+            return Some((Route::settings(tab.id(), None), None));
+        }
+        if let Some(key) = SettingsFocus::parse(tab, target) {
+            return Some((Route::settings(tab.id(), Some(target)), Some(key)));
+        }
+    }
+    None
 }
 
 fn build_palette_commands(
     studio: &crate::web_player::WebStudioContext,
     player: &ui::PlayerContext,
     t: Translator,
+    is_admin: bool,
+    account_edits: bool,
 ) -> Vec<PaletteCommand> {
     let mut cmds = vec![
         PaletteCommand {
@@ -1284,7 +1426,7 @@ fn build_palette_commands(
             subtitle: Some(t.palette_go_settings_sub().into()),
             category: PaletteCategory::Navigation,
             shortcut: None,
-            keywords: vec!["settings".into(), "config".into(), "readiness".into()],
+            keywords: vec!["settings".into(), "config".into()],
         },
         PaletteCommand {
             id: "ui.shortcuts".into(),
@@ -1374,6 +1516,8 @@ fn build_palette_commands(
             ],
         },
     ];
+
+    cmds.extend(settings_palette_commands(t, is_admin, account_edits));
 
     // Dynamic Soulbeet Connect multi-device commands
     {
@@ -1563,6 +1707,7 @@ fn build_palette_commands(
 
 fn execute_palette_command(
     cmd_id: &str,
+    current: &Route,
     nav: Navigator,
     auth: ui::Auth,
     player: ui::PlayerContext,
@@ -1628,7 +1773,15 @@ fn execute_palette_command(
         "connect.claim" => studio.claim_active_device(),
         "connect.local" => studio.control_device(None),
         other => {
-            if let Some(dev_id) = other.strip_prefix("connect.control.") {
+            if let Some(target) = other.strip_prefix("settings.") {
+                if let Some((route, focus)) = settings_palette_route(target, auth.is_admin()) {
+                    if &route != current {
+                        nav.push(route);
+                    } else if let Some(key) = focus {
+                        focus_settings_group(key);
+                    }
+                }
+            } else if let Some(dev_id) = other.strip_prefix("connect.control.") {
                 studio.control_device(Some(dev_id.to_string()));
             } else if let Some(dev_id) = other.strip_prefix("connect.transfer.") {
                 studio.transfer_to_device(dev_id.to_string());
@@ -1796,9 +1949,7 @@ fn ImporterBanner() -> Element {
             message: issue.title.clone(),
             Link {
                 class: ui::STATUS_ACTION_CLASS,
-                to: Route::SettingsPage {
-                    tab: Some("system".to_string()),
-                },
+                to: Route::settings("system", None),
                 "{t.library_banner_fix_system()}"
             }
         }
@@ -1880,9 +2031,7 @@ fn NavidromeBanner() -> Element {
             if connect {
                 Link {
                     class: ui::STATUS_ACTION_CLASS,
-                    to: Route::SettingsPage {
-                        tab: Some("account".to_string()),
-                    },
+                    to: Route::settings("account", None),
                     "{t.library_banner_connect()}"
                 }
             }
@@ -1901,6 +2050,54 @@ fn NavidromeBanner() -> Element {
 mod tests {
     use super::*;
     use shared::download::{DownloadProgress, DownloadState};
+
+    #[test]
+    fn settings_search_only_offers_reachable_destinations_for_this_listener() {
+        let t = Translator(Locale::Fr);
+        for admin in [false, true] {
+            let commands = settings_palette_commands(t, admin, true);
+            for command in &commands {
+                let target = command.id.strip_prefix("settings.").unwrap();
+                let (route, _) = settings_palette_route(target, admin).expect("reachable setting");
+                assert_eq!(route.to_string().parse::<Route>().unwrap(), route);
+            }
+            for target in ["users", "connections", "system"] {
+                let id = format!("settings.{target}");
+                assert_eq!(commands.iter().any(|cmd| cmd.id == id), admin);
+                assert_eq!(settings_palette_route(target, admin).is_some(), admin);
+            }
+            let matches = ui::filter_palette_commands(&commands, t.settings_history_title());
+            assert_eq!(matches[0].id, "settings.history");
+        }
+        assert_eq!(
+            settings_palette_route("status", false),
+            Some((
+                Route::settings("account", Some("status")),
+                Some(SettingsFocus::Status)
+            ))
+        );
+        assert_eq!(
+            settings_palette_route("history", false),
+            Some((
+                Route::settings("advanced", Some("history")),
+                Some(SettingsFocus::History)
+            ))
+        );
+        assert_eq!(
+            settings_palette_route("mixes", false),
+            Some((
+                Route::settings("discovery", Some("mixes")),
+                Some(SettingsFocus::Mixes(None))
+            ))
+        );
+        let old_server = settings_palette_commands(t, false, false);
+        assert!(ui::filter_palette_commands(&old_server, "scrobble").is_empty());
+        assert!(ui::filter_palette_commands(&old_server, "refill").is_empty());
+        assert_eq!(
+            ui::filter_palette_commands(&old_server, "ReplayGain").len(),
+            1
+        );
+    }
 
     fn sample_download(id: &str, state: DownloadState, batch_id: Option<&str>) -> DownloadProgress {
         DownloadProgress {
@@ -2016,7 +2213,9 @@ mod tests {
             "Activity · Soulbeet"
         );
         assert_eq!(
-            route_page_title(&Route::SettingsPage { tab: None }),
+            route_page_title(&Route::SettingsPage {
+                query: Default::default(),
+            }),
             "Settings · Soulbeet"
         );
     }

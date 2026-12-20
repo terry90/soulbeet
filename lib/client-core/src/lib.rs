@@ -3,10 +3,13 @@ pub mod auto_browse;
 pub mod cache;
 pub mod connect;
 pub mod db;
+mod discovery_play;
 pub mod endless;
 pub mod error;
 pub mod ffi;
+mod history;
 pub mod locale;
+mod mixes;
 pub mod models;
 pub mod notifications;
 pub mod outbox;
@@ -16,7 +19,13 @@ pub mod subsonic;
 pub mod sync;
 pub mod transfers;
 
-pub use crate::endless::{EndlessEngine, EndlessSettings};
+pub use crate::endless::{EndlessEngine, EndlessSettings, EndlessState, EndlessSync};
+pub use crate::ffi::FfiDiscoveryHistory as DiscoveryHistory;
+pub use crate::ffi::FfiDiscoveryPlay as DiscoveryPlay;
+pub use crate::mixes::{
+    FfiDiscoveryMix as DiscoveryMix, FfiDiscoveryMixSettings as DiscoveryMixSettings,
+};
+pub use crate::models::ActiveDiscoveryPlay;
 pub use crate::notifications::NotificationsClient;
 pub use crate::share::{
     ShareClient, ShareDirection, ShareHistoryEntry, ShareHistoryPage, ShareRecipient,
@@ -72,6 +81,8 @@ pub struct SoulbeetCore {
     sync: SyncEngine,
     cache: CacheManager,
     outbox: MutationOutbox,
+    discovery_play_lock: tokio::sync::Mutex<()>,
+    mix_settings: tokio::sync::Mutex<Option<mixes::ConfirmedSettings>>,
     search: SearchEngine,
     share: ShareClient,
     notifications: NotificationsClient,
@@ -114,6 +125,7 @@ impl SoulbeetCore {
             creds.resolve_against_server(config.soulbeet_base_url.as_deref());
         }
         let navidrome = Arc::new(RwLock::new(initial_navidrome));
+        let offline_only = Arc::new(AtomicBool::new(config.offline_only));
         let cache = CacheManager::new(
             pool.clone(),
             subsonic_http.clone(),
@@ -122,6 +134,7 @@ impl SoulbeetCore {
             config.cache_policy.clone(),
             navidrome.clone(),
         )
+        .with_offline_only(offline_only.clone())
         .with_soulbeet_session(soulbeet_auth.clone(), config.soulbeet_base_url.clone());
         cache.reconcile_legacy_pin_origins(config.platform).await?;
         cache.sweep_orphaned_parts().await;
@@ -135,7 +148,13 @@ impl SoulbeetCore {
             cache.clone(),
         )
         .with_locale_state(locale.clone());
-        let offline_only = Arc::new(AtomicBool::new(config.offline_only));
+        sync.history
+            .restore(
+                &pool,
+                config.soulbeet_base_url.as_deref(),
+                config.soulbeet_auth.as_ref(),
+            )
+            .await?;
         let outbox = MutationOutbox::new(
             pool.clone(),
             http.clone(),
@@ -169,6 +188,7 @@ impl SoulbeetCore {
             config.soulbeet_base_url.clone(),
             soulbeet_auth.clone(),
         )
+        .with_offline_only(offline_only.clone())
         .with_audio_storage(cache.audio_storage.clone())
         .with_locale_state(locale.clone());
         let transfers = Arc::new(TransfersClient::new(
@@ -198,6 +218,8 @@ impl SoulbeetCore {
             sync,
             cache,
             outbox,
+            discovery_play_lock: tokio::sync::Mutex::new(()),
+            mix_settings: tokio::sync::Mutex::new(None),
             search,
             share,
             notifications,
@@ -276,7 +298,9 @@ impl SoulbeetCore {
     }
 
     pub async fn set_soulbeet_auth(&self, auth: Option<SoulbeetAuth>) {
-        *self.soulbeet_auth.write().await = auth;
+        if let Err(err) = self.replace_auth(auth).await {
+            tracing::warn!("Could not clear Discovery history on session change: {err}");
+        }
     }
 
     pub async fn set_navidrome_credentials(&self, mut creds: NavidromeCredentials) {
@@ -307,32 +331,18 @@ impl SoulbeetCore {
 
     /// Updates the user's explicit UI locale preference (`None` or `"auto"` reverts to OS/browser
     /// default), persists it to local SQLite, marks `ui_locale_dirty = true`, and attempts a
-    /// best-effort `POST /api/settings` when online (clearing the dirty flag on HTTP 2xx).
+    /// best-effort `POST /api/settings` when online. Only a matching reply clears the dirty flag.
     pub async fn set_locale_preference(&self, locale: Option<String>) -> CoreResult<()> {
         let normalized = normalize_preference_input(locale.as_deref())?;
-        let gen = self.locale.bump_pref_generation();
-        match normalized {
-            Some(loc) => {
-                let tag = loc.bcp47().to_string();
-                let active_gen = self.locale.set_active_in_memory(loc);
-                self.locale.set_preference_in_memory(Some(tag.clone()));
-                db::set_cursor(&self.pool, CURSOR_UI_LOCALE, &tag).await?;
-                self.locale
-                    .persist_resolved_if_current(&self.pool, loc, active_gen)
-                    .await?;
-            }
-            None => {
-                self.locale.set_preference_in_memory(None);
-                db::delete_cursor(&self.pool, CURSOR_UI_LOCALE).await?;
-            }
-        }
+        let mut sync = self.locale.sync.lock().await;
+        sync.edit += 1;
+        sync.unsupported = false;
+        self.locale.save_preference(&self.pool, normalized).await?;
         db::set_cursor(&self.pool, CURSOR_UI_LOCALE_DIRTY, "1").await?;
+        drop(sync);
 
         if !self.is_offline_only() {
-            let _ = self
-                .sync
-                .push_locale_if_current(normalized.map(soulbeet_i18n::Locale::bcp47), gen)
-                .await;
+            let _ = self.sync.flush_dirty_locale().await;
         }
         Ok(())
     }
@@ -342,7 +352,10 @@ impl SoulbeetCore {
     /// Called on sign-out / account disconnect so a prior user's preference never leaks into
     /// a subsequent account signing in on the same device.
     pub async fn clear_locale_state(&self) -> CoreResult<()> {
-        self.locale.bump_pref_generation();
+        let mut sync = self.locale.sync.lock().await;
+        sync.edit += 1;
+        sync.unsupported = false;
+        sync.bootstrap_missing = false;
         self.locale.set_preference_in_memory(None);
         let active_gen = self.locale.set_active_in_memory(soulbeet_i18n::Locale::En);
         db::delete_cursor(&self.pool, CURSOR_UI_LOCALE).await?;
@@ -358,22 +371,10 @@ impl SoulbeetCore {
     /// a redundant `POST /api/settings`.
     pub async fn adopt_server_locale(&self, locale: Option<&str>) -> CoreResult<()> {
         let adopted = locale.and_then(|raw| normalize_preference_input(Some(raw)).ok().flatten());
-        self.locale.bump_pref_generation();
-        match adopted {
-            Some(loc) => {
-                let tag = loc.bcp47();
-                let active_gen = self.locale.set_active_in_memory(loc);
-                self.locale.set_preference_in_memory(Some(tag.to_string()));
-                db::set_cursor(&self.pool, CURSOR_UI_LOCALE, tag).await?;
-                self.locale
-                    .persist_resolved_if_current(&self.pool, loc, active_gen)
-                    .await?;
-            }
-            None => {
-                self.locale.set_preference_in_memory(None);
-                db::delete_cursor(&self.pool, CURSOR_UI_LOCALE).await?;
-            }
-        }
+        let mut sync = self.locale.sync.lock().await;
+        sync.edit += 1;
+        sync.unsupported = false;
+        self.locale.save_preference(&self.pool, adopted).await?;
         db::set_cursor(&self.pool, CURSOR_UI_LOCALE_DIRTY, "0").await?;
         Ok(())
     }
@@ -956,7 +957,24 @@ impl SoulbeetCore {
         &self,
         session: &PersistedPlaybackSession,
     ) -> CoreResult<()> {
-        self.auto_browse.save_resumption_session(session).await
+        let Some(play) = session.active_play.as_ref().filter(|p| p.generation.is_some()) else {
+            return self.auto_browse.save_resumption_session(session).await;
+        };
+        // A delayed checkpoint must not restore permission after sign-out or revocation.
+        let _auth = self.soulbeet_auth.read().await;
+        if self.discovery_history_sync().is_some_and(|policy| {
+            policy.enabled
+                && Some(policy.generation) == play.generation
+                && policy.server == play.expected_server
+                && policy.user_id == play.expected_user_id
+        }) {
+            return self.auto_browse.save_resumption_session(session).await;
+        }
+        let mut revoked = session.clone();
+        if let Some(play) = &mut revoked.active_play {
+            play.generation = None;
+        }
+        self.auto_browse.save_resumption_session(&revoked).await
     }
 
     pub async fn load_playback_session(&self) -> CoreResult<Option<PersistedPlaybackSession>> {
@@ -1260,18 +1278,15 @@ impl SoulbeetCore {
             .await
     }
 
-    pub async fn get_endless_settings(&self) -> CoreResult<EndlessSettings> {
-        self.endless
-            .get_endless_settings(self.is_offline_only())
-            .await
-    }
-
-    pub async fn update_endless_settings(
+    pub async fn sync_endless_settings(
         &self,
-        settings: EndlessSettings,
-    ) -> CoreResult<EndlessSettings> {
+        previous: EndlessSettings,
+        edit: Option<EndlessSettings>,
+        replay: bool,
+        use_local: Option<bool>,
+    ) -> CoreResult<EndlessState> {
         self.endless
-            .update_endless_settings(settings, self.is_offline_only())
+            .sync_endless_settings(previous, edit, replay, use_local, self.is_offline_only())
             .await
     }
 

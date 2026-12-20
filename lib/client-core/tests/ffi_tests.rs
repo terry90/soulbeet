@@ -240,7 +240,8 @@ fn non_tokio_thread_sync_and_async_calls_never_panic() {
         .unwrap();
         futures::executor::block_on(handle2.set_soulbeet_auth(FfiSoulbeetAuth::None)).unwrap();
 
-        let session = FfiPersistedPlaybackSession {
+        let mut session = FfiPersistedPlaybackSession {
+            active_play: Some(ffi_active_play("trk-2")),
             queue_track_ids: vec!["trk-1".into(), "trk-2".into()],
             shuffle_order: vec![1, 0],
             endless_indices: vec![0],
@@ -251,6 +252,8 @@ fn non_tokio_thread_sync_and_async_calls_never_panic() {
             updated_at: 1_700_000_000,
         };
         futures::executor::block_on(handle2.save_playback_session(session.clone())).unwrap();
+        // The queued save completed after sign-out. Only the permission must be gone.
+        session.active_play.as_mut().unwrap().generation = None;
         let loaded = futures::executor::block_on(handle2.load_playback_session())
             .unwrap()
             .expect("session should persist");
@@ -831,6 +834,7 @@ async fn event_listener_callbacks_fire_and_reentrancy_never_deadlocks() {
     handle.connect_ws(5).await.unwrap();
     handle
         .connect_update_state(FfiPlaybackSnapshot {
+            active_play: None,
             song_id: Some("trk-1".into()),
             title: Some("One More Time".into()),
             artist: Some("Daft Punk".into()),
@@ -1007,6 +1011,7 @@ async fn validation_rejects_invalid_rating_and_non_finite_volume_and_resets_dead
     for bad_vol in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let err = handle
             .connect_update_state(FfiPlaybackSnapshot {
+                active_play: None,
                 song_id: None,
                 title: None,
                 artist: None,
@@ -1706,11 +1711,27 @@ async fn ffi_sharing_roundtrip_and_error_mapping() {
     handle.shutdown().await.unwrap();
 }
 
+fn ffi_active_play(song_id: &str) -> client_core::ffi::FfiActiveDiscoveryPlay {
+    client_core::ffi::FfiActiveDiscoveryPlay {
+        play_id: "play-2".into(),
+        song_id: song_id.into(),
+        discovery_track_id: Some("mix-1".into()),
+        started_at_ms: 1_700_000_000_000,
+        expected_server: "https://music.example".into(),
+        expected_user_id: "listener".into(),
+        generation: Some(3),
+        is_preview: Some(true),
+        listened_ms: 9_000,
+        submitted: false,
+    }
+}
+
 #[test]
 fn ffi_connect_endless_snapshot_and_command_roundtrip() {
     use client_core::models::{ConnectCommandDto, PlaybackSnapshotDto};
 
     let ffi_snap = FfiPlaybackSnapshot {
+        active_play: Some(ffi_active_play("song-e1")),
         song_id: Some("song-e1".into()),
         title: Some("Track".into()),
         artist: Some("Artist".into()),
@@ -1758,26 +1779,33 @@ async fn ffi_endless_methods_and_settings_roundtrip() {
         .unwrap();
     assert!(!handle.is_sonic_available().await.unwrap());
 
-    let defaults = handle.get_endless_settings().await.unwrap();
-    assert!(defaults.enabled);
-    assert_eq!(defaults.feel, FfiEndlessFeel::Balanced);
-    assert_eq!(defaults.batch_size, 5);
-    assert_eq!(defaults.trigger_remaining, 2);
-    assert!(!defaults.include_discovery);
-
-    let updated = handle
-        .update_endless_settings(FfiEndlessSettings {
-            enabled: false,
-            feel: FfiEndlessFeel::Adventurous,
-            batch_size: 7,
-            trigger_remaining: 3,
-            include_discovery: true,
-        })
+    let defaults = FfiEndlessSettings::from(client_core::EndlessSettings::default());
+    let initial = handle
+        .sync_endless_settings(defaults.clone(), None, false, None)
         .await
         .unwrap();
-    assert_eq!(updated.feel, FfiEndlessFeel::Adventurous);
-    assert_eq!(updated.batch_size, 7);
-    assert_eq!(handle.get_endless_settings().await.unwrap(), updated);
+    assert_eq!(initial.settings, defaults);
+    assert_eq!(initial.sync, client_core::EndlessSync::Current);
+
+    let updated = handle
+        .sync_endless_settings(
+            defaults.clone(),
+            Some(FfiEndlessSettings {
+                enabled: false,
+                feel: FfiEndlessFeel::Adventurous,
+                batch_size: 7,
+                trigger_remaining: 3,
+                include_discovery: true,
+            }),
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.settings.feel, FfiEndlessFeel::Adventurous);
+    assert_eq!(updated.settings.batch_size, 7);
+    let restored = handle.sync_endless_settings(defaults, None, false, None).await.unwrap();
+    assert_eq!(restored, updated);
 
     let empty_resp = handle
         .endless_next(FfiEndlessRequest {

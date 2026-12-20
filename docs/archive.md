@@ -1,6 +1,6 @@
 # Internet Archive
 
-The Internet Archive download source finds albums and tracks on archive.org and downloads them inside Soulbeet. It needs no account, no key and nothing to install. It is off until an admin turns it on in **Settings > Connections & Backends**.
+The Internet Archive download source finds albums and tracks on archive.org and downloads them inside Soulbeet. It needs no account, no key and nothing to install. It is off until an admin turns it on in **Settings > Connections**.
 
 ## What it offers
 
@@ -41,7 +41,7 @@ The status line reads what archive.org answered Soulbeet's last request, when th
 
 ## Turning it off
 
-Turning it off stops its searches and its unfinished downloads, deletes their partial files and forgets their records. Downloads still waiting on it fail with "Internet Archive is turned off in Settings > Config > Connections". Files it finished stay in their batch folders.
+Turning it off stops its searches and its unfinished downloads, deletes their partial files and forgets their records. Downloads still waiting on it fail with "Internet Archive is turned off in Settings > Connections". Files it finished stay in their batch folders.
 
 ## What archive.org sees
 

@@ -177,11 +177,11 @@ impl SsoError {
             SsoError::Denied => "Single sign-on was cancelled or refused by the provider.",
             SsoError::NotRegistered => {
                 "No Soulbeet account is linked to this single sign-on identity. Sign in with \
-                 your password first, then link single sign-on in Settings > Users."
+                 your password first, then link single sign-on in Settings > Account."
             }
             SsoError::AccountExists => {
                 "A Soulbeet account with this username already exists. Sign in with its \
-                 password, then link single sign-on in Settings > Users."
+                 password, then link single sign-on in Settings > Account."
             }
             SsoError::Conflict => "This username is linked to another single sign-on identity.",
             SsoError::Disabled => "Single sign-on is not configured on this server.",
@@ -283,9 +283,8 @@ pub enum PasswordProof {
 
 /// Why an account without a password can neither link single sign-on nor
 /// set a password itself, and what the password an admin sets costs it.
-pub const NO_PASSWORD: &str = "This account has no password. Ask an admin to set one in \
-     Settings > Users. If single sign-on is linked, that removes the link, so link it again \
-     from Settings after.";
+pub const NO_PASSWORD: &str = "Ask an admin to set a password in Settings > Users & Libraries. \
+     This removes any single sign-on link. You can link it again in Settings > Account.";
 
 /// What the owner of an account linked to single sign-on can do before
 /// unlinking it, when it has no password (see `PasswordProof::NoPassword`):
@@ -335,7 +334,7 @@ mod sso_error_tests {
             let message = error.message();
             assert!(message.contains("Sign in with"), "{message}");
             assert!(
-                message.ends_with("then link single sign-on in Settings > Users."),
+                message.ends_with("then link single sign-on in Settings > Account."),
                 "{message}"
             );
         }

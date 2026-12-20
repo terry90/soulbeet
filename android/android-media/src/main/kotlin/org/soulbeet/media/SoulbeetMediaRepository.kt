@@ -1,11 +1,20 @@
 package org.soulbeet.media
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.soulbeet.core.FfiActiveDiscoveryPlay
+import org.soulbeet.core.FfiDiscoveryHistory
 import org.soulbeet.core.FfiAudioQualityProfile
 import org.soulbeet.core.FfiEndlessFeel
+import org.soulbeet.core.FfiEndlessSettings
+import org.soulbeet.core.FfiEndlessSync
+import org.soulbeet.corebindings.CoreClient
+import java.util.concurrent.atomic.AtomicLong
 import java.util.Locale
 
 const val ENDLESS_FEEL_TIGHT: String = "tight"
@@ -87,12 +96,18 @@ data class MediaPlaybackUiState(
     val endlessEnabled: Boolean = true,
     val endlessFeel: String = ENDLESS_FEEL_BALANCED,
     val endlessLoading: Boolean = false,
+    val endlessSync: FfiEndlessSync = FfiEndlessSync.LOADING,
     val endlessBatchSize: Int = DEFAULT_ENDLESS_BATCH_SIZE,
     val endlessTriggerRemaining: Int = DEFAULT_ENDLESS_TRIGGER_REMAINING,
     val endlessIncludeDiscovery: Boolean = false,
     val isRemoteControlling: Boolean = false,
     val lastError: String? = null,
+    val activePlay: FfiActiveDiscoveryPlay? = null,
 ) {
+    val previewCanCount: Boolean
+        get() = activePlay?.isPreview == true && activePlay.generation != null &&
+            (durationMs <= 0L || durationMs >= ScrobbleTracker.MIN_SCROBBLE_DURATION_MS)
+
     fun toTrackActionContext(): TrackActionContext? {
         val id = currentTrackId?.takeIf { it.isNotBlank() } ?: return null
         return TrackActionContext(
@@ -177,6 +192,25 @@ class SoulbeetMediaRepository {
         _pendingDropTrackIds.update { it - clean }
     }
 
+    internal var transferClock: ((String, Boolean) -> FfiActiveDiscoveryPlay?)? = null
+
+    fun freezeTransfer(playId: String, frozen: Boolean): FfiActiveDiscoveryPlay? =
+        transferClock?.invoke(playId, frozen)
+
+    fun onDiscoveryHistoryChanged(policy: FfiDiscoveryHistory?) {
+        _playbackState.update { state ->
+            val play = state.activePlay ?: return@update state
+            if (play.generation == null || play.submitted) return@update state
+            if (policy != null && policy.enabled && policy.generation == play.generation &&
+                policy.userId == play.expectedUserId && policy.server == play.expectedServer
+            ) state else state.copy(activePlay = play.copy(generation = null))
+        }
+    }
+
+    internal fun updatePlay(active: FfiActiveDiscoveryPlay?) {
+        _playbackState.update { it.copy(activePlay = active) }
+    }
+
     fun updateActiveTrack(
         trackId: String?,
         title: String,
@@ -193,11 +227,13 @@ class SoulbeetMediaRepository {
         sourceLabel: String?,
         queueTrackMetas: List<QueueTrackMeta> = emptyList(),
         shuffleOrder: List<Int> = emptyList(),
+        activePlay: FfiActiveDiscoveryPlay? = null,
     ) {
         _playbackState.update { prev ->
             val sameTrack = prev.currentTrackId == trackId
             prev.copy(
                 currentTrackId = trackId,
+                activePlay = activePlay,
                 title = title,
                 artist = artist,
                 album = album,
@@ -230,11 +266,13 @@ class SoulbeetMediaRepository {
         isSeekPending: Boolean? = null,
         isCurrentItemSeekable: Boolean? = null,
         playWhenReady: Boolean? = null,
+        activePlay: FfiActiveDiscoveryPlay? = null,
     ) {
         _playbackState.update { prev ->
             prev.copy(
                 isPlaying = isPlaying,
                 playWhenReady = playWhenReady ?: prev.playWhenReady,
+                activePlay = activePlay ?: prev.activePlay,
                 isBuffering = isBuffering,
                 positionMs = positionMs.coerceAtLeast(0L),
                 bufferedPositionMs = bufferedPositionMs?.coerceAtLeast(0L) ?: prev.bufferedPositionMs,
@@ -285,6 +323,72 @@ class SoulbeetMediaRepository {
                 currentIndex = currentIndex.coerceAtLeast(0),
             )
         }
+    }
+
+    private val endlessMutex = Mutex()
+    private val endlessGeneration = AtomicLong()
+
+    private fun MediaPlaybackUiState.endlessSettings() = FfiEndlessSettings(
+        enabled = endlessEnabled,
+        feel = parseEndlessFeel(endlessFeel),
+        batchSize = endlessBatchSize.toUInt(),
+        triggerRemaining = endlessTriggerRemaining.toUInt(),
+        includeDiscovery = endlessIncludeDiscovery,
+    )
+
+    private fun applyEndless(settings: FfiEndlessSettings, sync: FfiEndlessSync) {
+        _playbackState.update {
+            it.copy(
+                endlessEnabled = settings.enabled,
+                endlessFeel = endlessFeelToKey(settings.feel),
+                endlessBatchSize = settings.batchSize.toInt(),
+                endlessTriggerRemaining = settings.triggerRemaining.toInt(),
+                endlessIncludeDiscovery = settings.includeDiscovery,
+                endlessSync = sync,
+            )
+        }
+    }
+
+    // Phone and car share a single ordered stream of edits. Only the newest response
+    // can refresh the active session, even when a read completes during a gesture.
+    suspend fun syncEndlessSettings(
+        core: CoreClient,
+        isCurrent: () -> Boolean,
+        replay: Boolean = false,
+        useLocal: Boolean? = null,
+        edit: ((FfiEndlessSettings) -> FfiEndlessSettings)? = null,
+    ): FfiEndlessSettings? {
+        if (!isCurrent()) return null
+        val before = playbackState.value.endlessSettings()
+        val after = edit?.invoke(before)
+        if (after == before) return null
+        val generation = endlessGeneration.incrementAndGet()
+        if (after != null) applyEndless(after, playbackState.value.endlessSync)
+        return endlessMutex.withLock {
+            if (!isCurrent()) return@withLock null
+            val result = try {
+                core.syncEndlessSettings(before, after, replay, useLocal)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (generation == endlessGeneration.get() && isCurrent()) {
+                    _playbackState.update { it.copy(endlessSync = FfiEndlessSync.UNAVAILABLE) }
+                }
+                return@withLock null
+            }
+            if (generation != endlessGeneration.get() || !isCurrent()) return@withLock null
+            if (result.sync == FfiEndlessSync.UNAVAILABLE) {
+                _playbackState.update { it.copy(endlessSync = result.sync) }
+                return@withLock null
+            }
+            applyEndless(result.settings, result.sync)
+            result.settings.takeIf { it != before || after != null }
+        }
+    }
+
+    fun clearEndlessSettings() {
+        endlessGeneration.incrementAndGet()
+        applyEndless(MediaPlaybackUiState().endlessSettings(), FfiEndlessSync.LOADING)
     }
 
     fun updateEndlessSettings(
@@ -382,6 +486,7 @@ class SoulbeetMediaRepository {
         _playbackState.update { prev ->
             prev.copy(
                 currentTrackId = null,
+                activePlay = null,
                 title = "",
                 artist = "",
                 album = "",
@@ -410,6 +515,7 @@ class SoulbeetMediaRepository {
     }
 
     fun reset() {
+        endlessGeneration.incrementAndGet()
         sequentialTrackId = null
         awaitingFullStream = false
         _streamBaseOffsetMs.value = 0L

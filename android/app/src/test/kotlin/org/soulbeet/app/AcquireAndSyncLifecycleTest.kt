@@ -34,6 +34,7 @@ import org.soulbeet.app.ui.screens.formatFriendlySourceLabel
 import org.soulbeet.app.ui.screens.isLosslessQuality
 import org.soulbeet.app.ui.screens.normalizeQualityBadge
 import org.json.JSONObject
+import org.soulbeet.media.PlaybackContinuation
 import org.soulbeet.core.FfiAcquireAndPlayEvent
 import org.soulbeet.core.FfiAcquireAndPlayStage
 import org.soulbeet.core.FfiAcquireChoiceCandidate
@@ -208,6 +209,7 @@ class AcquireAndSyncLifecycleTest {
             repeatMode: Int?,
             isAlbumContext: Boolean,
             queueEndless: List<Boolean>,
+            continuation: PlaybackContinuation?,
         ) = Unit
     }
 

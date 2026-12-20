@@ -1,11 +1,4 @@
-//! On-Keep-only background archival FLAC upgrades.
-//!
-//! Tracks acquired through a fast lossy path are recorded in `fast_acquisitions`
-//! without scheduling any archival replacement. Only when a user explicitly keeps,
-//! stars, or promotes the track does Soulbeet enqueue a low-priority background
-//! upgrade job that hunts for a lossless (FLAC) copy on the archival backend
-//! (Soulseek by default) and imports it into the library with guarded replacement,
-//! preserving Navidrome track identity, ratings, and playlist memberships.
+//! Background lossless upgrades for eligible downloads and explicit requests.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -220,10 +213,82 @@ fn count_dir_audio_files(dir: &Path) -> usize {
 
 enum TrackContextLookup {
     Found(Box<ArchivalTrackContext>, PreviewedFile),
+    ImportedAsIs,
     /// Navidrome was reachable and confirmed the original track no longer exists in the library.
     DeletedInLibrary,
     /// Navidrome was unreachable or errored, so existence could not be confirmed.
     Unavailable,
+}
+
+async fn untagged_acquisition_in(
+    db: &SqlitePool,
+    user_id: &str,
+    acquisition_id: Option<&str>,
+    song_id: Option<&str>,
+) -> Result<bool, String> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM fast_acquisitions \
+         WHERE user_id = ? AND imported_as_is != 0 AND (id = ? OR navidrome_song_id = ?))",
+    )
+    .bind(user_id)
+    .bind(acquisition_id)
+    .bind(song_id)
+    .fetch_one(db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// A queued download can outlive the original file. Check both download retries
+/// and personal folder registrations, which have no acquisition row of their own.
+pub(crate) async fn imported_as_is_in(
+    db: &SqlitePool,
+    user_id: &str,
+    original: &PreviewedFile,
+) -> Result<bool, String> {
+    if untagged_acquisition_in(db, user_id, None, Some(&original.song_id)).await? {
+        return Ok(true);
+    }
+
+    // A unit is a single file, an album, or an album containing disc folders.
+    let path = &original.path;
+    let parent = path.parent();
+    let album = parent
+        .filter(|dir| {
+            dir.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(soulbeet::matching::path::is_disc_folder)
+        })
+        .and_then(Path::parent);
+    let manifests: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT i.audio_files_json FROM library_import_batches b \
+         JOIN library_import_items i ON i.batch_id = b.id \
+         WHERE b.user_id = ? AND b.mode = 'register_as_is' \
+           AND i.source_path IN (?, ?, ?) \
+           AND (i.status IN ('importing', 'imported') OR \
+                (i.status = 'pending' AND b.status IN ('queued', 'running', 'paused')))",
+    )
+    .bind(user_id)
+    .bind(path.to_str())
+    .bind(parent.and_then(Path::to_str))
+    .bind(album.and_then(Path::to_str))
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    for manifest in manifests {
+        let Some(json) = manifest else {
+            // Legacy registrations stored only the unit path.
+            return Ok(true);
+        };
+        let files: Vec<crate::models::library_import::ManifestFile> =
+            serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        if files
+            .iter()
+            .any(|file| file.path == original.path && file.identity == original.file)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Captures Navidrome annotations (rating, star, static playlists) and album membership
@@ -336,6 +401,13 @@ async fn capture_track_context(
         path,
         file,
     };
+    if upgrade.trigger_reason != "manual" {
+        match imported_as_is_in(db, uid.as_str(), &original).await {
+            Ok(true) => return TrackContextLookup::ImportedAsIs,
+            Err(_) => return TrackContextLookup::Unavailable,
+            Ok(false) => {}
+        }
+    }
 
     let annotations = match try_snapshot_song_annotations(&navi, &song, &ctx.username).await {
         Ok(capture) => {
@@ -1014,8 +1086,7 @@ async fn complete_upgrade(
     Ok(FinalizeOutcome::Completed)
 }
 
-/// Records a fast-acquired track so a future Keep/Star/Promote knows its codec
-/// and backend. Does NOT schedule an archival upgrade on its own (On-Keep only).
+/// Records a download without scheduling an upgrade.
 pub async fn record_fast_acquisition_in(
     db: &SqlitePool,
     item: NewFastAcquisition<'_>,
@@ -1082,7 +1153,7 @@ pub(crate) async fn record_indexed_import_in(
     untagged_per_item: &[bool],
     job_ids: &[String],
 ) {
-    if songs.is_empty() {
+    if songs.is_empty() || songs.len() != items.len() || songs.len() != untagged_per_item.len() {
         return;
     }
 
@@ -1095,10 +1166,10 @@ pub(crate) async fn record_indexed_import_in(
 
     // Never re-record or re-queue an archival upgrade's own ledger job.
     for job_id in &unique_jobs {
-        if ArchivalUpgradeRow::is_archival_job_in(db, job_id)
-            .await
-            .unwrap_or(false)
-        {
+        if !matches!(
+            ArchivalUpgradeRow::is_archival_job_in(db, job_id).await,
+            Ok(false)
+        ) {
             return;
         }
     }
@@ -1153,14 +1224,16 @@ pub(crate) async fn record_indexed_import_in(
         .copied()
         .unwrap_or(DEFAULT_DOWNLOAD_BACKEND);
 
-    for (idx, song) in songs.iter().enumerate() {
-        let item = items.get(idx);
-        let untagged = untagged_per_item.get(idx).copied().unwrap_or(false);
+    for ((song, item), &untagged) in songs.iter().zip(items).zip(untagged_per_item) {
+        if song.song_id.trim().is_empty() {
+            continue;
+        }
         let row_backend = if let Some(b) = uniform_backend {
             b
         } else {
             let item_stem = item
-                .and_then(|i| i.path.file_stem())
+                .path
+                .file_stem()
                 .and_then(|s| s.to_str())
                 .map(|s| s.to_ascii_lowercase());
             item_stem
@@ -1194,14 +1267,14 @@ pub(crate) async fn record_indexed_import_in(
             .artist
             .as_deref()
             .filter(|a| !a.trim().is_empty())
-            .or_else(|| item.map(|i| i.artist.as_str()).filter(|a| !a.trim().is_empty()));
+            .or_else(|| (!item.artist.trim().is_empty()).then_some(item.artist.as_str()));
         let Some(artist) = artist else {
             continue;
         };
         let title = if !song.title.trim().is_empty() {
             song.title.as_str()
-        } else if let Some(it) = item {
-            it.title.as_str()
+        } else if !item.title.trim().is_empty() {
+            item.title.as_str()
         } else {
             continue;
         };
@@ -1209,12 +1282,12 @@ pub(crate) async fn record_indexed_import_in(
             .album
             .as_deref()
             .filter(|a| !a.trim().is_empty())
-            .or_else(|| item.map(|i| i.album.as_str()).filter(|a| !a.trim().is_empty()));
+            .or_else(|| (!item.album.trim().is_empty()).then_some(item.album.as_str()));
 
         let recording_mbid = if untagged {
             None
         } else {
-            item.and_then(|i| i.recording_mbid.as_deref())
+            item.recording_mbid.as_deref()
                 .filter(|m| !m.trim().is_empty())
                 .or_else(|| {
                     song.recording_mbid
@@ -1527,9 +1600,9 @@ async fn enqueue_upgrade_inner(
                 req.duration_s.filter(|&s| s > 0).or(fast_duration_s),
             )
         }
+        // A codec and recording ID on a personal file do not identify a Soulbeet download.
+        None if reason != "manual" => return Ok(ArchivalUpgradeOutcome::NotFastAcquired),
         None => {
-            // If no fast_acquisitions record exists, only allow an explicit lossy codec
-            // on a manual/keep request when the caller also identifies an owned target folder.
             let Some(codec) = req.codec.as_deref().map(str::trim).filter(|c| !c.is_empty()) else {
                 return Ok(ArchivalUpgradeOutcome::NotFastAcquired);
             };
@@ -2053,6 +2126,46 @@ pub(crate) async fn process_next_upgrade_with_deps_in(
         return Ok(WorkerTickOutcome::Idle);
     };
 
+    // A settings read failure must leave automatic work queued.
+    if upgrade.trigger_reason != "manual" {
+        let settings = UserSettings::get_in(db, &upgrade.user_id)
+            .await
+            .map_err(|e| database_failure(Stage::SourceSearch, e))?;
+        let cancelled = settings.archival_upgrade_mode == ArchivalUpgradeMode::Off
+            || (settings.archival_upgrade_mode == ArchivalUpgradeMode::KeptOnly
+                && upgrade.trigger_reason == "auto_upgrade");
+        let untagged = untagged_acquisition_in(
+            db,
+            &upgrade.user_id,
+            upgrade.fast_acquisition_id.as_deref(),
+            upgrade.navidrome_song_id.as_deref(),
+        )
+        .await
+        .map_err(|e| database_failure(Stage::SourceSearch, e))?;
+        if cancelled || untagged {
+            let reason = if untagged {
+                "This song was imported with its original tags."
+            } else {
+                "Automatic upgrades are turned off for this song."
+            }
+            .to_string();
+            mark_upgrade_status_in(
+                db,
+                &upgrade.id,
+                ArchivalUpgradeStatus::Failed,
+                None,
+                MAX_UPGRADE_ATTEMPTS,
+                Some(&reason),
+            )
+            .await
+            .map_err(|e| database_failure(Stage::SourceSearch, e))?;
+            return Ok(WorkerTickOutcome::Failed {
+                upgrade_id: upgrade.id,
+                reason,
+            });
+        }
+    }
+
     let backend = match backends.get(archival_backend_id).await {
         Ok(b) => b,
         Err(e) => {
@@ -2099,35 +2212,6 @@ pub(crate) async fn process_next_upgrade_with_deps_in(
         username: user.username.clone(),
         role: user.role,
     };
-
-    // Respect live ArchivalUpgradeMode changes so switching upgrades to Off (or KeptOnly for
-    // bulk auto_upgrade jobs) stops already-queued non-manual work instead of running Soulseek
-    // searches behind the user's back.
-    if upgrade.trigger_reason != "manual" {
-        if let Ok(settings) = UserSettings::get_in(db, &upgrade.user_id).await {
-            let cancelled = settings.archival_upgrade_mode == ArchivalUpgradeMode::Off
-                || (settings.archival_upgrade_mode == ArchivalUpgradeMode::KeptOnly
-                    && upgrade.trigger_reason == "auto_upgrade");
-            if cancelled {
-                let reason =
-                    "Cancelled: Automatic FLAC Upgrades setting was changed in Settings"
-                        .to_string();
-                let _ = mark_upgrade_status_in(
-                    db,
-                    &upgrade.id,
-                    ArchivalUpgradeStatus::Failed,
-                    None,
-                    MAX_UPGRADE_ATTEMPTS,
-                    Some(&reason),
-                )
-                .await;
-                return Ok(WorkerTickOutcome::Failed {
-                    upgrade_id: upgrade.id,
-                    reason,
-                });
-            }
-        }
-    }
 
     let folder: Folder = match folders::owned_in(db, &ctx, &upgrade.folder_id).await {
         Ok(f) => f,
@@ -2302,6 +2386,23 @@ pub(crate) async fn process_next_upgrade_with_deps_in(
     };
     let (captured_track_ctx, original) = match lookup {
         TrackContextLookup::Found(track_ctx, original) => (track_ctx, original),
+        TrackContextLookup::ImportedAsIs => {
+            let reason = "The original was imported with its files left untouched.".to_string();
+            mark_upgrade_status_in(
+                db,
+                &upgrade.id,
+                ArchivalUpgradeStatus::Failed,
+                None,
+                MAX_UPGRADE_ATTEMPTS,
+                Some(&reason),
+            )
+            .await
+            .map_err(|e| database_failure(Stage::Enqueue, e))?;
+            return Ok(WorkerTickOutcome::Failed {
+                upgrade_id: upgrade.id,
+                reason,
+            });
+        }
         TrackContextLookup::Unavailable => {
             let reason = "Could not confirm the original song in your library".to_string();
             let exhausted = upgrade.attempts + 1 >= MAX_UPGRADE_ATTEMPTS;
@@ -2765,6 +2866,41 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(unknown_outcome, ArchivalUpgradeOutcome::NotFastAcquired);
+    }
+
+    #[tokio::test]
+    async fn a_personal_file_with_a_recording_id_requires_a_manual_upgrade() {
+        let db = test_db::migrated().await;
+        let (ctx, folder_id, _dir) = seed_user_and_folder(&db).await;
+        let mut req = TriggerArchivalUpgradeRequest {
+            navidrome_song_id: Some("personal-song".into()),
+            discovery_track_id: None,
+            artist: "Artist".into(),
+            title: "Song".into(),
+            album: Some("Album".into()),
+            recording_mbid: Some("recording".into()),
+            folder_id: Some(folder_id),
+            codec: Some("mp3".into()),
+            duration_s: Some(200),
+            trigger_reason: "keep".into(),
+        };
+        assert_eq!(
+            enqueue_auto_upgrade_in(&db, &ctx, &req).await.unwrap(),
+            ArchivalUpgradeOutcome::NotFastAcquired
+        );
+        for reason in ["keep", "star", "promote"] {
+            req.trigger_reason = reason.into();
+            assert_eq!(
+                enqueue_on_keep_in(&db, &ctx, &req).await.unwrap(),
+                ArchivalUpgradeOutcome::NotFastAcquired
+            );
+        }
+        assert!(list_for_user_in(&db, &ctx).await.unwrap().is_empty());
+        req.trigger_reason = "manual".into();
+        assert!(matches!(
+            enqueue_on_keep_in(&db, &ctx, &req).await.unwrap(),
+            ArchivalUpgradeOutcome::Enqueued { .. }
+        ));
     }
 
     #[tokio::test]
@@ -5250,20 +5386,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn all_lossy_mode_auto_enqueues_on_indexed_import_and_deduplicates() {
+    async fn default_mode_skips_untagged_imports_and_upgrades_each_matched_download_once() {
         let db = crate::db::test_db::migrated().await;
         let (ctx, _folder_id, _dir) = seed_user_and_folder(&db).await;
-
-        UserSettings::upsert_in(
-            &db,
-            &ctx.user_id,
-            crate::models::user_settings::UpdateUserSettings {
-                archival_upgrade_mode: Some(ArchivalUpgradeMode::AllLossy),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
 
         let items = vec![ImportedItem {
             path: PathBuf::from("/music/Kowloon/Wake Up.opus"),
@@ -5303,6 +5428,11 @@ mod tests {
         )
         .with_backend("ytdlp")];
 
+        record_indexed_import_in(&db, &ctx.id(), &items, &songs, &rows, &[true], &[]).await;
+        assert!(list_for_user_in(&db, &ctx).await.unwrap().is_empty());
+        record_indexed_import_in(&db, &ctx.id(), &items, &songs, &rows, &[], &[]).await;
+        assert!(list_for_user_in(&db, &ctx).await.unwrap().is_empty());
+        // A later matched acquisition at the same song ID is eligible.
         record_indexed_import_in(&db, &ctx.id(), &items, &songs, &rows, &[false], &[]).await;
         // Calling a second time (e.g., acquire_play finalize_ready) must remain idempotent.
         record_indexed_import_in(&db, &ctx.id(), &items, &songs, &rows, &[false], &[]).await;
@@ -5313,6 +5443,21 @@ mod tests {
         assert_eq!(jobs[0].original_codec, "opus");
         assert_eq!(jobs[0].original_backend, "ytdlp");
         assert_eq!(jobs[0].recording_mbid.as_deref(), Some("mbid-yt-auto-1"));
+
+        // A subsequent as-is import must stop the old job before any backend lookup.
+        record_indexed_import_in(&db, &ctx.id(), &items, &songs, &rows, &[true], &[]).await;
+        let outcome = process_next_upgrade_in(
+            &db,
+            &Ledger::start(db.clone()),
+            &StubBackends::default(),
+            "unavailable",
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            outcome,
+            WorkerTickOutcome::Failed { upgrade_id, .. } if upgrade_id == jobs[0].id
+        ));
     }
 
     #[tokio::test]

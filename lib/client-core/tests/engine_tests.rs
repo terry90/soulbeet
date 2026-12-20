@@ -39,6 +39,9 @@ use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Notify};
 
+#[path = "engine/discovery_play.rs"]
+mod discovery_play;
+
 #[derive(Default)]
 struct StubState {
     base_url: Mutex<String>,
@@ -1777,12 +1780,55 @@ async fn manual_pins_survive_offline_and_recheck_files_without_restoring_removed
     assert!(core.list_pinned_targets().await.unwrap().is_empty());
 }
 
+// These transport fixtures bypass library sync. Seed its completed, account-scoped map.
+async fn seed_confirmed_library(
+    core: &SoulbeetCore,
+    server: &str,
+    auth: SoulbeetAuth,
+    ids: &[&str],
+) {
+    use sha2::{Digest, Sha256};
+    let (name, value) = auth.header_name_and_value();
+    let owner = Sha256::new()
+        .chain_update(server)
+        .chain_update([0])
+        .chain_update(name)
+        .chain_update(value)
+        .finalize();
+    for id in ids {
+        sqlx::query(
+            "INSERT OR IGNORE INTO tracks (id, title, artist_name, album_name, updated_at)
+             VALUES (?, 'Title', 'Artist', 'Album', 1)",
+        )
+        .bind(id)
+        .execute(core.pool())
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM unchecked_discovery_tracks WHERE song_id = ?")
+            .bind(id)
+            .execute(core.pool())
+            .await
+            .unwrap();
+    }
+    client_core::db::set_cursor(core.pool(), "discovery_map", &format!("{owner:x}"))
+        .await
+        .unwrap();
+}
+
 async fn restored_outbox(dir: &TempDir) -> (Arc<StubState>, SoulbeetCore) {
     let state = Arc::new(StubState::default());
     let base_url = start_stub_server(state.clone()).await;
-    let mut cfg = test_config(dir, Some(base_url), 10_000_000);
+    let mut cfg = test_config(dir, Some(base_url.clone()), 10_000_000);
     cfg.navidrome = None;
-    (state, SoulbeetCore::init(cfg).await.unwrap())
+    let core = SoulbeetCore::init(cfg).await.unwrap();
+    seed_confirmed_library(
+        &core,
+        &base_url,
+        SoulbeetAuth::SessionCookie("test-token".into()),
+        &["s1", "s2"],
+    )
+    .await;
+    (state, core)
 }
 
 fn queued_play(id: &str) -> OutboxMutation {
@@ -1961,6 +2007,13 @@ async fn outbox_bootstrap_failure_preserves_attempts_and_song_order() {
     core.set_soulbeet_auth(Some(SoulbeetAuth::Bearer("rotated".into())))
         .await;
     core.fetch_bootstrap().await.unwrap();
+    seed_confirmed_library(
+        &core,
+        &state.base_url.lock().await.clone(),
+        SoulbeetAuth::Bearer("rotated".into()),
+        &["s1", "s2"],
+    )
+    .await;
     assert_eq!(core.drain_outbox().await.unwrap().replayed, 3);
     assert_eq!(state.bootstrap_hits.load(Ordering::SeqCst), 3);
     assert_eq!(
@@ -2028,6 +2081,13 @@ async fn outbox_enforces_409_retryable_fifo_backoff_dead_letters_permanent_and_s
     core.sync_now(true).await.unwrap();
 
     // Enqueue 3 sequential mutations for s1 + 1 permanent-failing drop for s3 + 1 independent keep for s2
+    seed_confirmed_library(
+        &core,
+        &state.base_url.lock().await.clone(),
+        SoulbeetAuth::SessionCookie("test-token".into()),
+        &["s1"],
+    )
+    .await;
     core.enqueue_mutation(OutboxMutation::Star {
         song_id: "s1".to_string(),
         starred: true,
@@ -2745,6 +2805,7 @@ async fn android_auto_browse_bounds_az_buckets_voice_search_and_ignition_resumpt
 
     // 6. Ignition resumption persists exact queue across session save/load
     let session = PersistedPlaybackSession {
+        active_play: None,
         queue_track_ids: vec!["tr-noel".to_string(), "tr-dp".to_string()],
         shuffle_order: vec![1, 0],
         endless_indices: vec![0],
@@ -2810,6 +2871,7 @@ async fn connect_ws_sends_query_params_decodes_binary_frames_prunes_snapshots_an
     }
 
     let snapshot = PlaybackSnapshotDto {
+        active_play: None,
         song_id: Some("s1".to_string()),
         title: Some("Get Lucky".to_string()),
         artist: Some("Daft Punk".to_string()),
@@ -3286,8 +3348,10 @@ async fn hardening_cache_pin_persistence_part_sweep_cover_art_lru_and_prefetch_r
     let art_dir = dir.path().join("cover_art");
     std::fs::create_dir_all(&audio_dir).unwrap();
     std::fs::create_dir_all(&art_dir).unwrap();
-    let orphan_audio = audio_dir.join("stale.1234.part");
-    let orphan_art = art_dir.join("stale-art.5678.part");
+    let orphan_audio = audio_dir.join(format!("stale.{}.part", uuid::Uuid::new_v4()));
+    let orphan_art = art_dir.join(format!("stale-art.{}.part", uuid::Uuid::new_v4()));
+    let unrelated = audio_dir.join("recording.1234.part");
+    std::fs::write(&unrelated, b"listener file").unwrap();
     std::fs::write(&orphan_audio, b"partial").unwrap();
     std::fs::write(&orphan_art, b"partial").unwrap();
 
@@ -3296,6 +3360,7 @@ async fn hardening_cache_pin_persistence_part_sweep_cover_art_lru_and_prefetch_r
         .unwrap();
     assert!(!orphan_audio.exists(), "init must sweep orphaned audio .part");
     assert!(!orphan_art.exists(), "init must sweep orphaned cover art .part");
+    assert_eq!(std::fs::read(&unrelated).unwrap(), b"listener file");
 
     core.sync_now(true).await.unwrap();
 
@@ -3487,6 +3552,13 @@ async fn hardening_outbox_concurrency_dead_letter_retry_after_and_url_redaction(
     );
 
     // 1. Concurrent drain_outbox() calls must dispatch each scrobble exactly once.
+    seed_confirmed_library(
+        &core,
+        &base_url,
+        SoulbeetAuth::Bearer("tok".into()),
+        &["s-conc", "s-perm50"],
+    )
+    .await;
     core.enqueue_mutation(OutboxMutation::Scrobble {
         song_id: "s-conc".into(),
         submission: true,
@@ -5349,6 +5421,13 @@ async fn sso_empty_token_end_to_end_sync_stream_pin_cover_scrobble_renewal_and_s
             "Bearer jwt-renewed".to_string()
         )]
     );
+    seed_confirmed_library(
+        &core,
+        &soulbeet_base,
+        SoulbeetAuth::Bearer("jwt-renewed".into()),
+        &["sso-song-1"],
+    )
+    .await;
     core.enqueue_mutation(OutboxMutation::Scrobble {
         song_id: "sso-song-1".into(),
         submission: true,
@@ -6944,6 +7023,13 @@ async fn discovery_tracks_hydrate_across_all_read_paths_and_suppress_outbox_scro
     }
 
     // Owned library track MUST still scrobble normally (both submission=false and submission=true).
+    seed_confirmed_library(
+        &core,
+        &base_url,
+        SoulbeetAuth::SessionCookie("test-token".into()),
+        &["owned-1"],
+    )
+    .await;
     let owned_np = core
         .enqueue_mutation(OutboxMutation::Scrobble {
             song_id: "owned-1".to_string(),
@@ -11413,6 +11499,7 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
     assert!(for_you.iter().any(|n| n.id == "playlist:pl-radar"));
     assert!(for_you.iter().any(|n| n.id == AUTO_FOR_YOU_TRIAGE));
     core.save_playback_session(&PersistedPlaybackSession {
+        active_play: None,
         queue_track_ids: vec!["trk-existing-null".into()],
         current_index: 0,
         position_ms: 87_250,

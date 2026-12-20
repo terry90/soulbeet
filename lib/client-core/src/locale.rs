@@ -21,14 +21,20 @@ pub const CURSOR_UI_LOCALE_DIRTY: &str = "ui_locale_dirty";
 /// `ui_locale` is `None` (System/Auto).
 pub const CURSOR_RESOLVED_LOCALE: &str = "resolved_locale";
 
-/// Shared in-memory mirror of the persisted UI locale preference and effective runtime [`Locale`].
-///
-/// Generation counters guard against concurrent local updates being clobbered by older in-flight
-/// HTTP flushes or async SQLite writes.
+#[derive(Default)]
+pub(crate) struct LocaleSync {
+    pub edit: u64,
+    pub bootstrap: u64,
+    pub unsupported: bool,
+    pub bootstrap_missing: bool,
+}
+
+/// Shared mirror of the persisted UI preference and effective runtime locale.
 pub struct LocaleState {
     preference: StdRwLock<Option<String>>,
     active: StdRwLock<Locale>,
-    pref_gen: AtomicU64,
+    pub(crate) sync: tokio::sync::Mutex<LocaleSync>,
+    pub(crate) push: tokio::sync::Mutex<()>,
     active_gen: AtomicU64,
     resolved_write_lock: tokio::sync::Mutex<()>,
 }
@@ -44,7 +50,8 @@ impl LocaleState {
         Self {
             preference: StdRwLock::new(preference),
             active: StdRwLock::new(active),
-            pref_gen: AtomicU64::new(0),
+            sync: Default::default(),
+            push: Default::default(),
             active_gen: AtomicU64::new(0),
             resolved_write_lock: tokio::sync::Mutex::new(()),
         }
@@ -87,16 +94,25 @@ impl LocaleState {
         self.active().bcp47().to_string()
     }
 
-    pub fn pref_generation(&self) -> u64 {
-        self.pref_gen.load(Ordering::SeqCst)
-    }
-
-    pub fn bump_pref_generation(&self) -> u64 {
-        self.pref_gen.fetch_add(1, Ordering::SeqCst) + 1
-    }
-
     pub fn active_generation(&self) -> u64 {
         self.active_gen.load(Ordering::SeqCst)
+    }
+
+    pub(crate) async fn save_preference(
+        &self,
+        pool: &SqlitePool,
+        preference: Option<Locale>,
+    ) -> CoreResult<()> {
+        if let Some(loc) = preference {
+            db::set_cursor(pool, CURSOR_UI_LOCALE, loc.bcp47()).await?;
+            let active_gen = self.set_active_in_memory(loc);
+            self.persist_resolved_if_current(pool, loc, active_gen)
+                .await?;
+        } else {
+            db::delete_cursor(pool, CURSOR_UI_LOCALE).await?;
+        }
+        self.set_preference_in_memory(preference.map(|loc| loc.bcp47().to_owned()));
+        Ok(())
     }
 
     pub fn set_preference_in_memory(&self, pref: Option<String>) {
@@ -168,6 +184,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
     use std::sync::{Arc, Mutex};
 
+    use axum::extract::State;
     use axum::http::StatusCode;
     use axum::routing::{get, post};
     use axum::{Json, Router};
@@ -195,92 +212,187 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
     struct MockLocaleServer {
         base_url: String,
-        server_locale: Arc<Mutex<Option<String>>>,
-        post_log: Arc<Mutex<Vec<Value>>>,
-        fail_settings_post: Arc<AtomicBool>,
+        server_locale: Mutex<Option<String>>,
+        post_log: Mutex<Vec<Value>>,
+        fail_settings_post: AtomicBool,
+        ignored_update: Mutex<Option<Value>>,
+        omit_bootstrap_locale: AtomicBool,
+        pause_first_post: AtomicBool,
+        post_started: tokio::sync::Notify,
+        resume_post: tokio::sync::Notify,
     }
 
-    async fn spawn_mock_locale_server(initial_locale: Option<&str>) -> MockLocaleServer {
-        let server_locale = Arc::new(Mutex::new(initial_locale.map(str::to_string)));
-        let post_log = Arc::new(Mutex::new(Vec::<Value>::new()));
-        let fail_settings_post = Arc::new(AtomicBool::new(false));
-
-        let loc_get = server_locale.clone();
-        let loc_post = server_locale.clone();
-        let log_post = post_log.clone();
-        let fail_post = fail_settings_post.clone();
-
-        let app = Router::new()
-            .route(
-                "/api/settings",
-                post(move |Json(body): Json<Value>| {
-                    let loc_post = loc_post.clone();
-                    let log_post = log_post.clone();
-                    let fail_post = fail_post.clone();
-                    async move {
-                        log_post.lock().unwrap().push(body.clone());
-                        if fail_post.load(AtomicOrdering::SeqCst) {
-                            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "boom"})));
-                        }
-                        if let Some(raw) = body
-                            .get("update")
-                            .and_then(|u| u.get("locale"))
-                            .and_then(Value::as_str)
-                        {
-                            let next = if raw.is_empty() || raw.eq_ignore_ascii_case("auto") {
-                                None
-                            } else {
-                                Some(raw.to_string())
-                            };
-                            *loc_post.lock().unwrap() = next;
-                        }
-                        let current = loc_post.lock().unwrap().clone();
-                        (StatusCode::OK, Json(json!({ "locale": current })))
-                    }
-                }),
-            )
-            .route(
-                "/api/client/bootstrap",
-                get(move || {
-                    let loc_get = loc_get.clone();
-                    async move {
-                        let current = loc_get.lock().unwrap().clone();
-                        Json(json!({
-                            "user_id": "u-1",
-                            "username": "alice",
-                            "is_admin": false,
-                            "navidrome": null,
-                            "capabilities": {
-                                "acquire_and_play": false,
-                                "connect_ws": true,
-                                "lyrics_fetch": false,
-                                "discovery": false,
-                                "multi_listener_guard": true,
-                                "sonic_analysis": false
-                            },
-                            "promote_threshold": 3,
-                            "auto_delete_enabled": false,
-                            "discovery_enabled": false,
-                            "locale": current
-                        }))
-                    }
-                }),
-            );
-
+    async fn spawn_mock_locale_server(initial_locale: Option<&str>) -> Arc<MockLocaleServer> {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let mock = Arc::new(MockLocaleServer {
+            base_url: format!("http://{addr}"),
+            server_locale: Mutex::new(initial_locale.map(str::to_string)),
+            ..Default::default()
+        });
+
+        async fn update(
+            State(mock): State<Arc<MockLocaleServer>>,
+            Json(body): Json<Value>,
+        ) -> (StatusCode, Json<Value>) {
+            mock.post_log.lock().unwrap().push(body.clone());
+            if mock.pause_first_post.swap(false, AtomicOrdering::SeqCst) {
+                mock.post_started.notify_one();
+                mock.resume_post.notified().await;
+            }
+            if let Some(reply) = mock.ignored_update.lock().unwrap().clone() {
+                return (StatusCode::OK, Json(reply));
+            }
+            if mock.fail_settings_post.load(AtomicOrdering::SeqCst) {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error": "boom"})),
+                );
+            }
+            let mut current = mock.server_locale.lock().unwrap();
+            if let Some(raw) = body["update"]["locale"].as_str() {
+                *current = if raw.is_empty() || raw.eq_ignore_ascii_case("auto") {
+                    None
+                } else {
+                    Some(raw.to_string())
+                };
+            }
+            (StatusCode::OK, Json(json!({ "locale": *current })))
+        }
+
+        async fn bootstrap(State(mock): State<Arc<MockLocaleServer>>) -> Json<Value> {
+            let mut reply = json!({
+                "user_id": "u-1",
+                "username": "alice",
+                "is_admin": false,
+                "navidrome": null
+            });
+            if !mock.omit_bootstrap_locale.load(AtomicOrdering::SeqCst) {
+                reply["locale"] = json!(*mock.server_locale.lock().unwrap());
+            }
+            Json(reply)
+        }
+
+        let app = Router::new()
+            .route("/api/settings", post(update))
+            .route("/api/client/bootstrap", get(bootstrap))
+            .with_state(mock.clone());
         tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
+        mock
+    }
 
-        MockLocaleServer {
-            base_url: format!("http://{addr}"),
-            server_locale,
-            post_log,
-            fail_settings_post,
+    #[tokio::test]
+    async fn omitted_bootstrap_locale_preserves_the_saved_choice_but_explicit_null_resets_it() {
+        let dir = TempDir::new().unwrap();
+        let mock = spawn_mock_locale_server(None).await;
+        let config = test_config(&dir, Some(mock.base_url.clone()), false);
+        let core = SoulbeetCore::init(config.clone()).await.unwrap();
+        core.set_locale_preference(Some("fr".into())).await.unwrap();
+        mock.omit_bootstrap_locale
+            .store(true, AtomicOrdering::SeqCst);
+        core.fetch_bootstrap().await.unwrap();
+        assert_eq!(core.get_locale_preference().as_deref(), Some("fr"));
+        drop(core);
+        let reopened = SoulbeetCore::init(config).await.unwrap();
+        assert_eq!(reopened.get_locale_preference().as_deref(), Some("fr"));
+        assert_eq!(reopened.get_active_locale(), "fr");
+
+        mock.omit_bootstrap_locale
+            .store(false, AtomicOrdering::SeqCst);
+        *mock.server_locale.lock().unwrap() = Some("xx".into());
+        reopened.fetch_bootstrap().await.unwrap();
+        assert_eq!(reopened.get_locale_preference().as_deref(), Some("fr"));
+        *mock.server_locale.lock().unwrap() = None;
+        reopened.fetch_bootstrap().await.unwrap();
+        assert_eq!(reopened.get_locale_preference(), None);
+        assert_eq!(mock.post_log.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn ignored_language_saves_stay_local_without_a_refresh_loop_until_server_upgrade() {
+        let dir = TempDir::new().unwrap();
+        let mock = spawn_mock_locale_server(None).await;
+        let config = test_config(&dir, Some(mock.base_url.clone()), false);
+        let core = SoulbeetCore::init(config).await.unwrap();
+        *mock.ignored_update.lock().unwrap() = Some(json!({}));
+        mock.omit_bootstrap_locale
+            .store(true, AtomicOrdering::SeqCst);
+        core.set_locale_preference(Some("fr".into())).await.unwrap();
+        for _ in 0..2 {
+            core.fetch_bootstrap().await.unwrap();
+            assert_eq!(core.get_locale_preference().as_deref(), Some("fr"));
+            assert_eq!(core.get_active_locale(), "fr");
         }
+        assert_eq!(mock.post_log.lock().unwrap().len(), 1);
+        assert_eq!(
+            db::get_cursor(core.pool(), CURSOR_UI_LOCALE_DIRTY)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
+
+        *mock.ignored_update.lock().unwrap() = None;
+        mock.omit_bootstrap_locale
+            .store(false, AtomicOrdering::SeqCst);
+        core.fetch_bootstrap().await.unwrap();
+        assert_eq!(mock.server_locale.lock().unwrap().as_deref(), Some("fr"));
+        assert_eq!(mock.post_log.lock().unwrap().len(), 2);
+
+        *mock.ignored_update.lock().unwrap() = Some(json!({ "locale": "fr" }));
+        core.set_locale_preference(None).await.unwrap();
+        core.fetch_bootstrap().await.unwrap();
+        assert_eq!(core.get_locale_preference(), None);
+        assert_eq!(mock.post_log.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn pending_save_and_refresh_cannot_reorder_or_repeat_a_newer_choice() {
+        let dir = TempDir::new().unwrap();
+        let mock = spawn_mock_locale_server(None).await;
+        let config = test_config(&dir, Some(mock.base_url.clone()), false);
+        let core = Arc::new(SoulbeetCore::init(config).await.unwrap());
+        mock.pause_first_post.store(true, AtomicOrdering::SeqCst);
+        let first = tokio::spawn({
+            let core = core.clone();
+            async move { core.set_locale_preference(Some("fr".into())).await.unwrap() }
+        });
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            mock.post_started.notified(),
+        )
+        .await
+        .expect("first POST did not start");
+        let newer = core.set_locale_preference(Some("de".into()));
+        let refresh = core.fetch_bootstrap();
+        let resume = async {
+            while core.get_locale_preference().as_deref() != Some("de") {
+                tokio::task::yield_now().await;
+            }
+            mock.resume_post.notify_one();
+        };
+        let (second, boot, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(newer, refresh, resume)
+        })
+        .await
+        .expect("language change or refresh stalled");
+        first.await.unwrap();
+        second.unwrap();
+        boot.unwrap();
+        assert_eq!(core.get_locale_preference().as_deref(), Some("de"));
+        assert_eq!(mock.server_locale.lock().unwrap().as_deref(), Some("de"));
+        assert_eq!(
+            *mock.post_log.lock().unwrap(),
+            vec![
+                json!({"update":{"locale":"fr"}}),
+                json!({"update":{"locale":"de"}})
+            ]
+        );
     }
 
     #[tokio::test]

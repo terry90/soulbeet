@@ -30,8 +30,8 @@ In the Web Studio Player, Desktop app, and Android Now Playing sheet, the playba
 Inside the `Endless` header you can:
 
 - **Toggle Endless ON or OFF:** Turning Endless off immediately clears upcoming unplayed Endless tracks while leaving your current track and `Up Next` untouched.
-- **Switch Feel (`Tight`, `Balanced`, `Adventurous`):**
-  - **Tight:** Stays close to your current session's texture, tempo, key, and artist neighborhood.
+- **Music variety** is also available in **Settings > General**.
+  - **Familiar** stays close to the sound and mood of the current song.
   - **Balanced** (default): Smoothly blends audio similarity, related artists, mood, harmonic/tempo flow, and favorites or forgotten gems.
   - **Adventurous:** Widens exploration and reaches further across related genres, deeper library cuts, and broader musical neighbors.
 - **Refresh:** Discards the queued Endless suggestions and immediately requests a fresh batch.
@@ -39,7 +39,7 @@ Inside the `Endless` header you can:
 
 ### Repeat behavior
 
-Endless respects your active Repeat mode:
+Edit the number of songs to add and when to add them under **Settings > Advanced > Queue and radio**. Your repeat mode determines whether the queue refills.
 
 - **Repeat Off:** When remaining unplayed tracks drop to your refill threshold (`endless_trigger_remaining`, default `2`), Soulbeet fetches the next batch (`endless_batch_size`, default `5`) in the background so playback never stalls at the end of a track.
 - **Repeat One:** Repeats the current track without triggering Endless refills.
@@ -57,7 +57,7 @@ Endless adapts in real time to what you listen through and what you skip:
 - **Early-skip steering:** Skipping a track early (before `min(30s, 30% of track duration)`) records it in `recent_skipped_ids` instead of `recent_played_ids`. The engine immediately excludes skipped tracks, steers the session away from skipped tracks, and strongly penalizes the skipped artist for upcoming picks.
 - **Hard guardrails (never relaxed):**
   - **1-star tracks are never played:** Any track with `rating == 1` is unconditionally excluded.
-  - **Staged Discovery tracks are opt-in:** Pending tracks in `Discovery/` folders are excluded by default (`endless_include_discovery = false`). Turn on **Include staged Discovery tracks** in **Settings > General & Playback > Endless Playback** (or **Settings** on Android) if you want Endless to mix unreviewed discovery tracks into your sessions.
+  - **Discovery previews** are excluded by default. Allow them in **Settings > Advanced > Queue and radio**. This changes automatic suggestions for Endless and radio. [Listening history](clients.md#discovery-previews-in-listening-history) stays independent.
   - **Cooldowns:** Endless enforces artist cooldowns (4-track window) and album cooldowns (6-track window) so consecutive picks stay varied.
 
 ## Technical architecture: local Sonic engine (`:full` image)
@@ -82,7 +82,7 @@ This section documents internal container and model details for operators runnin
 Audio analysis is designed to stay invisible on modest home servers and NAS boxes:
 
 - **Low CPU priority:** Each worker runs as `python3 -I /opt/sonic/worker.py` (wrapped with `nice -n 15` when available on `PATH`, and calling `os.nice(15)` in-process inside `worker.py` so low-priority execution works inside the distroless `:full` container too) with `OMP_NUM_THREADS=1` and ONNX Runtime `intra_op_num_threads = 1`.
-- **1 worker by default:** Defaults to `SOULBEET_SONIC_WORKERS=1` (configurable from `1` to `4` via environment variable or **Settings > System & Health > Audio Analysis**).
+- **One worker** runs by default. Choose between one and four in **Settings > System > Audio Analysis** or set `SOULBEET_SONIC_WORKERS`.
 - **Automatic yielding:** The indexer continuously monitors Soulbeet activity and pauses itself (`Yielding`) whenever active downloads, beets imports, or library import batches are running. After a short grace period (`15s`), yielding workers shut down cleanly to free RAM.
 - **Zero idle RAM:** Once pending tracks finish, all Python/ONNX worker processes exit completely (0 MB idle worker RAM). A lightweight periodic sweep checks every 10 minutes for newly added library tracks.
 - **Immediate post-import priority:** Newly imported tracks from downloads or library imports are pushed to the front of the priority queue and analyzed right away once the import finishes.
@@ -90,7 +90,7 @@ Audio analysis is designed to stay invisible on modest home servers and NAS boxe
 
 ### Admin controls and API endpoints
 
-Monitor progress in **Settings > System & Health** (admins can pause, resume, rescan, or adjust worker count) or via API:
+Listeners can check progress in **Settings > Account**. Administrators can pause, resume, rescan or change the worker count under **Settings > System** or through the API.
 
 - `GET /api/system/sonic` (authenticated): returns `SonicIndexStatus` (`available`, `state`, `analyzed_tracks`, `total_tracks`, `pending_tracks`, `failed_tracks`, `workers`, `paused`, `yield_reason`, `model_name`, `last_error`).
 - `POST /api/system/sonic/control` (admin only): accepts Dioxus 0.7's parameter-wrapped JSON body (the outer `"action"` key is the server function parameter name): `{"action": {"action": "pause"}}`, `{"action": {"action": "resume"}}`, `{"action": {"action": "rescan"}}`, or `{"action": {"action": "set_workers", "workers": 2}}` (with `workers` from `1` to `4`).

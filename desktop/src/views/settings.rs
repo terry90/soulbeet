@@ -1,33 +1,34 @@
 //! Desktop Studio Activity (Server Transfers, Match Picker, Offline Sync Queue, Shared Music)
-//! and Settings (Audio Engine, OLED, Track Sharing, Password, Cache, Server Connection) views.
+//! and personal settings.
+
+mod discovery;
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use client_core::{
-    ShareDirection, ShareHistoryEntry, TransferGroup, TransferSnapshot, TransferState,
+    EndlessSettings, EndlessSync, ShareDirection, ShareHistoryEntry, TransferGroup,
+    TransferSnapshot, TransferState,
 };
 use dioxus::prelude::*;
 use shared::download::{ImportChoice, MatchCandidate, MatchChoices};
 use shared::endless::EndlessFeel;
 use ui::{
     use_player, IconActivity, IconCheck, IconChevronDown, IconChevronUp, IconDownload, IconLoader,
-    IconLogOut, IconPictureInPicture2, IconRefreshCw, IconShare2, IconShieldAlert, IconSparkles,
-    IconTrash2, IconX,
+    IconLogOut, IconPictureInPicture2, IconRefreshCw, IconShare2, IconShieldAlert, IconTrash2,
+    IconX,
 };
 
 use crate::audio_mpv::ReplayGainMode;
-use crate::desktop_state::use_desktop_studio;
+use crate::desktop_state::{use_desktop_studio, StorageSave};
 
 pub(crate) fn transfer_state_pill(state: TransferState) -> &'static str {
     match state {
         TransferState::InLibrary => {
             "bg-beet-leaf-surface border-beet-leaf-solid/35 text-beet-leaf-text"
         }
-        TransferState::NeedsMatch => {
-            "bg-beet-gold-surface border-beet-gold/35 text-beet-gold"
-        }
+        TransferState::NeedsMatch => "bg-beet-gold-surface border-beet-gold/35 text-beet-gold",
         TransferState::Failed => {
             "bg-beet-crimson-surface border-beet-crimson-text/30 text-beet-crimson-text"
         }
@@ -52,7 +53,10 @@ pub(crate) fn transfer_state_label(state: TransferState, t: ui::Translator) -> &
     }
 }
 
-pub(crate) fn transfer_group_status_label(group: &TransferGroup, t: ui::Translator) -> &'static str {
+pub(crate) fn transfer_group_status_label(
+    group: &TransferGroup,
+    t: ui::Translator,
+) -> &'static str {
     if group.needs_attention_count > 0 {
         t.downloads_state_needs_match()
     } else if group.active_count > 0 {
@@ -62,7 +66,10 @@ pub(crate) fn transfer_group_status_label(group: &TransferGroup, t: ui::Translat
     } else if group.items.iter().any(|i| i.state == TransferState::Failed) {
         t.downloads_state_failed()
     } else if !group.items.is_empty()
-        && group.items.iter().all(|i| i.state == TransferState::Cancelled)
+        && group
+            .items
+            .iter()
+            .all(|i| i.state == TransferState::Cancelled)
     {
         t.downloads_state_cancelled()
     } else {
@@ -979,25 +986,737 @@ fn desktop_endless_feel_label(feel: EndlessFeel, t: ui::Translator) -> &'static 
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SettingsTarget {
+    General,
+    Library,
+    Discovery,
+    Account,
+    Advanced,
+    History,
+    Volume,
+    Queue,
+    Device,
+}
+
+impl SettingsTarget {
+    const PAGES: [Self; 5] = [
+        Self::General,
+        Self::Library,
+        Self::Discovery,
+        Self::Account,
+        Self::Advanced,
+    ];
+    const GROUPS: [Self; 4] = [Self::History, Self::Volume, Self::Queue, Self::Device];
+
+    fn pages(server: bool) -> impl Iterator<Item = Self> {
+        Self::PAGES
+            .into_iter()
+            .filter(move |page| server || *page != Self::Discovery)
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Library => "library",
+            Self::Discovery => "discovery",
+            Self::Account => "account",
+            Self::Advanced => "advanced",
+            Self::History => "history",
+            Self::Volume => "volume",
+            Self::Queue => "queue",
+            Self::Device => "device",
+        }
+    }
+
+    pub fn command(id: &str) -> Option<Self> {
+        let key = id.strip_prefix("settings.")?;
+        Self::PAGES
+            .into_iter()
+            .chain(Self::GROUPS)
+            .find(|v| v.key() == key)
+    }
+
+    fn page(self) -> Self {
+        if Self::GROUPS.contains(&self) {
+            Self::Advanced
+        } else {
+            self
+        }
+    }
+
+    fn label(self, t: ui::Translator) -> &'static str {
+        match self {
+            Self::General => t.settings_tab_general(),
+            Self::Library => t.settings_tab_library(),
+            Self::Discovery => t.settings_tab_discovery(),
+            Self::Account => t.settings_tab_account(),
+            Self::Advanced => t.settings_tab_advanced(),
+            Self::History => t.settings_history_title(),
+            Self::Volume => t.settings_advanced_volume(),
+            Self::Queue => t.settings_advanced_queue(),
+            Self::Device => t.settings_desktop_device(),
+        }
+    }
+}
+
+pub(crate) fn settings_commands(
+    t: ui::Translator,
+    server: bool,
+    history: bool,
+) -> Vec<ui::PaletteCommand> {
+    use ui::PaletteCommand;
+    let mut commands = PaletteCommand::advanced_settings(t, server && history);
+    for page in SettingsTarget::pages(server) {
+        let mut keywords = match page {
+            SettingsTarget::General => vec![
+                t.settings_language_label(),
+                t.settings_appearance_theme(),
+                t.settings_desktop_mini_player_label(),
+                t.settings_endless_continuation_label(),
+                t.settings_endless_feel_label(),
+                t.settings_volume_consistent(),
+            ],
+            SettingsTarget::Library => vec![
+                t.nav_downloads(),
+                t.settings_desktop_storage_limit(),
+                t.nav_activity(),
+            ],
+            SettingsTarget::Discovery => vec![
+                t.settings_advanced_mixes(),
+                t.settings_advanced_mix_details(),
+            ],
+            SettingsTarget::Account => vec![
+                t.settings_desktop_device_name_label(),
+                t.settings_desktop_disconnect_reconfigure(),
+            ],
+            _ => Vec::new(),
+        };
+        if server && page == SettingsTarget::Library {
+            keywords.push(t.settings_desktop_accept_shares_label());
+        }
+        if server && page == SettingsTarget::Account {
+            keywords.push(t.settings_desktop_password_title());
+        }
+        commands.push(PaletteCommand::setting(
+            &format!("settings.{}", page.key()),
+            page.label(t),
+            Some(t.settings_title()),
+            &keywords,
+        ));
+    }
+    commands.push(PaletteCommand::setting(
+        "settings.device",
+        t.settings_desktop_device(),
+        Some(t.settings_tab_advanced()),
+        &[
+            t.settings_desktop_files(),
+            t.settings_desktop_media_keys_on(),
+            t.settings_desktop_engine_title(),
+        ],
+    ));
+    commands
+}
+
+const CARD: &str =
+    "rounded-xl border border-beet-border-subtle bg-beet-surface-low p-4 @3xl:p-5 space-y-3";
+const ROW: &str =
+    "flex flex-wrap gap-x-4 gap-y-2 items-center justify-between min-h-16 px-4 @3xl:px-5 py-3";
+const LABEL: &str = "text-[14px] font-medium leading-snug text-beet-text-primary";
+const DETAIL: &str = "text-[13px] leading-normal text-beet-text-secondary";
+const ACTION: &str = "inline-flex items-center justify-center gap-2 min-h-11 rounded-lg px-3 text-[13px] font-medium text-beet-leaf-text hover:bg-beet-leaf-surface transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
+const ALERT: &str = "text-[13px] text-beet-crimson-text [overflow-wrap:anywhere]";
+const INPUT: &str = "w-full min-w-0 min-h-11 px-3 rounded-lg bg-beet-sunken border border-beet-border-default text-sm text-beet-text-primary placeholder:text-beet-text-tertiary focus:border-beet-leaf-solid transition-colors";
+const SECONDARY: &str = "inline-flex items-center justify-center min-h-11 px-3.5 py-2 gap-2 rounded-lg text-[13px] font-medium text-beet-text-primary border border-beet-border-default bg-beet-surface hover:bg-beet-surface-high transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
+const DISCLOSURE: &str = "flex w-full min-h-12 @3xl:min-h-16 items-center gap-3 text-left px-4 @3xl:px-5 py-2 @3xl:py-3 transition-colors hover:bg-beet-surface-high aria-expanded:bg-beet-surface focus-visible:outline-offset-[-3px] cursor-pointer";
+
 #[component]
-pub fn SettingsView() -> Element {
+fn DisclosureCaret(expanded: bool) -> Element {
+    rsx! {
+        if expanded { IconChevronUp { size: 16, class: "text-beet-text-secondary".to_string() } }
+        else { IconChevronDown { size: 16, class: "text-beet-text-secondary".to_string() } }
+    }
+}
+
+fn focus_setting(id: &str) {
+    // WebKit can paint a frame before Dioxus reveals the narrow navigation pane.
+    document::eval(&format!(
+        r#"
+        const focusWhenVisible = (tries) => {{
+            const target = document.getElementById('{id}');
+            if (!target?.getClientRects().length) {{
+                if (tries > 0) requestAnimationFrame(() => focusWhenVisible(tries - 1));
+                return;
+            }}
+            target.focus({{preventScroll:true}});
+            const panel = target.getAttribute("aria-expanded") === "true"
+                ? target.closest("section") : null;
+            const view = panel || target;
+            const tall = view.offsetHeight > target.closest("main")?.clientHeight;
+            view.scrollIntoView({{block: tall ? "start" : "nearest"}});
+        }};
+        requestAnimationFrame(() => focusWhenVisible(6));
+    "#
+    ));
+}
+
+#[component]
+fn QueueStatus() -> Element {
+    let t = ui::use_i18n();
+    let mut studio = use_desktop_studio();
+    let player = use_player();
+    let state = (studio.endless_sync)();
+    let message = match state {
+        EndlessSync::Current => return rsx! {},
+        EndlessSync::Offline => t.settings_endless_offline(),
+        EndlessSync::Failed => t.settings_endless_failed(),
+        EndlessSync::Conflict => t.settings_endless_conflict(),
+        EndlessSync::Unavailable => t.settings_endless_unavailable(),
+        EndlessSync::Loading => t.settings_loading(),
+    };
+    rsx! {
+        div { role: "status", class: ROW,
+            p { class: DETAIL, "{message}" }
+            if matches!(state, EndlessSync::Failed | EndlessSync::Unavailable) {
+                button { class: ACTION, onclick: move |_| studio.retry_endless_settings(player), "{t.errors_retry()}" }
+            } else if state == EndlessSync::Conflict {
+                button { class: ACTION, onclick: move |_| studio.resolve_endless_settings(player, true), "{t.settings_endless_keep_local()}" }
+                button { class: ACTION, onclick: move |_| studio.resolve_endless_settings(player, false), "{t.settings_endless_use_server()}" }
+            }
+        }
+    }
+}
+
+fn queue_known(status: EndlessSync) -> bool {
+    !matches!(status, EndlessSync::Loading | EndlessSync::Unavailable)
+}
+
+#[component]
+fn GeneralSettings(open: EventHandler<SettingsTarget>) -> Element {
+    let t = ui::use_i18n();
+    let mut studio = use_desktop_studio();
+    let player = use_player();
+    let cfg = studio.config.read();
+    let mode = cfg.replaygain;
+    let oled = cfg.oled_mode;
+    let queue = cfg.endless_settings();
+    drop(cfg);
+    let status = (studio.endless_sync)();
+    let choice = match queue.feel {
+        EndlessFeel::Tight => t.settings_endless_feel_desc_tight(),
+        EndlessFeel::Balanced => t.settings_endless_feel_desc_balanced(),
+        EndlessFeel::Adventurous => t.settings_endless_feel_desc_adventurous(),
+    };
+    rsx! {
+        ui::SettingList {
+            allow_popover: true,
+            div { class: "px-4 @3xl:px-5 py-3",
+                ui::LanguageSelector {
+                    id: "desktop-settings-language",
+                    on_select: move |choice: Option<ui::Locale>| studio.set_locale_preference(choice, player),
+                }
+            }
+            div { class: ROW,
+                p { class: LABEL, "{t.settings_appearance_theme()}" }
+                ui::SegmentedControl {
+                    aria_label: t.settings_appearance_theme(),
+                    value: if oled { "black".to_string() } else { "midnight".to_string() },
+                    options: vec![
+                        ui::SegmentOption::new("midnight", t.settings_appearance_midnight_default()),
+                        ui::SegmentOption::new("black", t.settings_appearance_oled_on()),
+                    ],
+                    on_change: move |choice: String| studio.set_oled_mode(choice == "black", player),
+                }
+            }
+            div { class: ROW,
+                div { class: "min-w-0 flex-1 basis-44",
+                    p { class: LABEL, "{t.settings_desktop_mini_player_label()}" }
+                    p { class: DETAIL, "{t.settings_desktop_mini_player_desc()}" }
+                }
+                button {
+                    class: SECONDARY,
+                    aria_label: if (studio.mini_player_open)() { t.player_close_mini_player() } else { t.settings_desktop_launch_mini_player() },
+                    onclick: move |_| studio.toggle_mini_player(player),
+                    IconPictureInPicture2 { size: 16 }
+                    if (studio.mini_player_open)() { "{t.modal_close()}" }
+                    else { "{t.settings_desktop_open()}" }
+                }
+            }
+        }
+        ui::SettingsSection { title: t.palette_cat_playback().to_string(),
+            if let Some(error) = studio.mpv_error.read().as_ref() {
+                p { role: "alert", class: ALERT, "{error}" }
+            }
+            ui::SettingList {
+                div { class: ROW,
+                    p { class: "min-w-0 flex-1 {LABEL}", "{t.settings_volume_consistent()}" }
+                    button {
+                        id: "settings-link-volume",
+                        class: "inline-flex gap-1.5 items-center min-h-11 px-2 rounded-lg text-[13px] text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary cursor-pointer",
+                        aria_label: "{t.settings_advanced_volume()} · {desktop_replaygain_label(mode, t)}",
+                        onclick: move |_| open.call(SettingsTarget::Volume),
+                        "{desktop_replaygain_label(mode, t)}" ui::IconChevronRight { size: 16 }
+                    }
+                    ui::Toggle {
+                        aria_label: t.settings_volume_consistent(),
+                        on: mode != ReplayGainMode::Off,
+                        on_class: "bg-beet-leaf-solid",
+                        onclick: move |_| {
+                            let next = if mode == ReplayGainMode::Off {
+                                studio.config.peek().enabled_replaygain()
+                            } else { ReplayGainMode::Off };
+                            studio.set_replaygain(next);
+                        },
+                    }
+                }
+                div { class: ROW,
+                    div { class: "min-w-0 flex-1 basis-44",
+                        p { class: LABEL, "{t.settings_endless_continuation_label()}" }
+                        p { class: DETAIL, "{t.settings_endless_continuation_description()}" }
+                    }
+                    if queue_known(status) {
+                        ui::Toggle {
+                            aria_label: t.settings_endless_continuation_label(),
+                            on: queue.enabled,
+                            on_class: "bg-beet-leaf-solid",
+                            disabled: status == EndlessSync::Conflict,
+                            onclick: move |_| {
+                                let mut next = studio.config.peek().endless_settings();
+                                next.enabled = !next.enabled;
+                                studio.update_endless_settings(player, next);
+                            },
+                        }
+                    }
+                }
+                QueueStatus {}
+                if queue_known(status) && queue.enabled {
+                    div { class: ROW,
+                        div { class: "min-w-0 flex-1 basis-44",
+                            p { class: LABEL, "{t.settings_endless_feel_label()}" }
+                            p { class: DETAIL, "{choice}" }
+                        }
+                        ui::SegmentedControl {
+                            aria_label: t.settings_endless_feel_label(),
+                            value: queue.feel.as_str().to_string(),
+                            options: EndlessFeel::ALL.into_iter().map(|feel| ui::SegmentOption::new(feel.as_str(), desktop_endless_feel_label(feel, t))).collect(),
+                            disabled: status == EndlessSync::Conflict,
+                            on_change: move |choice: String| {
+                                let mut next = studio.config.peek().endless_settings();
+                                next.feel = EndlessFeel::from_str_lossy(&choice);
+                                studio.update_endless_settings(player, next);
+                            },
+                        }
+                    }
+                }
+                button {
+                    id: "settings-link-queue",
+                    class: DISCLOSURE,
+                    onclick: move |_| open.call(SettingsTarget::Queue),
+                    span { class: "min-w-0 flex-1 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1",
+                        span { class: LABEL, "{t.settings_advanced_queue()}" }
+                        if queue_known(status) {
+                            span { class: "min-w-0 @3xl:ml-auto @3xl:text-right {DETAIL}", "{queue_summary(t, &queue)}" }
+                        }
+                    }
+                    ui::IconChevronRight { size: 16, class: "text-beet-text-secondary".to_string() }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn ListeningHistory() -> Element {
+    let t = ui::use_i18n();
+    let studio = use_desktop_studio();
+    let offline = use_player().offline_only();
+    let enabled = studio.discovery_history.read().as_ref().map(|p| p.enabled);
+    let failed = (studio.history_fetch_failed)();
+    rsx! {
+        div { class: ROW,
+            div { class: "flex-1 basis-52 min-w-0",
+                p { class: LABEL, "{t.settings_history_previews()}" }
+                p { id: "history-sharing", class: DETAIL,
+                    "{t.settings_history_detail()} {t.settings_desktop_history_share()}"
+                    if enabled == Some(true) { " {t.settings_history_stop()}" }
+                }
+            }
+            if let Some(on) = enabled {
+                ui::Toggle {
+                    aria_label: t.settings_history_previews(),
+                    aria_describedby: "history-sharing",
+                    on,
+                    disabled: offline || (studio.history_saving)() || failed,
+                    on_class: "bg-beet-leaf-solid",
+                    onclick: move |_| studio.set_discovery_history(!on),
+                }
+            }
+        }
+        if offline {
+            p { class: "px-4 pb-4 {DETAIL}", "{t.settings_desktop_offline()}" }
+        } else if failed {
+            div { role: "alert", class: ROW,
+                p { class: ALERT, "{t.settings_load_failed()}" }
+                button { class: ACTION, onclick: move |_| studio.refresh_discovery_history(), "{t.errors_retry()}" }
+            }
+        } else if enabled.is_none() {
+            p { class: "px-4 pb-4 {DETAIL}",
+                if (studio.history_loaded)() { "{t.settings_history_unsupported()}" } else { "{t.settings_loading()}" }
+            }
+        }
+    }
+}
+
+#[component]
+fn VolumeMethod() -> Element {
+    let t = ui::use_i18n();
+    let mut studio = use_desktop_studio();
+    let mode = studio.config.read().replaygain;
+    let description = match mode {
+        ReplayGainMode::Track => t.settings_audio_rg_desc_track(),
+        ReplayGainMode::Album => t.settings_audio_rg_desc_album(),
+        ReplayGainMode::Off => t.settings_audio_rg_desc_off(),
+    };
+    rsx! {
+        div { class: ROW,
+            div { class: "min-w-0 flex-1 basis-44",
+                p { class: LABEL, "{t.settings_audio_replaygain_label()}" }
+                p { class: DETAIL, "{description}" }
+            }
+            ui::SegmentedControl {
+                aria_label: t.settings_audio_replaygain_aria(),
+                value: mode.label().to_string(),
+                options: [ReplayGainMode::Track, ReplayGainMode::Album, ReplayGainMode::Off].into_iter()
+                    .map(|v| ui::SegmentOption::new(v.label(), desktop_replaygain_label(v, t))).collect(),
+                on_change: move |choice: String| {
+                    let Some(next) = [ReplayGainMode::Track, ReplayGainMode::Album, ReplayGainMode::Off]
+                        .into_iter().find(|mode| mode.label() == choice) else { return };
+                    studio.set_replaygain(next);
+                },
+            }
+        }
+        if let Some(error) = studio.mpv_error.read().as_ref() {
+            p { role: "alert", class: "px-4 pb-4 {ALERT}", "{error}" }
+        }
+        if mode != ReplayGainMode::Track {
+            ResetSettings {
+                key: "{mode.label()}",
+                detail: format!("{} {} · {} → {}", t.settings_advanced_reset_device(), t.settings_advanced_volume(), desktop_replaygain_label(mode, t), t.settings_audio_rg_track()),
+                apply: move |_| {
+                    let current = studio.config.peek().replaygain;
+                    if current == mode {
+                        studio.set_replaygain(ReplayGainMode::Track);
+                    }
+                },
+            }
+        }
+    }
+}
+
+#[component]
+fn ResetSettings(detail: String, apply: EventHandler<()>) -> Element {
+    let t = ui::use_i18n();
+    let mut reviewed = use_signal(|| None::<String>);
+    let confirming = reviewed.read().as_deref() == Some(detail.as_str());
+    rsx! {
+        div { class: "flex flex-wrap items-center justify-end gap-x-2 px-2 py-1",
+            if confirming {
+                p { class: "px-2 pt-2 w-full {DETAIL}", "{detail}" }
+                button { class: SECONDARY, onclick: move |_| reviewed.set(None), "{t.settings_cancel()}" }
+            }
+            button { class: ACTION,
+                onclick: move |_| {
+                    if confirming {
+                        apply.call(());
+                        reviewed.set(None);
+                    } else {
+                        reviewed.set(Some(detail.clone()));
+                    }
+                },
+                "{t.settings_advanced_reset()}"
+            }
+        }
+    }
+}
+
+fn default_queue_timing(mut current: EndlessSettings) -> EndlessSettings {
+    let defaults = EndlessSettings::default();
+    current.batch_size = defaults.batch_size;
+    current.trigger_remaining = defaults.trigger_remaining;
+    current
+}
+
+fn queue_summary(t: ui::Translator, queue: &EndlessSettings) -> String {
+    t.settings_queue_summary(queue.batch_size, queue.trigger_remaining)
+}
+
+#[component]
+fn QueueDetails() -> Element {
+    let t = ui::use_i18n();
+    let player = use_player();
+    let mut studio = use_desktop_studio();
+    let status = (studio.endless_sync)();
+    let queue = studio.config.read().endless_settings();
+    let connected = studio.has_soulbeet_server();
+    let question = if connected {
+        t.settings_advanced_reset_account()
+    } else {
+        t.settings_advanced_reset_device()
+    };
+    let defaults = default_queue_timing(queue.clone());
+    let timing = (queue.batch_size, queue.trigger_remaining);
+    rsx! {
+        QueueStatus {}
+        if queue_known(status) && status != EndlessSync::Conflict {
+            for (batch, label, value, max) in [
+                (true, t.settings_endless_batch_size(), queue.batch_size, 20),
+                (false, t.settings_endless_refill_trigger(), queue.trigger_remaining, 10),
+            ] {
+                div { key: "{batch}", class: ROW,
+                    div { class: "min-w-0 flex-1 basis-44",
+                        p { class: LABEL, "{label}" }
+                        if !batch {
+                            p { class: DETAIL, "{t.settings_endless_refill_trigger_hint()}" }
+                        }
+                    }
+                    ui::NumberStepper {
+                        aria_label: label,
+                        min: 1,
+                        max,
+                        value: i64::from(value),
+                        on_change: move |v: i64| {
+                            let mut next = studio.config.peek().endless_settings();
+                            if batch { next.batch_size = v as u32; }
+                            else { next.trigger_remaining = v as u32; }
+                            studio.update_endless_settings(player, next);
+                        }
+                    }
+                }
+            }
+            if connected {
+                div { class: ROW,
+                    div { class: "min-w-0 flex-1 basis-44",
+                        p { class: LABEL, "{t.settings_endless_include_discovery_label()}" }
+                        p { class: DETAIL, "{t.settings_endless_include_discovery_description()}" }
+                    }
+                    ui::Toggle {
+                        aria_label: t.settings_endless_include_discovery_label(),
+                        on: queue.include_discovery, on_class: "bg-beet-leaf-solid",
+                        onclick: move |_| {
+                            let mut next = studio.config.peek().endless_settings();
+                            next.include_discovery = !next.include_discovery;
+                            studio.update_endless_settings(player, next);
+                        },
+                    }
+                }
+            }
+            if queue != defaults {
+                ResetSettings {
+                    key: "{queue.batch_size}-{queue.trigger_remaining}",
+                    detail: format!("{question} {} · {} → {} · {} · {} → {}",
+                        t.settings_endless_batch_size(), queue.batch_size, defaults.batch_size,
+                        t.settings_endless_refill_trigger(), queue.trigger_remaining, defaults.trigger_remaining),
+                    apply: move |_| {
+                        let current = studio.config.peek().endless_settings();
+                        if (current.batch_size, current.trigger_remaining) == timing {
+                            studio.update_endless_settings(player, default_queue_timing(current));
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn DeviceDetails() -> Element {
+    let t = ui::use_i18n();
+    let studio = use_desktop_studio();
+    let (db, audio, _) = studio.config.read().resolved_paths();
+    let media_keys = studio
+        .media_controls
+        .read()
+        .lock()
+        .is_ok_and(|m| m.is_active());
+    rsx! {
+        div { class: ROW,
+            div { class: "flex-1 basis-52 min-w-0 space-y-1",
+                p { class: LABEL, "{t.settings_desktop_engine_builtin()}" }
+                p { class: DETAIL, "{t.settings_desktop_engine_description()}" }
+                if let Some(error) = studio.mpv_error.read().as_ref() {
+                    p { role: "alert", class: ALERT, "{error}" }
+                }
+                if let Some(telemetry) = studio.telemetry.read().as_ref() {
+                    p { class: DETAIL, "{t.settings_desktop_signal_chain(telemetry.format_signal_chain())}" }
+                }
+            }
+            p { class: DETAIL,
+                if media_keys { "{t.settings_desktop_media_keys_on()}" }
+                else { "{t.settings_desktop_media_keys_off()}" }
+            }
+        }
+        dl { class: "space-y-3 px-4 @3xl:px-5 py-4",
+            for (name, path) in [(t.settings_desktop_local_db_label(), db), (t.settings_desktop_offline_cache_label(), audio)] {
+                div { key: "{name}", class: "flex flex-wrap gap-y-1 gap-x-4 items-baseline justify-between",
+                    dt { class: LABEL, "{name}" }
+                    dd { class: "text-[13px] text-beet-text-secondary font-mono min-w-0 [overflow-wrap:anywhere]", "{path.display()}" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn ChangedFilter(on: bool, toggle: EventHandler<MouseEvent>) -> Element {
+    let t = ui::use_i18n();
+    rsx! {
+        label {
+            id: "settings-filter",
+            class: "inline-flex items-center gap-3 min-h-11 cursor-pointer ml-auto {DETAIL}",
+            "{t.settings_advanced_changed()}"
+            ui::Toggle {
+                aria_label: t.settings_advanced_changed(),
+                on_class: "bg-beet-leaf-solid",
+                on,
+                onclick: move |event| toggle.call(event),
+            }
+        }
+    }
+}
+
+#[component]
+fn AdvancedHeader(
+    group: SettingsTarget,
+    detail: String,
+    expanded: bool,
+    on_toggle: EventHandler<()>,
+) -> Element {
+    let t = ui::use_i18n();
+    rsx! {
+        button {
+            id: "settings-{group.key()}",
+            class: DISCLOSURE,
+            aria_expanded: expanded,
+            onclick: move |_| on_toggle.call(()),
+            span { class: "text-beet-text-secondary shrink-0",
+                match group {
+                    SettingsTarget::History => rsx! { ui::IconClock { size: 18 } },
+                    SettingsTarget::Volume => rsx! { ui::IconVolume2 { size: 18 } },
+                    SettingsTarget::Queue => rsx! { ui::IconRadio { size: 18 } },
+                    _ => rsx! { ui::IconLaptop { size: 18 } },
+                }
+            }
+            span { class: "min-w-0 flex-1 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1",
+                span { class: "text-[15px] font-semibold text-beet-text-primary", "{group.label(t)}" }
+                if !expanded {
+                    span { class: "min-w-0 @3xl:ml-auto @3xl:text-right {DETAIL}", "{detail}" }
+                }
+            }
+            DisclosureCaret { expanded }
+        }
+    }
+}
+
+#[component]
+fn AdvancedSettings(mut target: Signal<Option<SettingsTarget>>, changed_only: bool) -> Element {
+    let t = ui::use_i18n();
+    let studio = use_desktop_studio();
+    let current = target().unwrap_or(SettingsTarget::Advanced);
+    let server = studio.has_soulbeet_server();
+    let mode = studio.config.read().replaygain;
+    let queue = studio.config.read().endless_settings();
+    let status = (studio.endless_sync)();
+    let policy = studio.discovery_history.read().as_ref().map(|p| p.enabled);
+    let defaults = EndlessSettings::default();
+    let summary = match policy {
+        Some(true) => t.settings_endless_toggle_on(),
+        Some(false) => t.settings_endless_toggle_off(),
+        None if (studio.history_fetch_failed)() => t.settings_load_failed(),
+        None if (studio.history_loaded)() => t.settings_history_unsupported(),
+        None => t.settings_loading(),
+    };
+    let groups = SettingsTarget::GROUPS
+        .into_iter()
+        .filter(|&group| {
+            if group == SettingsTarget::History
+                && (!server
+                    || (group != current
+                        && policy.is_none()
+                        && (studio.history_loaded)()
+                        && !(studio.history_fetch_failed)()))
+            {
+                return false;
+            }
+            if !changed_only || group == current {
+                return true;
+            }
+            match group {
+                SettingsTarget::History => policy == Some(true),
+                SettingsTarget::Volume => mode != ReplayGainMode::Track,
+                SettingsTarget::Queue => {
+                    queue_known(status)
+                        && (queue.batch_size != defaults.batch_size
+                            || queue.trigger_remaining != defaults.trigger_remaining
+                            || (server && queue.include_discovery))
+                }
+                _ => false,
+            }
+        })
+        .collect::<Vec<_>>();
+    rsx! {
+        if groups.is_empty() {
+            p { class: DETAIL, "{t.settings_advanced_empty()}" }
+        } else {
+            ui::SettingList {
+                for group in groups {
+                    {
+                        let expanded = current == group;
+                        let detail = match group {
+                            SettingsTarget::History => format!("{} · {}", t.settings_history_summary(), summary),
+                            SettingsTarget::Volume => desktop_replaygain_label(mode, t).to_string(),
+                            SettingsTarget::Queue if queue_known(status) => queue_summary(t, &queue),
+                            SettingsTarget::Queue if status == EndlessSync::Unavailable => t.settings_endless_unavailable().to_string(),
+                            SettingsTarget::Queue => t.settings_loading().to_string(),
+                            _ => format!("{} · {}", t.settings_desktop_engine_title(), t.settings_desktop_files()),
+                        };
+                        rsx! {
+                            section { key: "{group.key()}",
+                                AdvancedHeader {
+                                    group,
+                                    expanded,
+                                    detail,
+                                    on_toggle: move |_| {
+                                        target.set(Some(if expanded { SettingsTarget::Advanced } else { group }));
+                                    },
+                                }
+                                if expanded {
+                                    div { class: "border-t border-beet-border-subtle divide-y divide-beet-border-subtle",
+                                        match group {
+                                            SettingsTarget::History => rsx! { ListeningHistory {} },
+                                            SettingsTarget::Volume => rsx! { VolumeMethod {} },
+                                            SettingsTarget::Queue => rsx! { QueueDetails {} },
+                                            _ => rsx! { DeviceDetails {} },
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
     let t = ui::use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
     let cfg = studio.config.read().clone();
     let offline_only = player.offline_only();
     let has_server = studio.has_soulbeet_server();
-    let telemetry = studio.telemetry.read().clone();
-    let mpv_err = studio.mpv_error.read().clone();
-    let mpris_active = studio
-        .media_controls
-        .read()
-        .lock()
-        .map(|m| m.is_active())
-        .unwrap_or(false);
-    let (db_path, cache_dir, _) = cfg.resolved_paths();
-
-    // Track Sharing preference (`accept_shares`)
+    // Sharing and preview history load together once per server or reconnect.
     let mut accept_shares = use_signal(|| None::<bool>);
     let mut accept_loading = use_signal(|| false);
     let mut accept_saving = use_signal(|| false);
@@ -1033,7 +1752,7 @@ pub fn SettingsView() -> Element {
         accept_loading.set(true);
         accept_error.set(None);
         spawn(async move {
-            let res = studio.get_accept_shares().await;
+            let res = studio.refresh_listener_settings().await;
             if gen_ref.load(Ordering::SeqCst) != gen {
                 return;
             }
@@ -1042,8 +1761,8 @@ pub fn SettingsView() -> Element {
                     accept_shares.set(Some(val));
                     accept_error.set(None);
                 }
-                Err(err) => {
-                    accept_error.set(Some(err));
+                Err(_) => {
+                    accept_error.set(Some(t.settings_load_failed().into()));
                 }
             }
             accept_loading.set(false);
@@ -1051,9 +1770,11 @@ pub fn SettingsView() -> Element {
     });
 
     let accept_gen_toggle = accept_gen.clone();
-    let toggle_disabled =
-        !has_server || offline_only || accept_loading() || accept_saving() || accept_shares().is_none();
-    let accept_on = accept_shares().unwrap_or(false);
+    let toggle_disabled = !has_server
+        || offline_only
+        || accept_loading()
+        || accept_saving()
+        || accept_shares().is_none();
 
     // Connect device display name form state
     let mut device_name_draft = use_signal(|| cfg.device_name.clone());
@@ -1064,639 +1785,439 @@ pub fn SettingsView() -> Element {
     }
 
     // Account password change form state
+    let mut password_open = use_signal(|| false);
     let mut pw_current = use_signal(String::new);
     let mut pw_next = use_signal(String::new);
     let mut pw_confirm = use_signal(String::new);
     let mut pw_saving = use_signal(|| false);
     let mut pw_error = use_signal(|| None::<String>);
 
-    let endless_cfg = cfg.endless_settings();
-    let endless_feel_desc = match endless_cfg.feel {
-        EndlessFeel::Tight => t.settings_endless_feel_desc_tight(),
-        EndlessFeel::Balanced => t.settings_endless_feel_desc_balanced(),
-        EndlessFeel::Adventurous => t.settings_endless_feel_desc_adventurous(),
+    let mut storage_draft = use_signal(|| None::<u64>);
+    let saved_limit = cfg.cache_max_gb.clamp(1, 512);
+    let storage_limit = storage_draft().unwrap_or(saved_limit);
+    let storage_unit = match t.locale() {
+        ui::Locale::Fr => " Go",
+        ui::Locale::Ru => " ГБ",
+        _ => " GB",
     };
+    let storage_save = (studio.storage_save)();
+    let saving_storage = storage_save == StorageSave::Saving;
+    let mut changed_only = use_signal(|| false);
+    let mut shortcut = use_signal(|| None::<SettingsTarget>);
+    let mut back_to = use_signal(|| None::<SettingsTarget>);
+    let selection = target();
+    let page = selection.unwrap_or(SettingsTarget::General).page();
+    let show_back = shortcut().is_some() && page == SettingsTarget::Advanced;
+    let sync = studio.sync_status.read().clone();
+    let server = cfg
+        .soulbeet_base_url
+        .as_deref()
+        .or_else(|| cfg.navidrome.as_ref().map(|n| n.base_url.as_str()));
+    let server = server.and_then(|s| url::Url::parse(s).ok()).map(|mut u| {
+        let _ = u.set_username("");
+        let _ = u.set_password(None);
+        u.set_query(None);
+        u.set_fragment(None);
+        u.to_string()
+    });
+
+    use_effect(move || {
+        if let Some(selected) = target() {
+            if selected.page() != selected {
+                focus_setting(&format!("settings-{}", selected.key()));
+            } else if selected != SettingsTarget::Advanced {
+                let from = shortcut.peek().as_ref().copied();
+                shortcut.set(None);
+                if let Some(from) = from.filter(|_| selected == SettingsTarget::General) {
+                    focus_setting(&format!("settings-link-{}", from.key()));
+                } else {
+                    focus_setting("settings-heading");
+                }
+            }
+        } else {
+            let from = back_to.write().take();
+            if let Some(from) = from {
+                focus_setting(&format!("settings-nav-{}", from.key()));
+            }
+        }
+    });
 
     rsx! {
-        div { class: "p-6 space-y-6 max-w-4xl mx-auto",
-            h2 { class: "text-[22px] font-bold tracking-[-0.02em] text-beet-text-primary",
-                "{t.settings_desktop_title()}"
-            }
-
-            // Audio Playback Engine Card
-            section { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-5 space-y-4",
-                div { class: "flex flex-wrap items-center justify-between gap-3",
-                    div { class: "min-w-0 flex-1",
-                        h3 { class: "text-[16px] font-semibold text-beet-text-primary",
-                            "{t.settings_desktop_engine_title()}"
-                        }
-                        p { class: "text-[12px] text-beet-text-secondary mt-0.5",
-                            "{t.settings_desktop_engine_description()}"
-                        }
-                        p { class: "tabular-nums-mono text-[10px] text-beet-text-tertiary mt-1",
-                            "{t.settings_desktop_engine_builtin()}"
-                        }
-                    }
-                    div { class: "flex flex-wrap items-center gap-2 shrink-0",
-                        span { class: "px-2.5 py-1 rounded-full bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary tabular-nums-mono text-[10px] font-semibold whitespace-nowrap shrink-0",
-                            if mpris_active { "{t.settings_desktop_media_keys_on()}" } else { "{t.settings_desktop_media_keys_off()}" }
-                        }
-                        span {
-                            class: if mpv_err.is_some() {
-                                "px-2.5 py-1 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text tabular-nums-mono text-[11px] font-semibold whitespace-nowrap shrink-0"
-                            } else {
-                                "px-2.5 py-1 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/35 text-beet-leaf-text tabular-nums-mono text-[11px] font-semibold whitespace-nowrap shrink-0"
-                            },
-                            if mpv_err.is_some() { "{t.settings_desktop_status_error()}" } else { "{t.settings_desktop_status_gapless_ready()}" }
-                        }
-                    }
-                }
-
-                if let Some(ref err) = mpv_err {
-                    p { class: "text-[12px] text-beet-crimson-text", "{err}" }
-                }
-
-                if let Some(ref tel) = telemetry {
-                    div { class: "p-3 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle tabular-nums-mono text-[12px] text-beet-text-secondary",
-                        "{t.settings_desktop_signal_chain(tel.format_signal_chain())}"
-                    }
-                }
-
-                // ReplayGain Segmented Control
-                div { class: "flex flex-wrap items-center justify-between gap-3 pt-1",
-                    div {
-                        p { class: "text-[14px] font-medium text-beet-text-primary", "{t.settings_desktop_volume_leveling_label()}" }
-                        p { class: "text-[12px] text-beet-text-tertiary", "{t.settings_desktop_volume_leveling_desc()}" }
-                    }
-                    div { class: "inline-flex items-center gap-1 p-1 rounded-full bg-beet-sunken border border-beet-border-subtle",
-                        for mode in [ReplayGainMode::Track, ReplayGainMode::Album, ReplayGainMode::Off] {
-                            {
-                                let active = cfg.replaygain == mode;
-                                rsx! {
-                                    button {
-                                        key: "{mode.label()}",
-                                        r#type: "button",
-                                        class: if active {
-                                            "h-8 px-3.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/40 text-beet-leaf-text text-[12px] font-semibold cursor-pointer"
-                                        } else {
-                                            "h-8 px-3.5 rounded-full border border-transparent text-beet-text-secondary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer"
-                                        },
-                                        onclick: move |_| studio.set_replaygain(mode),
-                                        "{desktop_replaygain_label(mode, t)}"
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Endless Playback Card
-            section {
-                aria_label: "{t.settings_endless_section()}",
-                class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-5 space-y-4",
-                div { class: "flex items-center gap-2",
-                    IconSparkles { size: 16, class: "text-beet-leaf-text".to_string() }
-                    div {
-                        h3 { class: "text-[16px] font-semibold text-beet-text-primary",
-                            "{t.settings_endless_section()}"
-                        }
-                        p { class: "text-[12px] text-beet-text-secondary mt-0.5",
-                            "{t.settings_endless_desktop_description()}"
-                        }
-                    }
-                }
-
-                // Master toggle
-                div { class: "flex flex-wrap items-center justify-between gap-3 pt-1",
-                    div { class: "min-w-0",
-                        p { class: "text-[14px] font-medium text-beet-text-primary",
-                            "{t.settings_endless_desktop_continuation_label()}"
-                        }
-                        p { class: "text-[12px] text-beet-text-tertiary",
-                            "{t.settings_endless_desktop_continuation_desc()}"
-                        }
-                    }
-                    button {
-                        r#type: "button",
-                        role: "switch",
-                        aria_checked: if endless_cfg.enabled { "true" } else { "false" },
-                        aria_label: "{t.settings_endless_section()}",
-                        class: if endless_cfg.enabled {
-                            "h-8 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold cursor-pointer transition-colors"
-                        } else {
-                            "h-8 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer transition-colors"
-                        },
-                        onclick: move |_| {
-                            let mut next = studio.config.peek().endless_settings();
-                            next.enabled = !next.enabled;
-                            studio.update_endless_settings(player, next);
-                        },
-                        if endless_cfg.enabled { "{t.settings_endless_toggle_on()}" } else { "{t.settings_endless_toggle_off()}" }
-                    }
-                }
-
-                // Default Feel segmented control
-                div {
-                    class: if endless_cfg.enabled {
-                        "flex flex-wrap items-start justify-between gap-3 pt-3 border-t border-beet-border-subtle"
+        div { class: "@container mx-auto max-w-5xl px-4 py-3 lg:py-5 [overflow-wrap:anywhere]",
+            div { class: "flex items-start gap-6",
+                nav {
+                    aria_label: t.settings_sections_aria(),
+                    class: if selection.is_none() {
+                        "w-full @3xl:w-48 shrink-0 space-y-1 @3xl:sticky @3xl:top-4"
                     } else {
-                        "flex flex-wrap items-start justify-between gap-3 pt-3 border-t border-beet-border-subtle opacity-55"
+                        "hidden @3xl:block w-48 shrink-0 space-y-1 @3xl:sticky @3xl:top-4"
                     },
-                    div { class: "min-w-0",
-                        p { class: "text-[14px] font-medium text-beet-text-primary",
-                            "{t.settings_endless_default_feel_label()}"
-                        }
-                        p { class: "text-[12px] text-beet-text-tertiary mt-0.5",
-                            "{endless_feel_desc}"
-                        }
-                    }
-                    div {
-                        role: "radiogroup",
-                        aria_label: "{t.player_endless_feel_aria()}",
-                        class: "inline-flex items-center gap-1 p-1 rounded-full bg-beet-sunken border border-beet-border-subtle",
-                        for feel in EndlessFeel::ALL {
-                            {
-                                let selected = endless_cfg.feel == feel;
-                                rsx! {
-                                    button {
-                                        key: "endless-feel-{feel.as_str()}",
-                                        r#type: "button",
-                                        role: "radio",
-                                        aria_checked: if selected { "true" } else { "false" },
-                                        class: if selected {
-                                            "h-8 px-3.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/40 text-beet-leaf-text text-[12px] font-semibold cursor-pointer"
-                                        } else {
-                                            "h-8 px-3.5 rounded-full border border-transparent text-beet-text-secondary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer"
-                                        },
-                                        onclick: move |_| {
-                                            let mut next = studio.config.peek().endless_settings();
-                                            if next.feel != feel {
-                                                next.feel = feel;
-                                                studio.update_endless_settings(player, next);
-                                            }
-                                        },
-                                        "{desktop_endless_feel_label(feel, t)}"
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Batch size & refill trigger
-                div {
-                    class: if endless_cfg.enabled {
-                        "pt-3 border-t border-beet-border-subtle grid grid-cols-1 sm:grid-cols-2 gap-4"
-                    } else {
-                        "pt-3 border-t border-beet-border-subtle grid grid-cols-1 sm:grid-cols-2 gap-4 opacity-55"
-                    },
-                    div { class: "flex items-center justify-between gap-3 p-3 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle",
-                        div { class: "min-w-0",
-                            p { class: "text-[13px] font-medium text-beet-text-primary",
-                                "{t.settings_endless_batch_size()}"
-                            }
-                            p { class: "text-[11px] text-beet-text-tertiary",
-                                "{t.settings_endless_batch_size_desktop_hint()}"
-                            }
-                        }
-                        div { class: "inline-flex items-center gap-1.5 shrink-0",
-                            button {
-                                r#type: "button",
-                                aria_label: "{t.settings_endless_batch_size_dec()}",
-                                disabled: endless_cfg.batch_size <= 1,
-                                class: "w-8 h-8 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed text-[14px] font-semibold",
-                                onclick: move |_| {
-                                    let mut next = studio.config.peek().endless_settings();
-                                    next.batch_size = next.batch_size.saturating_sub(1).clamp(1, 20);
-                                    studio.update_endless_settings(player, next);
-                                },
-                                "-"
-                            }
-                            span { class: "w-7 text-center tabular-nums-mono text-[13px] font-semibold text-beet-text-primary",
-                                "{endless_cfg.batch_size}"
-                            }
-                            button {
-                                r#type: "button",
-                                aria_label: "{t.settings_endless_batch_size_inc()}",
-                                disabled: endless_cfg.batch_size >= 20,
-                                class: "w-8 h-8 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed text-[14px] font-semibold",
-                                onclick: move |_| {
-                                    let mut next = studio.config.peek().endless_settings();
-                                    next.batch_size = (next.batch_size + 1).clamp(1, 20);
-                                    studio.update_endless_settings(player, next);
-                                },
-                                "+"
-                            }
-                        }
-                    }
-
-                    div { class: "flex items-center justify-between gap-3 p-3 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle",
-                        div { class: "min-w-0",
-                            p { class: "text-[13px] font-medium text-beet-text-primary",
-                                "{t.settings_endless_refill_trigger()}"
-                            }
-                            p { class: "text-[11px] text-beet-text-tertiary",
-                                "{t.settings_endless_refill_trigger_desktop_hint()}"
-                            }
-                        }
-                        div { class: "inline-flex items-center gap-1.5 shrink-0",
-                            button {
-                                r#type: "button",
-                                aria_label: "{t.settings_endless_refill_trigger_dec()}",
-                                disabled: endless_cfg.trigger_remaining <= 1,
-                                class: "w-8 h-8 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed text-[14px] font-semibold",
-                                onclick: move |_| {
-                                    let mut next = studio.config.peek().endless_settings();
-                                    next.trigger_remaining =
-                                        next.trigger_remaining.saturating_sub(1).clamp(1, 10);
-                                    studio.update_endless_settings(player, next);
-                                },
-                                "-"
-                            }
-                            span { class: "w-7 text-center tabular-nums-mono text-[13px] font-semibold text-beet-text-primary",
-                                "{endless_cfg.trigger_remaining}"
-                            }
-                            button {
-                                r#type: "button",
-                                aria_label: "{t.settings_endless_refill_trigger_inc()}",
-                                disabled: endless_cfg.trigger_remaining >= 10,
-                                class: "w-8 h-8 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed text-[14px] font-semibold",
-                                onclick: move |_| {
-                                    let mut next = studio.config.peek().endless_settings();
-                                    next.trigger_remaining =
-                                        (next.trigger_remaining + 1).clamp(1, 10);
-                                    studio.update_endless_settings(player, next);
-                                },
-                                "+"
-                            }
-                        }
-                    }
-                }
-
-                // Include staged Discovery tracks
-                div {
-                    class: if endless_cfg.enabled {
-                        "flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-beet-border-subtle"
-                    } else {
-                        "flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-beet-border-subtle opacity-55"
-                    },
-                    div { class: "min-w-0",
-                        p { class: "text-[14px] font-medium text-beet-text-primary",
-                            "{t.settings_endless_desktop_staged_label()}"
-                        }
-                        p { class: "text-[12px] text-beet-text-tertiary",
-                            "{t.settings_endless_desktop_staged_desc()}"
-                        }
-                    }
-                    button {
-                        r#type: "button",
-                        role: "switch",
-                        aria_checked: if endless_cfg.include_discovery { "true" } else { "false" },
-                        aria_label: "{t.settings_endless_desktop_staged_aria()}",
-                        class: if endless_cfg.include_discovery {
-                            "h-8 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold cursor-pointer transition-colors"
-                        } else {
-                            "h-8 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer transition-colors"
-                        },
-                        onclick: move |_| {
-                            let mut next = studio.config.peek().endless_settings();
-                            next.include_discovery = !next.include_discovery;
-                            studio.update_endless_settings(player, next);
-                        },
-                        if endless_cfg.include_discovery { "{t.settings_endless_included()}" } else { "{t.settings_endless_library_only()}" }
-                    }
-                }
-            }
-
-            // Language Card
-            section {
-                aria_label: "{t.settings_language_section()}",
-                class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-5 space-y-4",
-                h3 { class: "text-[16px] font-semibold text-beet-text-primary",
-                    "{t.settings_language_section()}"
-                }
-                ui::LanguageSelector {
-                    id: "desktop-settings-language",
-                    on_select: move |choice: Option<ui::Locale>| {
-                        studio.set_locale_preference(choice, player);
-                    },
-                }
-            }
-
-            // Appearance & Mini-Player Card
-            section { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-5 space-y-4",
-                h3 { class: "text-[16px] font-semibold text-beet-text-primary",
-                    "{t.settings_desktop_appearance_windows()}"
-                }
-
-                div { class: "flex flex-wrap items-center justify-between gap-3",
-                    div { class: "min-w-0 flex-1",
-                        p { class: "text-[14px] font-medium text-beet-text-primary", "{t.settings_appearance_oled_label()}" }
-                        p { class: "text-[12px] text-beet-text-tertiary", "{t.settings_appearance_oled_desktop_description()}" }
-                    }
-                    button {
-                        r#type: "button",
-                        aria_pressed: if cfg.oled_mode { "true" } else { "false" },
-                        class: if cfg.oled_mode {
-                            "h-8 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                        } else {
-                            "h-8 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer"
-                        },
-                        onclick: move |_| studio.set_oled_mode(!cfg.oled_mode, player),
-                        if cfg.oled_mode { "{t.settings_appearance_oled_on()}" } else { "{t.settings_appearance_midnight_default()}" }
-                    }
-                }
-
-                div { class: "flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-beet-border-subtle",
-                    div { class: "min-w-0 flex-1",
-                        p { class: "text-[14px] font-medium text-beet-text-primary", "{t.settings_desktop_mini_player_label()}" }
-                        p { class: "text-[12px] text-beet-text-tertiary", "{t.settings_desktop_mini_player_desc()}" }
-                    }
-                    button {
-                        r#type: "button",
-                        class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer",
-                        onclick: move |_| studio.toggle_mini_player(player),
-                        IconPictureInPicture2 { size: 14 }
-                        span {
-                            if (studio.mini_player_open)() {
-                                "{t.player_close_mini_player()}"
-                            } else {
-                                "{t.settings_desktop_launch_mini_player()}"
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Track Sharing Card
-            section { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-5 space-y-3",
-                div { class: "flex items-center gap-2",
-                    IconShare2 { size: 16, class: "text-beet-leaf-text".to_string() }
-                    h3 { class: "text-[16px] font-semibold text-beet-text-primary",
-                        "{t.settings_desktop_track_sharing_title()}"
-                    }
-                }
-
-                div { class: "flex items-center justify-between gap-4",
-                    div { class: "min-w-0",
-                        p { class: "text-[14px] font-medium text-beet-text-primary",
-                            "{t.settings_desktop_accept_shares_label()}"
-                        }
-                        p { class: "text-[12px] text-beet-text-tertiary mt-0.5 leading-relaxed",
-                            "{t.settings_desktop_accept_shares_desc()}"
-                        }
-                    }
-                    button {
-                        r#type: "button",
-                        role: "switch",
-                        aria_checked: if accept_on { "true" } else { "false" },
-                        aria_label: "{t.settings_desktop_accept_shares_label()}",
-                        disabled: toggle_disabled,
-                        class: format!(
-                            "relative w-11 h-6 rounded-full cursor-pointer transition-colors shrink-0 disabled:opacity-45 disabled:cursor-not-allowed {}",
-                            if accept_on {
-                                "bg-beet-leaf-solid"
-                            } else {
-                                "bg-beet-surface-highest border border-beet-border-default"
-                            }
-                        ),
-                        onclick: move |_| {
-                            if *accept_saving.peek() || !has_server || offline_only {
-                                return;
-                            }
-                            let Some(prev) = *accept_shares.peek() else {
-                                return;
-                            };
-                            let my_gen = accept_gen_toggle.fetch_add(1, Ordering::SeqCst) + 1;
-                            let gen_ref = accept_gen_toggle.clone();
-                            let next = !prev;
-                            accept_shares.set(Some(next));
-                            accept_saving.set(true);
-                            accept_error.set(None);
-                            spawn(async move {
-                                let res = studio.set_accept_shares(next).await;
-                                if gen_ref.load(Ordering::SeqCst) != my_gen {
-                                    return;
-                                }
-                                match res {
-                                    Ok(persisted) => {
-                                        accept_shares.set(Some(persisted));
-                                        accept_error.set(None);
-                                        studio.show_notice(if persisted {
-                                            t.settings_desktop_shares_enabled_notice()
-                                        } else {
-                                            t.settings_desktop_shares_disabled_notice()
-                                        });
-                                    }
-                                    Err(err) => {
-                                        accept_shares.set(Some(prev));
-                                        accept_error.set(Some(err.clone()));
-                                        studio.show_notice(t.settings_desktop_shares_update_error(&err));
-                                    }
-                                }
-                                accept_saving.set(false);
-                            });
-                        },
-                        span {
-                            class: format!(
-                                "absolute top-0.5 left-0.5 w-5 h-5 bg-beet-text-primary rounded-full transition-transform {}",
-                                if accept_on { "translate-x-5" } else { "" }
-                            ),
-                        }
-                    }
-                }
-
-                if !has_server {
-                    p { class: "text-[12px] text-beet-text-tertiary",
-                        "{t.settings_desktop_shares_connect_hint()}"
-                    }
-                } else if offline_only {
-                    p { class: "text-[12px] text-beet-text-tertiary",
-                        "{t.settings_desktop_shares_offline_hint()}"
-                    }
-                } else if accept_loading() && accept_shares().is_none() {
-                    div { class: "flex items-center gap-2 text-[12px] text-beet-text-tertiary",
-                        IconLoader { size: 13 }
-                        span { "{t.settings_desktop_shares_loading()}" }
-                    }
-                } else if let Some(err) = accept_error() {
-                    div { class: "flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-3.5 py-2.5 text-[12px] text-beet-crimson-text",
-                        span { "{err}" }
-                        if accept_shares().is_none() {
-                            button {
-                                r#type: "button",
-                                class: "h-7 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-beet-text-primary text-[11px] cursor-pointer",
-                                onclick: move |_| {
-                                    let next = accept_reload_nonce.peek().wrapping_add(1);
-                                    accept_reload_nonce.set(next);
-                                },
-                                "{t.errors_retry()}"
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Account Security Card (Change Password)
-            if has_server {
-                section { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-5 space-y-3",
-                    div {
-                        h3 { class: "text-[16px] font-semibold text-beet-text-primary",
-                            "{t.settings_desktop_password_title()}"
-                        }
-                        p { class: "text-[12px] text-beet-text-secondary mt-0.5",
-                            "{t.settings_desktop_password_desc()}"
-                        }
-                    }
-                    div { class: "grid grid-cols-1 sm:grid-cols-3 gap-2.5",
-                        input {
-                            r#type: "password",
-                            autocapitalize: "none",
-                            "autocorrect": "off",
-                            spellcheck: "false",
-                            value: "{pw_current}",
-                            disabled: offline_only || pw_saving(),
-                            placeholder: "{t.settings_desktop_password_current_placeholder()}",
-                            class: "h-9 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none focus:border-beet-leaf-solid",
-                            oninput: move |evt| {
-                                pw_current.set(evt.value());
-                                pw_error.set(None);
-                            },
-                        }
-                        input {
-                            r#type: "password",
-                            autocapitalize: "none",
-                            "autocorrect": "off",
-                            spellcheck: "false",
-                            value: "{pw_next}",
-                            disabled: offline_only || pw_saving(),
-                            placeholder: "{t.settings_desktop_password_new_placeholder()}",
-                            class: "h-9 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none focus:border-beet-leaf-solid",
-                            oninput: move |evt| {
-                                pw_next.set(evt.value());
-                                pw_error.set(None);
-                            },
-                        }
-                        input {
-                            r#type: "password",
-                            autocapitalize: "none",
-                            "autocorrect": "off",
-                            spellcheck: "false",
-                            value: "{pw_confirm}",
-                            disabled: offline_only || pw_saving(),
-                            placeholder: "{t.settings_desktop_password_confirm_placeholder()}",
-                            class: "h-9 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none focus:border-beet-leaf-solid",
-                            oninput: move |evt| {
-                                pw_confirm.set(evt.value());
-                                pw_error.set(None);
-                            },
-                        }
-                    }
-                    if let Some(ref err) = pw_error() {
-                        p { class: "text-[12px] text-beet-crimson-text", "{err}" }
-                    }
-                    div { class: "flex items-center justify-end",
+                    h2 { class: "sr-only", "{t.settings_title()}" }
+                    for destination in SettingsTarget::pages(has_server) {
                         button {
+                            key: "{destination.key()}",
+                            id: "settings-nav-{destination.key()}",
                             r#type: "button",
-                            disabled: offline_only || pw_saving(),
-                            class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
+                            aria_current: if destination == page { "page" } else { "false" },
+                            class: if page == destination {
+                                "flex items-center gap-3 min-h-11 w-full rounded-lg px-3 py-2 text-left text-sm font-semibold cursor-pointer hover:bg-beet-surface-high @3xl:bg-beet-leaf-surface @3xl:text-beet-leaf-text"
+                            } else {
+                                "flex items-center gap-3 min-h-11 w-full rounded-lg px-3 py-2 text-left text-sm font-medium cursor-pointer hover:bg-beet-surface-high @3xl:text-beet-text-secondary"
+                            },
                             onclick: move |_| {
-                                let cur = pw_current.peek().clone();
-                                let nxt = pw_next.peek().clone();
-                                let conf = pw_confirm.peek().clone();
-                                if cur.is_empty() {
-                                    pw_error.set(Some(t.settings_desktop_password_enter_current().into()));
-                                    return;
+                                shortcut.set(None);
+                                changed_only.set(false);
+                                target.set(Some(destination));
+                                if destination == SettingsTarget::Advanced {
+                                    focus_setting("settings-heading");
                                 }
-                                if nxt.is_empty() {
-                                    pw_error.set(Some(t.settings_desktop_password_enter_new().into()));
-                                    return;
+                            },
+                            match destination {
+                                SettingsTarget::General => rsx! { ui::IconSettings { size: 18 } },
+                                SettingsTarget::Library => rsx! { ui::IconLibrary { size: 18 } },
+                                SettingsTarget::Discovery => rsx! { ui::IconDiscover { size: 18 } },
+                                SettingsTarget::Account => rsx! { ui::IconUser { size: 18 } },
+                                _ => rsx! { ui::IconSlidersHorizontal { size: 18 } },
+                            }
+                            span { class: "min-w-0 flex-1", "{destination.label(t)}" }
+                            ui::IconChevronRight { size: 14, class: "@3xl:hidden".to_string() }
+                        }
+                    }
+                }
+                div {
+                    class: if selection.is_none() {
+                        "hidden @3xl:block flex-1 min-w-0 space-y-4"
+                    } else {
+                        "flex-1 min-w-0 space-y-4"
+                    },
+                    div { class: "flex min-h-11 items-center flex-wrap gap-x-3 gap-y-1",
+                        button {
+                            aria_label: t.modal_back(),
+                            title: t.modal_back(),
+                            class: if show_back {
+                                "inline-flex min-w-11 min-h-11 items-center justify-center rounded-lg text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary cursor-pointer"
+                            } else {
+                                "inline-flex @3xl:hidden min-w-11 min-h-11 items-center justify-center rounded-lg text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary cursor-pointer"
+                            },
+                            onclick: move |_| {
+                                if show_back {
+                                    target.set(Some(SettingsTarget::General));
+                                } else {
+                                    back_to.set(Some(page));
+                                    target.set(None);
+                                    shortcut.set(None);
                                 }
-                                if nxt != conf {
-                                    pw_error.set(Some(t.settings_desktop_password_mismatch().into()));
-                                    return;
+                            },
+                            ui::IconChevronLeft { size: 20 }
+                        }
+                        h2 { id: "settings-heading", tabindex: "-1", class: "flex-1 min-w-fit text-xl @3xl:text-[22px] font-bold tracking-tight outline-none", "{page.label(t)}" }
+                        if page == SettingsTarget::Advanced {
+                            ChangedFilter {
+                                on: changed_only(),
+                                toggle: move |_| {
+                                    changed_only.toggle();
+                                    target.set(Some(SettingsTarget::Advanced));
                                 }
-                                pw_saving.set(true);
-                                pw_error.set(None);
-                                spawn(async move {
-                                    match studio.change_account_password(cur, nxt).await {
-                                        Ok(()) => {
-                                            pw_current.set(String::new());
-                                            pw_next.set(String::new());
-                                            pw_confirm.set(String::new());
-                                            studio.show_notice(t.settings_desktop_password_updated());
-                                        }
-                                        Err(err) => {
-                                            pw_error.set(Some(err));
+                            }
+                        }
+                    }
+                    if has_server {
+                        discovery::DiscoverySettings { active: page == SettingsTarget::Discovery }
+                    }
+                    if page == SettingsTarget::General {
+                        GeneralSettings {
+                            open: move |group| {
+                                shortcut.set(Some(group));
+                                target.set(Some(group));
+                            }
+                        }
+                    } else if page == SettingsTarget::Library {
+                        if has_server {
+                            section { class: CARD,
+                                div { class: "flex gap-4 items-center",
+                                    div { class: "min-w-0 flex-1",
+                                        p { class: LABEL, "{t.settings_desktop_accept_shares_label()}" }
+                                        p { class: DETAIL, "{t.settings_desktop_accept_shares_desc()}" }
+                                    }
+                                    if let Some(on) = accept_shares() {
+                                        ui::Toggle {
+                                            on,
+                                            on_class: "bg-beet-leaf-solid",
+                                            aria_label: t.settings_desktop_accept_shares_label(),
+                                            disabled: toggle_disabled,
+                                            onclick: move |_| {
+                                                if *accept_saving.peek() || !has_server || offline_only {
+                                                    return;
+                                                }
+                                                let my_gen = accept_gen_toggle.fetch_add(1, Ordering::SeqCst) + 1;
+                                                let gen_ref = accept_gen_toggle.clone();
+                                                accept_saving.set(true);
+                                                accept_error.set(None);
+                                                spawn(async move {
+                                                    let result = studio.set_accept_shares(!on).await;
+                                                    if gen_ref.load(Ordering::SeqCst) != my_gen { return; }
+                                                    match result {
+                                                        Ok(persisted) => {
+                                                            accept_shares.set(Some(persisted));
+                                                            studio.show_notice(if persisted {
+                                                                t.settings_desktop_shares_enabled_notice()
+                                                            } else {
+                                                                t.settings_desktop_shares_disabled_notice()
+                                                            });
+                                                        }
+                                                        Err(_) => accept_error.set(Some(t.settings_history_save_failed().into())),
+                                                    }
+                                                    accept_saving.set(false);
+                                                });
+                                            },
                                         }
                                     }
-                                    pw_saving.set(false);
-                                });
-                            },
-                            if pw_saving() { "{t.settings_desktop_password_updating()}" } else { "{t.settings_desktop_password_update_btn()}" }
+                                }
+                                if offline_only {
+                                    p { class: DETAIL, "{t.settings_desktop_shares_offline_hint()}" }
+                                } else if accept_loading() || accept_saving() {
+                                    p { role: "status", class: DETAIL,
+                                        if accept_saving() { "{t.settings_endless_saving()}" }
+                                        else { "{t.settings_desktop_shares_loading()}" }
+                                    }
+                                } else if let Some(err) = accept_error() {
+                                    div { role: "alert", class: "flex flex-wrap items-center justify-between gap-2",
+                                        p { class: ALERT, "{err}" }
+                                        button { class: ACTION, onclick: move |_| accept_reload_nonce += 1, "{t.errors_retry()}" }
+                                    }
+                                }
+                            }
                         }
-                    }
-                }
-            }
-
-            // Storage & Server Card
-            section { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-5 space-y-3",
-                h3 { class: "text-[16px] font-semibold text-beet-text-primary",
-                    "{t.settings_desktop_storage_connection_title()}"
-                }
-                div { class: "flex flex-wrap items-center gap-2 pb-2 border-b border-beet-border-subtle",
-                    div { class: "flex-1 min-w-[200px]",
-                        p { class: "text-[12px] font-medium text-beet-text-secondary mb-1",
-                            "{t.settings_desktop_device_name_label()}"
+                        ui::SettingList {
+                            div { class: "space-y-3 px-4 @3xl:px-5 py-4",
+                                if let Some(stats) = studio.cache_stats.read().as_ref() {
+                                    {
+                                        let used = soulbeet_i18n::format::format_bytes(t.0, stats.total_audio_bytes);
+                                        let available = soulbeet_i18n::format::format_bytes(t.0, stats.max_audio_bytes);
+                                        let fraction = (stats.total_audio_bytes as f64 / stats.max_audio_bytes.max(1) as f64).min(1.0);
+                                        rsx! {
+                                            div { class: "flex items-baseline flex-wrap justify-between gap-2",
+                                                h3 { class: LABEL, "{t.nav_downloads()}" }
+                                                span { class: "tabular-nums {DETAIL}", "{used} / {available}" }
+                                            }
+                                            div { class: "h-1.5 rounded-full bg-beet-surface-highest overflow-hidden", aria_hidden: "true",
+                                                div {
+                                                    class: "h-full rounded-full bg-beet-leaf-solid transition-all",
+                                                    width: format!("{:.1}%", fraction * 100.0),
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if stats.pinned_audio_bytes >= stats.max_audio_bytes {
+                                        p { role: "status", class: ALERT, "{t.settings_desktop_storage_full()}" }
+                                    }
+                                } else {
+                                    h3 { class: LABEL, "{t.nav_downloads()}" }
+                                }
+                            }
+                            div { class: ROW,
+                                p { class: LABEL, "{t.settings_desktop_storage_limit()}" }
+                                ui::NumberStepper {
+                                    min: 1, max: 512, value: storage_limit as i64,
+                                    unit: storage_unit, disabled: saving_storage,
+                                    aria_label: t.settings_desktop_storage_limit(),
+                                    on_change: move |n: i64| {
+                                        storage_draft.set(Some(n as u64));
+                                        studio.storage_save.set(StorageSave::Idle);
+                                    },
+                                }
+                                if storage_limit != saved_limit {
+                                    div { class: "w-full space-y-3",
+                                        if storage_save == StorageSave::TooLow {
+                                            p { role: "alert", class: ALERT, "{t.settings_desktop_limit_too_low()}" }
+                                        } else if storage_save == StorageSave::Failed {
+                                            p { role: "alert", class: ALERT, "{t.settings_desktop_save_failed()}" }
+                                        } else if storage_limit < saved_limit {
+                                            p { role: "status", class: DETAIL, "{t.settings_desktop_storage_info()}" }
+                                        }
+                                        div { class: "flex flex-wrap justify-end gap-2",
+                                            button {
+                                                class: SECONDARY, disabled: saving_storage,
+                                                onclick: move |_| storage_draft.set(None),
+                                                "{t.settings_cancel()}"
+                                            }
+                                            button {
+                                                class: ACTION,
+                                                disabled: saving_storage || studio.core.read().is_none(),
+                                                onclick: move |_| studio.set_storage_limit(storage_limit),
+                                                "{t.settings_save()}"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            button {
+                                class: DISCLOSURE,
+                                onclick: move |_| studio.active_section.set(ui::StudioNavSection::Activity),
+                                IconActivity { size: 18, class: "text-beet-text-secondary".to_string() }
+                                span { class: "min-w-0 flex-1 space-y-1",
+                                    span { class: "block {LABEL}", "{t.settings_desktop_activity_title()}" }
+                                    if sync.pending_outbox_count > 0 {
+                                        span { class: "block {DETAIL}", "{t.settings_desktop_activity_pending_offline_title()} · {sync.pending_outbox_count}" }
+                                    }
+                                    if sync.last_error.is_some() || sync.dead_letter_count > 0 {
+                                        span { role: "alert", class: "block {ALERT}", "{t.settings_desktop_sync_failed()}" }
+                                    }
+                                }
+                                ui::IconChevronRight { size: 16, class: "text-beet-text-secondary".to_string() }
+                            }
                         }
-                        input {
-                            r#type: "text",
-                            value: "{device_name_draft}",
-                            placeholder: "Soulbeet Desktop",
-                            class: "w-full h-9 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none focus:border-beet-leaf-solid",
-                            oninput: move |evt| device_name_draft.set(evt.value()),
+                    } else if page == SettingsTarget::Advanced {
+                        AdvancedSettings { target, changed_only: changed_only() }
+                    } else if page == SettingsTarget::Account {
+                        ui::SettingList {
+                            div { class: "flex items-center gap-3 px-4 @3xl:px-5 py-4",
+                                span { class: "flex items-center justify-center w-11 h-11 shrink-0 rounded-full bg-beet-surface-high text-beet-text-secondary",
+                                    ui::IconUser { size: 21 }
+                                }
+                                div { class: "min-w-0 space-y-0.5",
+                                    if let Some(name) = studio.current_username() {
+                                        h3 { class: "text-base font-semibold", "{name}" }
+                                    }
+                                    if let Some(addr) = server {
+                                        p { class: DETAIL, "{addr}" }
+                                    }
+                                }
+                            }
+                            div { class: ROW,
+                                label { class: LABEL, r#for: "settings-device-name", "{t.settings_desktop_device_name_label()}" }
+                                div { class: "flex flex-wrap gap-2 items-center justify-end w-full @3xl:w-auto",
+                                    input {
+                                        id: "settings-device-name",
+                                        r#type: "text", value: "{device_name_draft}",
+                                        class: "{INPUT} @3xl:w-64",
+                                        oninput: move |evt| device_name_draft.set(evt.value()),
+                                    }
+                                    if device_name_draft.read().trim() != cfg.device_name.trim() {
+                                        button {
+                                            class: ACTION,
+                                            disabled: device_name_draft.read().trim().is_empty(),
+                                            onclick: move |_| studio.rename_connect_device(device_name_draft()),
+                                            "{t.settings_desktop_save_name()}"
+                                        }
+                                    }
+                                }
+                            }
+                            if has_server {
+                                section {
+                                    button {
+                                        id: "settings-password",
+                                        class: DISCLOSURE,
+                                        aria_expanded: password_open(),
+                                        onclick: move |_| password_open.toggle(),
+                                        span { class: "min-w-0 flex-1 {LABEL}", "{t.settings_desktop_password_title()}" }
+                                        DisclosureCaret { expanded: password_open() }
+                                    }
+                                    if password_open() {
+                                        div { class: "space-y-3 px-4 @3xl:px-5 py-4 border-t border-beet-border-subtle",
+                                            p { class: DETAIL,
+                                                if offline_only { "{t.settings_desktop_offline()}" }
+                                                else { "{t.settings_desktop_password_desc()}" }
+                                            }
+                                            div { class: "grid grid-cols-1 @3xl:grid-cols-2 gap-3",
+                                                for (field, id, label, purpose) in [
+                                                    (pw_current, "current", t.settings_password_current_label(), "current-password"),
+                                                    (pw_next, "new", t.settings_password_new_label(), "new-password"),
+                                                    (pw_confirm, "repeat", t.settings_password_confirm_label(), "new-password"),
+                                                ] {
+                                                    div {
+                                                        key: "{id}",
+                                                        class: "min-w-0 space-y-1.5 @3xl:first:col-span-2",
+                                                        label { class: "block {LABEL}", r#for: "password-{id}", "{label}" }
+                                                        ui::SecretInput {
+                                                            id: format!("password-{id}"),
+                                                            value: field(),
+                                                            aria_label: label,
+                                                            autocomplete: purpose,
+                                                            disabled: offline_only || pw_saving(),
+                                                            oninput: move |value| {
+                                                                let mut input = field;
+                                                                input.set(value);
+                                                                pw_error.set(None);
+                                                            },
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if let Some(err) = pw_error() {
+                                                p { role: "alert", class: ALERT, "{err}" }
+                                            }
+                                            div { class: "flex flex-wrap gap-2 justify-end",
+                                                button { class: SECONDARY, disabled: pw_saving(),
+                                                    onclick: move |_| {
+                                                        pw_current.set(String::new());
+                                                        pw_next.set(String::new());
+                                                        pw_confirm.set(String::new());
+                                                        pw_error.set(None);
+                                                        password_open.set(false);
+                                                        focus_setting("settings-password");
+                                                    },
+                                                    "{t.settings_cancel()}"
+                                                }
+                                                button {
+                                                    id: "settings-update-password",
+                                                    class: ACTION,
+                                                    disabled: offline_only || pw_saving(),
+                                                    onclick: move |_| {
+                                                        let cur = pw_current.peek().clone();
+                                                        let nxt = pw_next.peek().clone();
+                                                        let conf = pw_confirm.peek().clone();
+                                                        if cur.is_empty() {
+                                                            pw_error.set(Some(t.settings_desktop_password_enter_current().into()));
+                                                            return;
+                                                        }
+                                                        if nxt.is_empty() {
+                                                            pw_error.set(Some(t.settings_desktop_password_enter_new().into()));
+                                                            return;
+                                                        }
+                                                        if nxt != conf {
+                                                            pw_error.set(Some(t.settings_desktop_password_mismatch().into()));
+                                                            return;
+                                                        }
+                                                        pw_saving.set(true);
+                                                        pw_error.set(None);
+                                                        spawn(async move {
+                                                            match studio.change_account_password(cur, nxt).await {
+                                                                Ok(session_saved) => {
+                                                                    pw_current.set(String::new());
+                                                                    pw_next.set(String::new());
+                                                                    pw_confirm.set(String::new());
+                                                                    if session_saved {
+                                                                        password_open.set(false);
+                                                                        focus_setting("settings-password");
+                                                                        studio.show_notice(t.settings_desktop_password_updated());
+                                                                    } else {
+                                                                        pw_error.set(Some(format!("{} {}", t.settings_desktop_password_updated(), t.settings_desktop_save_failed())));
+                                                                    }
+                                                                }
+                                                                Err(err) => {
+                                                                    pw_error.set(Some(err));
+                                                                }
+                                                            }
+                                                            pw_saving.set(false);
+                                                        });
+                                                    },
+                                                    if pw_saving() { "{t.settings_desktop_password_updating()}" } else { "{t.settings_account_save_password()}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
-                    }
-                    button {
-                        r#type: "button",
-                        disabled: device_name_draft.read().trim().is_empty()
-                            || device_name_draft.read().trim() == cfg.device_name.trim(),
-                        class: "self-end inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
-                        onclick: move |_| {
-                            let next = device_name_draft.peek().clone();
-                            studio.rename_connect_device(next);
-                        },
-                        "{t.settings_desktop_save_name()}"
-                    }
-                }
-                dl { class: "space-y-1.5 text-[12px]",
-                    div { class: "flex items-center justify-between gap-3",
-                        dt { class: "text-beet-text-tertiary", "{t.settings_desktop_soulbeet_server_label()}" }
-                        dd { class: "tabular-nums-mono text-beet-text-primary truncate",
-                            {cfg.soulbeet_base_url.as_deref().unwrap_or_else(|| t.settings_desktop_not_set_direct_navidrome())}
+                        section { class: "flex items-center justify-between flex-wrap gap-4 py-1",
+                            p { class: "min-w-0 flex-1 basis-52 {DETAIL}", "{t.settings_desktop_disconnect_detail()}" }
+                            button {
+                                class: "inline-flex items-center gap-2 min-h-11 px-4 rounded-lg border border-beet-border-default text-beet-crimson-text hover:bg-beet-crimson-surface text-[13px] font-medium cursor-pointer",
+                                onclick: move |_| studio.disconnect_server(player),
+                                IconLogOut { size: 14 } "{t.settings_desktop_disconnect_reconfigure()}"
+                            }
                         }
-                    }
-                    div { class: "flex items-center justify-between gap-3",
-                        dt { class: "text-beet-text-tertiary", "{t.settings_desktop_local_db_label()}" }
-                        dd { class: "tabular-nums-mono text-beet-text-secondary truncate max-w-md",
-                            "{db_path.display()}"
-                        }
-                    }
-                    div { class: "flex items-center justify-between gap-3",
-                        dt { class: "text-beet-text-tertiary", "{t.settings_desktop_offline_cache_label()}" }
-                        dd { class: "tabular-nums-mono text-beet-text-secondary truncate max-w-md",
-                            "{cache_dir.display()}"
-                        }
-                    }
-                }
-                div { class: "pt-3 flex items-center justify-end",
-                    button {
-                        r#type: "button",
-                        class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white text-[12px] font-semibold cursor-pointer transition-colors",
-                        onclick: move |_| studio.disconnect_server(player),
-                        IconLogOut { size: 14 }
-                        span { "{t.settings_desktop_disconnect_reconfigure()}" }
                     }
                 }
             }
@@ -1707,6 +2228,98 @@ pub fn SettingsView() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linked_settings_offer_discovery_between_library_and_account() {
+        let pages = |linked| {
+            SettingsTarget::pages(linked)
+                .map(SettingsTarget::key)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            pages(true),
+            ["general", "library", "discovery", "account", "advanced"]
+        );
+        assert_eq!(pages(false), ["general", "library", "account", "advanced"]);
+        assert_eq!(
+            SettingsTarget::command("settings.discovery"),
+            Some(SettingsTarget::Discovery)
+        );
+    }
+
+    #[test]
+    fn advanced_rows_show_the_current_choice_once_and_hide_it_when_editing() {
+        let render = |expanded| {
+            let mut dom = VirtualDom::new_with_props(
+                |expanded: bool| {
+                    rsx! {
+                        ChangedFilter { on: true, toggle: |_| {} }
+                        AdvancedHeader {
+                            group: SettingsTarget::Volume,
+                            detail: "By album".to_string(),
+                            expanded,
+                            on_toggle: |_| {},
+                        }
+                    }
+                },
+                expanded,
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+        let collapsed = render(false);
+        assert!(collapsed.contains("role=\"switch\""));
+        assert!(!collapsed.contains("checkbox"));
+        assert!(collapsed.contains("settings-volume"));
+        assert_eq!(collapsed.matches("By album").count(), 1);
+        assert!(!collapsed.contains("This device") && !collapsed.contains("Your account"));
+        assert!(!render(true).contains("By album"));
+    }
+
+    #[test]
+    fn settings_search_only_exposes_supported_navigation_targets() {
+        let t = ui::Translator(ui::Locale::En);
+        for (server, supported) in [(false, false), (true, false), (true, true)] {
+            let commands = settings_commands(t, server, supported);
+            assert!(commands
+                .iter()
+                .all(|c| SettingsTarget::command(&c.id).is_some()));
+            assert_eq!(
+                commands.iter().any(|c| c.id == "settings.history"),
+                supported
+            );
+            assert_eq!(
+                commands.iter().any(|c| c
+                    .keywords
+                    .iter()
+                    .any(|k| k == t.settings_desktop_password_title())),
+                server
+            );
+            assert_eq!(
+                commands.iter().any(|c| c.id == "settings.discovery"),
+                server
+            );
+            assert!(!commands.iter().any(|c| c.id == "play.replaygain"));
+        }
+        assert_eq!(SettingsTarget::Volume.page(), SettingsTarget::Advanced);
+        assert!(SettingsTarget::command("settings.unknown").is_none());
+    }
+
+    #[test]
+    fn restoring_queue_timing_keeps_playback_variety_and_preview_preferences() {
+        let current = EndlessSettings {
+            enabled: false,
+            feel: EndlessFeel::Adventurous,
+            include_discovery: true,
+            batch_size: 12,
+            trigger_remaining: 7,
+        };
+        let reset = default_queue_timing(current);
+        assert!(!reset.enabled);
+        assert_eq!(reset.feel, EndlessFeel::Adventurous);
+        assert!(reset.include_discovery);
+        assert_eq!((reset.batch_size, reset.trigger_remaining), (5, 2));
+    }
 
     fn sample_history_entry(sender_id: &str, sender_name: &str) -> ShareHistoryEntry {
         ShareHistoryEntry {

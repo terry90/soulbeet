@@ -553,6 +553,7 @@ pub fn build_connect_snapshot_from_parts(
         queue_window_start,
         volume: sanitize_volume(s.volume),
         is_pending_discovery: s.current_track.as_ref().is_some_and(|t| t.is_discovery),
+        active_play: None,
         updated_at_unix: now_ms / 1000,
         updated_at_ms: now_ms,
         shuffle: s.shuffle,
@@ -979,6 +980,9 @@ pub(super) fn preserve_pending_transfer_queue(
 }
 
 fn local_snapshot(studio: &WebStudioContext, mut live: PlaybackSnapshot) -> PlaybackSnapshot {
+    live.active_play = studio.active_play.peek().as_ref()
+        .filter(|play| play.matches_song(live.song_id.as_deref()))
+        .cloned();
     preserve_pending_transfer_queue(
         &mut live,
         *studio.transfer_gen.peek(),
@@ -1599,6 +1603,12 @@ pub(super) fn use_connect_ui_action(
                         now_ms,
                     )
                 };
+                // Freeze the outgoing clock before copying listening credit into the handoff.
+                #[cfg(feature = "web")]
+                if let Some(engine) = audio_for_connect_action.as_ref() {
+                    engine.pause_and_cancel_restore_autoplay();
+                    engine.checkpoint_play();
+                }
                 let snapshot = if controlled_source_id.is_none() {
                     local_snapshot(&studio, snapshot)
                 } else {
@@ -1617,16 +1627,15 @@ pub(super) fn use_connect_ui_action(
                     .map(|d| d.name.clone())
                     .unwrap_or_else(|| "remote device".to_string());
 
-                // Pause local playback & save local state cleanly before switching to control target.
-                #[cfg(feature = "web")]
-                if let Some(engine) = audio_for_connect_action.as_ref() {
-                    engine.pause_and_cancel_restore_autoplay();
-                }
                 if controlled_device_id.peek().is_none() {
                     if player_state.peek().status.is_active() {
                         player_state.write().status = PlaybackStatus::Paused;
                     }
-                    persist_web_session_paused(player_ctx, auth.peek_user_id().as_deref());
+                    persist_web_session_paused(
+                        player_ctx,
+                        auth.peek_user_id().as_deref(),
+                        snapshot.active_play.clone(),
+                    );
                 } else if let Some(ref mut backup) = *local_backup.write() {
                     if backup.state.status.is_active() {
                         backup.state.status = PlaybackStatus::Paused;
@@ -1911,6 +1920,9 @@ pub(super) fn use_connect_ws(
                                         if controlled_device_id.peek().is_none()
                                             && player_ctx.is_playing()
                                         {
+                                            if let Some(engine) = audio_for_connect.as_ref() {
+                                                engine.checkpoint_play();
+                                            }
                                             let snap = build_connect_snapshot(player_ctx);
                                             if socket
                                                 .send(local_update(&studio, snap))
@@ -2279,7 +2291,7 @@ fn enter_remote_control_state(
                 false,
                 now_epoch_ms(),
             );
-            save_web_session(built.as_ref());
+            save_web_session(built, studio.active_play.peek().clone());
         }
 
         if was_active {
@@ -2404,6 +2416,7 @@ pub(super) fn snapshots_visibly_equal(a: Option<&PlaybackSnapshot>, b: Option<&P
                 && x.queue_window_start == y.queue_window_start
                 && x.volume.to_bits() == y.volume.to_bits()
                 && x.is_pending_discovery == y.is_pending_discovery
+                && x.active_play == y.active_play
                 && x.shuffle == y.shuffle
                 && x.repeat_mode == y.repeat_mode
                 && x.muted == y.muted
@@ -2938,6 +2951,7 @@ fn apply_remote_connect_command(
                     resolve_hydrated_queue_index(&tracks, requested_index, fast_target_id)
                 {
                     if let Some(eng) = engine.as_ref() {
+                        eng.set_pending_transfer_play(&snapshot);
                         eng.set_pending_transfer_seek((target_secs > 0.0).then_some(target_secs));
                     }
                     player.play_queue_with_autoplay(tracks, idx, should_play);
@@ -2990,6 +3004,7 @@ fn apply_remote_connect_command(
                 cache.insert(song_id.clone(), pt.clone());
 
                 if let Some(eng) = engine.as_ref() {
+                    eng.set_pending_transfer_play(&snapshot);
                     eng.set_pending_transfer_seek((target_secs > 0.0).then_some(target_secs));
                 }
                 player.play_track_with_autoplay(pt, should_play);
@@ -3106,7 +3121,7 @@ fn apply_remote_connect_command(
                         queue_ids,
                         cache,
                         requested_index,
-                        snapshot.queue_endless,
+                        snapshot.queue_endless.clone(),
                         None,
                     )
                     .await;
@@ -3119,6 +3134,7 @@ fn apply_remote_connect_command(
                             return;
                         };
                         if let Some(eng) = engine_for_spawn.as_ref() {
+                            eng.set_pending_transfer_play(&snapshot);
                             eng.set_pending_transfer_seek(
                                 (target_secs > 0.0).then_some(target_secs),
                             );

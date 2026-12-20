@@ -4,7 +4,7 @@
 // connected empty actions, persistent skip/restore, and mobile overflow guard.
 
 import { expect, test, type Page } from '@playwright/test';
-import { freshSession } from '../helpers/app.js';
+import { freshSession, loginViaApi, registerUser, uniqueUser } from '../helpers/app.js';
 import { navidromeEnabled } from '../helpers/env.js';
 
 const WORKBENCH_HEADING = 'Welcome to Soulbeet Studio';
@@ -284,7 +284,7 @@ test('a late automatic preview cannot replace the edited playlist or its queued 
   }
 });
 
-test('keeps personal files in place and only forces a copy for a confirmed external folder', async ({
+test('leaves personal files untouched and only forces a copy for a confirmed external folder', async ({
   context,
   page,
 }) => {
@@ -302,10 +302,11 @@ test('keeps personal files in place and only forces a copy for a confirmed exter
   const panel = page.getByRole('tabpanel');
   const organizeRadio = panel.getByRole('radio', { name: /Tag & organize/i });
   const inPlaceRadio = panel.getByRole('radio', { name: /Tag in place/i });
-  const asIsRadio = panel.getByRole('radio', { name: /Register as-is/i });
+  const asIsRadio = panel.getByRole('radio', { name: /Leave files untouched/i });
   const scanBtn = panel.getByRole('button', { name: 'Scan & review files', exact: true });
 
-  await expect(inPlaceRadio).toBeChecked();
+  await expect(asIsRadio).toBeChecked();
+  await expect(inPlaceRadio).not.toBeChecked();
   await expect(organizeRadio).not.toBeChecked();
   await expect(inPlaceRadio).toBeEnabled();
   await expect(asIsRadio).toBeEnabled();
@@ -341,7 +342,7 @@ test('keeps personal files in place and only forces a copy for a confirmed exter
   await expect(dialog.getByText(/External folders always copy/)).toBeHidden();
   await dialog.getByRole('button', { name: 'Rescan', exact: true }).click();
   await expect(dialog.getByText('Source: /music/library/rips')).toBeVisible();
-  await expect(dialog.getByRole('radio', { name: /Tag In-Place/i })).toBeChecked();
+  await expect(dialog.getByRole('radio', { name: /Leave files untouched/i })).toBeChecked();
   await dialog.getByRole('radio', { name: /Tag & organize/i }).check();
   await expect(dialog.getByText(/may reset Navidrome play counts or ratings/)).toBeVisible();
   await page.keyboard.press('Escape');
@@ -349,7 +350,9 @@ test('keeps personal files in place and only forces a copy for a confirmed exter
 
   await panel.getByRole('button', { name: 'Use my folder', exact: true }).click();
   await expect(inPlaceRadio).toBeEnabled();
-  await expect(asIsRadio).toBeEnabled();
+  await expect(asIsRadio).toBeChecked();
+  await asIsRadio.press('ArrowRight');
+  await expect(inPlaceRadio).toBeChecked();
 
   await scanBtn.click();
 
@@ -364,7 +367,7 @@ test('keeps personal files in place and only forces a copy for a confirmed exter
   await expect(dialog).toBeHidden();
 });
 
-test('Register as-is on a fully indexed folder never selects a tag rewrite', async ({
+test('a fully indexed folder requires an explicit choice to update tags', async ({
   context,
   page,
 }) => {
@@ -374,16 +377,49 @@ test('Register as-is on a fully indexed folder never selects a tag rewrite', asy
   await freshSession(context, page, 'onboarding-register');
   await page.getByRole('tab', { name: 'Import from disk' }).click();
   const panel = page.getByRole('tabpanel');
-  await panel.getByRole('radio', { name: /Register as-is/i }).click();
+  await expect(panel.getByRole('radio', { name: /Leave files untouched/i })).toBeChecked();
   await panel.getByRole('button', { name: 'Scan & review files' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByText('Everything is already indexed')).toBeVisible();
-  await expect(dialog.getByRole('radio', { name: /Register as-is/i })).toBeChecked();
+  await expect(dialog.getByRole('radio', { name: /Leave files untouched/i })).toBeChecked();
   await expect(dialog.getByRole('button', { name: 'Start Import' })).toBeDisabled();
   await expect(dialog.getByRole('button', { name: 'Start Enrich' })).toBeHidden();
   await dialog.getByRole('radio', { name: /Re-tag & Enrich Existing Library/i }).check();
   await expect(dialog.getByRole('button', { name: 'Start Enrich' })).toBeEnabled();
   await dialog.getByRole('button', { name: 'Cancel' }).click();
+});
+
+test('a stale tab cannot scan or tag another listener’s personal folder', async ({ context, page }) => {
+  await freshSession(context, page, 'onboarding-stale');
+  await page.route('**/api/library-import/scan', (route) =>
+    route.fulfill({ json: scanPreview(null) }),
+  );
+  await page.getByRole('tab', { name: 'Import from disk' }).click();
+  const scan = page.getByRole('button', { name: 'Scan & review files' });
+  await scan.click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('radio', { name: /Tag In-Place/i }).check();
+  await expect(dialog.getByRole('button', { name: 'Start Import' })).toBeEnabled();
+  await page.unroute('**/api/library-import/scan');
+
+  const second = uniqueUser('second');
+  await context.clearCookies();
+  await registerUser(context.request, second);
+  await loginViaApi(context, second);
+  const [start] = await Promise.all([
+    page.waitForResponse('**/api/library-import/start'),
+    dialog.getByRole('button', { name: 'Start Import' }).click(),
+  ]);
+  expect(start.status()).toBe(403);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+  const [rescan] = await Promise.all([
+    page.waitForResponse('**/api/library-import/scan'),
+    scan.click(),
+  ]);
+  expect(rescan.status()).toBe(403);
+  const batches = await context.request.get('/api/library-import/batches');
+  expect(await batches.json()).toEqual([]);
 });
 
 test('shows MCP URL, copies URL & prompt, switches clients/vibes, and opens Connected Apps', async ({
@@ -537,18 +573,42 @@ test('an unplayed album appears on Home and empty Playlists keeps disk imports i
     return url.pathname.endsWith('/rest/getAlbumList2') && url.searchParams.get('type') === 'newest';
   });
   await freshSession(context, page, 'onboarding-unplayed');
+  const { user_id } = await (await context.request.get('/api/auth/me')).json();
   await expect(page.getByRole('heading', { name: 'Recently added' })).toBeVisible();
   expect(new URL((await newest).url()).searchParams.get('size')).toBe('4');
   await expect(page.getByRole('link', { name: 'Unplayed Record' })).toBeVisible();
   await expect(page.getByRole('tablist', { name: RAIL_LABEL })).toBeHidden();
   await page.getByRole('link', { name: 'Library', exact: true }).click();
-  await page.getByRole('tabpanel').getByRole('button', { name: 'Import from Disk' }).click();
+  const starts: unknown[] = [];
+  await page.route('**/api/library-import/start', (route) => {
+    starts.push(route.request().postDataJSON());
+    return route.fulfill({
+      json: {
+        id: 'personal', user_id, target_folder_id: 'music',
+        target_path: '/music/library', source_path: '/music/library', mode: 'register_as_is',
+        status: 'queued', total_units: 2, total_files: 18, completed_units: 0,
+        imported_units: 0, needs_decision_units: 0, skipped_units: 0, failed_units: 0,
+        already_indexed_files: 0, origin: 'ui', error: null, finished_at: null,
+        created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-01T10:00:00Z',
+      },
+    });
+  });
+  const importDisk = page.getByRole('tabpanel').getByRole('button', { name: 'Import from Disk' });
+  await importDisk.click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByText(/0 already indexed/)).toBeVisible();
-  await expect(dialog.getByRole('radio', { name: /Tag In-Place/i })).toBeChecked();
+  await expect(dialog.getByRole('radio', { name: /Leave files untouched/i })).toBeChecked();
   await dialog.getByRole('radio', { name: /Tag & organize/i }).check();
   await expect(dialog.getByText(/may reset Navidrome play counts or ratings/)).toBeVisible();
   await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+  expect(starts).toHaveLength(0);
+
+  await importDisk.click();
+  await expect(dialog.getByRole('radio', { name: /Leave files untouched/i })).toBeChecked();
+  await dialog.getByRole('button', { name: 'Start Import' }).click();
+  await expect(page).toHaveURL(/\/activity\?tab=imports/);
+  expect(starts).toEqual([{ source_path: null, mode: 'register_as_is', expected_user_id: user_id }]);
 });
 
 test('Home notices the first scanned album when the tab becomes visible again', async ({

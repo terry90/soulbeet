@@ -40,7 +40,7 @@ pub enum ArchiveError {
 }
 
 /// Where an admin turns download backends on, as the registry's own text says.
-const SWITCHES_AT: &str = "Settings > Config > Connections";
+const SWITCHES_AT: &str = "Settings > Connections";
 
 /// Whether `e` says the disk is full or the user's quota is spent.
 pub(crate) fn is_disk_full(e: &io::Error) -> bool {
@@ -441,7 +441,7 @@ mod tests {
             (
                 UserActionCode::ConfigureBackend,
                 "Turn on Internet Archive",
-                "Settings > Config > Connections"
+                "Settings > Connections"
             )
         );
     }

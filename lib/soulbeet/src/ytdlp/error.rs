@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
 /// Where an admin turns download backends on, as the registry's own text says.
-const SWITCHES_AT: &str = "Settings > Config > Connections";
+const SWITCHES_AT: &str = "Settings > Connections";
 
 /// The longest helper message kept, in characters.
 const MESSAGE_MAX_CHARS: usize = 500;

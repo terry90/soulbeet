@@ -31,7 +31,7 @@ pub fn no_library_folder() -> Failure {
     .with_user_action(UserAction::new(
         UserActionCode::AddFolder,
         "Set your library folder",
-        "Settings > Library",
+        "Settings > My Library",
     ))
 }
 
@@ -45,14 +45,14 @@ pub(crate) fn admin_access_required(
 ) -> Failure {
     let message = if !ctx.role.is_admin() {
         if for_write && !allow_delete {
-            "Modifying tracks in another user's library requires an Admin Soulbeet account (assign Admin role in Settings > Users), plus 'Admin library access (all users' folders)' and 'Allow managing library files' enabled for this app in Settings > Users > Connected apps"
+            "Modifying tracks in another user's library requires an Admin Soulbeet account (assign Admin role in Settings > Users & Libraries), plus 'Admin library access (all users' folders)' and 'Allow managing library files' enabled for this app in Settings > Account > Connected apps"
         } else {
-            "Accessing another user's library requires an Admin Soulbeet account (assign Admin role in Settings > Users) and 'Admin library access (all users' folders)' enabled for this app in Settings > Users > Connected apps"
+            "Accessing another user's library requires an Admin Soulbeet account (assign Admin role in Settings > Users & Libraries) and 'Admin library access (all users' folders)' enabled for this app in Settings > Account > Connected apps"
         }
     } else if for_write && !allow_delete {
-        "Modifying tracks in another user's library requires both 'Admin library access (all users' folders)' and 'Allow managing library files' enabled for this app in Settings > Users > Connected apps"
+        "Modifying tracks in another user's library requires both 'Admin library access (all users' folders)' and 'Allow managing library files' enabled for this app in Settings > Account > Connected apps"
     } else {
-        "Accessing another user's library requires 'Admin library access (all users' folders)' enabled for this app in Settings > Users > Connected apps"
+        "Accessing another user's library requires 'Admin library access (all users' folders)' enabled for this app in Settings > Account > Connected apps"
     };
     Failure::new(
         FailureCode::PermissionNotGranted,

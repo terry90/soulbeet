@@ -1,6 +1,6 @@
 # YouTube Music
 
-The YouTube Music download source finds albums and tracks on YouTube Music when no other source has them, and downloads their audio as Opus at about 130 kbps through [yt-dlp](https://github.com/yt-dlp/yt-dlp). Its files are lossy, always: worse than any lossless file and than a good MP3. It is off until an admin turns it on in **Settings > Connections & Backends**, and it needs the `:full` image.
+This source finds albums and tracks on YouTube Music and downloads Opus audio at about 130 kbps through [yt-dlp](https://github.com/yt-dlp/yt-dlp). It requires the `:full` image and stays off until an administrator enables it under **Settings > Connections**.
 
 ## YouTube's terms
 
@@ -23,7 +23,7 @@ A YouTube file always scores 0.5 for its quality, just under an MP3 of 128 kbps.
 ## When it is searched and picked
 
 - Auto-download searches YouTube Music last: only when no other source found something it would pick on its own. Its results come after every other source's, under "Lossy, from YouTube Music", each with a "LOSSY · YOUTUBE MUSIC" label. The label stays on the download row through the import.
-- Each user chooses, in **Settings > Library & Quality**, "When only YouTube Music has it": **Never use it** (it is not searched for them at all), **Ask me** (the default: its results are offered to pick from, never picked on their own; when one of them scores what auto-download picks at, the message reads "Only YouTube Music has {album}, and its files are lossy." instead of "No confident match for {album}.") or **Download automatically (lossy)**.
+- Choose how to handle standard-quality sources in **Settings > My Library > Download quality**. The default asks before using them for automatic downloads. Quick play can still choose a standard copy immediately. Select **Never** to exclude standard-only sources or **Automatically** to accept eligible matches.
 - A file from YouTube Music never replaces a copy already in the library: its imports skip what the library has, whatever started them.
 - The manual "Search sources" view searches all enabled backends (including YouTube Music when enabled). The MCP tools and the archival FLAC upgrade worker search Soulseek only.
 
@@ -64,7 +64,7 @@ yt-dlp breaks when YouTube changes, every few weeks, until a newer yt-dlp is rel
 
 ## Turning it off
 
-Turning it off stops its searches and downloads, kills their helpers and deletes their staging files. Downloads still waiting on it fail with "YouTube Music is turned off in Settings > Config > Connections". Files it finished stay in their batch folders.
+Turning it off stops its searches and downloads, kills their helpers and deletes their staging files. Downloads still waiting on it fail with "YouTube Music is turned off in Settings > Connections". Files it finished stay in their batch folders.
 
 ## Image
 

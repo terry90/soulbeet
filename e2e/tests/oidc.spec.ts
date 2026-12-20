@@ -75,7 +75,7 @@ async function passwordSignInHere(page: Page, user: { username: string; password
 
 async function openAccountSettings(page: Page): Promise<void> {
   await openSettings(page);
-  await page.getByRole('tab', { name: 'Account & Apps', exact: true }).click();
+  await page.getByRole('tab', { name: 'Account', exact: true }).click();
 }
 
 test('creates an account on first sign-in and keeps it when the username changes', async ({
@@ -165,6 +165,7 @@ test('links single sign-on from Settings, then signs in with it', async ({ page 
   const nameAtProvider = uniqueUser('elsewhere').username;
   await approveAtProvider(page, { username: nameAtProvider, subject });
   await expect(page).toHaveURL(/\/settings(?:\?tab=account)?$/);
+  await expect(page.getByRole('tab', { name: 'Account', exact: true })).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByText('Single sign-on is linked to this account.')).toBeVisible();
   await expect(page.getByText(`Linked to ${nameAtProvider} at Stub ID.`)).toBeVisible();
   // The link signed the account out elsewhere, and this browser in again.
@@ -184,7 +185,7 @@ test('an account made by single sign-on connects its Navidrome account', async (
 
   await signInWithSso(page, { username: user.username, subject: randomUUID() });
   await expect(page).toHaveURL(/\/$/);
-  // The banner leads to Connect Navidrome in Settings > Users.
+  // The banner leads to Connect Navidrome in Settings > Account.
   const banner = page.getByText('Not connected. Connect Navidrome to use discovery and rating sync.');
   await expect(banner).toBeVisible();
   await page.getByRole('link', { name: 'Connect', exact: true }).click();

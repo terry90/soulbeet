@@ -719,6 +719,16 @@ mod tests {
     #[tokio::test]
     async fn run_discovery_says_what_is_missing_or_already_running() {
         let lib = Library::new().await;
+        UserSettings::upsert_in(
+            &lib.db,
+            "alice",
+            UpdateUserSettings {
+                discovery_enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         sqlx::query("DELETE FROM folders WHERE user_id = 'alice'")
             .execute(&lib.db)
             .await
@@ -759,7 +769,7 @@ mod tests {
             ),
             (
                 Some("folder_required"),
-                Some("Settings > Library"),
+                Some("Settings > My Library"),
                 &json!([{"tool": "list_folders", "args": {}}])
             )
         );

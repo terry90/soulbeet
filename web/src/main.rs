@@ -62,8 +62,8 @@ pub enum Route {
             ActivityPage { tab: Option<String> },
             #[route("/dashboard")]
             DashboardPage {},
-            #[route("/settings?:tab")]
-            SettingsPage { tab: Option<String> },
+            #[route("/settings?:..query")]
+            SettingsPage { query: SettingsQuery },
             #[route("/settings/sso/:code")]
             SsoLinkResultPage { code: String },
             #[route("/share-capture?:..query")]
@@ -72,6 +72,53 @@ pub enum Route {
             SharedBatchPage { batch_id: String, query: SharedBatchQuery },
             #[route("/:..segments")]
             NotFoundPage { segments: Vec<String> },
+}
+
+// Dioxus adds a trailing '&' to tab-only links when two optional arguments are declared.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SettingsQuery {
+    pub tab: Option<String>,
+    pub focus: Option<String>,
+}
+
+impl From<&str> for SettingsQuery {
+    fn from(raw: &str) -> Self {
+        let mut query = Self::default();
+        for (key, value) in raw.split('&').filter_map(|pair| pair.split_once('=')) {
+            match key {
+                "tab" => query.tab = views::SettingsTab::from_slug(value).map(|t| t.id().into()),
+                "focus" if !value.is_empty() => query.focus = Some(value.into()),
+                _ => {}
+            }
+        }
+        if query.tab.is_none() {
+            query.focus = None;
+        }
+        query
+    }
+}
+
+impl std::fmt::Display for SettingsQuery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(tab) = &self.tab {
+            write!(f, "tab={tab}")?;
+            if let Some(focus) = &self.focus {
+                write!(f, "&focus={}", ui::percent_encode_param(focus))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Route {
+    pub(crate) fn settings(tab: &str, focus: Option<&str>) -> Self {
+        Self::SettingsPage {
+            query: SettingsQuery {
+                tab: Some(tab.into()),
+                focus: focus.map(str::to_owned),
+            },
+        }
+    }
 }
 
 const FAVICON: Asset = asset!("/assets/favicon.ico");
@@ -719,12 +766,16 @@ mod tests {
                 },
             ),
             ("/dashboard", Route::DashboardPage {}),
-            ("/settings", Route::SettingsPage { tab: None }),
             (
-                "/settings?tab=library",
+                "/settings",
                 Route::SettingsPage {
-                    tab: Some("library".into()),
+                    query: SettingsQuery::default(),
                 },
+            ),
+            ("/settings?tab=library", Route::settings("library", None)),
+            (
+                "/settings?focus=history&tab=advanced",
+                Route::settings("advanced", Some("history")),
             ),
             (
                 "/share-capture",
@@ -738,6 +789,30 @@ mod tests {
             let reparsed: Route = parsed.to_string().parse().unwrap();
             assert_eq!(reparsed, expected, "display={parsed}");
         }
+    }
+
+    #[test]
+    fn settings_links_keep_legacy_tab_addresses_and_optional_targets() {
+        for tab in [
+            "general",
+            "library",
+            "discovery",
+            "account",
+            "users",
+            "connections",
+            "system",
+            "advanced",
+        ] {
+            let path = format!("/settings?tab={tab}");
+            assert_eq!(path.parse::<Route>().unwrap(), Route::settings(tab, None));
+            assert_eq!(Route::settings(tab, None).to_string(), path);
+        }
+        let history = Route::settings("advanced", Some("history"));
+        assert_eq!(history.to_string(), "/settings?tab=advanced&focus=history");
+        assert_eq!(
+            SettingsQuery::from("tab=unknown&focus=playback"),
+            SettingsQuery::default()
+        );
     }
 
     #[test]
@@ -821,7 +896,7 @@ mod tests {
 
         let protected_routes = [
             Route::HomePage {},
-            Route::SettingsPage { tab: None },
+            Route::settings("advanced", Some("history")),
             Route::ShareCapturePage {
                 query: ShareCaptureQuery {
                     title: Some("Digital Love".into()),

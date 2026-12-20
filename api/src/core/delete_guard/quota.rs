@@ -18,7 +18,7 @@ pub(crate) fn enable_deletion() -> UserAction {
     UserAction::new(
         UserActionCode::EnableDeletion,
         "Allow managing library files for this app",
-        "Settings > Users > Connected apps",
+        "Settings > Account > Connected apps",
     )
 }
 

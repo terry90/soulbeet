@@ -191,7 +191,7 @@ pub(crate) async fn set_user_password_in(
     }
     if actor.user_id == user_id {
         return Err(refusal_error(
-            "Change your own password under Your Account, with your current password.",
+            "Use your current password to change it in Account settings.",
         ));
     }
     if password.is_empty() {
@@ -454,7 +454,7 @@ mod tests {
         );
         let mut admin = ctx(&ann);
         admin.role = Role::Admin;
-        // Their own takes the current one, under Your Account.
+        // Their own takes the current one, in Account settings.
         assert_eq!(
             code(set_user_password_in(&db, &admin, &ann.id, "x").await),
             REFUSAL_CODE

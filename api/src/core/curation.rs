@@ -1876,14 +1876,14 @@ mod tests {
             target: &Path,
             _: &UserId,
             _: Replace,
-        ) -> Result<(), Failure> {
+        ) -> Result<Option<std::path::PathBuf>, Failure> {
             self.imported.lock().unwrap().push((
                 src.to_string_lossy().into_owned(),
                 target.to_string_lossy().into_owned(),
             ));
             // Simulate beets moving the staged file out of Discovery.
             let _ = tokio::fs::remove_file(src).await;
-            Ok(())
+            Ok(None)
         }
     }
 
