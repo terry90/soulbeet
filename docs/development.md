@@ -219,18 +219,16 @@ On the mini-player, hold a sideways swipe from the title across Play. The whole 
 
 ## Refreshing the screenshots
 
-The pictures in [screenshots](../screenshots) (`home.png`, `onboarding.png`, `vibe.png`, `library-care.png`, `discover.png`, `search.png`, `album.png`, `dashboard.png`, `downloads.png`, `settings.png`, `mobile.png`) are taken on the e2e stub stack, so they need no running Soulbeet, no account, and no real external service. The specs register their own account, search the stub MusicBrainz for "Night Garden" (fixture albums kept for the pictures), and stage the rest in the browser: drawn covers, the downloads panel part way through an album, a Navidrome library for the dashboard and its health, a personal library folder, and the version check. The downloader and beets report their real health.
+The [README gallery](../screenshots) uses the [seeded local build](#seeded-local-dev-build). Its sample library and mock Navidrome provide the albums, artwork and playback. Playwright stages the service checks, transfers and library statistics in the browser.
 
-1. Build the app (the stack runs the release binary) from the repository root:
-   ```bash
-   npm ci && npx @tailwindcss/cli -i ./web/assets/input.css -o ./web/assets/tailwind.css
-   dx bundle --package web --release
-   ```
-2. Start the stub stack and take the pictures:
-   ```bash
-   cd e2e && npm ci && npx playwright install chromium
-   scripts/dev-stack.sh up
-   npm run screenshots
-   scripts/dev-stack.sh down
-   ```
-   The stack needs a Python 3.11 interpreter, as in the image (`PYTHON=/path/to/python3.11` if it is not `python3.11` on the PATH).
+Install the web build tools, `sqlite3` and `ffmpeg`. From the repository root, run
+
+```bash
+npm ci
+(cd e2e && npm ci && npx playwright install chromium)
+./scripts/dev-seeded.sh up --local-only --build
+(cd e2e && E2E_BASE_URL=http://127.0.0.1:9766 npm run screenshots)
+./scripts/dev-seeded.sh down
+```
+
+The two mobile web captures use a 390 × 780 viewport at double resolution. The test starts *Glass Atlas* on Home (`mobile.png`) and opens Now Playing (`mobile-player.png`) without changing tracks. Check that the cover and song match in both images. To retake just this pair, append `-- --project=mobile` to `npm run screenshots`.

@@ -1,4 +1,4 @@
-// Desktop showcase screenshots (2560x1600 @ 2x) covering every flagship v1.0
+// Desktop showcase screenshots at 2x covering every flagship v1.0
 // Studio view: Home + Endless Queue, Discover For You, Play a Mood Vibe Mixer,
 // Library Insights (dashboard), Library Care Studio, Unified Search, Album
 // Detail, Settings Service status, Active Transfers drawer, and Empty-Library
@@ -50,7 +50,7 @@ test('desktop v1.0 Studio showcase screenshots', async ({ page }) => {
     await item.getByRole('button', { name: /Remove .* from queue/ }).click({ force: true });
     await page.waitForTimeout(150);
   }
-  const endlessToggle = page.getByRole('switch', { name: 'Toggle Endless playback' });
+  const endlessToggle = page.getByRole('switch', { name: 'Keep playing when the queue ends' });
   await expect(endlessToggle).toBeVisible();
   if (!(await endlessToggle.isChecked())) {
     await endlessToggle.click();
@@ -60,9 +60,13 @@ test('desktop v1.0 Studio showcase screenshots', async ({ page }) => {
     await page.getByRole('button', { name: 'Refresh Endless queue' }).click();
   }
   await expect(endlessList.getByText('Paper Lanterns')).toBeVisible({ timeout: 15_000 });
+  // Give the album titles room alongside the open queue.
+  const viewport = page.viewportSize()!;
+  await page.setViewportSize({ width: 1440, height: 810 });
   await save(page, 'home');
   // Close the right queue drawer so remaining views have full studio canvas width.
   await queueToggle.click();
+  await page.setViewportSize(viewport);
 
   // 3. discover.png: Discover For You (Seasonal Spotlight, Right Now Moments, Daily Mixes).
   await page.getByRole('link', { name: 'Discover', exact: true }).click();
@@ -124,12 +128,13 @@ test('desktop v1.0 Studio showcase screenshots', async ({ page }) => {
     });
   await save(page, 'search');
 
-  // 8. settings.png: Settings > Account showing Service status.
+  // 8. settings.png: show the service checks for the seeded administrator.
   await openSettings(page);
-  await page.getByRole('tab', { name: 'Account', exact: true }).click();
-  await page.locator('#settings-focus-status').scrollIntoViewIfNeeded();
-  await expect(page.getByRole('heading', { name: 'Service status', exact: true })).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByText('Everything looks good')).toBeVisible();
+  await page.getByRole('tab', { name: 'System', exact: true }).click();
+  const status = page.locator('#settings-focus-status');
+  await expect(status.getByText('Everything looks good')).toBeVisible();
+  await status.getByRole('button', { name: 'Show details' }).click();
+  await expect(status.getByRole('button', { name: 'Hide details' })).toBeVisible();
   await save(page, 'settings');
 
   // 9. downloads.png: Active Transfers drawer over Album Detail (captured last so
