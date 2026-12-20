@@ -81,7 +81,7 @@ pub(super) fn PlaybackAudioPanel() -> Element {
     let preamp_label = format_preamp_db(preamp_db);
 
     rsx! {
-        SettingList {
+        div { class: "-mx-4 sm:-mx-5 divide-y divide-beet-border-subtle border-t border-beet-border-subtle",
             SettingRow { stack: true,
                 div { class: "flex flex-col xl:flex-row xl:items-center justify-between gap-3 xl:gap-5",
                     div { class: "min-w-0 flex-1 space-y-1",
@@ -160,7 +160,7 @@ pub(super) fn PlaybackAudioPanel() -> Element {
         if mode != ReplayGainMode::default() || preamp_db != 0.0 {
             playback::Restore {
                 key: "{mode.as_str()}-{preamp_db}",
-                scope: t.settings_this_browser(),
+                question: t.settings_advanced_reset_browser(),
                 values: [
                     (mode != ReplayGainMode::default()).then(|| format!("{} · {}", t.settings_audio_replaygain_label(), replaygain_mode_label(ReplayGainMode::default(), t))),
                     (preamp_db != 0.0).then(|| format!("{} · {}", t.settings_audio_preamp_label(), format_preamp_db(0.0))),

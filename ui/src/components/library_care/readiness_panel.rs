@@ -41,7 +41,20 @@ fn localize_check(t: Translator, item: &mut ReadinessCheckItem) {
         };
         *label = translated.to_string();
     }
-    if item.id == "music_server" {
+    if item.id == "library_paths" {
+        item.title = t.settings_readiness_item_library_paths_title().into();
+        match item.severity {
+            ReadinessSeverity::Ready => {
+                item.summary = t.settings_readiness_item_library_paths_ready().into();
+            }
+            ReadinessSeverity::Attention => {
+                item.summary = t.settings_readiness_item_library_paths_attention().into();
+                item.impact = None;
+                item.fix_hint = Some(t.settings_readiness_item_library_paths_hint().into());
+            }
+            _ => {}
+        }
+    } else if item.id == "music_server" {
         item.title = t.settings_readiness_item_music_server_title().into();
         match item.severity {
             ReadinessSeverity::Ready => {
@@ -206,14 +219,14 @@ fn ReadinessReport(
                             rsx! {
                                 div {
                                     key: "{item.id}",
-                                    class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-3.5 space-y-2",
-                                    div { class: "flex flex-wrap items-start justify-between gap-2 min-w-0",
-                                        div { class: "min-w-0 flex-1 space-y-0.5",
+                                    class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-3.5 [overflow-wrap:anywhere]",
+                                    div { class: "flex flex-wrap items-start justify-between gap-3 min-w-0",
+                                        div { class: "min-w-0 flex-[1_1_20rem] space-y-1",
                                             div { class: "flex flex-wrap items-center gap-2",
                                                 p { class: "text-[14px] font-semibold text-beet-text-primary",
                                                     "{item.title}"
                                                 }
-                                                span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border tabular-nums-mono text-[10px] font-semibold shrink-0 {badge_cls}",
+                                                span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border tabular-nums-mono text-[10px] font-semibold max-w-full {badge_cls}",
                                                     match item.severity {
                                                         ReadinessSeverity::Ready => rsx! { IconCheck { size: 10 } },
                                                         ReadinessSeverity::Optional => rsx! { IconSparkles { size: 10 } },
@@ -225,6 +238,16 @@ fn ReadinessReport(
                                             p { class: "text-[13px] text-beet-text-secondary leading-relaxed",
                                                 "{item.summary}"
                                             }
+                                            if let Some(impact) = item.impact.as_deref().filter(|s| !s.is_empty()) {
+                                                p { class: "text-[12.5px] text-beet-text-secondary leading-relaxed",
+                                                    "{impact}"
+                                                }
+                                            }
+                                            if let Some(hint) = item.fix_hint.as_deref().filter(|s| !s.is_empty()) {
+                                                p { class: "text-[12.5px] text-beet-text-secondary leading-relaxed",
+                                                    "{hint}"
+                                                }
+                                            }
                                         }
                                         if show_action {
                                             if let (Some(label), Some(route_target), Some(nav_cb)) = (
@@ -234,22 +257,12 @@ fn ReadinessReport(
                                             ) {
                                                 button {
                                                     r#type: "button",
-                                                    class: "inline-flex items-center gap-1 min-h-[44px] px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-[12px] font-medium text-beet-text-primary transition-colors cursor-pointer",
+                                                    class: "inline-flex items-center justify-center gap-1 min-h-[44px] max-w-full px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-[13px] font-medium text-beet-text-primary transition-colors cursor-pointer",
                                                     onclick: move |_| nav_cb.call(route_target.clone()),
                                                     span { "{label}" }
                                                     IconArrowRight { size: 12 }
                                                 }
                                             }
-                                        }
-                                    }
-                                    if let Some(impact) = item.impact.as_deref().filter(|s| !s.is_empty()) {
-                                        p { class: "text-[12px] text-beet-text-tertiary leading-relaxed",
-                                            "{impact}"
-                                        }
-                                    }
-                                    if let Some(hint) = item.fix_hint.as_deref().filter(|s| !s.is_empty()) {
-                                        p { class: "text-[12px] text-beet-text-secondary leading-relaxed pt-0.5",
-                                            "{hint}"
                                         }
                                     }
                                 }
@@ -383,6 +396,22 @@ mod tests {
             assert!(!text.contains("Server fallback"));
             assert_eq!(text.contains("Show admin technical details"), admin);
         }
+    }
+
+    #[test]
+    fn folder_warning_explains_the_fix_before_its_admin_action() {
+        let mut warning = item("library_paths", ReadinessSeverity::Attention);
+        warning.action_label = Some("Server fallback".into());
+        warning.action_route = Some("/settings?tab=users".into());
+        warning.admin_only_fix = true;
+        warning.impact = Some("Duplicate impact".into());
+        let mut dom = panel(vec![warning], true);
+        dom.rebuild_in_place();
+        let text = dioxus_ssr::render(&dom);
+        assert!(text.contains("Library folders"));
+        assert!(!text.contains("Duplicate impact"));
+        let hint = text.find("Match your library path").unwrap();
+        assert!(hint < text.find("Open Users").unwrap());
     }
 
     #[test]

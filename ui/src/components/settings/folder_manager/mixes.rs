@@ -40,12 +40,13 @@ impl Mix {
     }
 
     pub fn summary(&self) -> String {
-        current_translator().discover_profile_chip_meta(u64::from(self.count), self.days)
+        let t = current_translator();
+        format!(
+            "{} · {}",
+            t.vibe_modal_song_count(u64::from(self.count)),
+            t.settings_discovery_review_days(u64::from(self.days))
+        )
     }
-}
-
-pub fn mixes_changed(settings: &UserSettings) -> bool {
-    Mix::all(settings) != Mix::all(&UserSettings::defaults(&settings.user_id))
 }
 
 #[derive(Clone, Default)]
@@ -219,29 +220,23 @@ pub(super) fn PlaylistRetry(on_updated: Option<EventHandler<()>>) -> Element {
 }
 
 #[component]
-pub fn MixEditor(
-    #[props(default)] profile: Option<String>,
+pub(super) fn MixEditor(
+    mix: Mix,
+    on_cancel: EventHandler<()>,
     #[props(default)] on_discovery_settings_changed: Option<EventHandler<()>>,
 ) -> Element {
     let t = use_i18n();
     let settings = use_settings();
     let saver = use_context::<SettingSaver>();
     let mut drafts = use_context::<Signal<MixDrafts>>();
-    let mut selected = use_signal(|| profile.clone());
-    use_effect(use_reactive(&profile, move |next| selected.set(next)));
     let Some(confirmed) = settings.get() else {
         return rsx! { Loading {} };
     };
-    let mixes = Mix::all(&confirmed);
-    let chosen = mixes
-        .iter()
-        .find(|mix| Some(mix.profile) == selected().as_deref())
-        .unwrap_or(&mixes[0]);
-    let key = chosen.profile;
+    let key = mix.profile;
     let draft = drafts.read().by_mix.get(key).cloned().unwrap_or_default();
-    let title = chosen.title();
-    let saved_count = chosen.count.to_string();
-    let saved_days = chosen.days.to_string();
+    let title = mix.title();
+    let saved_count = mix.count.to_string();
+    let saved_days = mix.days.to_string();
     let name = draft
         .name
         .as_ref()
@@ -255,7 +250,7 @@ pub fn MixEditor(
         .as_ref()
         .map_or_else(|| saved_days.clone(), |v| v.text.clone());
     let change = draft.change(&confirmed.user_id, key);
-    let shorten = days.parse::<u32>().is_ok_and(|n| n > 0 && n < chosen.days);
+    let shorten = days.parse::<u32>().is_ok_and(|n| n > 0 && n < mix.days);
     let busy = (saver.busy)();
     let enabled = confirmed.supports_settings_preconditions;
     let invalid_name =
@@ -270,119 +265,100 @@ pub fn MixEditor(
         .is_some_and(|v| v.number(LIFETIME_DAYS).is_none());
     let valid_change = change.is_some();
     rsx! {
-        div { class: "space-y-4",
-            {saver.messages()}
-            PlaylistRetry { on_updated: on_discovery_settings_changed }
-            div {
-                label { r#for: "discovery-mix", class: LABEL_CLASS, "{t.settings_discovery_choose_mix()}" }
-                select {
-                    id: "discovery-mix", class: SETTINGS_INPUT_CLASS,
-                    value: key, disabled: busy,
-                    onchange: move |e| { selected.set(Some(e.value())); saver.clear(); },
-                    for mix in &mixes {
-                        option { value: mix.profile, selected: mix.profile == key, "{mix.title()}" }
+        form {
+            method: "post", novalidate: true, class: "space-y-3",
+            onsubmit: move |e| {
+                e.prevent_default();
+                if !enabled { return; }
+                if let Some(change) = change.clone() {
+                    saver.save_with_callback(change, move |saved| {
+                        drafts.write().by_mix.remove(key);
+                        drafts.write().record_failures(saved);
+                        if let Some(callback) = on_discovery_settings_changed { callback.call(()); }
+                    });
+                }
+            },
+            div { class: "grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)]",
+                div { class: "min-w-0",
+                    label { r#for: "discovery-tracks", class: LABEL_CLASS, "{t.settings_discovery_track_count_label()}" }
+                    input {
+                        id: "discovery-tracks", r#type: "number", inputmode: "numeric", required: true,
+                        min: draft.count.is_some().then_some(*TRACK_COUNTS.start()),
+                        max: draft.count.is_some().then_some(*TRACK_COUNTS.end()),
+                        aria_invalid: invalid_count,
+                        class: SETTINGS_INPUT_CLASS, value: count,
+                        disabled: busy || !enabled,
+                        oninput: move |e| {
+                            saver.clear();
+                            edit(&mut drafts.write().by_mix.entry(key).or_default().count,
+                                &confirmed.discovery_track_count, &saved_count, e.value());
+                        },
+                    }
+                    if invalid_count {
+                        p { role: "alert", class: "mt-2 text-[13px] text-beet-crimson-text",
+                            "{t.settings_validation_whole_number_range(t.settings_discovery_track_count_label(), TRACK_COUNTS.start(), TRACK_COUNTS.end())}"
+                        }
+                    }
+                }
+                div { class: "min-w-0",
+                    label { r#for: "discovery-playlist-name", class: LABEL_CLASS, "{t.settings_discovery_playlist_name_label()}" }
+                    input {
+                        id: "discovery-playlist-name", r#type: "text", required: true,
+                        disabled: busy || !enabled,
+                        class: SETTINGS_INPUT_CLASS,
+                        value: name, aria_invalid: invalid_name,
+                        oninput: move |e| {
+                            saver.clear();
+                            edit(&mut drafts.write().by_mix.entry(key).or_default().name,
+                                &confirmed.discovery_playlist_name, &title, e.value());
+                        },
+                    }
+                    if invalid_name {
+                        p { role: "alert", class: "mt-2 text-[13px] text-beet-crimson-text",
+                            "{t.settings_discovery_invalid_name()}"
+                        }
+                    }
+                }
+                div { class: "min-w-0",
+                    label { r#for: "discovery-days", class: LABEL_CLASS, "{t.settings_discovery_expires_after_label()}" }
+                    input {
+                        id: "discovery-days", r#type: "number", inputmode: "numeric", required: true,
+                        min: draft.days.is_some().then_some(*LIFETIME_DAYS.start()),
+                        max: draft.days.is_some().then_some(*LIFETIME_DAYS.end()),
+                        aria_invalid: invalid_days,
+                        class: SETTINGS_INPUT_CLASS, value: days,
+                        disabled: busy || !enabled,
+                        oninput: move |e| {
+                            saver.clear();
+                            edit(&mut drafts.write().by_mix.entry(key).or_default().days,
+                                &confirmed.discovery_lifetime_days, &saved_days, e.value());
+                        },
+                    }
+                    if invalid_days {
+                        p { role: "alert", class: "mt-2 text-[13px] text-beet-crimson-text",
+                            "{t.settings_validation_whole_number_range(t.settings_discovery_expires_after_label(), LIFETIME_DAYS.start(), LIFETIME_DAYS.end())}"
+                        }
                     }
                 }
             }
-            if !enabled {
-                p { class: DETAIL, "{t.settings_history_unsupported()}" }
+            if shorten {
+                p { role: "alert", class: "text-[13px] leading-normal text-beet-gold", "{t.settings_discovery_shorten()}" }
             }
-            form {
-                method: "post", novalidate: true, class: "space-y-3",
-                onsubmit: move |e| {
-                    e.prevent_default();
-                    if !enabled { return; }
-                    if let Some(change) = change.clone() {
-                        saver.save_with_callback(change, move |saved| {
-                            drafts.write().by_mix.remove(key);
-                            drafts.write().record_failures(saved);
-                            if let Some(callback) = on_discovery_settings_changed { callback.call(()); }
-                        });
-                    }
-                },
-                div { key: "{key}", class: "grid grid-cols-1 gap-3 sm:grid-cols-2",
-                    div { class: "min-w-0 sm:col-span-2",
-                        label { r#for: "discovery-playlist-name", class: LABEL_CLASS, "{t.settings_discovery_playlist_name_label()}" }
-                        input {
-                            id: "discovery-playlist-name", r#type: "text", required: true,
-                            disabled: busy || !enabled,
-                            class: SETTINGS_INPUT_CLASS,
-                            value: name, aria_invalid: invalid_name,
-                            oninput: move |e| {
-                                saver.clear();
-                                edit(&mut drafts.write().by_mix.entry(key).or_default().name,
-                                    &confirmed.discovery_playlist_name, &title, e.value());
-                            },
-                        }
-                        if invalid_name {
-                            p { role: "alert", class: "mt-1 text-[13px] text-beet-crimson-text",
-                                "{t.settings_discovery_invalid_name()}"
-                            }
-                        }
-                    }
-                    div { class: "min-w-0",
-                        label { r#for: "discovery-tracks", class: LABEL_CLASS, "{t.settings_discovery_track_count_label()}" }
-                        input {
-                            id: "discovery-tracks", r#type: "number", inputmode: "numeric", required: true,
-                            min: draft.count.is_some().then_some(*TRACK_COUNTS.start()),
-                            max: draft.count.is_some().then_some(*TRACK_COUNTS.end()),
-                            aria_invalid: invalid_count,
-                            class: SETTINGS_INPUT_CLASS, value: count,
-                            disabled: busy || !enabled,
-                            oninput: move |e| {
-                                saver.clear();
-                                edit(&mut drafts.write().by_mix.entry(key).or_default().count,
-                                    &confirmed.discovery_track_count, &saved_count, e.value());
-                            },
-                        }
-                        if invalid_count {
-                            p { role: "alert", class: "mt-1 text-[13px] text-beet-crimson-text",
-                                "{t.settings_validation_whole_number_range(t.settings_discovery_track_count_label(), TRACK_COUNTS.start(), TRACK_COUNTS.end())}"
-                            }
-                        }
-                    }
-                    div { class: "min-w-0",
-                        label { r#for: "discovery-days", class: LABEL_CLASS, "{t.settings_discovery_expires_after_label()}" }
-                        input {
-                            id: "discovery-days", r#type: "number", inputmode: "numeric", required: true,
-                            min: draft.days.is_some().then_some(*LIFETIME_DAYS.start()),
-                            max: draft.days.is_some().then_some(*LIFETIME_DAYS.end()),
-                            aria_invalid: invalid_days,
-                            class: SETTINGS_INPUT_CLASS, value: days,
-                            disabled: busy || !enabled,
-                            oninput: move |e| {
-                                saver.clear();
-                                edit(&mut drafts.write().by_mix.entry(key).or_default().days,
-                                    &confirmed.discovery_lifetime_days, &saved_days, e.value());
-                            },
-                        }
-                        if invalid_days {
-                            p { role: "alert", class: "mt-1 text-[13px] text-beet-crimson-text",
-                                "{t.settings_validation_whole_number_range(t.settings_discovery_expires_after_label(), LIFETIME_DAYS.start(), LIFETIME_DAYS.end())}"
-                            }
-                        }
-                    }
+            div { class: "flex flex-wrap gap-2",
+                button {
+                    r#type: "submit", class: PRIMARY_BUTTON_CLASS,
+                    disabled: busy || !enabled || !valid_change,
+                    if busy { "{t.settings_common_saving()}" } else { "{t.settings_save()}" }
                 }
-                if shorten {
-                    p { role: "alert", class: "text-[13px] leading-normal text-beet-gold", "{t.settings_discovery_shorten()}" }
-                }
-                div { class: "flex flex-wrap gap-2",
-                    button {
-                        r#type: "submit", class: PRIMARY_BUTTON_CLASS,
-                        disabled: busy || !enabled || !valid_change,
-                        if busy { "{t.settings_common_saving()}" } else { "{t.settings_save()}" }
-                    }
-                    if draft.dirty() {
-                        button {
-                            r#type: "button", class: FORM_SECONDARY_BUTTON_CLASS,
-                            disabled: busy,
-                            onclick: move |_| {
-                                drafts.write().by_mix.remove(key);
-                                saver.clear();
-                            },
-                            "{t.settings_cancel()}"
-                        }
-                    }
+                button {
+                    r#type: "button", class: FORM_SECONDARY_BUTTON_CLASS,
+                    disabled: busy,
+                    onclick: move |_| {
+                        drafts.write().by_mix.remove(key);
+                        saver.clear();
+                        on_cancel.call(());
+                    },
+                    "{t.settings_cancel()}"
                 }
             }
         }
@@ -435,13 +411,14 @@ mod tests {
         };
         let mut dom = VirtualDom::new_with_props(
             |confirmed: UserSettings| {
+                let mix = Mix::all(&confirmed)[1].clone();
                 let state = use_signal(|| Some(confirmed));
                 let loaded = use_signal(|| true);
                 let auth = use_signal(|| None);
                 use_context_provider(|| crate::Auth::new(auth));
                 use_context_provider(|| crate::Settings::new(state, loaded));
                 use_mix_drafts();
-                rsx! { MixEditor { profile: Some("Balanced".to_string()) } }
+                rsx! { MixEditor { mix, on_cancel: |_| {} } }
             },
             confirmed,
         );
@@ -515,8 +492,8 @@ mod tests {
         let mut settings = UserSettings::defaults("alice");
         settings.discovery_track_count = "30".into();
         settings.discovery_lifetime_days = "7".into();
-        assert!(!mixes_changed(&settings));
+        assert_eq!(Mix::all(&settings).map(|mix| mix.count), [10, 10, 10]);
         settings.discovery_track_count = "32".into();
-        assert!(mixes_changed(&settings));
+        assert_eq!(Mix::all(&settings).map(|mix| mix.count), [10, 10, 12]);
     }
 }

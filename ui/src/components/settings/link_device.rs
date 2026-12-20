@@ -11,7 +11,7 @@ use shared::handoff::{format_manual_code, CreatePairingResponse, PairingState};
 use soulbeet_i18n::RichSegment;
 
 use super::panel::{
-    BadgeTone, SettingBadge, SettingList, SettingRow, SettingsSection, PRIMARY_BUTTON_CLASS,
+    SettingBadge, SettingList, SettingRow, SettingsSection, PRIMARY_BUTTON_CLASS,
     SECONDARY_BUTTON_CLASS,
 };
 use crate::auth::use_auth;
@@ -107,21 +107,15 @@ pub fn LinkDevicePanel() -> Element {
 
     rsx! {
         SettingsSection {
-            title: t.settings_link_device_title(),
-            subtitle: Some(t.settings_link_device_subtitle().to_string()),
+            title: t.player_devices(),
             SettingList {
                 SettingRow {
-                    div { class: "min-w-0 flex-1 space-y-1",
-                        p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                            "{t.settings_link_device_row_title()}"
-                        }
-                        p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[56ch]",
-                            "{t.settings_link_device_row_desc(&username)}"
-                        }
+                    p { class: "min-w-0 flex-1 text-[13px] leading-[1.45] text-beet-text-secondary [overflow-wrap:anywhere]",
+                        "{t.settings_link_device_row_desc(&username)}"
                     }
                     button {
                         r#type: "button",
-                        class: PRIMARY_BUTTON_CLASS,
+                        class: SECONDARY_BUTTON_CLASS,
                         onclick: move |_| modal_open.set(true),
                         IconQrCode { size: 16 }
                         span { "{t.settings_link_device_title()}" }
@@ -300,9 +294,9 @@ fn LinkDeviceModal(username: String, on_close: EventHandler<()>) -> Element {
                 h2 { class: "text-[18px] font-bold tracking-[-0.02em] text-beet-text-primary font-display",
                     "{t.settings_link_device_title()}"
                 }
-                SettingBadge { label: t.settings_link_device_badge_single_use(), tone: BadgeTone::Leaf, mono: true }
+                SettingBadge { label: t.settings_link_device_badge_single_use(), mono: true }
             }
-            p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary",
+            p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary [overflow-wrap:anywhere]",
                 for seg in t.settings_link_device_modal_subtitle(&username) {
                     match seg {
                         RichSegment::Text(text) | RichSegment::Link(text) => rsx! { "{text}" },
@@ -636,6 +630,29 @@ mod tests {
         );
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn pairing_offers_one_action_and_names_the_account_before_opening() {
+        let mut dom = VirtualDom::new(|| {
+            let signed_in = use_signal(|| {
+                Some(api::auth::AuthResponse {
+                    username: "alice".into(),
+                    user_id: "u1".into(),
+                    navidrome_status: Default::default(),
+                    role: Default::default(),
+                    rename_allowed: false,
+                    password_change_required: false,
+                })
+            });
+            use_context_provider(|| crate::auth::Auth::new(signed_in));
+            rsx! { LinkDevicePanel {} }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("sign in as alice"), "{html}");
+        assert_eq!(html.matches("Link a Device").count(), 1);
+        assert!(!html.contains("Device pairing QR code"), "{html}");
     }
 
     #[test]

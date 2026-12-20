@@ -79,14 +79,14 @@ When beets handled the import as one task (one track, or one album folder that b
 
 ## Existing library import
 
-Choose **Import from disk** on Home or **Import Existing Library** under **Settings > My Library**. Scan the folder, then check whether the preview describes files in your personal library or copies from an external folder. The server checks the folder path, including any subfolder you enter. If you are not an administrator, choose a subfolder inside an approved import location. It cannot overlap another listener’s library.
+Choose **Import from disk** on Home or **Import music** under **Settings > My Library**. Scan the folder, then check whether the preview describes files in your personal library or copies from an external folder. The server checks the folder path, including any subfolder you enter. If you are not an administrator, choose a subfolder inside an approved import location. It cannot overlap another listener’s library.
 
 For a personal folder, the default is **Leave files untouched**. An external folder only supports **Tag & Organize** and the preview shows that the files will be copied.
 
 -   **Leave files untouched** (`register_as_is`) records the current tags in the beets database without changing the files or looking up new metadata. Automatic quality upgrades skip music imported this way.
 -   **Tag & Organize** matches music with MusicBrainz and arranges it by artist and album. Moving files in your personal library can reset Navidrome play counts or ratings, even if beets has never indexed those files.
 -   **Tag In-Place** updates tags without moving or renaming files.
--   **Enrich In-Place** (`enrich_in_place`) fills in missing genres, cover art, lyrics and ReplayGain in your personal library without moving, renaming or deleting files. Start it with **Enrich Library** in **Settings > My Library** or via MCP.
+-   **Enrich In-Place** (`enrich_in_place`) fills in missing genres, cover art, lyrics and ReplayGain in your personal library without moving, renaming or deleting files. Start it with **Add missing details** in **Settings > My Library** or via MCP.
 
 ### Reviewing an import
 

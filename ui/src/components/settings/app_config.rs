@@ -52,10 +52,7 @@ pub fn AppConfigManager() -> Element {
 }
 
 #[component]
-fn AppConfigForm(
-    initial_slskd_url: String,
-    initial_slskd_api_key_configured: bool,
-) -> Element {
+fn AppConfigForm(initial_slskd_url: String, initial_slskd_api_key_configured: bool) -> Element {
     let t = use_i18n();
     let auth = use_auth();
     let health = try_use_context::<crate::Health>();
@@ -109,24 +106,19 @@ fn AppConfigForm(
         });
     };
 
-    let key_placeholder = if clear_slskd_api_key() {
-        t.settings_slskd_key_clear_placeholder()
-    } else if slskd_api_key_configured() {
-        t.settings_slskd_key_configured_placeholder()
-    } else {
-        t.settings_slskd_key_enter_placeholder()
-    };
-
-    let status_badge = match health.and_then(|h| h.downloader("slskd")) {
-        Some(h) if h.online => rsx! { SettingBadge { label: t.settings_status_connected(), tone: BadgeTone::Leaf, dot: true } },
-        Some(_) => rsx! { SettingBadge { label: t.settings_status_offline(), tone: BadgeTone::Crimson, dot: true } },
-        None => rsx! { SettingBadge { label: t.settings_slskd_badge_primary(), tone: BadgeTone::Muted } },
-    };
+    let status_badge = health.and_then(|h| h.downloader("slskd")).map(|h| {
+        let (label, tone) = if h.online {
+            (t.settings_status_connected(), BadgeTone::Leaf)
+        } else {
+            (t.settings_status_offline(), BadgeTone::Crimson)
+        };
+        rsx! { SettingBadge { label, tone, dot: true } }
+    });
 
     rsx! {
         SettingsSection {
             title: t.settings_slskd_title(),
-            header_right: Some(status_badge),
+            header_right: status_badge,
             Messages { error: error(), success: success_msg() }
             SettingList {
                 SettingRow { stack: true,
@@ -157,13 +149,22 @@ fn AppConfigForm(
                                         }
                                         slskd_api_key.set(v);
                                     },
-                                    placeholder: key_placeholder,
+                                    aria_describedby: "slskd-key-hint",
                                     mono: true,
+                                }
+                                p { id: "slskd-key-hint", class: "mt-1.5 text-[12.5px] leading-[1.45] text-beet-text-secondary",
+                                    if clear_slskd_api_key() {
+                                        span { class: "text-beet-gold", "{t.settings_slskd_key_clear_placeholder()}" }
+                                    } else if slskd_api_key_configured() {
+                                        "{t.settings_slskd_key_configured_placeholder()}"
+                                    } else {
+                                        "{t.settings_slskd_key_enter_placeholder()}"
+                                    }
                                 }
                                 if slskd_api_key_configured() {
                                     label {
                                         r#for: "clear-slskd-api-key",
-                                        class: "mt-2 flex items-center gap-2 min-h-[44px] text-[12.5px] text-beet-text-secondary cursor-pointer",
+                                        class: "flex items-center gap-2 min-h-[44px] text-[12.5px] text-beet-text-secondary cursor-pointer",
                                         input {
                                             id: "clear-slskd-api-key",
                                             r#type: "checkbox",
@@ -208,28 +209,28 @@ pub fn ConnectionStatusPanel() -> Element {
     let auth = use_auth();
     let health = use_system_health();
 
-    let (navi_dot, navi_summary, navi_ok) = match auth.navidrome_status() {
-        NavidromeStatus::Connected => ("bg-beet-leaf-solid", t.settings_status_connected(), true),
-        NavidromeStatus::InvalidCredentials => ("bg-beet-gold", t.settings_services_navidrome_invalid(), false),
-        NavidromeStatus::Offline => ("bg-beet-text-tertiary", t.settings_services_navidrome_offline(), false),
-        NavidromeStatus::NotLinked => ("bg-beet-gold", t.settings_services_navidrome_not_linked(), false),
-        NavidromeStatus::Unknown => ("bg-beet-text-tertiary", t.settings_services_not_configured(), false),
+    let (navi_dot, navi_summary) = match auth.navidrome_status() {
+        NavidromeStatus::Connected => ("bg-beet-leaf-solid", t.settings_status_connected()),
+        NavidromeStatus::InvalidCredentials => {
+            ("bg-beet-gold", t.settings_services_navidrome_invalid())
+        }
+        NavidromeStatus::Offline => (
+            "bg-beet-crimson-text",
+            t.settings_services_navidrome_offline(),
+        ),
+        NavidromeStatus::NotLinked => ("bg-beet-gold", t.settings_services_navidrome_not_linked()),
+        NavidromeStatus::Unknown => (
+            "bg-beet-text-tertiary",
+            t.settings_services_not_configured(),
+        ),
     };
     let importer = health.importer();
     let beets = beets_row_in(&importer, t);
     let has_beets_details = !importer.issues.is_empty() || !importer.facts.is_empty();
-    let all_ok = navi_ok && importer.issues.is_empty();
 
     rsx! {
         SettingsSection {
             title: t.settings_services_title(),
-            header_right: Some(rsx! {
-                if all_ok {
-                    SettingBadge { label: t.settings_services_badge_nominal(), tone: BadgeTone::Leaf, dot: true }
-                } else {
-                    SettingBadge { label: t.settings_services_badge_attention(), tone: BadgeTone::Gold, dot: true }
-                }
-            }),
             SettingList {
                 SettingRow { stack: true,
                     ConnectionStatusRow {
@@ -276,6 +277,38 @@ mod tests {
             assert!(html.contains(&format!("id=\"{id}\"")), "{id} in {html}");
         }
         assert!(html.contains("value=\"http://slskd:5030\""), "{html}");
-        assert!(html.contains("Configured (leave blank to keep)"), "{html}");
+        let key = crate::opening_tag(&html, "id=\"slskd-api-key\"");
+        assert!(key.contains("aria-describedby=\"slskd-key-hint\""), "{key}");
+        assert!(!key.contains("placeholder="), "{key}");
+        assert!(
+            html.contains("Leave blank to keep the saved key."),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn service_rows_only_report_their_own_status() {
+        let mut dom = VirtualDom::new(|| {
+            let user = use_signal(|| {
+                Some(api::auth::AuthResponse {
+                    username: "ann".into(),
+                    user_id: "u1".into(),
+                    navidrome_status: NavidromeStatus::Connected,
+                    role: Default::default(),
+                    rename_allowed: false,
+                    password_change_required: false,
+                })
+            });
+            let state = use_signal(shared::system::SystemHealth::default);
+            let loaded = use_signal(|| false);
+            use_context_provider(|| crate::auth::Auth::new(user));
+            use_context_provider(|| crate::Health::new(state, loaded));
+            rsx! { ConnectionStatusPanel {} }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("Music server and importer"));
+        assert!(html.contains("Connected") && html.contains("Beets"));
+        assert!(!html.contains("All nominal") && !html.contains("Service Status"));
     }
 }

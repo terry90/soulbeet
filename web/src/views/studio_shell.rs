@@ -499,7 +499,8 @@ fn StudioShellContent() -> Element {
         // visible viewport height, pushing `StudioMobileNav` off the bottom edge of the screen.
         div {
             "data-oled": if oled_mode() { "true" } else { "false" },
-            class: "fixed inset-0 overflow-hidden flex flex-col bg-beet-canvas text-beet-text-primary",
+            // A focus jump may scroll the main pane, never the player or header.
+            class: "fixed inset-0 overflow-clip flex flex-col bg-beet-canvas text-beet-text-primary",
             // Main 3-Pane Body (Left Rail + Center Stage + Right Drawer)
             div { class: "flex-1 min-h-0 flex overflow-hidden",
                 StudioSidebar {
@@ -1183,7 +1184,7 @@ fn settings_palette_commands(
         commands.push(PaletteCommand::setting(
             "settings.mixes",
             t.settings_advanced_mixes(),
-            advanced,
+            Some(t.settings_tab_discovery()),
             &[
                 "discovery mixes playlist name length expiry",
                 t.settings_discovery_playlist_name_label(),
@@ -2080,6 +2081,13 @@ mod tests {
             Some((
                 Route::settings("advanced", Some("history")),
                 Some(SettingsFocus::History)
+            ))
+        );
+        assert_eq!(
+            settings_palette_route("mixes", false),
+            Some((
+                Route::settings("discovery", Some("mixes")),
+                Some(SettingsFocus::Mixes(None))
             ))
         );
         let old_server = settings_palette_commands(t, false, false);

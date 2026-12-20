@@ -2,9 +2,7 @@ use api::security::SecurityStatus;
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
-use super::panel::{
-    BadgeTone, LoadError, Loading, SettingBadge, SettingList, SettingRow, SettingsSection,
-};
+use super::panel::{LoadError, Loading, SettingList, SettingRow, SettingsSection};
 use crate::auth::use_auth;
 use crate::friendly_error;
 
@@ -17,22 +15,9 @@ pub fn SecurityStatusPanel() -> Element {
     let mut status =
         use_resource(move || async move { auth.call(api::get_security_status()).await });
 
-    let all_pass = matches!(
-        &*status.read(),
-        Some(Ok(s)) if s.mcp_off.is_none()
-            && s.sign_in_problem.is_none()
-            && s.sso_off.is_none()
-            && s.mcp_blocked_by.is_empty()
-    );
-
     rsx! {
         SettingsSection {
             title: t.settings_security_title(),
-            header_right: Some(if all_pass {
-                rsx! { SettingBadge { label: t.settings_security_badge_passed(), tone: BadgeTone::Leaf, dot: true } }
-            } else {
-                rsx! { SettingBadge { label: t.settings_security_badge_review(), tone: BadgeTone::Gold, dot: true } }
-            }),
             SettingList {
                 SettingRow { stack: true,
                     match &*status.read() {

@@ -78,7 +78,7 @@ See [Beets plugins](docs/beets-plugins.md) for full tier details and [NOTICE](NO
 Already have MP3s or FLACs on disk? You can scan them before choosing how to import them.
 
 1. Place your files in your personal folder (`/music/<username>`) or make sure your existing folder is mounted under `/music`.
-2. Choose **Import from disk** on Home or **Settings > My Library > Import Existing Library**. Check the scan preview. For an approved external folder, Soulbeet copies and organizes the music, leaving the originals in place.
+2. Choose **Import from disk** on Home or **Settings > My Library > Import music**. Check the scan preview. For an approved external folder, Soulbeet copies and organizes the music, leaving the originals in place.
 3. For your personal library, choose how to handle the files.
    - **Leave files untouched** is the default. Soulbeet reads existing tags and leaves names, folders and tags alone.
    - **Tag In-Place** updates tags without moving or renaming files.

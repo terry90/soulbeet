@@ -291,7 +291,6 @@ fn apply_locale_selection(ctx: Option<LocaleContext>, choice: Option<Locale>) {
 #[component]
 pub fn LanguageSelector(
     #[props(default = "settings-language-select".to_string(), into)] id: String,
-    #[props(default)] scope: Option<&'static str>,
     #[props(default)] disabled: bool,
     #[props(default)] on_select: Option<EventHandler<Option<Locale>>>,
 ) -> Element {
@@ -303,19 +302,13 @@ pub fn LanguageSelector(
     let current_value = selected_option_value(active, pref);
     let options = build_language_options(t);
     let label = t.settings_language_label();
-    let description = scope.unwrap_or_else(|| t.settings_language_description());
 
     rsx! {
         div { class: "flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-5",
-            div { class: "min-w-0 flex-1 space-y-1",
-                label {
-                    r#for: "{id}",
-                    class: "block text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                    "{label}"
-                }
-                p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                    "{description}"
-                }
+            label {
+                r#for: "{id}",
+                class: "min-w-0 text-[14px] font-medium leading-snug text-beet-text-primary",
+                "{label}"
             }
             StudioSelect {
                 id: id.clone(),
@@ -324,6 +317,7 @@ pub fn LanguageSelector(
                 options,
                 disabled,
                 align_right: true,
+                wrap_label: true,
                 class: "w-full sm:w-64 shrink-0",
                 on_change: move |val: String| {
                     let choice = parse_selection_value(&val);

@@ -107,10 +107,6 @@ fn DirectConnectForm(stored: SidecarSettings, save: Saver, check: Checker) -> El
         });
     };
     let settings = shown();
-    let password_hint = match settings.password_set {
-        true => t.settings_dc_password_stored(),
-        false => t.settings_dc_password_not_set(),
-    };
 
     rsx! {
         div { class: "mt-3 pl-4 border-l border-beet-border-subtle space-y-3",
@@ -149,9 +145,15 @@ fn DirectConnectForm(stored: SidecarSettings, save: Saver, check: Checker) -> El
                         SecretInput {
                             id: "airdcpp-password",
                             name: PASSWORD,
-                            placeholder: password_hint,
+                            placeholder: (!settings.password_set).then(|| t.settings_dc_password_not_set().to_string()),
+                            aria_describedby: settings.password_set.then(|| "airdcpp-password-hint".to_string()),
                             aria_label: t.settings_dc_password_label(),
                             autocomplete: "new-password",
+                        }
+                        if settings.password_set {
+                            p { id: "airdcpp-password-hint", class: "mt-1.5 text-[12.5px] leading-[1.45] text-beet-text-secondary",
+                                "{t.settings_dc_password_stored()}"
+                            }
                         }
                     }
                     div { class: "flex flex-wrap items-center gap-2.5",
@@ -307,10 +309,9 @@ mod tests {
         let password = crate::opening_tag(&html, "aria-label=\"AirDC++ password\"");
         assert!(password.contains("type=\"password\""), "{password}");
         assert!(!password.contains("value"), "{password}");
-        assert!(
-            password.contains("Stored. Type a new one to change it"),
-            "{password}"
-        );
+        assert!(password.contains("aria-describedby=\"airdcpp-password-hint\""));
+        assert!(!password.contains("placeholder="));
+        assert!(html.contains(">Stored. Type a new one to change it</p>"));
 
         let mut dom = form(
             SidecarSettings::default(),

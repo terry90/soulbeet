@@ -123,6 +123,38 @@ async fn poll_legacy_migration(
     }
 }
 
+fn folder_overlap_warning(
+    t: soulbeet_i18n::Translator,
+    warn: &NavidromeLibraryWarningDto,
+) -> Element {
+    rsx! {
+        div { class: "p-4 rounded-[8px] bg-beet-gold-surface border border-beet-gold/40 text-beet-gold space-y-2 text-[13px]",
+            p { class: "font-semibold", "{t.settings_folder_admin_overlap_heading()}" }
+            p { class: "tabular-nums-mono text-[12px] opacity-90 break-all",
+                "{t.settings_folder_admin_overlap_default_path(&warn.default_library_path)}"
+            }
+            if !warn.overlapping_user_paths.is_empty() {
+                p { class: "tabular-nums-mono text-[12px] opacity-90 break-all",
+                    "{t.settings_folder_admin_overlap_user_paths(warn.overlapping_user_paths.join(\", \"))}"
+                }
+            }
+            p { class: "text-[13px] leading-[1.5] pt-1",
+                for seg in t.settings_folder_admin_overlap_fix_hint(warn.default_library_path.trim_end_matches('/')) {
+                    match seg {
+                        RichSegment::Text(text) | RichSegment::Link(text) => rsx! { "{text}" },
+                        RichSegment::Strong(text) => rsx! { strong { "{text}" } },
+                        RichSegment::Code(text) => rsx! {
+                            code { class: "px-1 py-0.5 rounded-[6px] bg-beet-surface-low text-beet-text-primary tabular-nums-mono [overflow-wrap:anywhere]",
+                                "{text}"
+                            }
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Admin-only panel for approved folder roots, user libraries, folder conflicts,
 /// Navidrome library isolation sync, and legacy folder migration.
 #[component]
@@ -401,31 +433,7 @@ pub fn FolderAdminPanel() -> Element {
                         }
 
                         if let Some(warn) = active_warning {
-                            div { class: "p-4 rounded-[8px] bg-beet-gold-surface border border-beet-gold/40 text-beet-gold space-y-2 text-[13px]",
-                                p { class: "font-semibold", "{t.settings_folder_admin_overlap_heading()}" }
-                                p { class: "leading-[1.4]", "{warn.message}" }
-                                p { class: "tabular-nums-mono text-[12px] opacity-90 break-all",
-                                    "{t.settings_folder_admin_overlap_default_path(&warn.default_library_path)}"
-                                }
-                                if !warn.overlapping_user_paths.is_empty() {
-                                    p { class: "tabular-nums-mono text-[12px] opacity-90 break-all",
-                                        "{t.settings_folder_admin_overlap_user_paths(warn.overlapping_user_paths.join(\", \"))}"
-                                    }
-                                }
-                                p { class: "text-[12px] leading-[1.4] pt-1",
-                                    for seg in t.settings_folder_admin_overlap_fix_hint() {
-                                        match seg {
-                                            RichSegment::Text(text) | RichSegment::Link(text) => rsx! { "{text}" },
-                                            RichSegment::Strong(text) => rsx! { strong { "{text}" } },
-                                            RichSegment::Code(text) => rsx! {
-                                                code { class: "px-1 py-0.5 rounded-[6px] bg-beet-surface-low text-beet-text-primary tabular-nums-mono",
-                                                    "{text}"
-                                                }
-                                            },
-                                        }
-                                    }
-                                }
-                            }
+                            {folder_overlap_warning(t, &warn)}
                         }
 
                         if !sync_error().is_empty() {
@@ -834,11 +842,6 @@ fn NavidromeAdminServiceSection(on_saved: EventHandler<()>) -> Element {
     };
 
     let configured = !settings.username.is_empty() && settings.has_password;
-    let password_hint = if settings.has_password {
-        t.settings_nd_admin_password_stored()
-    } else {
-        t.settings_nd_admin_password_placeholder()
-    };
 
     let submit = move |e: Event<FormData>| {
         e.prevent_default();
@@ -925,16 +928,12 @@ fn NavidromeAdminServiceSection(on_saved: EventHandler<()>) -> Element {
         });
     };
 
-    let status_badge = if configured {
-        rsx! { SettingBadge { label: t.settings_status_configured(), tone: BadgeTone::Leaf, dot: true } }
-    } else {
-        rsx! { SettingBadge { label: t.settings_status_optional(), tone: BadgeTone::Muted } }
-    };
-
     rsx! {
         SettingsSection {
             title: t.settings_nd_admin_title(),
-            header_right: Some(status_badge),
+            header_right: configured.then(|| rsx! {
+                SettingBadge { label: t.settings_status_configured(), tone: BadgeTone::Leaf, dot: true }
+            }),
             Messages { error: error(), success: success() }
             SettingList {
                 SettingRow { stack: true,
@@ -962,9 +961,14 @@ fn NavidromeAdminServiceSection(on_saved: EventHandler<()>) -> Element {
                                     SecretInput {
                                         id: "navidrome-admin-password",
                                         name: NAVIDROME_ADMIN_PASS_FIELD,
-                                        placeholder: password_hint,
+                                        aria_describedby: settings.has_password.then(|| "navidrome-password-hint".to_string()),
                                         aria_label: t.settings_nd_admin_password_label(),
                                         autocomplete: "new-password",
+                                    }
+                                    if settings.has_password {
+                                        p { id: "navidrome-password-hint", class: "mt-1.5 text-[12.5px] leading-[1.45] text-beet-text-secondary",
+                                            "{t.settings_nd_admin_password_stored()}"
+                                        }
                                     }
                                 }
                             }
@@ -1015,6 +1019,26 @@ fn NavidromeAdminServiceSection(on_saved: EventHandler<()>) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlap_warning_shows_one_fix_under_the_actual_library_path() {
+        let mut dom = VirtualDom::new(|| {
+            folder_overlap_warning(
+                use_i18n(),
+                &NavidromeLibraryWarningDto {
+                    default_library_path: "/media/music/".into(),
+                    overlapping_user_paths: vec!["/media/music/ann".into()],
+                    message: "Duplicate instruction ND_MUSICFOLDER".into(),
+                },
+            )
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert_eq!(html.matches("ND_MUSICFOLDER").count(), 1);
+        assert!(html.contains("ND_MUSICFOLDER=/media/music/_default"));
+        assert!(html.contains("/media/music/ann"));
+        assert!(html.contains("Sync Navidrome Libraries"));
+    }
 
     fn label(owner: &str, name: &str) -> FolderLabel {
         FolderLabel {

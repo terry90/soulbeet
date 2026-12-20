@@ -100,9 +100,12 @@ impl SettingsFocus {
             (Advanced, "history") => Some(Self::History),
             (Advanced, "volume") => Some(Self::Volume),
             (Advanced, "queue") => Some(Self::Queue),
-            (Advanced, "mixes") => Some(Self::Mixes(None)),
+            (Discovery | Advanced, "mixes") => Some(Self::Mixes(None)),
             (Advanced, "ratings") => Some(Self::Ratings),
-            (Advanced, name) => Some(Self::Mixes(Some(name.strip_prefix("mix-")?.parse().ok()?))),
+            (Discovery | Advanced, name) => {
+                let profile = name.strip_prefix("mix-")?.parse().ok()?;
+                Some(Self::Mixes(Some(profile)))
+            }
             _ => None,
         }
     }
@@ -142,7 +145,12 @@ pub(super) fn destination(
             .and_then(|key| SettingsFocus::parse(tab, key)),
         _ => None,
     };
-    (tab, target)
+    // Older links opened the mix picker in Advanced.
+    if matches!(target, Some(SettingsFocus::Mixes(_))) {
+        (SettingsTab::Discovery, target)
+    } else {
+        (tab, target)
+    }
 }
 
 pub(super) fn focus_element(id: String, align: bool) {
@@ -216,10 +224,10 @@ pub(super) fn SettingsNavigation(active: SettingsTab, is_admin: bool) -> Element
             role: "tablist",
             aria_orientation: "vertical",
             aria_label: "{t.settings_sections_aria()}",
-            class: "hidden lg:flex flex-col sticky top-6 gap-5",
+            class: "hidden lg:flex flex-col sticky top-0 gap-5",
             for &admin in groups {
                 div { key: "{admin}", class: "flex flex-col gap-1",
-                    span { class: "px-3 pb-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-beet-text-tertiary",
+                    span { class: "px-3 pb-1 text-xs font-medium text-beet-text-secondary",
                         "{label(admin)}"
                     }
                     for &tab in tabs.iter().filter(|tab| tab.is_admin_only() == admin) {
@@ -271,10 +279,17 @@ mod tests {
         assert_eq!(
             resolve("advanced", "mix-Balanced", false),
             (
-                Advanced,
+                Discovery,
                 Some(SettingsFocus::Mixes(Some(DiscoveryProfile::Balanced)))
             )
         );
+        for tab in ["advanced", "discovery"] {
+            assert_eq!(resolve(tab, "mixes", true), (Discovery, Some(SettingsFocus::Mixes(None))));
+            assert_eq!(
+                resolve(tab, "mix-Adventurous", false),
+                (Discovery, Some(SettingsFocus::Mixes(Some(DiscoveryProfile::Adventurous))))
+            );
+        }
         assert_eq!(
             resolve("advanced", "history", false),
             (Advanced, Some(SettingsFocus::History))

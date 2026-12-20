@@ -8,7 +8,13 @@ If the server cannot refresh the mix list, Desktop and Android keep the last syn
 
 ## Settings across devices
 
-**General** controls playback, appearance and alerts. Volume and alerts belong to this device. **My Library** controls whether your account accepts shared music. On Android it also manages this phone’s downloads. **Account** manages sign-in. Use **Advanced** to fine-tune volume, queue timing and listening history. Change your [Discovery mixes](discovery.md#soulbeet-configuration), server music folder and rating rules in the [web settings](configuration.md#settings-in-the-web-ui).
+Some choices follow you when you change players. Others stay where you made them. No single switch changes how all your settings sync.
+
+- **Account settings** include [Discovery mixes](discovery.md#soulbeet-configuration), music variety, queue timing, preview history and whether you accept shared music. Edit a mix directly under **Settings > Discovery** on web, desktop or Android while connected to a compatible Soulbeet server.
+- **Each player** keeps its own theme, volume adjustments, notification permissions and offline downloads. Receiving a shared song and showing an alert for it are separate choices.
+- **Language** in **General** follows your account. Choose **Auto (System)** to use each device’s language. On Android and desktop, both selecting a language and returning to Auto work offline. If your server lacks language support, the change stays local until you reconnect to a compatible server. Disconnecting the account clears the local choice.
+
+**Advanced** contains **Listening history**, **Volume** and **Queue and radio**. The [web app](configuration.md#settings-in-the-web-ui) also has **Ratings from other apps** here. Desktop adds **Device details** for playback and file locations.
 
 ## Discovery previews in listening history
 
@@ -23,7 +29,9 @@ To count songs you try even if you drop them later, go online and turn on **Sett
 
 ## Offline storage limits
 
-Desktop and Android count temporary music, automatic downloads and manual downloads toward the audio limit. To make room for a manual download, Soulbeet can remove temporary music first, then automatic downloads. Manual downloads stay playable even if they already exceed the limit after an upgrade. To save more, free space or raise the limit. Replacing a download can require room for both versions.
+Desktop and Android count temporary music, automatic downloads and manual downloads toward the audio limit. To make room for a manual download, Soulbeet can remove temporary music first, then automatic downloads. Manual downloads stay playable even if they already exceed the limit after an upgrade. To save more, free space or raise the limit.
+
+Replacing a download can require room for both versions. On Android, saving to a shared folder also needs space for a temporary private copy. If the folder becomes inaccessible or removal fails, the old copy still counts until Soulbeet can confirm it is gone. Restore folder access so the app can check. Active downloads also reserve space.
 
 ## Web Studio Player
 
@@ -136,7 +144,7 @@ In **Offline Only** mode, album and artist playback skips missing or incomplete 
 
 After you reconnect, **Activity** shows the changes still waiting to sync. While the player waits for your Navidrome sign-in details, it keeps your listening history queued without using up its retries. Turning **Offline Only** back on pauses further submissions.
 
-When Discovery is off for your account, **Discover** explains why **Refresh Discovery** is unavailable. To turn it on, open **Settings → Discovery** in the web app.
+When Discovery is off for your account, **Discover** explains why **Refresh Discovery** is unavailable. Reconnect to a compatible Soulbeet server and turn on **Settings > Discovery > Discovery mixes**.
 
 ### Sign-in and offline storage
 
@@ -233,7 +241,7 @@ On first play, Navidrome can send audio before it knows the byte length. Android
 
 - **Automatic quality** uses a lossless profile on unmetered connections and Opus at 160 kbps on metered connections, including metered Wi-Fi. You can also choose a fixed quality for streams and downloads. Higher quality can use more data.
 - **Settings > My Library** controls downloads on this phone. A fresh install automatically downloads Drive Mix and favorites on unmetered networks. Weekly Radar and seasonal downloads start off. The network restriction applies to automatic downloads. Streaming or starting a download yourself can still use mobile data.
-- **Offline storage** defaults to 4 GB of audio, including pinned songs, plus a separate 256 MB artwork cache. Lowering the limit can immediately remove temporary songs, then automatic downloads, including those Soulbeet saved in a shared folder. If manual downloads or inaccessible files prevent the reduction, the previous limit stays in effect. **Clear temporary music** keeps pinned songs. See [offline storage limits](#offline-storage-limits).
+- **Offline storage** defaults to 4 GB of audio, including pinned songs, plus a separate 256 MB artwork cache. Lowering the limit can immediately remove temporary songs, then automatic downloads, including those Soulbeet saved in a shared folder. If manual downloads, inaccessible files or active transfers prevent the reduction, the previous limit stays in effect. **Clear temporary music** keeps pinned songs. See [offline storage limits](#offline-storage-limits).
 - **Background sync** sends queued changes and refreshes the local library. Use **Retry Failed** in Settings to retry failed edits. Reconnect and finish syncing before signing out. On Android, signing out discards unsent edits and private downloads. Files in shared folders remain.
 - **Encrypted credentials:** Session secrets (`auth_token`, `subsonic_token`, `subsonic_salt`) are encrypted with an Android Keystore AES-256-GCM key (`SecretCipher`) before being stored in DataStore Preferences.
 

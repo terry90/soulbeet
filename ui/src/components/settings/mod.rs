@@ -23,8 +23,8 @@ pub use connected_apps::ConnectedAppsPanel;
 pub use deletion_checks::DeletionChecksPanel;
 pub use folder_admin::{FolderAdminPanel, NavidromeAdminServicePanel};
 pub use folder_manager::{
-    mixes_changed, ratings_summary, use_mix_drafts, DiscoverySettingsPanel, LibrarySettingsPanel,
-    MixEditor, RatingsEditor,
+    ratings_summary, use_mix_drafts, DiscoverySettingsPanel, LibrarySettingsPanel,
+    RatingsEditor,
 };
 pub use library_import_modal::LibraryImportModal;
 pub use link_device::LinkDevicePanel;

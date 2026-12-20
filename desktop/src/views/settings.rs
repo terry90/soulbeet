@@ -1,5 +1,7 @@
 //! Desktop Studio Activity (Server Transfers, Match Picker, Offline Sync Queue, Shared Music)
-//! and Settings (Audio Engine, OLED, Track Sharing, Password, Cache, Server Connection) views.
+//! and personal settings.
+
+mod discovery;
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,9 +28,7 @@ pub(crate) fn transfer_state_pill(state: TransferState) -> &'static str {
         TransferState::InLibrary => {
             "bg-beet-leaf-surface border-beet-leaf-solid/35 text-beet-leaf-text"
         }
-        TransferState::NeedsMatch => {
-            "bg-beet-gold-surface border-beet-gold/35 text-beet-gold"
-        }
+        TransferState::NeedsMatch => "bg-beet-gold-surface border-beet-gold/35 text-beet-gold",
         TransferState::Failed => {
             "bg-beet-crimson-surface border-beet-crimson-text/30 text-beet-crimson-text"
         }
@@ -53,7 +53,10 @@ pub(crate) fn transfer_state_label(state: TransferState, t: ui::Translator) -> &
     }
 }
 
-pub(crate) fn transfer_group_status_label(group: &TransferGroup, t: ui::Translator) -> &'static str {
+pub(crate) fn transfer_group_status_label(
+    group: &TransferGroup,
+    t: ui::Translator,
+) -> &'static str {
     if group.needs_attention_count > 0 {
         t.downloads_state_needs_match()
     } else if group.active_count > 0 {
@@ -63,7 +66,10 @@ pub(crate) fn transfer_group_status_label(group: &TransferGroup, t: ui::Translat
     } else if group.items.iter().any(|i| i.state == TransferState::Failed) {
         t.downloads_state_failed()
     } else if !group.items.is_empty()
-        && group.items.iter().all(|i| i.state == TransferState::Cancelled)
+        && group
+            .items
+            .iter()
+            .all(|i| i.state == TransferState::Cancelled)
     {
         t.downloads_state_cancelled()
     } else {
@@ -984,6 +990,7 @@ fn desktop_endless_feel_label(feel: EndlessFeel, t: ui::Translator) -> &'static 
 pub enum SettingsTarget {
     General,
     Library,
+    Discovery,
     Account,
     Advanced,
     History,
@@ -993,13 +1000,26 @@ pub enum SettingsTarget {
 }
 
 impl SettingsTarget {
-    const PAGES: [Self; 4] = [Self::General, Self::Library, Self::Account, Self::Advanced];
+    const PAGES: [Self; 5] = [
+        Self::General,
+        Self::Library,
+        Self::Discovery,
+        Self::Account,
+        Self::Advanced,
+    ];
     const GROUPS: [Self; 4] = [Self::History, Self::Volume, Self::Queue, Self::Device];
+
+    fn pages(server: bool) -> impl Iterator<Item = Self> {
+        Self::PAGES
+            .into_iter()
+            .filter(move |page| server || *page != Self::Discovery)
+    }
 
     fn key(self) -> &'static str {
         match self {
             Self::General => "general",
             Self::Library => "library",
+            Self::Discovery => "discovery",
             Self::Account => "account",
             Self::Advanced => "advanced",
             Self::History => "history",
@@ -1029,6 +1049,7 @@ impl SettingsTarget {
         match self {
             Self::General => t.settings_tab_general(),
             Self::Library => t.settings_tab_library(),
+            Self::Discovery => t.settings_tab_discovery(),
             Self::Account => t.settings_tab_account(),
             Self::Advanced => t.settings_tab_advanced(),
             Self::History => t.settings_history_title(),
@@ -1046,7 +1067,7 @@ pub(crate) fn settings_commands(
 ) -> Vec<ui::PaletteCommand> {
     use ui::PaletteCommand;
     let mut commands = PaletteCommand::advanced_settings(t, server && history);
-    for page in SettingsTarget::PAGES {
+    for page in SettingsTarget::pages(server) {
         let mut keywords = match page {
             SettingsTarget::General => vec![
                 t.settings_language_label(),
@@ -1060,6 +1081,10 @@ pub(crate) fn settings_commands(
                 t.nav_downloads(),
                 t.settings_desktop_storage_limit(),
                 t.nav_activity(),
+            ],
+            SettingsTarget::Discovery => vec![
+                t.settings_advanced_mixes(),
+                t.settings_advanced_mix_details(),
             ],
             SettingsTarget::Account => vec![
                 t.settings_desktop_device_name_label(),
@@ -1093,12 +1118,25 @@ pub(crate) fn settings_commands(
     commands
 }
 
-const CARD: &str = "rounded-xl border border-beet-border-subtle bg-beet-surface-low p-4 space-y-3";
-const ROW: &str = "flex flex-wrap gap-x-4 gap-y-2 items-center justify-between px-4 py-3";
-const LABEL: &str = "text-[14px] font-medium text-beet-text-primary";
-const DETAIL: &str = "text-[13px] leading-relaxed text-beet-text-secondary";
-const ACTION: &str = "inline-flex items-center gap-2 min-h-11 rounded-lg px-3 text-[13px] font-semibold text-beet-leaf-text hover:bg-beet-leaf-surface cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
+const CARD: &str =
+    "rounded-xl border border-beet-border-subtle bg-beet-surface-low p-4 @3xl:p-5 space-y-3";
+const ROW: &str =
+    "flex flex-wrap gap-x-4 gap-y-2 items-center justify-between min-h-16 px-4 @3xl:px-5 py-3";
+const LABEL: &str = "text-[14px] font-medium leading-snug text-beet-text-primary";
+const DETAIL: &str = "text-[13px] leading-normal text-beet-text-secondary";
+const ACTION: &str = "inline-flex items-center justify-center gap-2 min-h-11 rounded-lg px-3 text-[13px] font-medium text-beet-leaf-text hover:bg-beet-leaf-surface transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
 const ALERT: &str = "text-[13px] text-beet-crimson-text [overflow-wrap:anywhere]";
+const INPUT: &str = "w-full min-w-0 min-h-11 px-3 rounded-lg bg-beet-sunken border border-beet-border-default text-sm text-beet-text-primary placeholder:text-beet-text-tertiary focus:border-beet-leaf-solid transition-colors";
+const SECONDARY: &str = "inline-flex items-center justify-center min-h-11 px-3.5 py-2 gap-2 rounded-lg text-[13px] font-medium text-beet-text-primary border border-beet-border-default bg-beet-surface hover:bg-beet-surface-high transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
+const DISCLOSURE: &str = "flex w-full min-h-12 @3xl:min-h-16 items-center gap-3 text-left px-4 @3xl:px-5 py-2 @3xl:py-3 transition-colors hover:bg-beet-surface-high aria-expanded:bg-beet-surface focus-visible:outline-offset-[-3px] cursor-pointer";
+
+#[component]
+fn DisclosureCaret(expanded: bool) -> Element {
+    rsx! {
+        if expanded { IconChevronUp { size: 16, class: "text-beet-text-secondary".to_string() } }
+        else { IconChevronDown { size: 16, class: "text-beet-text-secondary".to_string() } }
+    }
+}
 
 fn focus_setting(id: &str) {
     // WebKit can paint a frame before Dioxus reveals the narrow navigation pane.
@@ -1111,7 +1149,11 @@ fn focus_setting(id: &str) {
                 return;
             }}
             target.focus({{preventScroll:true}});
-            target.scrollIntoView({{block:'nearest'}});
+            const panel = target.getAttribute("aria-expanded") === "true"
+                ? target.closest("section") : null;
+            const view = panel || target;
+            const tall = view.offsetHeight > target.closest("main")?.clientHeight;
+            view.scrollIntoView({{block: tall ? "start" : "nearest"}});
         }};
         requestAnimationFrame(() => focusWhenVisible(6));
     "#
@@ -1160,12 +1202,6 @@ fn GeneralSettings(open: EventHandler<SettingsTarget>) -> Element {
     let queue = cfg.endless_settings();
     drop(cfg);
     let status = (studio.endless_sync)();
-    let connected = studio.has_soulbeet_server();
-    let scope = if connected {
-        t.settings_scope_account()
-    } else {
-        t.settings_scope_device()
-    };
     let choice = match queue.feel {
         EndlessFeel::Tight => t.settings_endless_feel_desc_tight(),
         EndlessFeel::Balanced => t.settings_endless_feel_desc_balanced(),
@@ -1173,18 +1209,15 @@ fn GeneralSettings(open: EventHandler<SettingsTarget>) -> Element {
     };
     rsx! {
         ui::SettingList {
-            div { class: "px-4 py-3 space-y-1",
+            allow_popover: true,
+            div { class: "px-4 @3xl:px-5 py-3",
                 ui::LanguageSelector {
                     id: "desktop-settings-language",
-                    scope: scope,
                     on_select: move |choice: Option<ui::Locale>| studio.set_locale_preference(choice, player),
                 }
             }
             div { class: ROW,
-                div {
-                    p { class: LABEL, "{t.settings_appearance_theme()}" }
-                    p { class: DETAIL, "{t.settings_scope_device()}" }
-                }
+                p { class: LABEL, "{t.settings_appearance_theme()}" }
                 ui::SegmentedControl {
                     aria_label: t.settings_appearance_theme(),
                     value: if oled { "black".to_string() } else { "midnight".to_string() },
@@ -1200,11 +1233,13 @@ fn GeneralSettings(open: EventHandler<SettingsTarget>) -> Element {
                     p { class: LABEL, "{t.settings_desktop_mini_player_label()}" }
                     p { class: DETAIL, "{t.settings_desktop_mini_player_desc()}" }
                 }
-                button { class: ACTION,
+                button {
+                    class: SECONDARY,
+                    aria_label: if (studio.mini_player_open)() { t.player_close_mini_player() } else { t.settings_desktop_launch_mini_player() },
                     onclick: move |_| studio.toggle_mini_player(player),
                     IconPictureInPicture2 { size: 16 }
-                    if (studio.mini_player_open)() { "{t.player_close_mini_player()}" }
-                    else { "{t.settings_desktop_launch_mini_player()}" }
+                    if (studio.mini_player_open)() { "{t.modal_close()}" }
+                    else { "{t.settings_desktop_open()}" }
                 }
             }
         }
@@ -1214,13 +1249,13 @@ fn GeneralSettings(open: EventHandler<SettingsTarget>) -> Element {
             }
             ui::SettingList {
                 div { class: ROW,
-                    div { class: "min-w-0 flex-1 basis-44",
-                        p { class: LABEL, "{t.settings_volume_consistent()}" }
-                        p { class: DETAIL, "{t.settings_scope_device()}" }
-                    }
-                    button { id: "settings-link-volume", class: ACTION, aria_label: t.settings_advanced_volume(),
+                    p { class: "min-w-0 flex-1 {LABEL}", "{t.settings_volume_consistent()}" }
+                    button {
+                        id: "settings-link-volume",
+                        class: "inline-flex gap-1.5 items-center min-h-11 px-2 rounded-lg text-[13px] text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary cursor-pointer",
+                        aria_label: "{t.settings_advanced_volume()} · {desktop_replaygain_label(mode, t)}",
                         onclick: move |_| open.call(SettingsTarget::Volume),
-                        "{desktop_replaygain_label(mode, t)}" ui::IconChevronRight { size: 14 }
+                        "{desktop_replaygain_label(mode, t)}" ui::IconChevronRight { size: 16 }
                     }
                     ui::Toggle {
                         aria_label: t.settings_volume_consistent(),
@@ -1237,7 +1272,7 @@ fn GeneralSettings(open: EventHandler<SettingsTarget>) -> Element {
                 div { class: ROW,
                     div { class: "min-w-0 flex-1 basis-44",
                         p { class: LABEL, "{t.settings_endless_continuation_label()}" }
-                        p { class: DETAIL, "{t.settings_endless_continuation_description()} · {scope}" }
+                        p { class: DETAIL, "{t.settings_endless_continuation_description()}" }
                     }
                     if queue_known(status) {
                         ui::Toggle {
@@ -1273,11 +1308,17 @@ fn GeneralSettings(open: EventHandler<SettingsTarget>) -> Element {
                         }
                     }
                 }
-                div { class: "px-1",
-                    button { id: "settings-link-queue", class: ACTION,
-                        onclick: move |_| open.call(SettingsTarget::Queue),
-                        "{t.settings_advanced_queue()}" ui::IconChevronRight { size: 14 }
+                button {
+                    id: "settings-link-queue",
+                    class: DISCLOSURE,
+                    onclick: move |_| open.call(SettingsTarget::Queue),
+                    span { class: "min-w-0 flex-1 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1",
+                        span { class: LABEL, "{t.settings_advanced_queue()}" }
+                        if queue_known(status) {
+                            span { class: "min-w-0 @3xl:ml-auto @3xl:text-right {DETAIL}", "{queue_summary(t, &queue)}" }
+                        }
                     }
+                    ui::IconChevronRight { size: 16, class: "text-beet-text-secondary".to_string() }
                 }
             }
         }
@@ -1296,7 +1337,8 @@ fn ListeningHistory() -> Element {
             div { class: "flex-1 basis-52 min-w-0",
                 p { class: LABEL, "{t.settings_history_previews()}" }
                 p { id: "history-sharing", class: DETAIL,
-                    "{t.settings_history_detail()} {t.settings_desktop_history_share()} {t.settings_history_stop()}"
+                    "{t.settings_history_detail()} {t.settings_desktop_history_share()}"
+                    if enabled == Some(true) { " {t.settings_history_stop()}" }
                 }
             }
             if let Some(on) = enabled {
@@ -1359,7 +1401,7 @@ fn VolumeMethod() -> Element {
         if mode != ReplayGainMode::Track {
             ResetSettings {
                 key: "{mode.label()}",
-                detail: format!("{} · {} → {} · {}", t.settings_advanced_volume(), desktop_replaygain_label(mode, t), t.settings_audio_rg_track(), t.settings_scope_device()),
+                detail: format!("{} {} · {} → {}", t.settings_advanced_reset_device(), t.settings_advanced_volume(), desktop_replaygain_label(mode, t), t.settings_audio_rg_track()),
                 apply: move |_| {
                     let current = studio.config.peek().replaygain;
                     if current == mode {
@@ -1377,10 +1419,10 @@ fn ResetSettings(detail: String, apply: EventHandler<()>) -> Element {
     let mut reviewed = use_signal(|| None::<String>);
     let confirming = reviewed.read().as_deref() == Some(detail.as_str());
     rsx! {
-        div { class: "flex flex-wrap items-center gap-x-2 px-2 py-1",
+        div { class: "flex flex-wrap items-center justify-end gap-x-2 px-2 py-1",
             if confirming {
                 p { class: "px-2 pt-2 w-full {DETAIL}", "{detail}" }
-                button { class: ACTION, onclick: move |_| reviewed.set(None), "{t.settings_cancel()}" }
+                button { class: SECONDARY, onclick: move |_| reviewed.set(None), "{t.settings_cancel()}" }
             }
             button { class: ACTION,
                 onclick: move |_| {
@@ -1405,13 +1447,7 @@ fn default_queue_timing(mut current: EndlessSettings) -> EndlessSettings {
 }
 
 fn queue_summary(t: ui::Translator, queue: &EndlessSettings) -> String {
-    format!(
-        "{} ({}) · {} ({})",
-        t.settings_endless_batch_size(),
-        queue.batch_size,
-        t.settings_endless_refill_trigger(),
-        queue.trigger_remaining
-    )
+    t.settings_queue_summary(queue.batch_size, queue.trigger_remaining)
 }
 
 #[component]
@@ -1422,24 +1458,26 @@ fn QueueDetails() -> Element {
     let status = (studio.endless_sync)();
     let queue = studio.config.read().endless_settings();
     let connected = studio.has_soulbeet_server();
-    let scope = if connected {
-        t.settings_scope_account()
+    let question = if connected {
+        t.settings_advanced_reset_account()
     } else {
-        t.settings_scope_device()
+        t.settings_advanced_reset_device()
     };
     let defaults = default_queue_timing(queue.clone());
     let timing = (queue.batch_size, queue.trigger_remaining);
     rsx! {
         QueueStatus {}
         if queue_known(status) && status != EndlessSync::Conflict {
-            for (batch, label, value, max, hint) in [
-                (true, t.settings_endless_batch_size(), queue.batch_size, 20, t.settings_endless_batch_size_desktop_hint()),
-                (false, t.settings_endless_refill_trigger(), queue.trigger_remaining, 10, t.settings_endless_refill_trigger_desktop_hint()),
+            for (batch, label, value, max) in [
+                (true, t.settings_endless_batch_size(), queue.batch_size, 20),
+                (false, t.settings_endless_refill_trigger(), queue.trigger_remaining, 10),
             ] {
                 div { key: "{batch}", class: ROW,
                     div { class: "min-w-0 flex-1 basis-44",
                         p { class: LABEL, "{label}" }
-                        p { class: DETAIL, "{hint}" }
+                        if !batch {
+                            p { class: DETAIL, "{t.settings_endless_refill_trigger_hint()}" }
+                        }
                     }
                     ui::NumberStepper {
                         aria_label: label,
@@ -1475,7 +1513,9 @@ fn QueueDetails() -> Element {
             if queue != defaults {
                 ResetSettings {
                     key: "{queue.batch_size}-{queue.trigger_remaining}",
-                    detail: format!("{} → {} · {}", queue_summary(t, &queue), queue_summary(t, &defaults), scope),
+                    detail: format!("{question} {} · {} → {} · {} · {} → {}",
+                        t.settings_endless_batch_size(), queue.batch_size, defaults.batch_size,
+                        t.settings_endless_refill_trigger(), queue.trigger_remaining, defaults.trigger_remaining),
                     apply: move |_| {
                         let current = studio.config.peek().endless_settings();
                         if (current.batch_size, current.trigger_remaining) == timing {
@@ -1499,34 +1539,88 @@ fn DeviceDetails() -> Element {
         .lock()
         .is_ok_and(|m| m.is_active());
     rsx! {
-        div { class: "space-y-2 px-4 py-3 [overflow-wrap:anywhere]",
-            p { class: LABEL, "{t.settings_desktop_engine_title()}" }
-            p { class: DETAIL, "{t.settings_desktop_engine_builtin()} · {t.settings_desktop_engine_description()}" }
-            if let Some(error) = studio.mpv_error.read().as_ref() {
-                p { role: "alert", class: ALERT, "{error}" }
-            }
-            if let Some(telemetry) = studio.telemetry.read().as_ref() {
-                p { class: DETAIL, "{t.settings_desktop_signal_chain(telemetry.format_signal_chain())}" }
+        div { class: ROW,
+            div { class: "flex-1 basis-52 min-w-0 space-y-1",
+                p { class: LABEL, "{t.settings_desktop_engine_builtin()}" }
+                p { class: DETAIL, "{t.settings_desktop_engine_description()}" }
+                if let Some(error) = studio.mpv_error.read().as_ref() {
+                    p { role: "alert", class: ALERT, "{error}" }
+                }
+                if let Some(telemetry) = studio.telemetry.read().as_ref() {
+                    p { class: DETAIL, "{t.settings_desktop_signal_chain(telemetry.format_signal_chain())}" }
+                }
             }
             p { class: DETAIL,
                 if media_keys { "{t.settings_desktop_media_keys_on()}" }
                 else { "{t.settings_desktop_media_keys_off()}" }
             }
         }
-        dl { class: "space-y-2 px-4 py-3 [overflow-wrap:anywhere]",
-            dt { class: LABEL, "{t.settings_desktop_local_db_label()}" }
-            dd { class: DETAIL, "{db.display()}" }
-            dt { class: LABEL, "{t.settings_desktop_offline_cache_label()}" }
-            dd { class: DETAIL, "{audio.display()}" }
+        dl { class: "space-y-3 px-4 @3xl:px-5 py-4",
+            for (name, path) in [(t.settings_desktop_local_db_label(), db), (t.settings_desktop_offline_cache_label(), audio)] {
+                div { key: "{name}", class: "flex flex-wrap gap-y-1 gap-x-4 items-baseline justify-between",
+                    dt { class: LABEL, "{name}" }
+                    dd { class: "text-[13px] text-beet-text-secondary font-mono min-w-0 [overflow-wrap:anywhere]", "{path.display()}" }
+                }
+            }
         }
     }
 }
 
 #[component]
-fn AdvancedSettings(mut target: Signal<Option<SettingsTarget>>) -> Element {
+fn ChangedFilter(on: bool, toggle: EventHandler<MouseEvent>) -> Element {
+    let t = ui::use_i18n();
+    rsx! {
+        label {
+            id: "settings-filter",
+            class: "inline-flex items-center gap-3 min-h-11 cursor-pointer ml-auto {DETAIL}",
+            "{t.settings_advanced_changed()}"
+            ui::Toggle {
+                aria_label: t.settings_advanced_changed(),
+                on_class: "bg-beet-leaf-solid",
+                on,
+                onclick: move |event| toggle.call(event),
+            }
+        }
+    }
+}
+
+#[component]
+fn AdvancedHeader(
+    group: SettingsTarget,
+    detail: String,
+    expanded: bool,
+    on_toggle: EventHandler<()>,
+) -> Element {
+    let t = ui::use_i18n();
+    rsx! {
+        button {
+            id: "settings-{group.key()}",
+            class: DISCLOSURE,
+            aria_expanded: expanded,
+            onclick: move |_| on_toggle.call(()),
+            span { class: "text-beet-text-secondary shrink-0",
+                match group {
+                    SettingsTarget::History => rsx! { ui::IconClock { size: 18 } },
+                    SettingsTarget::Volume => rsx! { ui::IconVolume2 { size: 18 } },
+                    SettingsTarget::Queue => rsx! { ui::IconRadio { size: 18 } },
+                    _ => rsx! { ui::IconLaptop { size: 18 } },
+                }
+            }
+            span { class: "min-w-0 flex-1 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1",
+                span { class: "text-[15px] font-semibold text-beet-text-primary", "{group.label(t)}" }
+                if !expanded {
+                    span { class: "min-w-0 @3xl:ml-auto @3xl:text-right {DETAIL}", "{detail}" }
+                }
+            }
+            DisclosureCaret { expanded }
+        }
+    }
+}
+
+#[component]
+fn AdvancedSettings(mut target: Signal<Option<SettingsTarget>>, changed_only: bool) -> Element {
     let t = ui::use_i18n();
     let studio = use_desktop_studio();
-    let mut changed_only = use_signal(|| false);
     let current = target().unwrap_or(SettingsTarget::Advanced);
     let server = studio.has_soulbeet_server();
     let mode = studio.config.read().replaygain;
@@ -1553,7 +1647,7 @@ fn AdvancedSettings(mut target: Signal<Option<SettingsTarget>>) -> Element {
             {
                 return false;
             }
-            if !changed_only() || group == current {
+            if !changed_only || group == current {
                 return true;
             }
             match group {
@@ -1570,57 +1664,40 @@ fn AdvancedSettings(mut target: Signal<Option<SettingsTarget>>) -> Element {
         })
         .collect::<Vec<_>>();
     rsx! {
-        label { class: "inline-flex gap-2 min-h-11 items-center cursor-pointer text-sm text-beet-text-secondary",
-            input { r#type: "checkbox", checked: changed_only(), class: "accent-beet-leaf-solid h-4 w-4",
-                onchange: move |evt| {
-                    changed_only.set(evt.checked());
-                    target.set(Some(SettingsTarget::Advanced));
-                }
-            }
-            "{t.settings_advanced_changed()}"
-        }
         if groups.is_empty() {
             p { class: DETAIL, "{t.settings_advanced_empty()}" }
-        }
-        for group in groups {
-            {
-                let expanded = current == group;
-                let scope = if server && matches!(group, SettingsTarget::History | SettingsTarget::Queue) {
-                    t.settings_scope_account()
-                } else { t.settings_scope_device() };
-                let detail = match group {
-                    SettingsTarget::History => format!("{} · {}", t.settings_history_summary(), summary),
-                    SettingsTarget::Volume => desktop_replaygain_label(mode, t).to_string(),
-                    SettingsTarget::Queue if queue_known(status) => queue_summary(t, &queue),
-                    SettingsTarget::Queue if status == EndlessSync::Unavailable => t.settings_endless_unavailable().to_string(),
-                    SettingsTarget::Queue => t.settings_loading().to_string(),
-                    _ => format!("{} · {}", t.settings_desktop_engine_title(), t.settings_desktop_files()),
-                };
-                rsx! {
-                    section { key: "{group.key()}", class: "rounded-xl border border-beet-border-subtle bg-beet-surface-low divide-y divide-beet-border-subtle",
-                        button {
-                            id: "settings-{group.key()}",
-                            class: "flex items-center gap-3 text-left w-full rounded-xl hover:bg-beet-surface-high px-4 py-3 cursor-pointer",
-                            aria_expanded: expanded,
-                            onclick: move |_| {
-                                target.set(Some(if expanded { SettingsTarget::Advanced } else { group }));
-                            },
-                            span { class: "flex-1 min-w-0 space-y-1",
-                                span { class: "flex flex-wrap justify-between gap-x-2",
-                                    span { class: "text-[15px] font-semibold", "{group.label(t)}" }
-                                    span { class: DETAIL, "{scope}" }
+        } else {
+            ui::SettingList {
+                for group in groups {
+                    {
+                        let expanded = current == group;
+                        let detail = match group {
+                            SettingsTarget::History => format!("{} · {}", t.settings_history_summary(), summary),
+                            SettingsTarget::Volume => desktop_replaygain_label(mode, t).to_string(),
+                            SettingsTarget::Queue if queue_known(status) => queue_summary(t, &queue),
+                            SettingsTarget::Queue if status == EndlessSync::Unavailable => t.settings_endless_unavailable().to_string(),
+                            SettingsTarget::Queue => t.settings_loading().to_string(),
+                            _ => format!("{} · {}", t.settings_desktop_engine_title(), t.settings_desktop_files()),
+                        };
+                        rsx! {
+                            section { key: "{group.key()}",
+                                AdvancedHeader {
+                                    group,
+                                    expanded,
+                                    detail,
+                                    on_toggle: move |_| {
+                                        target.set(Some(if expanded { SettingsTarget::Advanced } else { group }));
+                                    },
                                 }
-                                span { class: "block {DETAIL}", "{detail}" }
-                            }
-                            if expanded { IconChevronUp { size: 16 } } else { IconChevronDown { size: 16 } }
-                        }
-                        if expanded {
-                            div { class: "divide-y divide-beet-border-subtle",
-                                match group {
-                                    SettingsTarget::History => rsx! { ListeningHistory {} },
-                                    SettingsTarget::Volume => rsx! { VolumeMethod {} },
-                                    SettingsTarget::Queue => rsx! { QueueDetails {} },
-                                    _ => rsx! { DeviceDetails {} },
+                                if expanded {
+                                    div { class: "border-t border-beet-border-subtle divide-y divide-beet-border-subtle",
+                                        match group {
+                                            SettingsTarget::History => rsx! { ListeningHistory {} },
+                                            SettingsTarget::Volume => rsx! { VolumeMethod {} },
+                                            SettingsTarget::Queue => rsx! { QueueDetails {} },
+                                            _ => rsx! { DeviceDetails {} },
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1708,6 +1785,7 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
     }
 
     // Account password change form state
+    let mut password_open = use_signal(|| false);
     let mut pw_current = use_signal(String::new);
     let mut pw_next = use_signal(String::new);
     let mut pw_confirm = use_signal(String::new);
@@ -1724,6 +1802,7 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
     };
     let storage_save = (studio.storage_save)();
     let saving_storage = storage_save == StorageSave::Saving;
+    let mut changed_only = use_signal(|| false);
     let mut shortcut = use_signal(|| None::<SettingsTarget>);
     let mut back_to = use_signal(|| None::<SettingsTarget>);
     let selection = target();
@@ -1764,7 +1843,7 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
     });
 
     rsx! {
-        div { class: "@container mx-auto max-w-5xl px-4 py-5 [overflow-wrap:anywhere]",
+        div { class: "@container mx-auto max-w-5xl px-4 py-3 lg:py-5 [overflow-wrap:anywhere]",
             div { class: "flex items-start gap-6",
                 nav {
                     aria_label: t.settings_sections_aria(),
@@ -1773,8 +1852,8 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
                     } else {
                         "hidden @3xl:block w-48 shrink-0 space-y-1 @3xl:sticky @3xl:top-4"
                     },
-                    h2 { class: "px-3 pb-3 text-xl font-bold tracking-tight", "{t.settings_title()}" }
-                    for destination in SettingsTarget::PAGES {
+                    h2 { class: "sr-only", "{t.settings_title()}" }
+                    for destination in SettingsTarget::pages(has_server) {
                         button {
                             key: "{destination.key()}",
                             id: "settings-nav-{destination.key()}",
@@ -1787,6 +1866,7 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
                             },
                             onclick: move |_| {
                                 shortcut.set(None);
+                                changed_only.set(false);
                                 target.set(Some(destination));
                                 if destination == SettingsTarget::Advanced {
                                     focus_setting("settings-heading");
@@ -1795,6 +1875,7 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
                             match destination {
                                 SettingsTarget::General => rsx! { ui::IconSettings { size: 18 } },
                                 SettingsTarget::Library => rsx! { ui::IconLibrary { size: 18 } },
+                                SettingsTarget::Discovery => rsx! { ui::IconDiscover { size: 18 } },
                                 SettingsTarget::Account => rsx! { ui::IconUser { size: 18 } },
                                 _ => rsx! { ui::IconSlidersHorizontal { size: 18 } },
                             }
@@ -1809,12 +1890,14 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
                     } else {
                         "flex-1 min-w-0 space-y-4"
                     },
-                    div { class: "flex items-center flex-wrap gap-2",
+                    div { class: "flex min-h-11 items-center flex-wrap gap-x-3 gap-y-1",
                         button {
+                            aria_label: t.modal_back(),
+                            title: t.modal_back(),
                             class: if show_back {
-                                "inline-flex min-h-11 gap-1 items-center text-sm text-beet-leaf-text cursor-pointer"
+                                "inline-flex min-w-11 min-h-11 items-center justify-center rounded-lg text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary cursor-pointer"
                             } else {
-                                "inline-flex @3xl:hidden min-h-11 gap-1 items-center text-sm text-beet-leaf-text cursor-pointer"
+                                "inline-flex @3xl:hidden min-w-11 min-h-11 items-center justify-center rounded-lg text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary cursor-pointer"
                             },
                             onclick: move |_| {
                                 if show_back {
@@ -1825,9 +1908,21 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
                                     shortcut.set(None);
                                 }
                             },
-                            ui::IconChevronLeft { size: 16 } "{t.modal_back()}"
+                            ui::IconChevronLeft { size: 20 }
                         }
-                        h2 { id: "settings-heading", tabindex: "-1", class: "text-xl font-bold tracking-tight outline-none", "{page.label(t)}" }
+                        h2 { id: "settings-heading", tabindex: "-1", class: "flex-1 min-w-fit text-xl @3xl:text-[22px] font-bold tracking-tight outline-none", "{page.label(t)}" }
+                        if page == SettingsTarget::Advanced {
+                            ChangedFilter {
+                                on: changed_only(),
+                                toggle: move |_| {
+                                    changed_only.toggle();
+                                    target.set(Some(SettingsTarget::Advanced));
+                                }
+                            }
+                        }
+                    }
+                    if has_server {
+                        discovery::DiscoverySettings { active: page == SettingsTarget::Discovery }
                     }
                     if page == SettingsTarget::General {
                         GeneralSettings {
@@ -1839,10 +1934,6 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
                     } else if page == SettingsTarget::Library {
                         if has_server {
                             section { class: CARD,
-                                div { class: "flex flex-wrap gap-x-3 items-center justify-between",
-                                    h3 { class: "text-base font-semibold", "{t.settings_desktop_track_sharing_title()}" }
-                                    p { class: DETAIL, "{t.settings_scope_account()}" }
-                                }
                                 div { class: "flex gap-4 items-center",
                                     div { class: "min-w-0 flex-1",
                                         p { class: LABEL, "{t.settings_desktop_accept_shares_label()}" }
@@ -1897,20 +1988,34 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
                                 }
                             }
                         }
-                        section { class: CARD,
-                            div { class: "flex flex-wrap items-center justify-between gap-x-3",
-                                h3 { class: "text-base font-semibold", "{t.nav_downloads()}" }
-                                p { class: DETAIL, "{t.settings_scope_device()}" }
-                            }
-                            if let Some(stats) = studio.cache_stats.read().as_ref() {
-                                p { class: DETAIL,
-                                    "{soulbeet_i18n::format::format_bytes(t.0, stats.total_audio_bytes)} / {soulbeet_i18n::format::format_bytes(t.0, stats.max_audio_bytes)}"
+                        ui::SettingList {
+                            div { class: "space-y-3 px-4 @3xl:px-5 py-4",
+                                if let Some(stats) = studio.cache_stats.read().as_ref() {
+                                    {
+                                        let used = soulbeet_i18n::format::format_bytes(t.0, stats.total_audio_bytes);
+                                        let available = soulbeet_i18n::format::format_bytes(t.0, stats.max_audio_bytes);
+                                        let fraction = (stats.total_audio_bytes as f64 / stats.max_audio_bytes.max(1) as f64).min(1.0);
+                                        rsx! {
+                                            div { class: "flex items-baseline flex-wrap justify-between gap-2",
+                                                h3 { class: LABEL, "{t.nav_downloads()}" }
+                                                span { class: "tabular-nums {DETAIL}", "{used} / {available}" }
+                                            }
+                                            div { class: "h-1.5 rounded-full bg-beet-surface-highest overflow-hidden", aria_hidden: "true",
+                                                div {
+                                                    class: "h-full rounded-full bg-beet-leaf-solid transition-all",
+                                                    width: format!("{:.1}%", fraction * 100.0),
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if stats.pinned_audio_bytes >= stats.max_audio_bytes {
+                                        p { role: "status", class: ALERT, "{t.settings_desktop_storage_full()}" }
+                                    }
+                                } else {
+                                    h3 { class: LABEL, "{t.nav_downloads()}" }
                                 }
-                                if stats.pinned_audio_bytes >= stats.max_audio_bytes {
-                                    p { role: "status", class: ALERT, "{t.settings_desktop_storage_full()}" }
-                                }
                             }
-                            div { class: "flex flex-wrap items-center justify-between gap-2",
+                            div { class: ROW,
                                 p { class: LABEL, "{t.settings_desktop_storage_limit()}" }
                                 ui::NumberStepper {
                                     min: 1, max: 512, value: storage_limit as i64,
@@ -1921,181 +2026,194 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
                                         studio.storage_save.set(StorageSave::Idle);
                                     },
                                 }
-                            }
-                            p { class: DETAIL, "{t.settings_desktop_storage_info()}" }
-                            if storage_limit != saved_limit {
-                                if storage_save == StorageSave::TooLow {
-                                    p { role: "alert", class: ALERT, "{t.settings_desktop_limit_too_low()}" }
-                                } else if storage_save == StorageSave::Failed {
-                                    p { role: "alert", class: ALERT, "{t.settings_desktop_save_failed()}" }
+                                if storage_limit != saved_limit {
+                                    div { class: "w-full space-y-3",
+                                        if storage_save == StorageSave::TooLow {
+                                            p { role: "alert", class: ALERT, "{t.settings_desktop_limit_too_low()}" }
+                                        } else if storage_save == StorageSave::Failed {
+                                            p { role: "alert", class: ALERT, "{t.settings_desktop_save_failed()}" }
+                                        } else if storage_limit < saved_limit {
+                                            p { role: "status", class: DETAIL, "{t.settings_desktop_storage_info()}" }
+                                        }
+                                        div { class: "flex flex-wrap justify-end gap-2",
+                                            button {
+                                                class: SECONDARY, disabled: saving_storage,
+                                                onclick: move |_| storage_draft.set(None),
+                                                "{t.settings_cancel()}"
+                                            }
+                                            button {
+                                                class: ACTION,
+                                                disabled: saving_storage || studio.core.read().is_none(),
+                                                onclick: move |_| studio.set_storage_limit(storage_limit),
+                                                "{t.settings_save()}"
+                                            }
+                                        }
+                                    }
                                 }
-                                button { class: ACTION, disabled: saving_storage,
-                                    onclick: move |_| storage_draft.set(None),
-                                    "{t.settings_cancel()}"
-                                }
-                                button { class: ACTION,
-                                    disabled: saving_storage || studio.core.read().is_none(),
-                                    onclick: move |_| studio.set_storage_limit(storage_limit),
-                                    "{t.settings_save()}"
-                                }
                             }
-                        }
-                        div { class: CARD,
-                            if sync.pending_outbox_count > 0 {
-                                p { class: DETAIL, "{t.settings_desktop_activity_pending_offline_title()} · {sync.pending_outbox_count}" }
-                            }
-                            if sync.last_error.is_some() || sync.dead_letter_count > 0 {
-                                p { role: "alert", class: ALERT, "{t.settings_desktop_sync_failed()}" }
-                            }
-                            button { class: ACTION,
+                            button {
+                                class: DISCLOSURE,
                                 onclick: move |_| studio.active_section.set(ui::StudioNavSection::Activity),
-                                IconActivity { size: 16 } "{t.settings_desktop_activity_title()}" ui::IconChevronRight { size: 14 }
+                                IconActivity { size: 18, class: "text-beet-text-secondary".to_string() }
+                                span { class: "min-w-0 flex-1 space-y-1",
+                                    span { class: "block {LABEL}", "{t.settings_desktop_activity_title()}" }
+                                    if sync.pending_outbox_count > 0 {
+                                        span { class: "block {DETAIL}", "{t.settings_desktop_activity_pending_offline_title()} · {sync.pending_outbox_count}" }
+                                    }
+                                    if sync.last_error.is_some() || sync.dead_letter_count > 0 {
+                                        span { role: "alert", class: "block {ALERT}", "{t.settings_desktop_sync_failed()}" }
+                                    }
+                                }
+                                ui::IconChevronRight { size: 16, class: "text-beet-text-secondary".to_string() }
                             }
                         }
                     } else if page == SettingsTarget::Advanced {
-                        AdvancedSettings { target }
-                    } else {
-                        section { class: CARD,
-                            if let Some(name) = studio.current_username() {
-                                h3 { class: "text-base font-semibold", "{name}" }
+                        AdvancedSettings { target, changed_only: changed_only() }
+                    } else if page == SettingsTarget::Account {
+                        ui::SettingList {
+                            div { class: "flex items-center gap-3 px-4 @3xl:px-5 py-4",
+                                span { class: "flex items-center justify-center w-11 h-11 shrink-0 rounded-full bg-beet-surface-high text-beet-text-secondary",
+                                    ui::IconUser { size: 21 }
+                                }
+                                div { class: "min-w-0 space-y-0.5",
+                                    if let Some(name) = studio.current_username() {
+                                        h3 { class: "text-base font-semibold", "{name}" }
+                                    }
+                                    if let Some(addr) = server {
+                                        p { class: DETAIL, "{addr}" }
+                                    }
+                                }
                             }
-                            if let Some(addr) = server {
-                                p { class: DETAIL, "{addr}" }
-                            }
-                            div { class: "flex flex-wrap items-end gap-3",
-                                label { class: "min-w-0 flex-1 basis-44",
-                                    span { class: LABEL, "{t.settings_desktop_device_name_label()} · {t.settings_scope_device()}" }
+                            div { class: ROW,
+                                label { class: LABEL, r#for: "settings-device-name", "{t.settings_desktop_device_name_label()}" }
+                                div { class: "flex flex-wrap gap-2 items-center justify-end w-full @3xl:w-auto",
                                     input {
+                                        id: "settings-device-name",
                                         r#type: "text", value: "{device_name_draft}",
-                                        class: "mt-1 w-full min-h-11 px-3 rounded-lg bg-beet-surface border border-beet-border-default text-sm text-beet-text-primary",
+                                        class: "{INPUT} @3xl:w-64",
                                         oninput: move |evt| device_name_draft.set(evt.value()),
                                     }
-                                }
-                                button { class: ACTION,
-                                    disabled: device_name_draft.read().trim().is_empty()
-                                        || device_name_draft.read().trim() == cfg.device_name.trim(),
-                                    onclick: move |_| studio.rename_connect_device(device_name_draft()),
-                                    "{t.settings_desktop_save_name()}"
+                                    if device_name_draft.read().trim() != cfg.device_name.trim() {
+                                        button {
+                                            class: ACTION,
+                                            disabled: device_name_draft.read().trim().is_empty(),
+                                            onclick: move |_| studio.rename_connect_device(device_name_draft()),
+                                            "{t.settings_desktop_save_name()}"
+                                        }
+                                    }
                                 }
                             }
-                        }
-                        if has_server && offline_only {
-                            p { class: DETAIL, "{t.settings_desktop_offline()}" }
-                        }
-                        if has_server {
-                            section { class: CARD,
-                                div {
-                                    h3 { class: "text-[16px] font-semibold text-beet-text-primary",
-                                        "{t.settings_desktop_password_title()}"
-                                    }
-                                    p { class: "text-[12px] text-beet-text-secondary mt-0.5",
-                                        "{t.settings_desktop_password_desc()}"
-                                    }
-                                }
-                                div { class: "grid grid-cols-1 gap-2.5",
-                                    input {
-                                        r#type: "password",
-                                        autocapitalize: "none",
-                                        "autocorrect": "off",
-                                        spellcheck: "false",
-                                        value: "{pw_current}",
-                                        disabled: offline_only || pw_saving(),
-                                        placeholder: "{t.settings_desktop_password_current_placeholder()}",
-                                        aria_label: "{t.settings_desktop_password_current_placeholder()}",
-                                        autocomplete: "current-password",
-                                        class: "w-full min-w-0 min-h-11 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none focus:border-beet-leaf-solid",
-                                        oninput: move |evt| {
-                                            pw_current.set(evt.value());
-                                            pw_error.set(None);
-                                        },
-                                    }
-                                    input {
-                                        r#type: "password",
-                                        autocapitalize: "none",
-                                        "autocorrect": "off",
-                                        spellcheck: "false",
-                                        value: "{pw_next}",
-                                        disabled: offline_only || pw_saving(),
-                                        placeholder: "{t.settings_desktop_password_new_placeholder()}",
-                                        aria_label: "{t.settings_desktop_password_new_placeholder()}",
-                                        autocomplete: "new-password",
-                                        class: "w-full min-w-0 min-h-11 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none focus:border-beet-leaf-solid",
-                                        oninput: move |evt| {
-                                            pw_next.set(evt.value());
-                                            pw_error.set(None);
-                                        },
-                                    }
-                                    input {
-                                        r#type: "password",
-                                        autocapitalize: "none",
-                                        "autocorrect": "off",
-                                        spellcheck: "false",
-                                        value: "{pw_confirm}",
-                                        disabled: offline_only || pw_saving(),
-                                        placeholder: "{t.settings_desktop_password_confirm_placeholder()}",
-                                        aria_label: "{t.settings_desktop_password_confirm_placeholder()}",
-                                        autocomplete: "new-password",
-                                        class: "w-full min-w-0 min-h-11 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none focus:border-beet-leaf-solid",
-                                        oninput: move |evt| {
-                                            pw_confirm.set(evt.value());
-                                            pw_error.set(None);
-                                        },
-                                    }
-                                }
-                                if let Some(ref err) = pw_error() {
-                                    p { class: "text-[12px] text-beet-crimson-text", "{err}" }
-                                }
-                                div { class: "flex items-center justify-end",
+                            if has_server {
+                                section {
                                     button {
-                                        r#type: "button",
-                                        disabled: offline_only || pw_saving(),
-                                        class: "inline-flex items-center gap-1.5 min-h-11 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
-                                        onclick: move |_| {
-                                            let cur = pw_current.peek().clone();
-                                            let nxt = pw_next.peek().clone();
-                                            let conf = pw_confirm.peek().clone();
-                                            if cur.is_empty() {
-                                                pw_error.set(Some(t.settings_desktop_password_enter_current().into()));
-                                                return;
+                                        id: "settings-password",
+                                        class: DISCLOSURE,
+                                        aria_expanded: password_open(),
+                                        onclick: move |_| password_open.toggle(),
+                                        span { class: "min-w-0 flex-1 {LABEL}", "{t.settings_desktop_password_title()}" }
+                                        DisclosureCaret { expanded: password_open() }
+                                    }
+                                    if password_open() {
+                                        div { class: "space-y-3 px-4 @3xl:px-5 py-4 border-t border-beet-border-subtle",
+                                            p { class: DETAIL,
+                                                if offline_only { "{t.settings_desktop_offline()}" }
+                                                else { "{t.settings_desktop_password_desc()}" }
                                             }
-                                            if nxt.is_empty() {
-                                                pw_error.set(Some(t.settings_desktop_password_enter_new().into()));
-                                                return;
+                                            div { class: "grid grid-cols-1 @3xl:grid-cols-2 gap-3",
+                                                for (field, id, label, purpose) in [
+                                                    (pw_current, "current", t.settings_password_current_label(), "current-password"),
+                                                    (pw_next, "new", t.settings_password_new_label(), "new-password"),
+                                                    (pw_confirm, "repeat", t.settings_password_confirm_label(), "new-password"),
+                                                ] {
+                                                    div {
+                                                        key: "{id}",
+                                                        class: "min-w-0 space-y-1.5 @3xl:first:col-span-2",
+                                                        label { class: "block {LABEL}", r#for: "password-{id}", "{label}" }
+                                                        ui::SecretInput {
+                                                            id: format!("password-{id}"),
+                                                            value: field(),
+                                                            aria_label: label,
+                                                            autocomplete: purpose,
+                                                            disabled: offline_only || pw_saving(),
+                                                            oninput: move |value| {
+                                                                let mut input = field;
+                                                                input.set(value);
+                                                                pw_error.set(None);
+                                                            },
+                                                        }
+                                                    }
+                                                }
                                             }
-                                            if nxt != conf {
-                                                pw_error.set(Some(t.settings_desktop_password_mismatch().into()));
-                                                return;
+                                            if let Some(err) = pw_error() {
+                                                p { role: "alert", class: ALERT, "{err}" }
                                             }
-                                            pw_saving.set(true);
-                                            pw_error.set(None);
-                                            spawn(async move {
-                                                match studio.change_account_password(cur, nxt).await {
-                                                    Ok(session_saved) => {
+                                            div { class: "flex flex-wrap gap-2 justify-end",
+                                                button { class: SECONDARY, disabled: pw_saving(),
+                                                    onclick: move |_| {
                                                         pw_current.set(String::new());
                                                         pw_next.set(String::new());
                                                         pw_confirm.set(String::new());
-                                                        if session_saved {
-                                                            studio.show_notice(t.settings_desktop_password_updated());
-                                                        } else {
-                                                            pw_error.set(Some(format!("{} {}", t.settings_desktop_password_updated(), t.settings_desktop_save_failed())));
-                                                        }
-                                                    }
-                                                    Err(err) => {
-                                                        pw_error.set(Some(err));
-                                                    }
+                                                        pw_error.set(None);
+                                                        password_open.set(false);
+                                                        focus_setting("settings-password");
+                                                    },
+                                                    "{t.settings_cancel()}"
                                                 }
-                                                pw_saving.set(false);
-                                            });
-                                        },
-                                        if pw_saving() { "{t.settings_desktop_password_updating()}" } else { "{t.settings_desktop_password_update_btn()}" }
+                                                button {
+                                                    id: "settings-update-password",
+                                                    class: ACTION,
+                                                    disabled: offline_only || pw_saving(),
+                                                    onclick: move |_| {
+                                                        let cur = pw_current.peek().clone();
+                                                        let nxt = pw_next.peek().clone();
+                                                        let conf = pw_confirm.peek().clone();
+                                                        if cur.is_empty() {
+                                                            pw_error.set(Some(t.settings_desktop_password_enter_current().into()));
+                                                            return;
+                                                        }
+                                                        if nxt.is_empty() {
+                                                            pw_error.set(Some(t.settings_desktop_password_enter_new().into()));
+                                                            return;
+                                                        }
+                                                        if nxt != conf {
+                                                            pw_error.set(Some(t.settings_desktop_password_mismatch().into()));
+                                                            return;
+                                                        }
+                                                        pw_saving.set(true);
+                                                        pw_error.set(None);
+                                                        spawn(async move {
+                                                            match studio.change_account_password(cur, nxt).await {
+                                                                Ok(session_saved) => {
+                                                                    pw_current.set(String::new());
+                                                                    pw_next.set(String::new());
+                                                                    pw_confirm.set(String::new());
+                                                                    if session_saved {
+                                                                        password_open.set(false);
+                                                                        focus_setting("settings-password");
+                                                                        studio.show_notice(t.settings_desktop_password_updated());
+                                                                    } else {
+                                                                        pw_error.set(Some(format!("{} {}", t.settings_desktop_password_updated(), t.settings_desktop_save_failed())));
+                                                                    }
+                                                                }
+                                                                Err(err) => {
+                                                                    pw_error.set(Some(err));
+                                                                }
+                                                            }
+                                                            pw_saving.set(false);
+                                                        });
+                                                    },
+                                                    if pw_saving() { "{t.settings_desktop_password_updating()}" } else { "{t.settings_account_save_password()}" }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
-                        section { class: CARD,
-                            p { class: DETAIL, "{t.settings_desktop_disconnect_detail()}" }
+                        section { class: "flex items-center justify-between flex-wrap gap-4 py-1",
+                            p { class: "min-w-0 flex-1 basis-52 {DETAIL}", "{t.settings_desktop_disconnect_detail()}" }
                             button {
-                                class: "inline-flex items-center gap-2 min-h-11 px-4 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white text-sm font-semibold cursor-pointer",
+                                class: "inline-flex items-center gap-2 min-h-11 px-4 rounded-lg border border-beet-border-default text-beet-crimson-text hover:bg-beet-crimson-surface text-[13px] font-medium cursor-pointer",
                                 onclick: move |_| studio.disconnect_server(player),
                                 IconLogOut { size: 14 } "{t.settings_desktop_disconnect_reconfigure()}"
                             }
@@ -2110,6 +2228,53 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linked_settings_offer_discovery_between_library_and_account() {
+        let pages = |linked| {
+            SettingsTarget::pages(linked)
+                .map(SettingsTarget::key)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            pages(true),
+            ["general", "library", "discovery", "account", "advanced"]
+        );
+        assert_eq!(pages(false), ["general", "library", "account", "advanced"]);
+        assert_eq!(
+            SettingsTarget::command("settings.discovery"),
+            Some(SettingsTarget::Discovery)
+        );
+    }
+
+    #[test]
+    fn advanced_rows_show_the_current_choice_once_and_hide_it_when_editing() {
+        let render = |expanded| {
+            let mut dom = VirtualDom::new_with_props(
+                |expanded: bool| {
+                    rsx! {
+                        ChangedFilter { on: true, toggle: |_| {} }
+                        AdvancedHeader {
+                            group: SettingsTarget::Volume,
+                            detail: "By album".to_string(),
+                            expanded,
+                            on_toggle: |_| {},
+                        }
+                    }
+                },
+                expanded,
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+        let collapsed = render(false);
+        assert!(collapsed.contains("role=\"switch\""));
+        assert!(!collapsed.contains("checkbox"));
+        assert!(collapsed.contains("settings-volume"));
+        assert_eq!(collapsed.matches("By album").count(), 1);
+        assert!(!collapsed.contains("This device") && !collapsed.contains("Your account"));
+        assert!(!render(true).contains("By album"));
+    }
 
     #[test]
     fn settings_search_only_exposes_supported_navigation_targets() {
@@ -2128,6 +2293,10 @@ mod tests {
                     .keywords
                     .iter()
                     .any(|k| k == t.settings_desktop_password_title())),
+                server
+            );
+            assert_eq!(
+                commands.iter().any(|c| c.id == "settings.discovery"),
                 server
             );
             assert!(!commands.iter().any(|c| c.id == "play.replaygain"));

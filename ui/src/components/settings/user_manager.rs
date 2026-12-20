@@ -16,7 +16,6 @@ use crate::auth::use_auth;
 use crate::components::error_display::current_translator;
 use crate::components::friendly_error;
 use crate::{use_i18n, Autofill, ConfirmModal, FieldKind, FieldLook, TextInput};
-use shared::system::NavidromeStatus;
 
 /// How an account signs in, when it is not just with a password: the
 /// provider's name for its single sign-on identity, and a missing password.
@@ -95,20 +94,10 @@ pub fn AccountPanel(sso_notice: Signal<Option<SsoLinkResult>>) -> Element {
         .next()
         .map(|c| c.to_ascii_uppercase().to_string())
         .unwrap_or_else(|| "U".to_string());
-    let role_badge = if auth.is_admin() {
-        (t.settings_account_role_admin(), BadgeTone::Accent)
+    let role = if auth.is_admin() {
+        t.settings_account_role_admin()
     } else {
-        (t.settings_account_role_member(), BadgeTone::Muted)
-    };
-    let navi_badge = match auth.navidrome_status() {
-        NavidromeStatus::Connected => Some((t.settings_account_navi_linked(), BadgeTone::Leaf, true)),
-        NavidromeStatus::InvalidCredentials => {
-            Some((t.settings_account_navi_auth_issue(), BadgeTone::Gold, true))
-        }
-        NavidromeStatus::NotLinked => {
-            Some((t.settings_account_navi_not_linked(), BadgeTone::Muted, false))
-        }
-        _ => None,
+        t.settings_account_role_member()
     };
 
     rsx! {
@@ -116,23 +105,17 @@ pub fn AccountPanel(sso_notice: Signal<Option<SsoLinkResult>>) -> Element {
         Messages { error: error(), success: success_msg() }
         SettingList {
           SettingRow {
-            div { class: "flex items-center gap-3.5 min-w-0",
-              div { class: "w-10 h-10 rounded-full bg-beet-accent-surface border border-beet-accent-solid/35 text-beet-accent-text inline-flex items-center justify-center font-bold text-[15px] shrink-0",
+            div { class: "flex items-center gap-3 min-w-0",
+              div {
+                aria_hidden: "true",
+                class: "w-10 h-10 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary inline-flex items-center justify-center font-semibold text-[15px] shrink-0",
                 "{initial_char}"
               }
-              div { class: "min-w-0 space-y-1",
-                div { class: "flex items-center gap-2 flex-wrap",
-                  span { class: "text-[15px] font-semibold text-beet-text-primary font-display leading-snug",
-                    "{current_username}"
-                  }
-                  SettingBadge { label: role_badge.0, tone: role_badge.1, mono: true }
-                  if let Some((lbl, tone, dot)) = navi_badge {
-                    SettingBadge { label: lbl, tone, dot }
-                  }
+              div { class: "min-w-0 [overflow-wrap:anywhere]",
+                p { class: "text-[15px] font-semibold text-beet-text-primary font-display leading-snug",
+                  "{current_username}"
                 }
-                p { class: "text-[12.5px] text-beet-text-secondary leading-[1.4]",
-                  "{t.settings_account_subtitle()}"
-                }
+                p { class: "text-[13px] text-beet-text-secondary", "{role}" }
               }
             }
           }
@@ -166,7 +149,7 @@ pub fn AccountPanel(sso_notice: Signal<Option<SsoLinkResult>>) -> Element {
 
           match &*sign_in_methods.read() {
             Some(Ok(methods)) => rsx! {
-              SettingRow { stack: true,
+              div { class: "px-4 sm:px-5 py-1",
                 PasswordSection {
                   proof: methods.password_proof,
                   on_change: move |_| sign_in_methods.restart(),
@@ -182,7 +165,7 @@ pub fn AccountPanel(sso_notice: Signal<Option<SsoLinkResult>>) -> Element {
                 }
               }
               if methods.navidrome {
-                SettingRow { stack: true,
+                div { class: "px-4 sm:px-5 py-1",
                   NavidromeSection { on_change: move |_| sign_in_methods.restart() }
                 }
               }

@@ -4,10 +4,11 @@
 
 Update the server and players in place. Keep your database and app data. Existing accounts keep their preferences, including custom mix names, sizes and review periods. Accounts without a saved settings row keep the previous defaults. The [new account defaults](configuration.md#settings-in-the-web-ui) apply only to new listeners.
 
-- **Finding a setting.** Old web bookmarks still work. Look under **General** for everyday playback, **My Library** for downloads and one-star deletion, and **Advanced** for volume adjustments, queue timing, mix details and rating rules.
+- **Finding a setting.** Use **General** for everyday playback and **My Library** for downloads. Edit [mix names, sizes and review periods](discovery.md#soulbeet-configuration) in **Discovery** on web, desktop or Android. **Advanced** holds listening history, volume, queue and radio. The web app also includes rating rules, and desktop includes device details.
 - **Listening history.** Discovery previews stay out of history by default. Update all players before turning this on under **Advanced > Listening history**. Earlier plays are never added retroactively. Read about [sharing and offline limits](clients.md#discovery-previews-in-listening-history) first.
 - **Offline music.** The audio limit includes pinned downloads. If your manual downloads already use more than the limit, they remain playable. Remove some downloads or raise the limit to save more.
 - **Android.** Updating in place preserves the previous automatic download choices, including Weekly Radar and seasonal mixes. On a fresh install only Drive Mix and favorites start on. [Automatic downloads](clients.md#playback-quality-offline-sync-and-credential-storage) use unmetered connections by default.
+- **Language.** To return to the phone’s language, choose **Auto (System)** under **Settings > General**. If an older server lacks language support, the change still applies locally. See [settings across devices](clients.md#settings-across-devices).
 
 ## Updating the players and server
 

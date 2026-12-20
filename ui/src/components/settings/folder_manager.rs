@@ -24,7 +24,6 @@ mod mixes;
 
 pub use discovery::DiscoverySettingsPanel;
 use mixes::MixDrafts;
-pub use mixes::{mixes_changed, MixEditor};
 
 /// Own mix saves and drafts for the lifetime of the signed-in settings screen.
 pub fn use_mix_drafts() {
@@ -159,7 +158,7 @@ pub fn LibrarySettingsPanel(
 
     let current_folder = folder.read().clone();
     rsx! {
-        div { class: "space-y-8",
+        div { class: "space-y-6",
             SettingsSection {
                 title: t.settings_library_title(),
                 Messages { error: error(), success: success_msg() }
@@ -243,42 +242,17 @@ pub fn LibrarySettingsPanel(
                         }
                     } else if let Some(existing) = current_folder.clone() {
                         SettingRow { stack: true,
-                            div { class: "flex min-w-0 flex-col gap-4",
-                                div { class: "min-w-0 space-y-2",
-                                    div { class: TITLE,
-                                        "{existing.name}"
-                                    }
-                                    div { class: "flex items-center gap-2 text-[13px] tabular-nums-mono text-beet-text-secondary",
-                                        IconLibrary { size: 13 }
-                                        span { class: "min-w-0 [overflow-wrap:anywhere]", "{existing.path}" }
-                                    }
-                                }
-                                div { class: "flex flex-wrap items-center gap-2",
-                                    button {
-                                        r#type: "button",
-                                        class: PRIMARY_BUTTON_CLASS,
-                                        onclick: move |_| {
-                                            error.set(String::new());
-                                            import_modal_mode.set(None);
-                                            import_modal_open.set(true);
-                                        },
-                                        IconLibrary { size: 15 }
-                                        span { "{t.settings_import_title()}" }
+                            div { class: "flex flex-wrap items-center gap-x-4 gap-y-3",
+                                div { class: "flex min-w-0 flex-[1_1_12rem] items-center justify-between sm:justify-start gap-3",
+                                    div { class: "min-w-0 space-y-1",
+                                        p { class: TITLE, "{existing.name}" }
+                                        p { class: "text-[13px] tabular-nums-mono text-beet-text-secondary [overflow-wrap:anywhere]",
+                                            "{existing.path}"
+                                        }
                                     }
                                     button {
                                         r#type: "button",
-                                        class: FORM_SECONDARY_BUTTON_CLASS,
-                                        onclick: move |_| {
-                                            error.set(String::new());
-                                            import_modal_mode.set(Some(LibraryImportMode::EnrichInPlace));
-                                            import_modal_open.set(true);
-                                        },
-                                        IconSparkles { size: 15 }
-                                        span { "{t.settings_library_enrich_btn()}" }
-                                    }
-                                    button {
-                                        r#type: "button",
-                                        class: FORM_SECONDARY_BUTTON_CLASS,
+                                        class: "{LINK} min-w-[44px] justify-end sm:justify-center",
                                         onclick: move |_| {
                                             folder_name.set(existing.name.clone());
                                             folder_path.set(existing.path.clone());
@@ -287,6 +261,30 @@ pub fn LibrarySettingsPanel(
                                             editing.set(true);
                                         },
                                         "{t.settings_library_edit_folder_btn()}"
+                                    }
+                                }
+                                div { class: "flex w-full sm:w-auto flex-wrap gap-2",
+                                    button {
+                                        r#type: "button",
+                                        class: "{FORM_SECONDARY_BUTTON_CLASS} flex-[1_1_9rem] sm:flex-initial",
+                                        onclick: move |_| {
+                                            error.set(String::new());
+                                            import_modal_mode.set(None);
+                                            import_modal_open.set(true);
+                                        },
+                                        IconLibrary { size: 15 }
+                                        span { "{t.settings_library_import_btn()}" }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "{FORM_SECONDARY_BUTTON_CLASS} flex-[1_1_9.5rem] sm:flex-initial",
+                                        onclick: move |_| {
+                                            error.set(String::new());
+                                            import_modal_mode.set(Some(LibraryImportMode::EnrichInPlace));
+                                            import_modal_open.set(true);
+                                        },
+                                        IconSparkles { size: 15 }
+                                        span { "{t.settings_library_enrich_btn()}" }
                                     }
                                 }
                             }
@@ -388,13 +386,14 @@ fn LibraryBehaviorForm(
                     SettingRow { stack: true,
                         div { class: "space-y-1",
                             p { class: TITLE, "{t.settings_quality_lossy_title()}" }
-                            p { class: DETAIL,
+                            p { id: "standard-quality-description", class: DETAIL,
                                 "{t.settings_quality_lossy_desc(&names)} "
                                 "{t.settings_quality_quick_play()}"
                             }
                         }
                         SegmentedControl {
                             aria_label: t.settings_quality_lossy_aria(&names),
+                            aria_describedby: "standard-quality-description",
                             value: confirmed.lossy_fallback.as_str(),
                             disabled: (quality.busy)() || unavailable,
                             full_width_mobile: true,
@@ -415,11 +414,12 @@ fn LibraryBehaviorForm(
                 SettingRow { stack: true,
                     div { class: "space-y-1",
                         p { class: TITLE, "{t.settings_quality_flac_title()}" }
-                        p { class: DETAIL, "{t.settings_quality_flac_desc()}" }
+                        p { id: "audio-upgrade-description", class: DETAIL, "{t.settings_quality_flac_desc()}" }
                     }
                     div { class: "flex flex-wrap items-center justify-between gap-x-4",
                         SegmentedControl {
                             aria_label: t.settings_quality_flac_title(),
+                            aria_describedby: "audio-upgrade-description",
                             value: confirmed.archival_upgrade_mode.as_str(),
                             disabled: (quality.busy)() || unavailable,
                             full_width_mobile: true,
@@ -509,7 +509,7 @@ fn rating_rule(stars: u8) -> String {
 
 pub fn ratings_summary(settings: &UserSettings) -> String {
     if settings.external_rating_sync_enabled {
-        rating_rule(settings.discovery_promote_threshold)
+        rating_label(settings.discovery_promote_threshold)
     } else {
         current_translator().settings_status_off().to_string()
     }
@@ -530,6 +530,7 @@ pub fn RatingsEditor() -> Element {
             p { id: "discovery-promote-threshold", class: TITLE, "{t.settings_sharing_promote_threshold_title()}" }
             SegmentedControl {
                 aria_label: t.settings_sharing_promote_threshold_title(),
+                aria_describedby: "rating-rule-description",
                 value: confirmed.discovery_promote_threshold.to_string(),
                 disabled: (saver.busy)() || !confirmed.supports_settings_preconditions,
                 full_width_mobile: true,
@@ -543,7 +544,7 @@ pub fn RatingsEditor() -> Element {
                     }
                 },
             }
-            p { class: DETAIL, "{rating_rule(confirmed.discovery_promote_threshold)}" }
+            p { id: "rating-rule-description", class: DETAIL, "{rating_rule(confirmed.discovery_promote_threshold)}" }
         }
     }
 }
@@ -616,6 +617,39 @@ mod tests {
     }
 
     #[test]
+    fn quality_groups_describe_quick_play_and_file_replacement() {
+        let html = render(UserSettings::defaults("alice"));
+        for (id, warning) in [
+            ("standard-quality-description", "quick play"),
+            ("audio-upgrade-description", "replaces the old files"),
+        ] {
+            let detail = html.split_once(&format!("id=\"{id}\"")).unwrap().1;
+            assert!(detail.split_once("</p>").unwrap().0.contains(warning));
+            let group = detail
+                .split("<div")
+                .find(|tag| tag.contains(r#"role="radiogroup""#))
+                .unwrap();
+            let (attrs, controls) = group.split_once('>').unwrap();
+            assert!(attrs.contains(&format!("aria-describedby=\"{id}\"")));
+            let radios = controls.split_once("</div>").unwrap().0;
+            assert_eq!(radios.matches("role=\"radio\"").count(), 3);
+            assert_eq!(radios.matches("aria-checked=\"true\"").count(), 1);
+        }
+    }
+
+    #[test]
+    fn collapsed_ratings_show_the_active_threshold_or_off() {
+        let mut settings = UserSettings {
+            external_rating_sync_enabled: true,
+            discovery_promote_threshold: 4,
+            ..UserSettings::defaults("alice")
+        };
+        assert_eq!(ratings_summary(&settings), "4★+");
+        settings.external_rating_sync_enabled = false;
+        assert_eq!(ratings_summary(&settings), "Off");
+    }
+
+    #[test]
     fn discovery_shows_saved_names_and_periods_without_editors_or_tokens() {
         let html = render(UserSettings {
             discovery_enabled: true,
@@ -632,7 +666,7 @@ mod tests {
         assert_switch(&html, "Skip live recordings", true);
         assert_switch(&html, "Enable My Mix playlist", false);
         assert_switch(&html, "Enable My Wild playlist", true);
-        assert!(html.contains("My Safe") && html.contains("12 tracks · 14d"));
+        assert!(html.contains("My Safe") && html.contains("12 songs · 14 days to decide"));
         assert!(!html.contains("<input"));
         assert!(!html.contains("alice_lb") && !html.contains("private-token"));
         assert!(html.contains("Improve audio quality automatically"));
@@ -649,7 +683,7 @@ mod tests {
         assert_switch(&html, "Discovery mixes", false);
         assert_switch(&html, "Seasonal mixes", true);
         assert!(html.contains("Include Discovery previews in listening history"));
-        assert!(html.contains("Edit mixes"));
+        assert!(html.contains("Fresh Picks"));
     }
 
     #[test]

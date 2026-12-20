@@ -12,8 +12,8 @@ use ui::settings::{
     SettingsSection, Toggle, UserManager,
 };
 use ui::{
-    friendly_error, use_player, use_settings, use_system_health, IconBell, IconDiscover,
-    IconLibrary, IconLoader, IconLogOut, IconRefreshCw, IconSlidersHorizontal, IconSparkles,
+    friendly_error, use_player, use_settings, use_system_health, IconDiscover, IconLibrary,
+    IconLoader, IconLogOut, IconRefreshCw, IconSettings, IconSlidersHorizontal,
     SystemReadinessPanel,
 };
 
@@ -49,7 +49,11 @@ pub fn SsoLinkResultPage(code: String) -> Element {
 }
 
 pub(crate) fn focus_settings_group(key: SettingsFocus) {
-    focus_element(format!("settings-focus-{}", key.id()), true);
+    let id = match key {
+        SettingsFocus::Mixes(Some(profile)) => format!("mix-{}", profile.name()),
+        _ => key.id().to_owned(),
+    };
+    focus_element(format!("settings-focus-{id}"), true);
 }
 
 #[component]
@@ -83,6 +87,18 @@ fn SettingsWorkspace(query: crate::SettingsQuery) -> Element {
     ui::settings::use_mix_drafts();
     use_playback_edits();
 
+    // The Studio shell reuses the scroll pane across routes. Start each tab
+    // at its heading. Opening or closing a group in the same tab keeps its place.
+    #[cfg(feature = "web")]
+    use_effect(use_reactive(&active, move |_| {
+        if let Some(pane) = web_sys::window()
+            .and_then(|window| window.document())
+            .and_then(|doc| doc.query_selector("main").ok().flatten())
+        {
+            pane.set_scroll_top(0);
+        }
+    }));
+
     let target = focus.filter(|key| {
         current.is_some()
             || matches!(
@@ -112,7 +128,7 @@ fn SettingsWorkspace(query: crate::SettingsQuery) -> Element {
 
     rsx! {
         div { class: "w-full max-w-5xl mx-auto space-y-6 text-beet-text-primary",
-            h1 { class: "text-[24px] font-bold tracking-[-0.025em] leading-[1.2] font-display",
+            h1 { class: "text-[24px] font-bold tracking-[-0.025em] leading-tight font-display lg:sr-only",
                 "{t.settings_title()}"
             }
             div { class: "grid grid-cols-1 lg:grid-cols-[224px_minmax(0,1fr)] gap-5 lg:gap-8 items-start",
@@ -142,9 +158,6 @@ fn SettingsWorkspace(query: crate::SettingsQuery) -> Element {
                             }
                         }
                     }
-                    if matches!(active, SettingsTab::Library | SettingsTab::Discovery) && current.is_some() {
-                        Scope { label: t.settings_scope_account() }
-                    }
                     match active {
                         SettingsTab::General => rsx! {
                             AppearancePanel { ready }
@@ -168,9 +181,16 @@ fn SettingsWorkspace(query: crate::SettingsQuery) -> Element {
                         },
                         SettingsTab::Discovery if current.is_some() => rsx! {
                             DiscoverySettingsPanel {
+                                selected_mix: match focus {
+                                    Some(SettingsFocus::Mixes(Some(profile))) => Some(profile.name().to_owned()),
+                                    _ => None,
+                                },
                                 on_open_mixes: move |profile: Option<String>| {
-                                    let key = profile.map(|name| format!("mix-{name}")).unwrap_or_else(|| "mixes".to_string());
-                                    nav.push(crate::Route::settings("advanced", Some(&key)));
+                                    let key = profile.map(|name| format!("mix-{name}"));
+                                    nav.replace(crate::Route::settings("discovery", key.as_deref()));
+                                    if let (None, Some(SettingsFocus::Mixes(Some(profile)))) = (key, focus) {
+                                        focus_element(format!("settings-focus-mix-{}", profile.name()), false);
+                                    }
                                 },
                                 on_open_library: move |_| {
                                     nav.push(crate::Route::settings("library", None));
@@ -188,13 +208,13 @@ fn SettingsWorkspace(query: crate::SettingsQuery) -> Element {
                             AccountPanel { sso_notice }
                             LinkDevicePanel {}
                             ConnectedAppsPanel {}
-                            ServiceStatus { is_admin: false }
+                            ServiceStatus { is_admin }
                             if !is_admin {
                                 AudioAnalysisPanel {}
                             }
                             SessionSignOutPanel {}
                         },
-                        SettingsTab::Advanced => rsx! { AdvancedPanel { focus, discovery_changed } },
+                        SettingsTab::Advanced => rsx! { AdvancedPanel { focus } },
                         SettingsTab::Users if is_admin => rsx! {
                             UserManager {}
                             FolderAdminPanel {}
@@ -217,11 +237,6 @@ fn SettingsWorkspace(query: crate::SettingsQuery) -> Element {
             }
         }
     }
-}
-
-#[component]
-fn Scope(label: &'static str) -> Element {
-    rsx! { span { class: "text-xs font-medium text-beet-text-secondary", "{label}" } }
 }
 
 #[component]
@@ -298,7 +313,7 @@ fn TabIcon(tab: SettingsTab, active: bool) -> Element {
                 circle { cx: "12", cy: "7", r: "4" }
             }
         },
-        SettingsTab::Advanced => rsx! { IconSparkles { size: 15 } },
+        SettingsTab::Advanced => rsx! { IconSettings { size: 15 } },
         SettingsTab::Users => rsx! { IconUsers { size: 15 } },
         SettingsTab::Connections => rsx! {
             svg { width: "15", height: "15", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.75", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
@@ -351,11 +366,11 @@ fn AppearancePanel(ready: bool) -> Element {
         SettingsSection {
             title: t.settings_appearance_section(),
             SettingList {
+                allow_popover: true,
                 if ready {
                     SettingRow { stack: true,
                         ui::LanguageSelector {
                             id: "web-settings-language",
-                            scope: t.settings_scope_account(),
                             disabled: (edits.saving)().is_some(),
                             on_select: move |choice: Option<ui::Locale>| {
                                 if !choice.is_some_and(|locale| locale.is_pseudo()) {
@@ -370,11 +385,8 @@ fn AppearancePanel(ready: bool) -> Element {
                     }
                 }
                 SettingRow { stack: true,
-                    div { class: "flex flex-col xl:flex-row xl:items-center justify-between gap-3 xl:gap-5",
-                        div { class: "space-y-1",
-                            p { class: "text-[14px] font-medium", "{t.settings_appearance_theme()}" }
-                            Scope { label: t.settings_this_browser() }
-                        }
+                    div { class: "flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-5",
+                        p { class: "text-[14px] font-medium", "{t.settings_appearance_theme()}" }
                         SegmentedControl {
                             aria_label: t.settings_appearance_theme(),
                             value: (if oled_mode() { "black" } else { "midnight" }).to_owned(),
@@ -590,16 +602,12 @@ fn BrowserNotificationsPanel() -> Element {
     rsx! {
         SettingsSection {
             title: t.settings_notifications_section(),
-            header_right: Some(rsx! { Scope { label: t.settings_this_browser() } }),
             SettingList {
                 SettingRow { stack: true,
                     div { class: "flex items-start justify-between gap-3",
                         div { class: "min-w-0 flex-1 space-y-1",
-                            div { class: "flex items-center gap-2",
-                                IconBell { size: 15, class: "text-beet-accent-text shrink-0".to_string() }
-                                p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                                    "{t.settings_notifications_shared_title()}"
-                                }
+                            p { class: "text-[14px] font-medium leading-snug text-beet-text-primary",
+                                "{t.settings_notifications_shared_title()}"
                             }
                             p {
                                 id: "shared-alert-status",
@@ -815,7 +823,7 @@ fn AudioAnalysisPanel() -> Element {
                 button {
                     r#type: "button",
                     aria_label: "{t.settings_sonic_refresh_aria()}",
-                    class: "inline-flex items-center gap-1.5 h-8 min-h-[32px] px-2.5 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors",
+                    class: "inline-flex items-center gap-2 min-h-[44px] px-3 rounded-lg bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors",
                     onclick: move |_| {
                         let next = poll_tick.peek().wrapping_add(1);
                         poll_tick.set(next);
@@ -840,7 +848,6 @@ fn AudioAnalysisPanel() -> Element {
                                         "{t.settings_sonic_unavailable_title()}"
                                     }
                                 }
-                                SettingBadge { label: sonic_state_badge(status.state, t).0, tone: BadgeTone::Muted, mono: true }
                             }
                             p { class: "text-[12.5px] text-beet-text-secondary leading-[1.45]",
                                 if status.state == SonicIndexerState::Disabled {

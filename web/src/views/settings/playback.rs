@@ -107,15 +107,16 @@ pub(super) fn SettingsFeedback(area: EditArea) -> Element {
 }
 
 #[component]
-fn AdvancedLink(group: SettingsFocus, label: &'static str) -> Element {
+fn AdvancedLink(group: SettingsFocus, label: &'static str, detail: &'static str) -> Element {
     let nav = use_navigator();
     rsx! {
         button {
             r#type: "button",
-            class: "inline-flex items-center gap-1 min-h-[44px] text-[13px] text-beet-leaf-text font-medium cursor-pointer hover:underline",
+            aria_label: label,
+            class: "inline-flex min-w-0 items-center gap-1 min-h-[44px] text-[13px] text-beet-text-secondary hover:text-beet-text-primary cursor-pointer",
             onclick: move |_| { nav.push(crate::Route::settings("advanced", Some(group.id()))); },
-            "{label}"
-            ui::IconArrowRight { size: 15 }
+            span { "{detail}" }
+            ui::IconChevronRight { size: 15, class: "shrink-0".to_string() }
         }
     }
 }
@@ -125,7 +126,8 @@ pub(super) fn GeneralPlayback() -> Element {
     let t = ui::use_i18n();
     let settings = use_settings();
     let player = use_player();
-    let enabled = player.replay_gain_mode() != ReplayGainMode::Off;
+    let mode = player.replay_gain_mode();
+    let enabled = mode != ReplayGainMode::Off;
     let edits = use_context::<PlaybackEdits>();
     let saving = (edits.saving)().is_some();
 
@@ -135,12 +137,13 @@ pub(super) fn GeneralPlayback() -> Element {
                 title: t.palette_cat_playback(),
                 SettingList {
                     SettingRow { stack: true,
-                        div { class: "flex items-center justify-between gap-3",
-                            div { class: "min-w-0",
+                        div { class: "flex items-center gap-4",
+                            div { class: "flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-4",
                                 p { class: "text-[14px] font-medium", "{t.settings_volume_consistent()}" }
-                                div { class: "flex flex-wrap gap-x-3 items-center",
-                                    Scope { label: t.settings_this_browser() }
-                                    AdvancedLink { group: SettingsFocus::Volume, label: t.settings_advanced_volume() }
+                                AdvancedLink {
+                                    group: SettingsFocus::Volume,
+                                    label: t.settings_advanced_volume(),
+                                    detail: audio::replaygain_mode_label(mode, t),
                                 }
                             }
                             Toggle {
@@ -153,13 +156,16 @@ pub(super) fn GeneralPlayback() -> Element {
                     }
                     if let Some(current) = settings.get().filter(|s| s.supports_settings_preconditions) {
                         SettingRow { stack: true,
-                            div { class: "flex items-center justify-between gap-3",
-                                div { class: "min-w-0 space-y-1",
-                                    p { class: "text-[14px] font-medium", "{t.settings_endless_continuation_label()}" }
-                                    p { class: "text-[13px] text-beet-text-secondary", "{t.settings_endless_continuation_description()}" }
-                                    div { class: "flex flex-wrap items-center gap-x-3",
-                                        Scope { label: t.settings_scope_account() }
-                                        AdvancedLink { group: SettingsFocus::Queue, label: t.settings_advanced_queue() }
+                            div { class: "flex items-center gap-4",
+                                div { class: "flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-4",
+                                    div { class: "min-w-0 space-y-1",
+                                        p { class: "text-[14px] font-medium", "{t.settings_endless_continuation_label()}" }
+                                        p { class: "text-[13px] text-beet-text-secondary", "{t.settings_endless_continuation_description()}" }
+                                    }
+                                    AdvancedLink {
+                                        group: SettingsFocus::Queue,
+                                        label: t.settings_advanced_queue(),
+                                        detail: t.settings_advanced_queue(),
                                     }
                                 }
                                 Toggle {
@@ -175,11 +181,8 @@ pub(super) fn GeneralPlayback() -> Element {
                             }
                         }
                         if current.endless_enabled {
-                            SettingRow { stack: true,
-                                div { class: "flex flex-wrap gap-x-3 items-center justify-between",
-                                    p { class: "text-[14px] font-medium", "{t.settings_endless_feel_label()}" }
-                                    Scope { label: t.settings_scope_account() }
-                                }
+                            SettingRow {
+                                p { class: "text-[14px] font-medium", "{t.settings_endless_feel_label()}" }
                                 SegmentedControl {
                                     aria_label: t.settings_endless_feel_label(),
                                     disabled: saving,
@@ -287,7 +290,7 @@ fn QueueEditor() -> Element {
     .flatten()
     .collect();
     rsx! {
-        SettingList {
+        div { class: "-mx-4 sm:-mx-5 divide-y divide-beet-border-subtle border-t border-beet-border-subtle",
             SettingRow {
                 div {
                     p { class: "text-[14px] font-medium", "{t.settings_endless_batch_size()}" }
@@ -345,7 +348,7 @@ fn QueueEditor() -> Element {
         if !values.is_empty() {
             Restore {
                 key: "{current.endless_batch_size}-{current.endless_trigger_remaining}-{current.endless_include_discovery}",
-                scope: t.settings_scope_account(),
+                question: t.settings_advanced_reset_account(),
                 values,
                 disabled: saving,
                 on_restore: move |_| edits.save.call(reset.clone()),
@@ -356,7 +359,7 @@ fn QueueEditor() -> Element {
 
 #[component]
 pub(super) fn Restore(
-    scope: &'static str,
+    question: &'static str,
     values: Vec<String>,
     #[props(default)] disabled: bool,
     on_restore: EventHandler<()>,
@@ -366,7 +369,7 @@ pub(super) fn Restore(
     rsx! {
         if review() {
             div { class: "p-4 space-y-2 text-[14px] rounded-[12px] border border-beet-border-default",
-                p { class: "font-medium", "{t.settings_advanced_reset()} · {scope}" }
+                p { class: "font-medium", "{question}" }
                 ul { class: "list-disc pl-5 text-beet-text-secondary",
                     for value in values {
                         li { "{value}" }
@@ -452,20 +455,8 @@ fn groups(
         groups.push(Group {
             key: Queue,
             title: t.settings_advanced_queue(),
-            summary: format!(
-                "{} ({}) · {} ({})",
-                t.settings_endless_batch_size(),
-                s.endless_batch_size,
-                t.settings_endless_refill_trigger(),
-                s.endless_trigger_remaining
-            ),
+            summary: t.settings_queue_summary(s.endless_batch_size, s.endless_trigger_remaining),
             changed: s.endless_include_discovery || queue_reset(s) != UpdateUserSettings::default(),
-        });
-        groups.push(Group {
-            key: Mixes(None),
-            title: t.settings_advanced_mixes(),
-            summary: t.settings_advanced_mix_details().to_string(),
-            changed: ui::settings::mixes_changed(s),
         });
         groups.push(Group {
             key: Ratings,
@@ -479,10 +470,7 @@ fn groups(
 }
 
 #[component]
-pub(super) fn AdvancedPanel(
-    #[props(default)] focus: Option<SettingsFocus>,
-    discovery_changed: EventHandler<()>,
-) -> Element {
+pub(super) fn AdvancedPanel(#[props(default)] focus: Option<SettingsFocus>) -> Element {
     use SettingsFocus::*;
     let t = ui::use_i18n();
     let nav = use_navigator();
@@ -502,76 +490,80 @@ pub(super) fn AdvancedPanel(
         .into_iter()
         .filter(|g| !changed_only() || g.changed || g.open(focus))
         .collect();
-    let profile = match focus {
-        Some(Mixes(Some(profile))) => Some(profile.name().to_string()),
-        _ => None,
-    };
-
     rsx! {
-        SettingsSection {
-            title: t.settings_tab_advanced(),
-            label { class: "flex items-center gap-3 min-h-[44px] text-[14px] cursor-pointer",
-                input {
-                    r#type: "checkbox",
-                    checked: changed_only(),
-                    class: "size-4 accent-beet-leaf-solid",
-                    onchange: move |_| {
-                        if !changed_only() && hide_open {
-                            nav.replace(crate::Route::settings("advanced", None));
-                        }
-                        changed_only.toggle();
-                    },
+        section { class: "min-w-0 space-y-3",
+            div { class: "flex flex-wrap items-center justify-between gap-2",
+                h2 { class: "max-lg:sr-only text-[16px] font-semibold tracking-[-0.015em] font-display", "{t.settings_tab_advanced()}" }
+                label { class: "flex items-center justify-between gap-3 max-lg:w-full text-[14px] lg:text-[13px] lg:text-beet-text-secondary cursor-pointer",
+                    "{t.settings_advanced_changed()}"
+                    Toggle {
+                        on: changed_only(),
+                        aria_label: t.settings_advanced_changed(),
+                        on_class: "bg-beet-leaf-solid",
+                        onclick: move |_| {
+                            if !changed_only() && hide_open {
+                                nav.replace(crate::Route::settings("advanced", None));
+                            }
+                            changed_only.toggle();
+                        },
+                    }
                 }
-                "{t.settings_advanced_changed()}"
             }
             if visible.is_empty() && current.is_some() {
-                p { role: "status", class: "text-sm text-beet-text-secondary", "{t.settings_advanced_empty()}" }
-            }
-            for group in visible {
-                {
-                    let key = group.key;
-                    let id = key.id();
-                    let expanded = group.open(focus);
-                    let scope = if key == Volume { t.settings_this_browser() } else { t.settings_scope_account() };
-                    rsx! {
-                        section { key: "{id}", class: "min-w-0 rounded-[12px] border border-beet-border-subtle bg-beet-surface-low",
-                            h3 {
-                                button {
-                                    id: "settings-focus-{id}",
-                                    r#type: "button",
-                                    aria_expanded: if expanded { "true" } else { "false" },
-                                    aria_controls: "settings-editor-{id}",
-                                    class: "w-full flex items-center justify-between gap-3 min-h-[44px] p-4 sm:px-5 rounded-[12px] text-left hover:bg-beet-surface cursor-pointer scroll-mt-5",
-                                    onclick: move |_| {
-                                        nav.replace(crate::Route::settings("advanced", (!expanded).then_some(id)));
-                                    },
-                                    span { class: "flex-1 min-w-0 space-y-1",
-                                        span { class: "flex flex-wrap gap-x-3 items-center justify-between",
-                                            span { class: "font-semibold text-[15px]", "{group.title}" }
-                                            Scope { label: scope }
-                                        }
-                                        span { class: "block text-[13px] text-beet-text-secondary whitespace-pre-wrap", "{group.summary}" }
-                                    }
-                                    if expanded { ui::IconChevronUp { size: 18 } } else { ui::IconChevronDown { size: 18 } }
-                                }
-                            }
-                            div {
-                                id: "settings-editor-{id}",
-                                hidden: !expanded,
-                                class: "px-4 pb-4 sm:px-5 space-y-3",
-                                if expanded {
-                                    match key {
-                                        History => rsx! { HistoryEditor {} },
-                                        Volume => rsx! { audio::PlaybackAudioPanel {} },
-                                        Queue => rsx! { QueueEditor {} },
-                                        Mixes(_) => rsx! {
-                                            ui::settings::MixEditor {
-                                                profile: profile.clone(),
-                                                on_discovery_settings_changed: discovery_changed,
+                p { role: "status", class: "py-4 text-sm text-beet-text-secondary", "{t.settings_advanced_empty()}" }
+            } else {
+                SettingList {
+                    for group in visible {
+                        {
+                            let key = group.key;
+                            let id = key.id();
+                            let expanded = group.open(focus);
+                            rsx! {
+                                section { key: "{id}", class: "min-w-0",
+                                    h3 {
+                                        button {
+                                            id: "settings-focus-{id}",
+                                            r#type: "button",
+                                            aria_expanded: if expanded { "true" } else { "false" },
+                                            aria_controls: "settings-editor-{id}",
+                                            class: "w-full flex items-center gap-3 min-h-[64px] px-4 py-3 sm:px-5 text-left hover:bg-beet-surface focus-visible:outline-offset-[-2px] cursor-pointer scroll-mt-5",
+                                            onclick: move |_| {
+                                                nav.replace(crate::Route::settings("advanced", (!expanded).then_some(id)));
+                                            },
+                                            span { class: "text-beet-text-secondary shrink-0", aria_hidden: "true",
+                                                match key {
+                                                    History => rsx! { ui::IconClock { size: 18 } },
+                                                    Volume => rsx! { ui::IconVolume2 { size: 18 } },
+                                                    Queue => rsx! { ui::IconListMusic { size: 18 } },
+                                                    Ratings => rsx! { ui::IconStar { size: 18 } },
+                                                    _ => rsx! {},
+                                                }
                                             }
-                                        },
-                                        Ratings => rsx! { ui::settings::RatingsEditor {} },
-                                        Playback | Status => rsx! {},
+                                            span { class: "flex flex-col sm:flex-row sm:items-center justify-between min-w-0 flex-1 gap-y-1 gap-x-4",
+                                                span { class: "text-[14px] font-medium text-beet-text-primary", "{group.title}" }
+                                                if !expanded && !group.summary.is_empty() {
+                                                    span { class: "text-[13px] text-beet-text-secondary sm:text-right", "{group.summary}" }
+                                                }
+                                            }
+                                            span { class: "shrink-0 text-beet-text-tertiary",
+                                                if expanded { ui::IconChevronUp { size: 16 } } else { ui::IconChevronDown { size: 16 } }
+                                            }
+                                        }
+                                    }
+                                    div {
+                                        id: "settings-editor-{id}",
+                                        hidden: !expanded,
+                                        class: "px-4 sm:px-5 space-y-3 [&>:last-child:not(:only-child)]:mb-4",
+                                        class: if matches!(key, History | Ratings) { "pb-5" },
+                                        if expanded {
+                                            match key {
+                                                History => rsx! { HistoryEditor {} },
+                                                Volume => rsx! { audio::PlaybackAudioPanel {} },
+                                                Queue => rsx! { QueueEditor {} },
+                                                Ratings => rsx! { ui::settings::RatingsEditor {} },
+                                                Playback | Status | Mixes(_) => rsx! {},
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -608,7 +600,7 @@ mod tests {
         let current = UserSettings::defaults("listener");
         assert_eq!(
             local(Some(&current), None),
-            vec![History, Volume, Queue, Mixes(None), Ratings]
+            vec![History, Volume, Queue, Ratings]
         );
     }
 

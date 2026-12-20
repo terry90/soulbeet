@@ -85,10 +85,10 @@ pub fn SettingsSection(
     rsx! {
         section {
             aria_label: "{title}",
-            class: "space-y-3",
+            class: "min-w-0 space-y-3",
             div { class: "space-y-1",
                 div { class: "flex flex-wrap items-center justify-between gap-x-3 gap-y-2 min-h-[24px]",
-                    h2 { class: "text-[16px] font-semibold tracking-[-0.015em] leading-[1.3] text-beet-text-primary font-display",
+                    h2 { class: "min-w-0 text-[16px] font-semibold tracking-[-0.015em] leading-[1.3] text-beet-text-primary font-display [overflow-wrap:anywhere]",
                         "{title}"
                     }
                     if let Some(right) = header_right {
@@ -96,7 +96,7 @@ pub fn SettingsSection(
                     }
                 }
                 if let Some(sub) = subtitle {
-                    p { class: "text-[13px] leading-[1.45] text-beet-text-tertiary max-w-[64ch]",
+                    p { class: "text-[13px] leading-[1.45] text-beet-text-secondary max-w-[64ch] [overflow-wrap:anywhere]",
                         "{sub}"
                     }
                 }
@@ -108,9 +108,14 @@ pub fn SettingsSection(
 
 /// Single elevated surface container with hairline dividers between rows.
 #[component]
-pub fn SettingList(children: Element) -> Element {
+pub fn SettingList(#[props(default)] allow_popover: bool, children: Element) -> Element {
+    let overflow = if allow_popover {
+        "overflow-visible"
+    } else {
+        "overflow-hidden"
+    };
     rsx! {
-        div { class: "bg-beet-surface-low border border-beet-border-subtle rounded-[12px] divide-y divide-beet-border-subtle overflow-hidden",
+        div { class: "min-w-0 bg-beet-surface-low border border-beet-border-subtle rounded-[12px] divide-y divide-beet-border-subtle {overflow}",
             {children}
         }
     }
@@ -129,7 +134,7 @@ pub fn SettingRow(
         "flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-5"
     };
     rsx! {
-        div { class: "px-4 sm:px-5 py-4 {layout} {class}",
+        div { class: "min-w-0 px-4 sm:px-5 py-4 {layout} {class}",
             {children}
         }
     }
@@ -153,35 +158,33 @@ impl SegmentOption {
 #[component]
 pub fn SegmentedControl(
     #[props(into)] aria_label: String,
+    #[props(default, into)] aria_describedby: Option<String>,
     value: String,
     options: Vec<SegmentOption>,
     on_change: EventHandler<String>,
     #[props(default)] disabled: bool,
     #[props(default)] full_width_mobile: bool,
 ) -> Element {
-    let layout_cls = if full_width_mobile {
-        "flex flex-wrap w-full xl:w-auto"
+    // Fit the choices even when the parent is a stretching column.
+    let width = if full_width_mobile {
+        "w-full sm:w-fit"
     } else {
-        "inline-flex flex-wrap w-auto"
+        "w-fit"
     };
     rsx! {
         div {
             role: "radiogroup",
             aria_label: "{aria_label}",
-            class: "{layout_cls} items-stretch min-w-0 max-w-full p-[3px] rounded-[10px] bg-beet-sunken border border-beet-border-subtle gap-0.5",
+            aria_describedby: aria_describedby,
+            class: "inline-flex flex-wrap items-stretch min-w-0 max-w-full p-[3px] rounded-[10px] bg-beet-sunken/70 border border-beet-border-subtle gap-0.5 {width}",
             for opt in options {
                 {
                     let active = opt.value == value;
                     let val = opt.value.clone();
                     let btn_cls = if active {
-                        "bg-beet-leaf-solid text-beet-leaf-ink font-semibold"
+                        "border-beet-leaf-solid/45 bg-beet-leaf-surface text-beet-leaf-text font-semibold"
                     } else {
-                        "text-beet-text-secondary hover:text-beet-text-primary font-medium"
-                    };
-                    let flex_cls = if full_width_mobile {
-                        "flex-auto xl:flex-initial"
-                    } else {
-                        ""
+                        "border-transparent text-beet-text-secondary hover:bg-beet-surface hover:text-beet-text-primary font-medium"
                     };
                     rsx! {
                         button {
@@ -190,7 +193,7 @@ pub fn SegmentedControl(
                             role: "radio",
                             aria_checked: if active { "true" } else { "false" },
                             disabled,
-                            class: "inline-flex items-center justify-center min-h-[44px] min-w-[44px] max-w-full py-1.5 px-2.5 sm:px-3 rounded-lg text-[12.5px] leading-tight whitespace-normal [overflow-wrap:anywhere] transition-colors duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed {flex_cls} {btn_cls}",
+                            class: "inline-flex flex-[1_1_min-content] sm:flex-auto items-center justify-center min-h-[44px] min-w-[44px] max-w-full py-1.5 px-2 sm:px-3 rounded-[7px] border text-[12.5px] leading-tight whitespace-normal [overflow-wrap:break-word] transition-colors duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed {btn_cls}",
                             onclick: move |_| {
                                 if !active {
                                     on_change.call(val.clone());
@@ -274,6 +277,7 @@ pub fn SecretInput(
     #[props(default, into)] value: Option<String>,
     #[props(default, into)] placeholder: Option<String>,
     #[props(default, into)] aria_label: Option<String>,
+    #[props(default, into)] aria_describedby: Option<String>,
     #[props(default)] autocomplete: Option<&'static str>,
     #[props(default)] mono: bool,
     #[props(default)] disabled: bool,
@@ -299,6 +303,7 @@ pub fn SecretInput(
                 value: value,
                 placeholder: placeholder,
                 aria_label: aria_label,
+                aria_describedby: aria_describedby,
                 autocomplete: autocomplete,
                 autocapitalize: "none",
                 "autocorrect": "off",
@@ -451,5 +456,23 @@ pub(super) fn ListRow(children: Element) -> Element {
         li { class: "py-3 border-b border-beet-border-subtle last:border-b-0",
             {children}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_secret_help_describes_the_input() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! { SecretInput { aria_describedby: "saved-secret-hint" } }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        let (_, field) = html.split_once("<input").unwrap();
+        let (input, _) = field.split_once('>').unwrap();
+        assert!(input.contains(r#"type="password""#));
+        assert!(input.contains(r#"aria-describedby="saved-secret-hint""#));
     }
 }

@@ -8,13 +8,15 @@ Your Soulbeet folder paths must point to the same physical directories that Navi
 
 ## Soulbeet configuration
 
-Open **Settings > Discovery** on the web. Discovery automatically downloads songs for you to try in your personal music folder. New accounts start with **Comfort Zone**, **Fresh Picks** and **Deep Cuts** on. Each mix aims for ten songs with seven days to review each pick. **Skip live recordings** starts on for new searches and picks. Seasonal mixes start on too, with their own calendar. New seasonal downloads also require Discovery mixes to be on.
+Open **Settings > Discovery** on web, desktop or Android while connected to a compatible Soulbeet server. Discovery downloads songs for you to try in your personal music folder. New accounts start with **Comfort Zone**, **Fresh Picks** and **Deep Cuts** on. Each mix aims for ten songs with seven days to review each pick. **Skip live recordings** starts on for new searches and picks. Seasonal mixes start on too, with their own calendar. New seasonal downloads also require Discovery mixes to be on.
 
-Discovery stays pending until there is enough listening data. Check your folder in **My Library**, link Navidrome in **Account**, then play, favorite or rate some songs. Discovery uses plays, favorites and ratings of four or five stars. One- and two-star songs are excluded. Discover shows which sources contributed or failed.
+Discovery stays pending until there is enough listening data. On the web, check your music folder in **My Library** and link Navidrome in **Account**. Then play, favorite or rate some songs. Discovery uses plays, favorites and ratings of four or five stars. One- and two-star songs are excluded. Discover shows which sources contributed or failed.
 
-Choose **Edit mixes** or open **Advanced > Discovery mixes**. Select one mix to change its name, number of songs (1 to 50) or days to review (1 to 90). A smaller size limits future refills. A shorter review period can delete existing unkept picks on the next check. Turning off one mix removes its playlist from Navidrome. Its songs stay for now and can still expire while Discovery runs. To stop all mixes, turn off **Discovery mixes**.
+In **Discovery**, select a mix to change its name, number of songs (1 to 50) or days to review (1 to 90). For example, you can give yourself 14 days to try **Fresh Picks** without changing the other mixes. Saved changes follow your account.
 
-Under **Connected services**, add a ListenBrainz username to use its history. Publishing feedback is a separate, optional choice that requires a token. Favorites and ratings of four or five stars can become public likes. Drops and ratings of one or two stars can become public dislikes. **Recommendations from Deezer** sends artist names to Deezer only when enabled. Neither setting controls [preview listening history](clients.md#discovery-previews-in-listening-history).
+Reducing the number of songs limits future refills. Shortening the review period can delete existing unkept picks on the next check. Turning off one mix removes its playlist from Navidrome. Its songs stay for now and can still expire while Discovery runs. To stop all mixes, turn off **Discovery mixes**.
+
+On the web, go to **Discovery > Connected services** to add a ListenBrainz username and use its history. Publishing feedback is a separate, optional choice that requires a token. Favorites and ratings of four or five stars can become public likes. Drops and ratings of one or two stars can become public dislikes. **Recommendations from Deezer** sends artist names to Deezer only when enabled. Neither setting controls [preview listening history](clients.md#discovery-previews-in-listening-history).
 
 ## Discover Studio modes
 
@@ -123,7 +125,7 @@ Start an on-demand radio queue from any track or artist across Web (track menus,
 
 **Settings > My Library > Use ratings from other apps** starts off for new accounts. When enabled, the default rule keeps a Discovery pick rated three stars or higher in another app, leaves two stars pending and removes a one-star pick. Keeping a pick can replace an earlier copy. A matching rating made in Soulbeet alone does not trigger this rule.
 
-Change the minimum under **Advanced > Ratings from other apps**. At a minimum of one star, even a one-star rating keeps a pick. The separate library deletion rule can still remove it later.
+On the web, change the minimum under **Advanced > Ratings from other apps**. At a minimum of one star, even a one-star rating keeps a pick. The separate library deletion rule can still remove it later.
 
 ## Auto-delete
 

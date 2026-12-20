@@ -91,6 +91,9 @@ pub struct StudioSelectProps {
     /// instead of the left edge (`left-0`).
     #[props(default = false)]
     pub align_right: bool,
+    /// Keep a full-height touch target and wrap names when text is enlarged.
+    #[props(default)]
+    pub wrap_label: bool,
 }
 
 /// Returns true when a caller-supplied class list already declares a base (unprefixed)
@@ -147,6 +150,58 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
         None
     };
 
+    // The fixed player and navigation take up part of the window. Keep the
+    // picker in the scrolling pane, including at large text sizes. aria-
+    // activedescendant leaves keyboard focus on the trigger, so the browser
+    // won't scroll to the highlighted option on its own.
+    let active_option = active_descendant.clone().filter(|_| props.wrap_label);
+    use_effect(use_reactive(&active_option, move |option| {
+        let Some(id) = option else { return };
+        // The id is generated from NEXT_SELECT_ID and the option index.
+        document::eval(&format!(
+            r#"requestAnimationFrame(() => {{
+                const item = document.getElementById("{id}");
+                const menu = item?.closest('[role="listbox"]');
+                if (!menu) return;
+                let pane = menu.parentElement;
+                while (pane && !['auto', 'scroll'].includes(getComputedStyle(pane).overflowY)) {{
+                    pane = pane.parentElement;
+                }}
+                if (!pane) return;
+                const room = pane.clientHeight;
+                const trigger = menu.parentElement.offsetHeight;
+                const keep = room >= trigger + 112 ? trigger + 16 : 8;
+                menu.style.maxHeight = Math.max(0, room - keep) + 'px';
+                const bounds = pane.getBoundingClientRect();
+                const list = menu.getBoundingClientRect();
+                if (list.bottom > bounds.bottom) pane.scrollTop += list.bottom - bounds.bottom + 4;
+                else if (list.top < bounds.top) pane.scrollTop += list.top - bounds.top - 4;
+                const row = item.getBoundingClientRect();
+                const visible = menu.getBoundingClientRect();
+                if (row.top < visible.top) menu.scrollTop += row.top - visible.top - 6;
+                else if (row.bottom > visible.bottom) menu.scrollTop += row.bottom - visible.bottom + 6;
+            }})"#
+        ));
+    }));
+
+    let (trigger_size, label_fit, option_size) = if props.wrap_label {
+        (
+            "min-h-[44px] py-2",
+            "[overflow-wrap:anywhere]",
+            "min-h-[44px]",
+        )
+    } else {
+        (
+            "min-h-[44px] sm:min-h-[40px] sm:h-[40px]",
+            "truncate",
+            "min-h-[44px] sm:min-h-0",
+        )
+    };
+    let menu_size = if props.wrap_label {
+        "w-full max-h-96"
+    } else {
+        "min-w-full w-max max-w-[min(22rem,calc(100vw-2rem))] max-h-64"
+    };
     let trigger_border = if is_open {
         "border-beet-leaf-solid/60 bg-beet-sunken"
     } else {
@@ -289,7 +344,7 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
                 aria_activedescendant: active_descendant,
                 aria_label: props.aria_label.clone(),
                 disabled,
-                class: "w-full min-h-[44px] sm:min-h-[40px] sm:h-[40px] pl-3 pr-3 rounded-[8px] border text-sm text-left flex items-center justify-between gap-2 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none focus-visible:border-beet-leaf-solid/60 {trigger_border}",
+                class: "w-full {trigger_size} pl-3 pr-3 rounded-[8px] border text-sm text-left flex items-center justify-between gap-2 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none focus-visible:border-beet-leaf-solid/60 {trigger_border}",
                 onclick: move |evt: MouseEvent| {
                     evt.stop_propagation();
                     if disabled || total_options == 0 {
@@ -302,7 +357,7 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
                         open.set(true);
                     }
                 },
-                span { class: "min-w-0 flex-1 truncate {label_tone}",
+                span { class: "min-w-0 flex-1 {label_fit} {label_tone}",
                     {selected_label.unwrap_or_else(|| props.placeholder.clone())}
                 }
                 IconChevronDown {
@@ -326,7 +381,7 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
                     id: "{listbox_id}",
                     role: "listbox",
                     aria_label: props.aria_label.clone(),
-                    class: "absolute {listbox_align} top-full mt-1.5 z-50 min-w-full w-max max-w-[min(22rem,calc(100vw-2rem))] max-h-64 overflow-y-auto studio-scrollbar rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
+                    class: "absolute {listbox_align} top-full mt-1.5 z-50 {menu_size} overflow-y-auto studio-scrollbar rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
                     onclick: move |evt: MouseEvent| evt.stop_propagation(),
 
                     for (idx, opt) in props.options.iter().enumerate() {
@@ -351,7 +406,7 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
                                     role: "option",
                                     tabindex: "-1",
                                     aria_selected: if is_selected { "true" } else { "false" },
-                                    class: "w-full min-h-[44px] sm:min-h-0 flex items-center justify-between gap-3 px-3 py-2 rounded-[8px] border text-left transition-colors duration-100 cursor-pointer {row_cls}",
+                                    class: "w-full {option_size} flex items-center justify-between gap-3 px-3 py-2 rounded-[8px] border text-left transition-colors duration-100 cursor-pointer {row_cls}",
                                     onmousedown: move |evt: MouseEvent| evt.prevent_default(),
                                     onmouseenter: move |_| highlighted_idx.set(idx),
                                     onclick: move |evt: MouseEvent| {
@@ -363,7 +418,9 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
                                     },
                                     div { class: "min-w-0 flex-1",
                                         span {
-                                            class: if opt.description.is_some() {
+                                            class: if props.wrap_label {
+                                                "block text-[13px] font-medium leading-snug [overflow-wrap:anywhere]"
+                                            } else if opt.description.is_some() {
                                                 "block text-[13px] font-medium leading-snug truncate"
                                             } else {
                                                 "block text-[13px] font-medium leading-snug whitespace-nowrap truncate"
@@ -501,7 +558,10 @@ mod tests {
         assert!(open_html.contains(r#"aria-expanded="true""#), "{open_html}");
         assert!(open_html.contains("aria-controls="), "{open_html}");
         assert!(open_html.contains(r#"role="listbox""#), "{open_html}");
-        assert!(open_html.contains("Prompt before lossy downloads"), "{open_html}");
+        assert!(
+            open_html.contains("Prompt before lossy downloads"),
+            "{open_html}"
+        );
         assert!(open_html.contains("rotate-180"), "{open_html}");
 
         // Opened clicks in DOM order: backdrop, listbox container, option 0, option 1, option 2.
@@ -511,7 +571,10 @@ mod tests {
         click(&mut dom, opened_clicks[2]);
         let closed_html = dioxus_ssr::render(&dom);
         assert_eq!(*picked.borrow(), vec!["never".to_string()]);
-        assert!(closed_html.contains(r#"aria-expanded="false""#), "{closed_html}");
+        assert!(
+            closed_html.contains(r#"aria-expanded="false""#),
+            "{closed_html}"
+        );
         assert!(!closed_html.contains(r#"role="listbox""#), "{closed_html}");
         assert!(closed_html.contains("Never use it"), "{closed_html}");
     }
@@ -665,7 +728,10 @@ mod tests {
         click(&mut dom, trigger);
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains(r#"class="relative w-44 shrink-0""#), "{html}");
-        assert!(html.contains("min-w-full w-max max-w-[min(22rem,calc(100vw-2rem))]"), "{html}");
+        assert!(
+            html.contains("min-w-full w-max max-w-[min(22rem,calc(100vw-2rem))]"),
+            "{html}"
+        );
     }
 
     #[test]
@@ -686,6 +752,9 @@ mod tests {
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("right-0 left-auto"), "{html}");
         assert!(html.contains("bg-beet-sunken"), "{html}");
-        assert!(html.contains("min-h-[44px] sm:min-h-[40px] sm:h-[40px]"), "{html}");
+        assert!(
+            html.contains("min-h-[44px] sm:min-h-[40px] sm:h-[40px]"),
+            "{html}"
+        );
     }
 }

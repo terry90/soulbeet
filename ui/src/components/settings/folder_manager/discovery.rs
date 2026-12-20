@@ -1,5 +1,6 @@
-use super::mixes::{Mix, PlaylistRetry};
+use super::mixes::{Mix, MixEditor, PlaylistRetry};
 use super::*;
+use crate::{ConfirmModal, IconChevronDown, IconChevronRight, IconChevronUp};
 
 fn toggle_profile(current: &str, profile: &'static str) -> Option<UpdateUserSettings> {
     let mut profiles: Vec<_> = current
@@ -23,6 +24,7 @@ fn toggle_profile(current: &str, profile: &'static str) -> Option<UpdateUserSett
 pub fn DiscoverySettingsPanel(
     #[props(default)] on_discovery_settings_changed: Option<EventHandler<()>>,
     #[props(default)] on_open_discover: Option<EventHandler<()>>,
+    #[props(default)] selected_mix: Option<String>,
     on_open_mixes: EventHandler<Option<String>>,
     on_open_library: EventHandler<()>,
     on_open_history: EventHandler<()>,
@@ -53,6 +55,7 @@ pub fn DiscoverySettingsPanel(
             DiscoverySettingsForm {
                 confirmed: confirmed.clone(),
                 on_discovery_settings_changed,
+                selected_mix,
                 on_open_mixes,
                 on_open_history,
             }
@@ -65,12 +68,14 @@ pub fn DiscoverySettingsPanel(
 pub(super) fn DiscoverySettingsForm(
     confirmed: UserSettings,
     on_discovery_settings_changed: Option<EventHandler<()>>,
+    #[props(default)] selected_mix: Option<String>,
     on_open_mixes: EventHandler<Option<String>>,
     on_open_history: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
     let saver = use_context::<SettingSaver>();
     let mut drafts = use_context::<Signal<MixDrafts>>();
+    let mut pending = use_signal(|| None::<(String, UpdateUserSettings)>);
     let busy = (saver.busy)() || !confirmed.supports_settings_preconditions;
     let enabled = confirmed.discovery_enabled;
     let seasonal = confirmed.discovery_seasonal_enabled;
@@ -82,22 +87,18 @@ pub(super) fn DiscoverySettingsForm(
             .split(',')
             .any(|p| p.trim() == mix.profile)
     };
-    let active_mixes = mixes.iter().filter(|mix| active(mix)).collect::<Vec<_>>();
+    let active_mixes = mixes
+        .iter()
+        .filter(|mix| active(mix))
+        .map(Mix::title)
+        .collect::<Vec<_>>();
+    let only_one = active_mixes.len() == 1;
+    let active_names = active_mixes.join(", ");
+    let expected_profiles = confirmed.discovery_profiles.clone();
     let history = if confirmed.scrobble_discovery_previews {
         t.settings_discovery_history_on()
     } else {
         t.settings_status_off()
-    };
-    let warning = t.settings_discovery_remove_warning();
-    let description = if enabled {
-        format!("{} {}", t.settings_discovery_weekly_desc(), warning)
-    } else {
-        t.settings_discovery_weekly_desc().to_string()
-    };
-    let seasonal_description = if seasonal && !enabled {
-        format!("{} {}", t.settings_discovery_seasonal_desc(), warning)
-    } else {
-        t.settings_discovery_seasonal_desc().to_string()
     };
     let on_saved = move |saved: UserSettings| {
         drafts.write().record_failures(saved);
@@ -106,6 +107,13 @@ pub(super) fn DiscoverySettingsForm(
         }
     };
     let save = move |change| saver.save_with_callback(change, on_saved);
+    let mut request = move |turning_off: bool, names: String, change: UpdateUserSettings| {
+        if turning_off {
+            pending.set(Some((names, change)));
+        } else {
+            save(change);
+        }
+    };
     let blurbs = [
         t.settings_discovery_profile_safe_blurb(),
         t.settings_discovery_profile_mix_blurb(),
@@ -115,63 +123,89 @@ pub(super) fn DiscoverySettingsForm(
     rsx! {
         SettingsSection {
             title: t.settings_discovery_playlists_title(),
-            header_right: Some(rsx! {
-                button { r#type: "button", class: LINK, onclick: move |_| on_open_mixes.call(None),
-                    "{t.settings_discovery_edit_mixes()}"
+            if let Some((names, change)) = pending() {
+                ConfirmModal {
+                    message: format!("{names} · {}", t.settings_discovery_remove_warning()),
+                    confirm_label: t.settings_discovery_turn_off(),
+                    on_cancel: move |_| pending.set(None),
+                    on_confirm: move |_| {
+                        pending.set(None);
+                        if !busy { save(change.clone()); }
+                    },
                 }
-            }),
+            }
             {saver.messages()}
             PlaylistRetry { on_updated: on_discovery_settings_changed }
             if !confirmed.supports_settings_preconditions {
                 p { class: DETAIL, "{t.settings_history_unsupported()}" }
             }
             SettingList {
-                SwitchRow {
-                    id: "discovery-mixes-description",
-                    title: t.settings_discovery_weekly_title(),
-                    detail: description,
-                    on: enabled, disabled: busy,
-                    onclick: move |_| save(UpdateUserSettings {
-                        discovery_enabled: Some(!enabled),
-                        ..Default::default()
-                    }),
-                    if !enabled {
-                        for mix in active_mixes.iter() {
-                            p { class: DETAIL, "{mix.title()} · {mix.summary()}" }
-                        }
+                div { id: "settings-focus-mixes", tabindex: "-1", class: "scroll-mt-5",
+                    SwitchRow {
+                        id: "discovery-mixes-description",
+                        title: t.settings_discovery_weekly_title(),
+                        detail: t.settings_discovery_weekly_desc(),
+                        on: enabled, disabled: busy,
+                        onclick: move |_| request(enabled, active_names.clone(), UpdateUserSettings {
+                            discovery_enabled: Some(!enabled),
+                            expected_discovery_profiles: Some(expected_profiles.clone()),
+                            ..Default::default()
+                        }),
                     }
                 }
-                if enabled {
-                    for (mix, blurb) in mixes.iter().zip(blurbs) {
-                        {
-                            let key = mix.profile;
-                            let title = mix.title();
-                            let is_active = active(mix);
-                            let last = is_active && active_mixes.len() == 1;
-                            let change = toggle_profile(&confirmed.discovery_profiles, key);
-                            rsx! {
-                                SettingRow { key: "{key}", stack: true,
-                                    div { class: "flex items-center justify-between gap-4",
-                                        div { class: "min-w-0",
-                                            button {
-                                                r#type: "button", class: "{LINK} text-[14px]",
-                                                onclick: move |_| on_open_mixes.call(Some(key.to_string())),
-                                                "{title}"
-                                            }
-                                            p { id: "mix-{key}-description", class: DETAIL,
-                                                "{blurb} {mix.summary()}"
-                                                if last { " {t.settings_discovery_last_mix()}" }
+                for (mix, blurb) in mixes.iter().zip(blurbs) {
+                    {
+                        let key = mix.profile;
+                        let title = mix.title();
+                        let switch_title = title.clone();
+                        let is_active = active(mix);
+                        let last = is_active && only_one;
+                        let expanded = selected_mix.as_deref() == Some(key);
+                        let change = toggle_profile(&confirmed.discovery_profiles, key);
+                        rsx! {
+                            SettingRow { key: "{key}", stack: true,
+                                div { class: "flex items-center justify-between gap-4",
+                                    button {
+                                        id: "settings-focus-mix-{key}",
+                                        r#type: "button",
+                                        class: "group flex flex-1 items-center gap-3 min-w-0 min-h-[44px] rounded-lg cursor-pointer text-left scroll-mt-5",
+                                        aria_label: "{title}",
+                                        aria_expanded: if expanded { "true" } else { "false" },
+                                        aria_controls: "mix-editor-{key}",
+                                        aria_describedby: "mix-{key}-description",
+                                        onclick: move |_| on_open_mixes.call((!expanded).then(|| key.to_string())),
+                                        span { class: "min-w-0 flex-1 space-y-0.5",
+                                            span { class: "block {TITLE}", "{title}" }
+                                            span { id: "mix-{key}-description", class: "block {DETAIL}",
+                                                span { class: "inline-block", "{mix.summary()}" }
+                                                span { class: "hidden sm:inline", " · {blurb}" }
+                                                if last && enabled {
+                                                    span { class: "block", "{t.settings_discovery_last_mix()}" }
+                                                }
                                             }
                                         }
-                                        Toggle {
-                                            on: is_active,
-                                            on_class: "bg-beet-leaf-solid",
-                                            aria_label: t.settings_discovery_enable_playlist_aria(&title),
-                                            aria_describedby: format!("mix-{key}-description discovery-mixes-description"),
-                                            disabled: busy || last,
-                                            onclick: move |_| {
-                                                if let Some(change) = change.clone() { save(change); }
-                                            }
+                                        span { class: "shrink-0 text-beet-text-secondary group-hover:text-beet-text-primary",
+                                            if expanded { IconChevronUp { size: 17 } } else { IconChevronDown { size: 17 } }
+                                        }
+                                    }
+                                    Toggle {
+                                        on: is_active,
+                                        on_class: "bg-beet-leaf-solid",
+                                        aria_label: t.settings_discovery_enable_playlist_aria(&title),
+                                        aria_describedby: format!("mix-{key}-description discovery-mixes-description"),
+                                        disabled: busy || last || !enabled,
+                                        onclick: move |_| {
+                                            if let Some(change) = change.clone() { request(is_active, switch_title.clone(), change); }
+                                        }
+                                    }
+                                }
+                                div { id: "mix-editor-{key}", class: "min-w-0 space-y-3", hidden: !expanded,
+                                    if expanded {
+                                        p { class: "sm:hidden {DETAIL}", "{blurb}" }
+                                        MixEditor {
+                                            mix: mix.clone(),
+                                            on_cancel: move |_| on_open_mixes.call(None),
+                                            on_discovery_settings_changed,
                                         }
                                     }
                                 }
@@ -182,9 +216,9 @@ pub(super) fn DiscoverySettingsForm(
                 SwitchRow {
                     id: "discovery-seasonal-description",
                     title: t.settings_discovery_seasonal_title(),
-                    detail: seasonal_description,
+                    detail: t.settings_discovery_seasonal_desc(),
                     on: seasonal, disabled: busy,
-                    onclick: move |_| save(UpdateUserSettings {
+                    onclick: move |_| request(seasonal, t.settings_discovery_seasonal_title().to_string(), UpdateUserSettings {
                         discovery_seasonal_enabled: Some(!seasonal),
                         ..Default::default()
                     }),
@@ -202,10 +236,13 @@ pub(super) fn DiscoverySettingsForm(
                 if confirmed.supports_settings_preconditions {
                     SettingRow { stack: true,
                         button {
-                            r#type: "button", class: "{LINK} justify-between",
+                            r#type: "button", class: "flex min-h-[44px] items-center justify-between gap-3 cursor-pointer text-left",
                             onclick: move |_| on_open_history.call(()),
-                            span { "{t.settings_history_previews()}" }
-                            span { class: "text-beet-text-secondary", "{history}" }
+                            span { class: TITLE, "{t.settings_history_previews()}" }
+                            span { class: "inline-flex shrink-0 items-center gap-2 text-[13px] text-beet-text-secondary",
+                                "{history}"
+                                IconChevronRight { size: 17 }
+                            }
                         }
                     }
                 }
@@ -257,10 +294,9 @@ pub(super) fn ConnectedServices(
                         aria_expanded: expanded(), aria_controls: "listenbrainz-account",
                         onclick: move |_| expanded.toggle(),
                         span { class: TITLE, "ListenBrainz" }
-                        span { class: "text-[13px] text-beet-leaf-text",
-                            if expanded() { "{t.settings_common_hide_details()}" }
-                            else if linked { "{t.settings_status_linked()} · {t.vibe_studio_edit()}" }
-                            else { "{t.settings_status_off()} · {t.settings_common_show_details()}" }
+                        span { class: "inline-flex items-center gap-2 text-[13px] text-beet-text-secondary",
+                            if linked { "{t.settings_status_linked()}" } else { "{t.settings_status_off()}" }
+                            if expanded() { IconChevronUp { size: 17 } } else { IconChevronDown { size: 17 } }
                         }
                     }
                     if expanded() {
@@ -340,10 +376,15 @@ pub(super) fn ConnectedServices(
                     }),
                 }
                 if let Some(open_discover) = on_open_discover {
-                    SettingRow {
-                        span { class: TITLE, "{t.settings_discovery_taste_dna_row_title()}" }
-                        button { r#type: "button", class: LINK, onclick: move |_| open_discover.call(()),
-                            "{t.settings_discovery_tune_in_discover()}"
+                    SettingRow { stack: true,
+                        button {
+                            r#type: "button", class: "flex flex-wrap min-h-[44px] items-center justify-between gap-x-3 gap-y-1 cursor-pointer text-left",
+                            onclick: move |_| open_discover.call(()),
+                            span { class: TITLE, "{t.settings_discovery_taste_dna_row_title()}" }
+                            span { class: "inline-flex items-center gap-2 text-[13px] text-beet-text-secondary",
+                                "{t.settings_discovery_tune_in_discover()}"
+                                IconChevronRight { size: 17 }
+                            }
                         }
                     }
                 }
@@ -355,6 +396,102 @@ pub(super) fn ConnectedServices(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn discovery(confirmed: UserSettings, selected: Option<String>) -> VirtualDom {
+        VirtualDom::new_with_props(
+            |(confirmed, selected): (UserSettings, Option<String>)| {
+                let state = use_signal(|| Some(confirmed.clone()));
+                let loaded = use_signal(|| true);
+                let auth = use_signal(|| None);
+                let mut selected = use_signal(|| selected);
+                use_context_provider(|| crate::Auth::new(auth));
+                use_context_provider(|| crate::Settings::new(state, loaded));
+                use_mix_drafts();
+                rsx! {
+                    DiscoverySettingsForm {
+                        confirmed,
+                        selected_mix: selected(),
+                        on_discovery_settings_changed: None,
+                        on_open_mixes: move |profile| selected.set(profile),
+                        on_open_history: |_| {},
+                    }
+                }
+            },
+            (confirmed, selected),
+        )
+    }
+
+    #[test]
+    fn the_selected_mix_has_one_inline_editor_even_when_it_is_off() {
+        for enabled in [false, true] {
+            let mut dom = discovery(
+                UserSettings {
+                    discovery_enabled: enabled,
+                    discovery_profiles: "Conservative".into(),
+                    discovery_track_count: r#"{"Conservative":3,"Balanced":17,"Adventurous":9}"#
+                        .into(),
+                    ..UserSettings::defaults("alice")
+                },
+                Some("Balanced".into()),
+            );
+            dom.rebuild_in_place();
+            let html = dioxus_ssr::render(&dom);
+            assert!(!html.contains("<select"));
+            assert!(!html.contains("Edit mixes"));
+            assert_eq!(html.matches("<input").count(), 3);
+            assert!(html.contains("17 songs · 7 days to decide"));
+            let count = crate::opening_tag(&html, "id=\"discovery-tracks\"");
+            assert!(count.contains("value=\"17\"") && !count.contains("disabled=\"true\""));
+            assert!(
+                html.find("discovery-tracks").unwrap()
+                    < html.find("discovery-playlist-name").unwrap()
+            );
+            assert!(
+                html.find("discovery-playlist-name").unwrap()
+                    < html.find("discovery-days").unwrap()
+            );
+            assert!(
+                html.find("settings-focus-mix-Balanced").unwrap()
+                    < html.find("discovery-tracks").unwrap()
+            );
+            assert!(
+                html.find("discovery-days").unwrap()
+                    < html.find("settings-focus-mix-Adventurous").unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn turning_off_discovery_names_only_active_playlists_before_saving() {
+        let mut dom = discovery(
+            UserSettings {
+                discovery_enabled: true,
+                discovery_profiles: "Balanced,Adventurous".into(),
+                discovery_playlist_name:
+                    r#"{"Conservative":"Daytime","Balanced":"Bedtime","Adventurous":"Sunday"}"#
+                        .into(),
+                ..UserSettings::defaults("alice")
+            },
+            None,
+        );
+        let switches = crate::listeners(&mut dom, "click");
+        let before = dioxus_ssr::render(&dom);
+        assert!(!before.contains("Turning off a mix"));
+        assert!(!before.contains("<input"));
+        crate::click(&mut dom, switches[0]);
+        let after = dioxus_ssr::render(&dom);
+        let dialog = after
+            .split_once("<dialog")
+            .unwrap()
+            .1
+            .split_once("</dialog>")
+            .unwrap()
+            .0;
+        assert!(dialog.contains("Turning off a mix"));
+        assert!(dialog.contains("Bedtime") && dialog.contains("Sunday"));
+        assert!(!dialog.contains("Daytime"));
+        assert!(dialog.contains("Cancel") && dialog.contains("Turn off"));
+    }
 
     #[test]
     fn only_the_main_switch_can_disable_the_final_mix() {
