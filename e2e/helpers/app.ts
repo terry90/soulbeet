@@ -189,6 +189,15 @@ export async function openSettings(page: Page): Promise<void> {
   await expect(page).toHaveURL(/\/settings(?:\?|$)/);
 }
 
+// Focusing an editor may scroll the main view. The search bar and player must stay put.
+export async function shellPositions(page: Page) {
+  const [header, player] = await Promise.all([
+    page.getByRole('banner').evaluate((el) => el.getBoundingClientRect().top),
+    page.getByRole('contentinfo', { name: 'Audio player' }).evaluate((el) => el.getBoundingClientRect().top),
+  ]);
+  return { header, player };
+}
+
 /**
  * Opens the Connections tab of the settings page.
  */

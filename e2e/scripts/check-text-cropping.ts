@@ -266,8 +266,13 @@ async function auditAdditionalSettingsTabs(
     await page.locator(`#settings-panel-${name}`).waitFor();
     await page.waitForTimeout(500);
     reports.push(await scanWithScroll(page, `${vpName}-settings-${name}`, SCAN_OPTIONS));
+    if (name === 'discovery') {
+      await page.locator('#settings-focus-mix-Balanced').click();
+      await page.locator('#discovery-playlist-name').waitFor();
+      reports.push(await scanWithScroll(page, `${vpName}-settings-discovery-mix`, SCAN_OPTIONS));
+    }
   }
-  for (const name of ['history', 'volume', 'queue', 'mixes', 'ratings']) {
+  for (const name of ['history', 'volume', 'queue', 'ratings']) {
     await page.locator(`#settings-focus-${name}`).click();
     await page.locator(`#settings-editor-${name}`).waitFor();
     reports.push(await scanWithScroll(page, `${vpName}-settings-advanced-${name}`, SCAN_OPTIONS));

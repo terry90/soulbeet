@@ -56,10 +56,7 @@ async function setUpSidecar(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Save Direct Connect' }).click();
   await expect(page.getByText('Direct Connect settings saved')).toBeVisible();
   await expect(page.getByLabel('AirDC++ password')).toHaveValue('');
-  await expect(page.getByLabel('AirDC++ password')).toHaveAttribute(
-    'placeholder',
-    'Stored. Type a new one to change it',
-  );
+  await expect(page.getByText('Stored. Type a new one to change it', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Check AirDC++' }).click();
   await expect(page.getByText('Soulbeet can use this AirDC++')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText('1 of 1 connected')).toBeVisible();

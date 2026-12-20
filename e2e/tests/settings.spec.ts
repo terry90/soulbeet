@@ -6,6 +6,7 @@ import {
   openLibraryTab,
   openSettings,
   registerUser,
+  shellPositions,
   uniqueUser,
   updateSettings,
   type TestUser,
@@ -24,14 +25,6 @@ function isSettingsWrite(request: Request): boolean {
   return request.method() === 'POST' && new URL(request.url()).pathname === '/api/settings';
 }
 
-function trackWrites(page: Page): Request[] {
-  const writes: Request[] = [];
-  page.on('request', (request) => {
-    if (isSettingsWrite(request)) writes.push(request);
-  });
-  return writes;
-}
-
 async function save(control: Locator) {
   const [response] = await Promise.all([
     control.page().waitForResponse((response) => isSettingsWrite(response.request())),
@@ -42,11 +35,16 @@ async function save(control: Locator) {
 }
 
 let user: TestUser;
+let writes: Request[];
 
 test.beforeEach(async ({ context, page }) => {
   user = uniqueUser('settings');
   await registerUser(context.request, user);
   await loginViaApi(context, user);
+  writes = [];
+  page.on('request', (request) => {
+    if (isSettingsWrite(request)) writes.push(request);
+  });
   await page.goto('/');
   await openSettings(page);
 });
@@ -96,7 +94,7 @@ test('creates another user account', async ({ context, page }) => {
 test('a non-admin sees only their own account', async ({ page }) => {
   await page.getByRole('tab', { name: 'Account', exact: true }).click();
 
-  await expect(page.getByRole('heading', { name: 'Your Account', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Sign-in', exact: true })).toBeVisible();
   await expect(page.getByRole('tab', { name: 'Users & Libraries', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Create User' })).toHaveCount(0);
 });
@@ -105,7 +103,8 @@ test('a new password takes the current one', async ({ context, page }) => {
   await page.getByRole('tab', { name: 'Account', exact: true }).click();
 
   // A session left open is not enough to give the account a new password.
-  const change = page.getByRole('button', { name: 'Change Password' });
+  await page.getByRole('button', { name: 'Change password', exact: true }).click();
+  const change = page.getByRole('button', { name: 'Save password', exact: true });
   await page.getByLabel('Current password', { exact: true }).fill('not-the-password');
   await page.getByLabel('New password', { exact: true }).fill('a-new-password');
   await page.getByLabel('Confirm new password', { exact: true }).fill('a-new-password');
@@ -122,7 +121,6 @@ test('a new password takes the current one', async ({ context, page }) => {
 });
 
 test('listeners can reach personal settings and service status without opening administration', async ({ page }) => {
-  const writes = trackWrites(page);
   const adminRequests: string[] = [];
   page.on('request', (request) => {
     const path = new URL(request.url()).pathname;
@@ -152,13 +150,80 @@ test('listeners can reach personal settings and service status without opening a
   expect(writes).toHaveLength(0);
 });
 
-test('Discovery starts with three mixes and hides editing details until asked', async ({ page }) => {
-  const writes = trackWrites(page);
-  await page.getByRole('tab', { name: 'Discovery' }).click();
+test('switching settings sections keeps the navigation in place and starts at the top', async ({ page }) => {
+  const main = page.getByRole('main');
+  const tabs = page.getByRole('tablist');
+  const top = () => tabs.evaluate((el) => el.getBoundingClientRect().top);
+  const initial = await top();
+  await openLibraryTab(page);
+  await expect(page.getByRole('switch', { name: 'Accept shared music' })).toBeVisible();
+  await main.evaluate((el) => el.scrollTo(0, 350));
+  expect(await main.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  for (const name of ['Discovery', 'Advanced', 'Account', 'General']) {
+    await tabs.getByRole('tab', { name, exact: true }).click();
+    await expect(page.getByRole('tabpanel')).toHaveAccessibleName(name);
+    await expect.poll(() => main.evaluate((el) => el.scrollTop)).toBe(0);
+    await expect.poll(top).toBe(initial);
+  }
+});
+
+test('opening personal settings requires no saves or repeated scope labels', async ({ page }) => {
   const panel = page.getByRole('tabpanel');
-  await expect(panel.getByText('Your account', { exact: true })).toBeVisible();
+  await expect(panel.getByRole('switch', { name: 'Keep volume consistent' })).toBeVisible();
+  for (const name of ['General', 'My Library', 'Discovery', 'Account', 'Advanced']) {
+    await page.getByRole('tab', { name, exact: true }).click();
+    await expect(panel).toHaveAccessibleName(name);
+    await expect(panel.getByText(/^(Your account|This browser|This device)$/)).toHaveCount(0);
+  }
+  await expect(panel.locator('#settings-focus-history')).toBeVisible();
+  await expect(panel.locator('#settings-focus-mixes')).toHaveCount(0);
+  expect(writes).toHaveLength(0);
+});
+
+test('the language menu reaches Russian in short windows and remembers the selection', async ({ page }) => {
+  const language = page.getByRole('combobox', { name: 'Display language' });
+  const menu = page.getByRole('listbox', { name: 'Display language' });
+  const russian = menu.getByRole('option', { name: 'Русский' });
+  for (const [width, height] of [[1280, 500], [390, 620]] as const) {
+    await page.setViewportSize({ width, height });
+    const positions = await shellPositions(page);
+    await language.click();
+    // Test the pointer target before clicking. Playwright can scroll a clipped
+    // ancestor and reach a choice a listener can't actually see.
+    await expect(menu).toBeVisible();
+    await page.keyboard.press('End');
+    const reachable = () => russian.evaluate((el) => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    });
+    await expect.poll(reachable, { message: `Russian option at ${width}×${height}` }).toBe(true);
+    expect(await shellPositions(page)).toEqual(positions);
+    if (width === 1280) {
+      await page.keyboard.press('Escape');
+      await expect(menu).toBeHidden();
+    }
+  }
+  expect(await save(russian)).toMatchObject({ locale: 'ru' });
+  await expect(page.locator('html')).toHaveAttribute('lang', 'ru');
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'ru');
+  await expect(page.getByRole('combobox', { name: 'Язык интерфейса' })).toContainText('Русский');
+});
+
+test('Discovery shows neutral mix names and opens one inline editor without saving', async ({ page }) => {
+  await page.getByRole('tab', { name: 'Discovery' }).click();
+  const panel = page.getByRole('tabpanel', { name: 'Discovery' });
   for (const name of ['Discovery mixes', 'Seasonal mixes', 'Skip live recordings']) {
     await expect(panel.getByRole('switch', { name, exact: true })).toBeChecked();
+  }
+  const heading = page.getByRole('heading', { name: 'Settings', exact: true });
+  const primary = await heading.evaluate((el) => getComputedStyle(el).color);
+  await expect(panel.getByText(historyLabel, { exact: true })).toHaveCSS('color', primary);
+  for (const name of ['Comfort Zone', 'Fresh Picks', 'Deep Cuts']) {
+    const row = panel.getByRole('button', { name, exact: true });
+    await expect(row).toHaveAttribute('aria-expanded', 'false');
+    await expect(row.getByText(name, { exact: true })).toHaveCSS('color', primary);
+    await expect(row).toHaveAccessibleDescription(/10 songs.*7 days/);
   }
   await expect(panel.getByRole('spinbutton')).toHaveCount(0);
   await expect(panel.locator('#discovery-playlist-name')).toHaveCount(0);
@@ -166,10 +231,28 @@ test('Discovery starts with three mixes and hides editing details until asked', 
   expect(initial.discovery_profiles.split(',').sort()).toEqual(['Adventurous', 'Balanced', 'Conservative']);
   expect(JSON.parse(initial.discovery_track_count)).toEqual({ Conservative: 10, Balanced: 10, Adventurous: 10 });
   expect(JSON.parse(initial.discovery_lifetime_days)).toEqual({ Conservative: 7, Balanced: 7, Adventurous: 7 });
-  await panel.getByRole('button', { name: 'Edit mixes', exact: true }).click();
+  const mix = panel.getByRole('button', { name: 'Fresh Picks', exact: true });
+  const positions = await shellPositions(page);
+  await mix.click();
+  await expect(mix).toHaveAttribute('aria-expanded', 'true');
+  await expect(page).toHaveURL(/\/settings\?tab=discovery&focus=mix-Balanced$/);
+  await expect(panel.locator('#discovery-tracks')).toHaveValue('10');
+  await expect(panel.locator('#discovery-days')).toHaveValue('7');
+  await expect(panel.locator('#discovery-playlist-name')).toHaveValue('Fresh Picks');
+  expect(await shellPositions(page)).toEqual(positions);
+  await mix.click();
+  await expect(panel.getByRole('spinbutton')).toHaveCount(0);
+  expect(await shellPositions(page)).toEqual(positions);
+  expect(writes).toHaveLength(0);
+});
+
+test('old mix bookmarks still open the right editor in Discovery', async ({ page }) => {
+  await page.goto('/settings?tab=advanced&focus=mixes');
   await expect(page.locator('#settings-focus-mixes')).toBeFocused();
-  await expect(page.locator('#discovery-tracks')).toHaveValue('10');
-  await expect(page.locator('#discovery-days')).toHaveValue('7');
+  await page.goto('/settings?tab=advanced&focus=mix-Balanced');
+  const panel = page.getByRole('tabpanel', { name: 'Discovery' });
+  await expect(panel.locator('#settings-focus-mix-Balanced')).toBeFocused();
+  await expect(panel.locator('#discovery-playlist-name')).toHaveValue('Fresh Picks');
   expect(writes).toHaveLength(0);
 });
 
@@ -184,31 +267,61 @@ test('editing one mix keeps other drafts and the saved values of disabled mixes'
     discovery_lifetime_days: JSON.stringify(days),
     endless_batch_size: 11,
   });
-  const writes = trackWrites(page);
-  await page.goto('/settings?tab=advanced&focus=mix-Balanced');
-  const picker = page.locator('#discovery-mix');
-  const title = page.locator('#discovery-playlist-name');
-  await expect(picker).toHaveValue('Balanced');
+  await page.goto('/settings?tab=discovery&focus=mix-Balanced');
+  const panel = page.getByRole('tabpanel', { name: 'Discovery' });
+  const title = panel.locator('#discovery-playlist-name');
+  const count = panel.locator('#discovery-tracks');
+  const review = panel.locator('#discovery-days');
+  const morning = panel.getByRole('button', { name: 'Morning', exact: true });
+  const night = panel.getByRole('button', { name: 'Late night', exact: true });
+  await expect(night).toHaveAttribute('aria-expanded', 'true');
   await expect(title).toHaveValue('Late night');
   await title.fill('Night train');
-  await picker.selectOption('Conservative');
+  await count.fill('14');
+  await review.fill('17');
+  await morning.click();
+  await expect(night).toHaveAttribute('aria-expanded', 'false');
   await expect(title).toHaveValue('Morning');
-  await page.locator('#discovery-days').fill('2');
-  await expect(page.getByText(/A shorter review period can delete/)).toBeVisible();
-  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await expect(page.locator('#discovery-days')).toHaveValue('9');
-  await picker.selectOption('Balanced');
+  await review.fill('2');
+  await expect(panel.getByText(/A shorter review period can delete/)).toBeVisible();
+  await panel.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(morning).toHaveAttribute('aria-expanded', 'false');
+  await morning.click();
+  await expect(review).toHaveValue('9');
+  await night.click();
   await expect(title).toHaveValue('Night train');
+  await expect(count).toHaveValue('14');
+  await expect(review).toHaveValue('17');
   expect(writes).toHaveLength(0);
-  await save(page.getByRole('button', { name: 'Save', exact: true }));
+  await save(panel.getByRole('button', { name: 'Save', exact: true }));
   await page.reload();
   await expect(title).toHaveValue('Night train');
+  await expect(panel.getByRole('button', { name: 'Night train' })).toHaveAccessibleDescription(/14 songs.*17 days/);
   const stored = await settings(page);
   expect(JSON.parse(stored.discovery_playlist_name)).toEqual({ ...names, Balanced: 'Night train' });
-  expect(JSON.parse(stored.discovery_track_count)).toEqual(counts);
-  expect(JSON.parse(stored.discovery_lifetime_days)).toEqual(days);
+  expect(JSON.parse(stored.discovery_track_count)).toEqual({ ...counts, Balanced: 14 });
+  expect(JSON.parse(stored.discovery_lifetime_days)).toEqual({ ...days, Balanced: 17 });
   expect(stored.discovery_profiles).toBe('Conservative,Balanced');
   expect(stored.endless_batch_size).toBe(11);
+  expect(writes).toHaveLength(1);
+});
+
+test('mix removal names the affected playlists and only saves after confirmation', async ({ page }) => {
+  await page.getByRole('tab', { name: 'Discovery' }).click();
+  const dialog = page.getByRole('dialog');
+  for (const label of ['Discovery mixes', 'Seasonal mixes', 'Enable Fresh Picks playlist']) {
+    const toggle = page.getByRole('switch', { name: label, exact: true });
+    await toggle.click();
+    await expect(dialog).toContainText(label === 'Seasonal mixes' ? label : 'Fresh Picks');
+    await expect(dialog).toContainText(/removes.*playlist/);
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(toggle).toBeChecked();
+  }
+  expect(writes).toHaveLength(0);
+  await page.getByRole('switch', { name: 'Enable Fresh Picks playlist' }).click();
+  const result = await save(dialog.getByRole('button', { name: 'Turn off', exact: true }));
+  expect(result.discovery_profiles.split(',').sort()).toEqual(['Adventurous', 'Conservative']);
+  expect(result.discovery_enabled).toBe(true);
   expect(writes).toHaveLength(1);
 });
 
@@ -264,15 +377,13 @@ test('new accounts can restrict automatic replacements without changing other ch
 });
 
 test('volume belongs to this browser while variety changes on the account', async ({ browser, page }) => {
-  const writes = trackWrites(page);
   const playback = page.locator('#settings-focus-playback');
   const volume = playback.getByRole('switch', { name: 'Keep volume consistent' });
   await expect(volume).toBeChecked();
   const variety = playback.getByRole('radiogroup', { name: 'Music variety' });
   await expect(variety.getByRole('radio', { name: 'Balanced' })).toBeChecked();
   await playback.getByRole('button', { name: 'Volume', exact: true }).click();
-  await expect(page.locator('#settings-focus-volume')).toContainText('This browser');
-  await expect(page.locator('#settings-focus-queue')).toContainText('Your account');
+  await expect(page.locator('#settings-focus-volume')).toBeFocused();
   const album = page.getByRole('radio', { name: 'By album' });
   await album.click();
   const level = page.getByRole('slider', { name: 'Volume adjustment in decibels' });
@@ -316,16 +427,17 @@ test('queue reset changes only timing after confirmation and preserves both prev
     endless_trigger_remaining: 4,
     endless_include_discovery: true,
   });
-  const writes = trackWrites(page);
   await page.goto('/settings?tab=advanced');
   await expect(page.locator('#settings-focus-ratings')).toBeVisible();
-  await page.getByRole('checkbox', { name: 'Show changed settings' }).check();
+  const changed = page.getByRole('switch', { name: 'Show changed settings' });
+  await changed.click();
+  await expect(changed).toBeChecked();
   await expect(page.locator('#settings-focus-ratings')).toBeHidden();
   await expect(page.locator('#settings-focus-history')).toBeVisible();
   await page.locator('#settings-focus-queue').click();
   const reset = page.getByRole('button', { name: 'Restore defaults', exact: true });
   await reset.click();
-  await expect(page.getByText('Restore defaults · Your account')).toBeVisible();
+  await expect(page.locator('#settings-editor-queue').getByRole('listitem')).toHaveCount(2);
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   expect(writes).toHaveLength(0);
   await reset.click();
@@ -343,7 +455,6 @@ test('queue reset changes only timing after confirmation and preserves both prev
 });
 
 test('the palette opens preview history without giving consent and a failed revoke can be retried', async ({ page }) => {
-  const writes = trackWrites(page);
   const before = await settings(page);
   await expect(page.getByRole('tabpanel').getByRole('switch', { name: 'Keep playing when the queue ends' })).toBeVisible();
   await page.keyboard.press('Control+k');
@@ -354,7 +465,7 @@ test('the palette opens preview history without giving consent and a failed revo
   await expect(page.locator('#settings-focus-history')).toBeFocused();
   const consent = page.getByRole('switch', { name: historyLabel });
   await expect(consent).not.toBeChecked();
-  await expect(consent).toHaveAccessibleDescription(/drop them later.*linked services/);
+  await expect(consent).toHaveAccessibleDescription(/drop the song later.*linked services.*won’t remove previous plays/);
   expect(writes).toHaveLength(0);
   await save(consent);
   expect(writes).toHaveLength(1);
@@ -382,7 +493,6 @@ test('the palette opens preview history without giving consent and a failed revo
 });
 
 test('an older server cannot offer an unsupported preview history switch', async ({ page }) => {
-  const writes = trackWrites(page);
   await page.route('**/api/settings', async (route) => {
     const response = await route.fetch();
     const json = await response.json();
@@ -404,7 +514,6 @@ test('an older server cannot offer an unsupported preview history switch', async
 
 test('a failed settings read leaves the existing deletion policy untouched until retry', async ({ context, page }) => {
   await updateSettings(context, { auto_delete_enabled: true });
-  const writes = trackWrites(page);
   await page.route('**/api/settings', (route) => route.fulfill({ status: 503 }));
   await page.goto('/settings?tab=library');
   const panel = page.getByRole('tabpanel');
@@ -429,7 +538,6 @@ test('shared music alerts wait for a gesture and respect a browser denial', asyn
       },
     });
   });
-  const writes = trackWrites(page);
   await page.reload();
   const alerts = page.getByRole('switch', { name: 'Browser notifications for shared music' });
   const allow = page.getByRole('button', { name: 'Allow alerts' });

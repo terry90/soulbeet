@@ -8,6 +8,7 @@ import {
   freshSession,
   performSearch,
   searchTrackSources,
+  shellPositions,
 } from '../helpers/app.js';
 import { expectFileAppears, importedTrackPath } from '../helpers/files.js';
 import { assertNoExcessiveTextCropping } from '../helpers/text-truncation-guard.js';
@@ -122,6 +123,26 @@ test('shows 5-tab mobile nav and opens Settings from the top bar gear', async ({
     await expect(page.locator(`#settings-panel-${section}`)).toBeVisible();
     await expect(picker).toBeFocused();
     await assertNoExcessiveTextCropping(page, `mobile-settings-${section}`);
+    if (section === 'discovery') {
+      const history = page.getByRole('button', { name: /Include Discovery previews in listening history/ });
+      const status = history.getByText('Off', { exact: true });
+      const lines = await status.evaluate(
+        (el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight),
+      );
+      expect(lines).toBeCloseTo(1, 0);
+      const row = page.getByRole('button', { name: 'Fresh Picks', exact: true });
+      const positions = await shellPositions(page);
+      await row.tap();
+      await expect(row).toHaveAttribute('aria-expanded', 'true');
+      await expect(picker).toHaveValue('discovery');
+      await expect(page.locator('#discovery-tracks')).toBeEditable();
+      await assertNoExcessiveTextCropping(page, 'mobile-settings-mix');
+      expect(await shellPositions(page)).toEqual(positions);
+      await row.tap();
+      await expect(row).toHaveAttribute('aria-expanded', 'false');
+      expect(await shellPositions(page)).toEqual(positions);
+      await picker.focus();
+    }
   }
   await page.locator('#settings-focus-history').tap();
   await expect(page.getByRole('switch', { name: 'Include Discovery previews in listening history' })).toBeVisible();

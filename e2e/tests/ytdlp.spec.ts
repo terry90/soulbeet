@@ -4,7 +4,7 @@
 // the status line. It switches a backend for the whole instance and ends with YouTube Music
 // paused for an hour, so the project runs alone, after the archive.
 
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 import {
   freshSession,
@@ -49,6 +49,46 @@ test('an admin turns YouTube Music on and the status line shows it online and lo
     timeout: 30_000,
   });
   await expect(page.getByText('SOULSEEK ONLINE', { exact: true })).toBeVisible();
+});
+
+function qualityBounds(group: Locator) {
+  return group.evaluate((el) => {
+    const bounds = el.getBoundingClientRect();
+    const choices = Array.from(el.querySelectorAll('[role=radio]'), (radio) => radio.getBoundingClientRect());
+    return {
+      x: bounds.x,
+      width: bounds.width,
+      left: choices[0]!.left - bounds.left,
+      right: bounds.right - choices.at(-1)!.right,
+      rows: new Set(choices.map((choice) => choice.top)).size,
+      minTarget: Math.min(...choices.map((choice) => Math.min(choice.width, choice.height))),
+    };
+  });
+}
+
+test('quality controls align and fit their choices on desktop and phones', async ({ context, page }) => {
+  await freshSession(context, page, 'quality-layout');
+  await openSettings(page);
+  await openLibraryTab(page);
+  const fallback = page.getByRole('radiogroup', { name: `When only ${YOUTUBE} has it` });
+  const upgrades = page.getByRole('radiogroup', { name: 'Improve audio quality automatically' });
+  await expect(fallback.getByRole('radio')).toHaveText(['Never', 'Ask', 'Automatically']);
+  await expect(upgrades.getByRole('radio')).toHaveText(['Off', 'Favorites and kept songs', 'All eligible songs']);
+  await page.evaluate(() => document.fonts.ready);
+
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    const [first, second] = await Promise.all([qualityBounds(fallback), qualityBounds(upgrades)]);
+    for (const group of [first, second]) {
+      expect(group.left).toBeCloseTo(4, 0);
+      expect(group.right).toBeCloseTo(group.left, 0);
+      expect(group.rows).toBe(1);
+      expect(group.minTarget).toBeGreaterThanOrEqual(44);
+      expect(group.x + group.width).toBeLessThanOrEqual(width);
+    }
+    expect(first.x).toBeCloseTo(second.x, 0);
+    if (width === 390) expect(first.width).toBeCloseTo(second.width, 0);
+  }
 });
 
 test('an album only YouTube Music has is offered as lossy, and the pick imports', async ({
