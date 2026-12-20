@@ -972,17 +972,14 @@
   .min-h-0 {
     min-height: 0px;
   }
-  .min-h-9 {
-    min-height: calc(var(--spacing) * 9);
-  }
-  .min-h-10 {
-    min-height: calc(var(--spacing) * 10);
-  }
   .min-h-11 {
     min-height: calc(var(--spacing) * 11);
   }
   .min-h-14 {
     min-height: calc(var(--spacing) * 14);
+  }
+  .min-h-\[22px\] {
+    min-height: 22px;
   }
   .min-h-\[24px\] {
     min-height: 24px;
@@ -2935,9 +2932,6 @@
   .pr-9 {
     padding-right: calc(var(--spacing) * 9);
   }
-  .pr-10 {
-    padding-right: calc(var(--spacing) * 10);
-  }
   .pr-11 {
     padding-right: calc(var(--spacing) * 11);
   }
@@ -2946,6 +2940,9 @@
   }
   .pr-\[6px\] {
     padding-right: 6px;
+  }
+  .pr-\[48px\] {
+    padding-right: 48px;
   }
   .pr-\[calc\(0\.75rem\+env\(safe-area-inset-right\,0px\)\)\] {
     padding-right: calc(0.75rem + env(safe-area-inset-right,0px));
@@ -3339,8 +3336,8 @@
   .break-all {
     word-break: break-all;
   }
-  .\!whitespace-normal {
-    white-space: normal !important;
+  .whitespace-normal {
+    white-space: normal;
   }
   .whitespace-nowrap {
     white-space: nowrap;
