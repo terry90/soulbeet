@@ -10,6 +10,7 @@ pub mod ffi;
 mod history;
 pub mod locale;
 mod mixes;
+pub mod resume;
 pub mod models;
 pub mod notifications;
 pub mod outbox;
@@ -82,6 +83,8 @@ pub struct SoulbeetCore {
     cache: CacheManager,
     outbox: MutationOutbox,
     discovery_play_lock: tokio::sync::Mutex<()>,
+    resume_lock: tokio::sync::Mutex<()>,
+    resume_sync: tokio::sync::Mutex<()>,
     mix_settings: tokio::sync::Mutex<Option<mixes::ConfirmedSettings>>,
     search: SearchEngine,
     share: ShareClient,
@@ -219,6 +222,8 @@ impl SoulbeetCore {
             cache,
             outbox,
             discovery_play_lock: tokio::sync::Mutex::new(()),
+            resume_lock: tokio::sync::Mutex::new(()),
+            resume_sync: tokio::sync::Mutex::new(()),
             mix_settings: tokio::sync::Mutex::new(None),
             search,
             share,

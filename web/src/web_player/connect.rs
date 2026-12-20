@@ -1326,6 +1326,7 @@ pub(super) fn dispatch_remote_player_command(
         PlayerCommand::LoadQueue {
             tracks,
             start_index,
+            start_position_ms,
             autoplay,
         } => {
             let (song_ids, resolved_start) =
@@ -1336,7 +1337,7 @@ pub(super) fn dispatch_remote_player_command(
                     command: ConnectCommand::LoadQueue {
                         song_ids,
                         start_index: resolved_start,
-                        start_position_ms: 0,
+                        start_position_ms,
                         autoplay,
                     },
                 });

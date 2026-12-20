@@ -64,6 +64,7 @@ pub struct PlayerTrack {
     pub id: String,
     pub title: String,
     pub artist: String,
+    pub album_id: Option<String>,
     pub album: Option<String>,
     pub cover_art_url: Option<String>,
     pub cover_art_id: Option<String>,
@@ -146,6 +147,7 @@ pub enum PlayerCommand {
     LoadQueue {
         tracks: Vec<PlayerTrack>,
         start_index: usize,
+        start_position_ms: u64,
         autoplay: bool,
     },
     /// Jumps directly to an existing linear queue slot without reshuffling or clearing
@@ -795,6 +797,7 @@ impl PlayerState {
             PlayerCommand::LoadQueue {
                 tracks,
                 start_index,
+                start_position_ms,
                 autoplay,
             } => {
                 self.autoplay_blocked = false;
@@ -819,6 +822,7 @@ impl PlayerState {
                 }
                 self.record_session_id(&tracks[idx].id);
                 self.select_queue_index(idx, next_status, position_secs, duration_secs);
+                *position_secs = *start_position_ms as f64 / 1000.0;
                 self.sync_shuffle_order();
             }
             PlayerCommand::SelectQueueIndex(idx) => {
@@ -2329,6 +2333,7 @@ impl PlayerContext {
         self.dispatch(PlayerCommand::LoadQueue {
             tracks: vec![track],
             start_index: 0,
+            start_position_ms: 0,
             autoplay,
         });
     }
@@ -2349,7 +2354,19 @@ impl PlayerContext {
         self.dispatch(PlayerCommand::LoadQueue {
             tracks,
             start_index,
+            start_position_ms: 0,
             autoplay,
+        });
+    }
+
+    pub fn resume_collection(&self, tracks: Vec<PlayerTrack>, point: &shared::resume::ResumePoint) {
+        let ids = tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>();
+        let (start_index, start_position_ms) = point.target(&ids);
+        self.dispatch(PlayerCommand::LoadQueue {
+            tracks,
+            start_index,
+            start_position_ms,
+            autoplay: true,
         });
     }
 
@@ -2941,6 +2958,7 @@ mod tests {
             &PlayerCommand::LoadQueue {
                 tracks: vec![track("a", 180), track("b", 210)],
                 start_index: 1,
+                start_position_ms: 0,
                 autoplay: false,
             },
             &mut pos,
@@ -2955,6 +2973,7 @@ mod tests {
             &PlayerCommand::LoadQueue {
                 tracks: vec![track("a", 180), track("b", 210)],
                 start_index: 0,
+                start_position_ms: 0,
                 autoplay: true,
             },
             &mut pos,
@@ -3248,6 +3267,7 @@ mod tests {
             PlayerCommand::LoadQueue {
                 tracks: vec![track("a", 100), track("b", 120)],
                 start_index: 0,
+                start_position_ms: 0,
                 autoplay: false,
             },
             PlayerCommand::Next,

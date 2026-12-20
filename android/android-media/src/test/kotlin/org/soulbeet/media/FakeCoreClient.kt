@@ -179,6 +179,9 @@ open class FakeCoreClient : CoreClient {
 
     override suspend fun getArtist(artistId: String): FfiArtist? = artistsById[artistId]
 
+    override suspend fun recordListen(listen: org.soulbeet.core.FfiListen) = Unit
+    override suspend fun syncResumePoints() = Unit
+    override suspend fun resumeTiles(): List<org.soulbeet.core.FfiResumeTile> = emptyList()
     override suspend fun listPlaylists(): List<FfiPlaylist> = playlists.toList()
 
     override suspend fun deleteAlbumLocal(albumId: String): Boolean {

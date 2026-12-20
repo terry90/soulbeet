@@ -1141,6 +1141,7 @@ class FormattingAndThemeTest {
         assertNull(resolvePlaylistSleeveSlug("[T] 3+ Stars - Random", slug = null, kind = "smart"))
         assertNull(resolvePlaylistSleeveSlug("[T] 3+ Stars - Rotation 2 days", slug = null, kind = "smart"))
         assertNull(resolvePlaylistSleeveSlug("Road Trip", slug = null, kind = "user"))
+        assertNull(resolvePlaylistSleeveSlug("Late Night Drive", kind = "user"))
         assertNull(resolvePlaylistSleeveSlug("Summer Holiday Roadtrip", slug = null, kind = "user"))
         assertNull(resolvePlaylistSleeveSlug("Noel Gallagher Essentials", slug = null, kind = "user"))
 

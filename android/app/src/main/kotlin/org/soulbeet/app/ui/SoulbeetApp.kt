@@ -462,7 +462,7 @@ private fun MainStudioShell(
                         state = state,
                         artAuthority = viewModel.artAuthority,
                         bottomContentPadding = contentPadding,
-                        onPlayContainer = viewModel::playContainer,
+                        onResumeItem = viewModel::resumeItem,
                         onOpenMix = viewModel::openMixDetail,
                         onPlayMix = viewModel::playContextualMix,
                         onOpenTriage = { viewModel.selectTab(AppTab.DISCOVER) },

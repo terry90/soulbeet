@@ -742,6 +742,46 @@ pub async fn curation_drop_album(
     Ok(outcome.result)
 }
 
+#[cfg(feature = "server")]
+mod resume;
+
+#[get("/api/client/resume?expected_user_id", auth: AuthSession)]
+pub async fn get_resume_points(
+    expected_user_id: String,
+) -> Result<Vec<shared::resume::ResumePoint>, ServerFnError> {
+    if expected_user_id != auth.0.user_id {
+        return Err(forbidden_error("Account changed"));
+    }
+    let mut conn = crate::db::DB.acquire().await.map_err(server_error)?;
+    resume::read(&mut conn, &auth.0.user_id)
+        .await
+        .map_err(server_error)
+}
+
+#[post("/api/client/resume", auth: AuthSession, headers: axum::http::HeaderMap)]
+pub async fn save_resume_points(
+    expected_user_id: String,
+    points: Vec<shared::resume::ResumePoint>,
+) -> Result<Vec<shared::resume::ResumePoint>, ServerFnError> {
+    if is_cross_site_fetch(&headers) || expected_user_id != auth.0.user_id {
+        return Err(forbidden_error("Account changed"));
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    if points.is_empty()
+        || points.len() > shared::resume::CAPACITY
+        || points
+            .iter()
+            .any(|p| !p.valid() || p.played_at_ms > now + 60_000)
+    {
+        return Err(crate::server_fns::bad_request_error(
+            "Invalid playback position",
+        ));
+    }
+    resume::save(&crate::db::DB, &auth.0.user_id, points)
+        .await
+        .map_err(server_error)
+}
+
 #[cfg(all(test, feature = "server"))]
 mod tests {
     use super::*;

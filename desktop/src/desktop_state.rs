@@ -846,6 +846,7 @@ pub fn local_track_to_player_track(
         id: track.id.clone(),
         title: track.title.clone(),
         artist: track.artist_name.clone(),
+        album_id: track.album_id.clone(),
         album: (!track.album_name.trim().is_empty()).then(|| track.album_name.clone()),
         cover_art_url: desktop_cover_art_url(track.cover_art_id.as_deref()),
         cover_art_id: track.cover_art_id.clone(),
@@ -890,6 +891,7 @@ pub fn discovery_to_player_track(
         id: song_id.clone(),
         title: disc.title.clone(),
         artist: disc.artist.clone(),
+        album_id: None,
         album: disc
             .album
             .clone()
@@ -950,6 +952,7 @@ pub fn endless_track_to_player_track(
         id: track.song_id.clone(),
         title: track.title.clone(),
         artist: track.artist.clone(),
+        album_id: None,
         album: track
             .album
             .as_deref()
@@ -1505,12 +1508,14 @@ pub async fn load_tracks_for_album(core: &SoulbeetCore, album_id: &str) -> Vec<P
 }
 
 pub async fn load_tracks_for_playlist(core: &SoulbeetCore, playlist_id: &str) -> Vec<PlayerTrack> {
-    let cached_ids = load_cached_track_ids(core).await;
     let disc_map = load_pending_discovery_map(core).await;
     let rows = client_core::db::list_tracks_for_playlist(core.pool(), playlist_id)
         .await
         .unwrap_or_default();
 
+    let cached_ids = core.auto_browse()
+        .offline_track_set_for(rows.iter().map(|track| track.id.as_str()))
+        .await.unwrap_or_default();
     rows.iter()
         .map(|t| local_track_to_player_track(t, &cached_ids, &disc_map))
         .collect()
@@ -3704,6 +3709,7 @@ impl DesktopStudio {
             PlayerCommand::LoadQueue {
                 tracks,
                 start_index,
+                start_position_ms,
                 autoplay,
             } => {
                 let (song_ids, idx) = collect_playable_song_ids(&tracks, start_index);
@@ -3715,7 +3721,7 @@ impl DesktopStudio {
                     ConnectCommandDto::LoadQueue {
                         song_ids,
                         start_index: idx,
-                        start_position_ms: 0,
+                        start_position_ms,
                         autoplay,
                     },
                 );
@@ -4154,12 +4160,13 @@ impl DesktopStudio {
                 self.schedule_gapless_prefetch(player);
                 self.maybe_trigger_endless_refill(player);
             }
-            PlayerCommand::LoadQueue { autoplay, .. } => {
+            PlayerCommand::LoadQueue { autoplay, start_position_ms, .. } => {
                 self.resume_on_endless_append.set(false);
                 self.endless_empty_key.set(None);
                 self.endless_retry_after.set(None);
                 if let Some(track) = next_track {
-                    self.load_current_track_in_mpv(player, track, !autoplay, None);
+                    let seek = (start_position_ms > 0).then_some(start_position_ms as f64 / 1000.0);
+                    self.load_current_track_in_mpv(player, track, !autoplay, seek);
                     if autoplay {
                         self.maybe_trigger_endless_refill(player);
                     }
@@ -9091,6 +9098,7 @@ async fn fetch_remote_subsonic_song(
         } else {
             song.artist
         },
+        album_id: None,
         album: album_opt,
         cover_art_url: desktop_cover_art_url(cover_id.as_deref()),
         cover_art_id: cover_id,
@@ -11616,6 +11624,7 @@ mod tests {
             id: "song-123".into(),
             title: "Owned Song".into(),
             artist: "Artist".into(),
+            album_id: None,
             album: Some("Album".into()),
             cover_art_url: None,
             cover_art_id: None,

@@ -365,7 +365,7 @@ internal fun resolvePlaylistSleeveSlug(
         lowerName.contains("morning boost") || lowerName == "morning" -> "morning"
         lowerName.contains("deep focus") || lowerName == "focus" -> "focus"
         lowerName.contains("dinner groove") -> "dinner_groove"
-        lowerName.contains("late night") -> "late_night"
+        lowerName == "late night" -> "late_night"
         lowerName.contains("rainy day") -> "rainy_day"
         lowerName.contains("snow day") -> "snow_day"
         lowerName.contains("storm night") -> "storm_night"

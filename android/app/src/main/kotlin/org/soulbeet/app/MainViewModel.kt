@@ -205,6 +205,11 @@ data class QuickResumeItem(
     val isPlaylist: Boolean = false,
     val playlistSlug: String? = null,
     val playlistKind: String? = null,
+    val songId: String = "",
+    val index: Int = 0,
+    val positionMs: Long = 0,
+    val durationMs: Long = 0,
+    val finishing: Boolean = false,
 )
 
 data class TriageCardItem(
@@ -1096,6 +1101,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val cachePolicyMutex = Mutex()
     private val sessionGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private var resumeJob: Job? = null
+    private val resumeRevision = java.util.concurrent.atomic.AtomicLong()
+
     private val librarySnapshotGen = java.util.concurrent.atomic.AtomicLong(0L)
     private val localeChangeGen = java.util.concurrent.atomic.AtomicLong(0L)
     internal var localePreferenceJob: Job? = null
@@ -1378,6 +1386,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        soulbeetApp?.listeningHistory?.let { history ->
+            viewModelScope.launch {
+                history.revision.collect { refreshResume(sync = false) }
+            }
+        }
+
         // Observe shared playback state from SoulbeetMediaLibraryService.
         viewModelScope.launch {
             SoulbeetMediaRepository.shared.playbackState.collectLatest { pb ->
@@ -1641,6 +1655,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (core != null) {
                     syncActiveLocaleToCore(core, snapshotCfg.localePreference)
                     attachCoreListener(core)
+                    refreshResume()
                     pushWeatherCoordinatesToCore(core, snapshotCfg)
                     refreshEndlessSettingsFromCore(core, replay = true)
                     refreshLibrarySnapshot()
@@ -1922,6 +1937,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     warmCoverArtInBackground(core)
                 }
                 refreshLibrarySnapshot()
+                refreshResume()
                 refreshRemoteDiscoveryData(savedConfig)
                 val switchedAccount = withContext(ioDispatcher) {
                     runCatching {
@@ -1976,6 +1992,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun disconnectSession() {
+        resumeJob?.cancel()
         val currentConfig = _uiState.value.config
         sessionGen.incrementAndGet()
         resetDiscoveryHistory()
@@ -2224,6 +2241,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // =========================================================================
 
     fun selectTab(tab: AppTab) {
+        if (tab == AppTab.HOME) refreshResume()
         _uiState.update { it.copy(selectedTab = tab) }
         val snap = _uiState.value
         if (tab == AppTab.DISCOVER &&
@@ -2372,6 +2390,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            if (!next) refreshResume()
             if (next) discoveryMixEditor.invalidate()
             if (_uiState.value.showSettingsSheet) refreshDiscoveryHistory()
             val shouldReloadTracks = _uiState.value.libraryCategory == LibraryCategory.TRACKS ||
@@ -4248,6 +4267,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onAppForegrounded() {
+        if (_uiState.value.selectedTab == AppTab.HOME) refreshResume()
         mediaBridge.connect()
         reconnectConnect(force = false)
         val cfg = _uiState.value.config
@@ -4501,6 +4521,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (sessionGen.get() != session) return@launch
                 reconcileLocaleFromCore(core, localeGenBefore)
                 refreshLibrarySnapshot()
+                refreshResume()
                 refreshRemoteDiscoveryData()
                 warmCoverArtInBackground(core)
                 showNotice(LocalizedContext.wrapSaved(appContext).getString(R.string.android_library_refresh_done))
@@ -5297,6 +5318,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             expectedQueueIds = expectedQueueIds,
             commitOnTransitionOnly = !commitImmediately,
         )
+        soulbeetApp?.listeningHistory?.expect(pendingOriginDispatch)
         if (commitImmediately) {
             _uiState.update { it.copy(playbackOrigin = origin) }
         }
@@ -5324,6 +5346,61 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    private fun refreshResume(sync: Boolean = true) {
+        val core = coreClientProvider() ?: return
+        val session = sessionGen.get()
+        viewModelScope.launch(ioDispatcher) {
+            if (sync && !_uiState.value.config.offlineOnly) runCatching { core.syncResumePoints() }
+            val revision = resumeRevision.incrementAndGet()
+            val tiles = runCatching { core.resumeTiles() }.getOrNull() ?: return@launch
+            if (sessionGen.get() != session || core !== coreClientProvider()) return@launch
+            _uiState.update { state ->
+                if (revision != resumeRevision.get()) state
+                else state.copy(quickResume = tiles.homeItems(state.config.offlineOnly, state.offlineTrackIds))
+            }
+        }
+    }
+
+    fun resumeItem(item: QuickResumeItem) {
+        resumeJob?.cancel()
+        val state = _uiState.value
+        if (item.isCurrent(state)) {
+            if (!state.playback.isPlaying && item.positionMs > 0 && abs(item.positionMs - state.playback.positionMs) > 1000) {
+                seekTo(item.positionMs)
+            }
+            togglePlayPause()
+            return
+        }
+        val core = coreClientProvider() ?: return
+        val session = sessionGen.get()
+        resumeJob = viewModelScope.launch {
+            val id = item.id.substringAfter(':')
+            val songs = withContext(ioDispatcher) {
+                runCatching {
+                    if (item.isPlaylist) core.listTracksByPlaylist(id) else core.listTracksByAlbum(id)
+                }.getOrDefault(emptyList())
+            }
+            val latest = _uiState.value
+            if (session != sessionGen.get() || latest.controlledDeviceId != state.controlledDeviceId ||
+                latest.playback.queueTrackIds != state.playback.queueTrackIds
+            ) return@launch
+            val playable = if (latest.config.offlineOnly) songs.filter { it.id in latest.offlineTrackIds } else songs
+            if (playable.isEmpty()) {
+                val message = if (item.isPlaylist) R.string.android_library_empty_playlist_tracks else R.string.android_library_empty_album_tracks
+                showNotice(LocalizedContext.wrapSaved(appContext).getString(message), isError = true)
+                refreshResume()
+                return@launch
+            }
+            val (index, position) = item.target(playable.map { it.id })
+            val origin = when {
+                !item.isPlaylist -> PlaybackOrigin.NonMix
+                item.playlistSlug != null -> PlaybackOrigin.Mix(item.playlistSlug, id)
+                else -> PlaybackOrigin.Playlist(id)
+            }
+            playQueue(playable, index, item.title, origin, isAlbumContext = !item.isPlaylist, startPositionMs = position)
+        }
+    }
+
     fun playQueue(
         tracks: List<FfiTrack>,
         startIndex: Int = 0,
@@ -5331,12 +5408,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         origin: PlaybackOrigin = PlaybackOrigin.NonMix,
         shuffle: Boolean? = null,
         isAlbumContext: Boolean = false,
+        startPositionMs: Long = 0,
     ) {
         if (tracks.isEmpty()) return
         if (_uiState.value.isRemoteControlling && sendRemoteLoadQueue(
                 songIds = tracks.map { it.id },
                 startIndex = startIndex.coerceIn(0, tracks.lastIndex),
                 shuffle = shuffle,
+                startPositionMs = startPositionMs,
             )
         ) {
             return
@@ -5368,7 +5447,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             expectedQueueIds = playable.map { it.id },
             commitImmediately = true,
         )
-        mediaBridge.playQueue(
+        mediaBridge.playQueueAtPosition(
+            startPositionMs = startPositionMs,
             tracks = playable,
             startIndex = adjustedStart,
             offlineIds = offlineIds,
@@ -9730,6 +9810,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         startIndex: Int,
         targetOverride: String? = null,
         shuffle: Boolean? = null,
+        startPositionMs: Long = 0,
     ): Boolean {
         if (songIds.isEmpty()) return false
         val targetId = targetOverride ?: _controlledDeviceId.value ?: return false
@@ -9740,7 +9821,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val loadCommand = FfiConnectCommand.LoadQueue(
             songIds = songIds,
             startIndex = safeIdx.toUInt(),
-            startPositionMs = 0uL,
+            startPositionMs = startPositionMs.coerceAtLeast(0).toULong(),
             autoplay = true,
         )
         viewModelScope.launch(Dispatchers.IO) {
@@ -10360,38 +10441,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 offlineIds = offlineIds,
             )
 
-            val userPlaylists = playlists.filter { it.kind == "user" }
-            val quickItems = buildList {
-                for (pl in userPlaylists.take(4)) {
-                    val pinned = pins.any { it.target == FfiPinTarget.Playlist(pl.id) }
-                    add(
-                        QuickResumeItem(
-                            id = "pl:${pl.id}",
-                            title = pl.name,
-                            subtitle = "${pl.songCount} tracks",
-                            coverArtId = pl.coverArtId,
-                            isOfflineReady = pinned,
-                            containerMediaId = "${AutoBrowseTree.PREFIX_PLAYLIST}${pl.id}",
-                            isPlaylist = true,
-                            playlistSlug = pl.slug,
-                            playlistKind = pl.kind,
-                        ),
-                    )
-                }
-                for (al in albums.take(6 - size)) {
-                    val pinned = pins.any { it.target == FfiPinTarget.Album(al.id) }
-                    add(
-                        QuickResumeItem(
-                            id = "al:${al.id}",
-                            title = al.name,
-                            subtitle = al.artistName,
-                            coverArtId = al.coverArtId,
-                            isOfflineReady = pinned,
-                            containerMediaId = "${AutoBrowseTree.PREFIX_ALBUM}${al.id}",
-                        ),
-                    )
-                }
-            }.take(6)
+            val quickRevision = resumeRevision.get()
+            val quickItems = runCatching { core.resumeTiles() }.getOrDefault(emptyList())
+                .homeItems(_uiState.value.config.offlineOnly, offlineIds)
 
             val recent = (starred.take(8) + offlineTrackObjs.take(8))
                 .distinctBy { it.id }
@@ -10750,7 +10802,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 state.copy(
                     hasLoadedLibrarySnapshot = true,
                     libraryOpenFailed = false,
-                    quickResume = quickItems,
+                    quickResume = if (quickRevision == resumeRevision.get()) quickItems else state.quickResume,
                     playlists = playlists,
                     artists = artists,
                     albums = albums,

@@ -6,6 +6,14 @@ Desktop and Android use `lib/client-core` to mirror your library in SQLite, cach
 
 If the server cannot refresh the mix list, Desktop and Android keep the last synced mixes, their pins and songs downloaded just for those mixes. A successful refresh removes mixes that are no longer active.
 
+## Jump Back In
+
+On Home, choose Play beside an album, playlist or mix you listened to recently. On Android, tap the row. The song title, elapsed time and progress bar show where you stopped. If that song is already playing from the same collection, the control pauses it and keeps your queue intact.
+
+Home shows up to six collections. Soulbeet saves a position after the first few seconds, about every 15 seconds during playback, and when you pause or change songs. A song in its final seconds advances to the next one, or back to the beginning if the collection has ended. After a playlist changes, Soulbeet looks up the song by its ID before seeking. Older album plays from your library may appear without a saved time.
+
+Open Home on another player signed in to the same Soulbeet account to pick up a saved position. This needs a server and players that support Jump Back In. Desktop and Android keep positions locally while offline and send changes when you reconnect. In Offline Only, the shelf shows items with a downloaded song. Discovery previews and songs added automatically by Endless do not create bookmarks.
+
 ## Settings across devices
 
 Some choices follow you when you change players. Others stay where you made them. No single switch changes how all your settings sync.

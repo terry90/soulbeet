@@ -140,6 +140,7 @@ fn DesktopShell() -> Element {
     let t = use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
+    views::home::use_resume_recorder(studio, player);
     // Menu bar status item and app menu "Mini Player" (Shift+Cmd+M). Unconditional on every
     // render: the cfg is compile time, so the hook order never changes.
     #[cfg(target_os = "macos")]

@@ -129,6 +129,7 @@ fn library_song_to_player_track_localized(item: &LibrarySongItem, t: Translator)
         id: item.id.clone(),
         title: item.title.clone(),
         artist,
+        album_id: item.album_id.clone(),
         album,
         cover_art_url,
         cover_art_id: (!cover_id.is_empty()).then_some(cover_id),

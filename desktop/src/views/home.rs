@@ -1,4 +1,4 @@
-//! Desktop Studio Home View: powered directly by local SQLite `SoulbeetCore` (0ms offline).
+//! Home reads local library data while account bookmarks sync in the background.
 
 use client_core::models::PinTarget;
 use dioxus::prelude::*;
@@ -7,8 +7,100 @@ use ui::{
     IconPlay, IconRefreshCw, StudioNavSection, TrackRow, TrackRowState,
 };
 
-use crate::desktop_state::{load_home_snapshot, use_desktop_studio, HomeSnapshot};
+use crate::desktop_state::{
+    desktop_cover_art_url, filter_tracks_for_offline_play, load_home_snapshot, load_tracks_for_album,
+    load_tracks_for_playlist, use_desktop_studio, DesktopStudio, HomeSnapshot,
+};
+use ui::resume::{Card, ResumeCard};
+use ui::PlayerContext;
 use crate::local_album::{play_local_album, LocalAlbumCard};
+
+#[derive(Clone, Copy)]
+struct ResumeRevision(Signal<u64>);
+
+impl ResumeRevision {
+    fn refresh(mut self) {
+        let next = self.0.peek().wrapping_add(1);
+        self.0.set(next);
+    }
+}
+
+pub fn use_resume_recorder(studio: DesktopStudio, player: PlayerContext) {
+    let revision = use_context_provider(|| ResumeRevision(Signal::new(0)));
+    ui::resume::use_listens(player, move |p| {
+        let Some(core) = studio.core.peek().clone() else {
+            return;
+        };
+        spawn(async move {
+            let listen = client_core::resume::FfiListen {
+                song_id: p.song_id,
+                playlist_id: p.playlist.then_some(p.collection_id),
+                index: p.index,
+                position_ms: p.position_ms,
+                duration_ms: p.duration_ms,
+                played_at_ms: p.played_at_ms,
+            };
+            if core.record_listen(listen).await.is_ok() {
+                revision.refresh();
+                let _ = core.sync_resume_points().await;
+            }
+        });
+    });
+}
+
+fn use_resume_cards(studio: DesktopStudio, player: PlayerContext) -> Vec<Card> {
+    let revision = use_context::<ResumeRevision>();
+    use_resource(move || {
+        let core = studio.core.read().clone();
+        let offline = player.offline_only();
+        let _ = (studio.library_revision)();
+        async move {
+            if let Some(core) = core {
+                if !offline && core.sync_resume_points().await.is_ok() {
+                    revision.refresh();
+                }
+            }
+        }
+    });
+    let items = use_resource(move || {
+        let core = studio.core.read().clone();
+        let _ = ((revision.0)(), (studio.library_revision)());
+        let offline = player.offline_only();
+        async move {
+            let Some(core) = core else { return Vec::new() };
+            let tiles = core.resume_tiles().await.unwrap_or_default();
+            let available = if offline {
+                core.auto_browse()
+                    .offline_track_set_for(tiles.iter().map(|t| t.song_id.as_str()))
+                    .await
+                    .unwrap_or_default()
+            } else {
+                Default::default()
+            };
+            tiles
+                .into_iter()
+                .filter(|t| !offline || available.contains(&t.song_id))
+                .take(shared::resume::VISIBLE)
+                .map(|t| Card {
+                    point: shared::resume::ResumePoint {
+                        collection_id: t.collection_id,
+                        playlist: t.playlist,
+                        song_id: t.song_id,
+                        index: t.index,
+                        position_ms: t.position_ms,
+                        duration_ms: t.duration_ms,
+                        ..Default::default()
+                    },
+                    title: t.title,
+                    subtitle: t.subtitle,
+                    slug: t.slug,
+                    cover: desktop_cover_art_url(t.cover_art_id.as_deref()),
+                })
+                .collect()
+        }
+    });
+    items().unwrap_or_default()
+}
 
 #[component]
 pub fn HomeView() -> Element {
@@ -31,6 +123,50 @@ pub fn HomeView() -> Element {
         }
     });
 
+    let cards = use_resume_cards(studio, player);
+    let mut resume_request = use_signal(|| 0u64);
+    let play_card = use_callback(move |card: Card| {
+        let request = resume_request.peek().wrapping_add(1);
+        resume_request.set(request);
+        if card.toggle_current(player) {
+            return;
+        }
+        let Some(core) = studio.core.peek().clone() else {
+            return;
+        };
+        let generation = player.state_signal().peek().queue_generation;
+        let device = player.remote_device_id();
+        spawn(async move {
+            let id = &card.point.collection_id;
+            let tracks = if card.point.playlist {
+                load_tracks_for_playlist(&core, id).await
+            } else {
+                load_tracks_for_album(&core, id).await
+            };
+            if request != *resume_request.peek()
+                || generation != player.state_signal().peek().queue_generation
+                || device != player.remote_device_id()
+            {
+                return;
+            }
+            let tracks = filter_tracks_for_offline_play(tracks, player.offline_only());
+            if tracks.is_empty() {
+                studio.status_toast.set(Some(if card.point.playlist {
+                    t.home_no_playable_playlist_toast(&card.title)
+                } else {
+                    t.home_no_playable_album_toast(&card.title)
+                }));
+                return;
+            }
+            player.resume_collection(tracks, &card.point);
+            if card.point.playlist {
+                player.set_playback_source(card.slug, Some(id.clone()));
+            } else {
+                player.set_album_source(Some(id.clone()));
+            }
+        });
+    });
+
     let data = snapshot.read().clone().unwrap_or_default();
     let sync_st = studio.sync_status.read().clone();
     let current_id = player.current_track().map(|t| t.id);
@@ -42,7 +178,7 @@ pub fn HomeView() -> Element {
             div { class: "flex flex-wrap items-center justify-between gap-4",
                 div {
                     h2 { class: "text-[22px] font-bold tracking-[-0.02em] text-beet-text-primary",
-                        "{t.home_jump_back_in()}"
+                        "{t.nav_home()}"
                     }
                     p { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary mt-1",
                         "{t.home_desktop_library_stats(data.total_track_count, data.cached_track_count)}"
@@ -86,6 +222,39 @@ pub fn HomeView() -> Element {
                         onclick: move |_| studio.sync_now(true),
                         IconRefreshCw { size: 15 }
                         span { "{t.home_desktop_run_full_sync()}" }
+                    }
+                }
+            }
+
+            if !cards.is_empty() {
+                section { class: "space-y-3",
+                    h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
+                        "{t.home_jump_back_in()}"
+                    }
+                    div { class: "grid grid-cols-[repeat(auto-fit,minmax(min(100%,17rem),1fr))] gap-3",
+                        for item in cards {
+                            {
+                                let id = item.point.collection_id.clone();
+                                let playlist = item.point.playlist;
+                                let play = item.clone();
+                                rsx! {
+                                    ResumeCard {
+                                        key: "{playlist}-{item.point.collection_id}",
+                                        card: item.clone(),
+                                        on_play: move |_| play_card.call(play.clone()),
+                                        button {
+                                            r#type: "button", title: item.title.clone(),
+                                            class: "block w-full text-left text-[14px] font-semibold text-beet-text-primary truncate rounded-[4px] after:absolute after:inset-0 after:rounded-[14px] cursor-pointer",
+                                            onclick: move |_| {
+                                                if playlist { studio.open_playlist_detail(id.clone()); }
+                                                else { studio.open_album_detail(id.clone()); }
+                                            },
+                                            "{item.title}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

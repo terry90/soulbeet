@@ -1684,6 +1684,9 @@ class ConnectRemoteControlTest {
         override suspend fun listDiscoveryTriage(pendingOnly: Boolean): List<FfiDiscoveryTrack> = emptyList()
         override suspend fun listOfflineTracks(): List<FfiDownloadOutcome> = emptyList()
         override suspend fun listPinnedTargets(): List<FfiPinState> = emptyList()
+        override suspend fun recordListen(listen: org.soulbeet.core.FfiListen) = Unit
+        override suspend fun syncResumePoints() = Unit
+        override suspend fun resumeTiles(): List<org.soulbeet.core.FfiResumeTile> = emptyList()
         override suspend fun listPlaylists(): List<FfiPlaylist> = emptyList()
         override suspend fun listShareRecipients(songId: String?, albumId: String?): List<FfiShareRecipient> = emptyList()
         override suspend fun listStarredTracks(): List<FfiTrack> = emptyList()

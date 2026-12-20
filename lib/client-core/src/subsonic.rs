@@ -662,6 +662,8 @@ pub struct SubsonicAlbumDetail {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubsonicSong {
+    #[serde(default)]
+    pub played: Option<String>,
     pub id: String,
     pub title: String,
     #[serde(default)]
