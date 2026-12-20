@@ -167,11 +167,28 @@ Change tracks twice and return twice, then restart the app. Check the queue, pla
 
 ### Checking the Android player layout
 
-Run `./gradlew :app:testDebugUnitTest --tests '*NowPlayingSmallScreenComposeTest' --tests '*PlaybackSeekBarTest' --tests '*LocalizationOverflowComposeTest'` in `android/`. Set `SOULBEET_SCREENSHOT_DIR` to an absolute directory to save the full player test windows.
+On pull requests, the Android test job publishes an **android-player-states** artifact. Open the HTML file to compare the rendered controls, including other devices, playback states, long names, large text and touch feedback. Each image opens at full size. Add each new visual state to `MiniPlayerStatesTest` or `NowPlayingSmallScreenComposeTest` alongside the component change.
 
-Check the installed app with system bars visible. Try 400 × 400, 560 × 465, 594 × 570, 800 × 320 and a tall phone at normal and 150% text size. Rotate through both sides of a camera cutout. The usable area can be noticeably smaller than the screen.
+To generate the gallery from the repository root with the Android bindings installed, use an empty output folder so old captures cannot enter a new comparison.
 
-Check that Previous, Play or Pause, and Next stay visible while scrolling. Drag the seek bar, scroll vertically starting on it, then open Lyrics. Repeat while controlling another device and check the volume. Close the player and compare the divider gaps, both with a song loaded and after clearing the queue. With no song, only the tabs should remain.
+```bash
+mkdir -p android/app/build
+export SOULBEET_SCREENSHOT_DIR="$(mktemp -d "$PWD/android/app/build/player-states.XXXXXXXX")"
+(cd android && ./gradlew :app:testDebugUnitTest --rerun --tests '*MiniPlayerStatesTest' --tests '*NowPlayingSmallScreenComposeTest')
+python3 scripts/android_ui_gallery.py "$SOULBEET_SCREENSHOT_DIR"
+```
+
+Review the initial and scrolled states at full size. Compare the song, artwork, buttons and labels before and after each change. Keep checks for complete control bounds alongside screenshots. A partly visible control can still pass a visibility check.
+
+Check the installed app with system bars visible. Try 400 × 400, 560 × 465, 594 × 570, 800 × 320 and a tall phone at normal and 150% text size. Rotate through both sides of a camera cutout. With three-button navigation on the side, tap the center of the gear and verify that Settings opens.
+
+At 560 × 320 dp, control another player and open Library. With a 24 dp side cutout and 24 dp bars at the top and bottom, scroll to a playlist. At both normal and 150% text size, check that the playlist row fits above the player and opens on tap. Check the same row with three-button navigation on the side. The device name should be visible beside the arrow, and tapping it should open Devices.
+
+At 320 × 560 dp with a 48 dp cutout and a 24 dp gesture bar, check that all five rating stars fit above the local playback controls. When controlling another player, check both timestamps and the full volume control, then scroll to the ratings. At 400 × 400 dp, open the preview explanation, check that the cover and title stay clear of it, dismiss it and scroll to Keep and Drop.
+
+Check that Previous, Play or Pause, and Next stay visible while scrolling. Drag the seek bar, scroll vertically starting on it, then open Lyrics. Repeat while controlling another device and check the volume. Close the player and compare the divider gaps, both with a song loaded and after clearing the queue. With no local song, only the tabs should remain. An idle remote player keeps its name and a muted Play icon without a seek bar or format badge.
+
+On the mini-player, hold a sideways swipe from the title across Play. The whole row should stay highlighted, even if you reverse direction. Return to the start and release. The song and queue should stay put. Repeat from Play and finish a left swipe to advance once. Check that dragging the seek bar never lights the song row. With a mouse, point at the cover, each button and the empty space between them. The empty space should stay clear. Repeat at 560 × 320 with three-button navigation and 150% text to check the space for the title.
 
 ## Refreshing the screenshots
 

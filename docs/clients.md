@@ -174,7 +174,9 @@ Prebuilt Linux AppImage (`soulbeet-<tag>-linux-x86_64.AppImage`), Linux Flatpak 
 
 The Android client (`android/`, `minSdk = 26`, `targetSdk = 36`) is a multi-module Gradle project wrapping the same Rust `client-core` engine.
 
-The Android mini-player and the tabs share a panel that takes its color from the cover. Pausing keeps the song and your place visible. With no song loaded, only the tabs remain. Swipe across the song title to change tracks, or tap it to open Now Playing.
+The Android mini-player and the tabs share a panel that takes its color from the cover. On short landscape screens they sit side by side so you can still browse your library while controlling another player. The mini-player and Now Playing show the same device name and icon. The icon turns mint during playback. Tap the name to switch players. Pausing keeps the song and your place visible. When this phone has no song loaded, only the tabs remain. When you control another player, its name stays visible even when idle.
+
+Swipe left across the song to skip ahead or right to go back. The whole row lights up as you swipe. Lift your finger to finish the gesture. Tap the cover or title to open Now Playing. With a mouse, each button lights up on its own when you point to it.
 
 Tap the line below the title to jump within a song. Drag to see the elapsed time and song length, then lift your finger to seek. The progress bar in Now Playing works the same way.
 

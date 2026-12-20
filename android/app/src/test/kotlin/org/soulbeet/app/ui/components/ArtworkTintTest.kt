@@ -2,6 +2,7 @@ package org.soulbeet.app.ui.components
 
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import org.junit.Assert.assertEquals
@@ -14,6 +15,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.theme.soulbeetPaletteFor
+import org.soulbeet.app.ui.MiniPlayerHighlightAlpha
 import org.soulbeet.app.ui.miniPlayerGradient
 
 @RunWith(RobolectricTestRunner::class)
@@ -23,11 +25,16 @@ class ArtworkTintTest {
     @Test
     fun artistTextRemainsReadableAcrossBrightAndDarkCovers() {
         val text = Color(0xFFEDE6F5)
+        val highlight = Color.White.copy(alpha = MiniPlayerHighlightAlpha)
         for (oled in listOf(false, true)) {
             val palette = soulbeetPaletteFor(oled)
-            for (cover in listOf(Color.Black, Color.White, Color.Yellow, Color.Green, Color.Cyan)) {
-                for (stop in miniPlayerGradient(cover, palette.surface, palette.canvas)) {
-                    assertTrue((text.luminance() + 0.05f) / (stop.luminance() + 0.05f) >= 4.5f)
+            val surface = if (oled) palette.surface else Color(0xFF1A102A)
+            val grays = (0..255 step 5).map { Color(it, it, it) }
+            for (cover in grays + listOf(Color.Yellow, Color.Green, Color.Cyan)) {
+                for (stop in miniPlayerGradient(cover, surface, palette.canvas)) {
+                    for (background in listOf(stop, highlight.compositeOver(stop))) {
+                        assertTrue((text.luminance() + 0.05f) / (background.luminance() + 0.05f) >= 4.5f)
+                    }
                 }
             }
         }

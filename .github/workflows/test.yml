@@ -351,4 +351,19 @@ jobs:
 
       - name: Run Android unit tests
         working-directory: android
-        run: ./gradlew :android-media:testDebugUnitTest :app:testDebugUnitTest --no-daemon
+        env:
+          SOULBEET_SCREENSHOT_DIR: ${{ runner.temp }}/android-ui
+        run: ./gradlew :android-media:testDebugUnitTest :app:testDebugUnitTest --rerun --no-daemon
+
+      - name: Collect player states
+        if: github.event_name == 'pull_request'
+        run: python3 scripts/android_ui_gallery.py "$RUNNER_TEMP/android-ui"
+
+      - name: Upload player gallery
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-player-states
+          path: ${{ runner.temp }}/android-ui/android-player-states.html
+          if-no-files-found: error
+          retention-days: 7

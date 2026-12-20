@@ -24,7 +24,9 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -49,6 +51,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -57,9 +60,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import org.soulbeet.app.AppTab
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
@@ -68,8 +73,18 @@ import org.soulbeet.app.ui.components.tabIcon
 private val InactiveTab = Color(0xFFC5BDD7)
 private val SelectedIcon = Color(0xFF9FFBDD)
 
-internal fun miniPlayerGradient(tint: Color, surface: Color, canvas: Color): List<Color> =
-    listOf(tint.copy(alpha = 0.33f).compositeOver(surface), tint.copy(alpha = 0.07f).compositeOver(surface), canvas)
+internal fun miniPlayerGradient(tint: Color, surface: Color, canvas: Color): List<Color> {
+    // Leave room for the swipe highlight over bright covers.
+    val strength = lerp(0.33f, 0.26f, (2f * tint.luminance() - 1f).coerceIn(0f, 1f))
+    return listOf(tint.copy(alpha = strength).compositeOver(surface), tint.copy(alpha = 0.07f).compositeOver(surface), canvas)
+}
+
+internal fun useSideBySidePlayer(width: Dp, height: Dp, sideInset: Dp, verticalInsets: Dp): Boolean {
+    if (width < 560.dp || height >= 480.dp || width < height * 1.25f) return false
+    // At 150% text the toolbar and stacked remote player use about 265 dp before system bars.
+    // Keep room for a library row even when the cutout leaves less than 260 dp per half.
+    return height - verticalInsets < 360.dp || width - sideInset * 2 >= 520.dp
+}
 
 @Composable
 internal fun StudioBottomPanel(
@@ -117,20 +132,29 @@ internal fun StudioBottomPanel(
         }
         val safe = WindowInsets.navigationBars.union(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
         val content = Modifier.fillMaxWidth()
-        if (showPlayer && maxWidth >= 560.dp && maxHeight < 480.dp && maxWidth >= maxHeight * 1.25f) {
-            // Mirror a one-sided camera cutout so the two halves meet at the screen center.
-            val direction = LocalLayoutDirection.current
-            val insets = safe.asPaddingValues()
-            val margin = maxOf(insets.calculateLeftPadding(direction), insets.calculateRightPadding(direction))
+        val direction = LocalLayoutDirection.current
+        val insets = safe.asPaddingValues()
+        val left = insets.calculateLeftPadding(direction)
+        val right = insets.calculateRightPadding(direction)
+        val margin = maxOf(left, right)
+        val bars = WindowInsets.systemBars.asPaddingValues()
+        val verticalInsets = bars.calculateTopPadding() + bars.calculateBottomPadding()
+        if (showPlayer && useSideBySidePlayer(maxWidth, maxHeight, margin, verticalInsets)) {
+            // Center the divider when both halves fit. In tight windows let the song use the space opposite a cutout.
+            val centered = maxWidth - margin * 2 >= 600.dp
+            val edges = if (centered) safe.only(WindowInsetsSides.Bottom) else safe
+            val tabWidth = (maxWidth - left - right - 300.dp).coerceAtLeast(216.dp)
             Row(
-                modifier = content.windowInsetsPadding(safe.only(WindowInsetsSides.Bottom))
-                    .padding(horizontal = margin, vertical = 3.dp)
+                modifier = content.windowInsetsPadding(edges)
+                    .padding(horizontal = if (centered) margin else 0.dp)
                     .testTag("WidePlayerContent"),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.weight(1f)) { player { swatch = it } }
+                // The seek target already includes space below the rail.
+                Box(Modifier.weight(1f).padding(top = 6.dp)) { player { swatch = it } }
                 VerticalDivider(Modifier.height(52.dp).testTag("PlayerDivider"), color = colors.borderDefault)
-                SoulbeetBottomNavigationBar(selectedTab, onSelectTab, Modifier.weight(1f))
+                val tabs = if (centered) Modifier.weight(1f) else Modifier.width(tabWidth)
+                SoulbeetBottomNavigationBar(selectedTab, onSelectTab, tabs)
             }
         } else {
             Column(content.windowInsetsPadding(safe).padding(top = if (showPlayer) 9.dp else 4.dp)) {

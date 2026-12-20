@@ -1,5 +1,12 @@
 package org.soulbeet.app.ui
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Insets
+import android.graphics.Rect
+import android.view.DisplayCutout
+import android.view.View
+import android.view.WindowInsets
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -20,9 +27,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -35,6 +44,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
@@ -48,13 +58,19 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.buildPlaybackSnapshotFromState
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.PlaybackSeekBar
+import org.soulbeet.core.FfiConnectDevice
+import org.soulbeet.core.FfiConnectRepeatMode
+import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.media.MediaPlaybackUiState
 
 @RunWith(RobolectricTestRunner::class)
@@ -132,11 +148,14 @@ class PlaybackSeekBarTest {
         }
     }
 
-    private fun showMiniPlayer(width: Dp = 390.dp): List<String> {
+    private lateinit var playerView: View
+
+    private fun showMiniPlayer(width: Dp = 390.dp, name: String = "Test song"): List<String> {
         val actions = mutableListOf<String>()
-        val playback = MediaPlaybackUiState(currentTrackId = "song", title = "Test song", durationMs = 180_000L)
         compose.setContent {
             SoulbeetTheme {
+                val playback = MediaPlaybackUiState(currentTrackId = track.value, title = name, durationMs = 180_000L)
+                playerView = LocalView.current
                 MiniPlayer(
                     state = AppUiState(playback = playback),
                     playbackPositionMs = position,
@@ -253,12 +272,109 @@ class PlaybackSeekBarTest {
     }
 
     @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = [34], qualifiers = "en-w560dp-h320dp-land-xhdpi")
+    fun remotePlayerLeavesLibraryReachableBesideACutout() = checkRemoteLibrary(1f)
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = [34], qualifiers = "en-w560dp-h320dp-land-xhdpi")
+    fun remotePlayerLeavesLibraryReachableWithLargeText() = checkRemoteLibrary(1.5f)
+
+    private fun checkRemoteLibrary(fontScale: Float) {
+        RuntimeEnvironment.setFontScale(fontScale)
+        val playback = MediaPlaybackUiState(currentTrackId = "song", title = "Night Drive", artist = "Avery Lane", durationMs = duration.value)
+        val snapshot = buildPlaybackSnapshotFromState(
+            playback, position.value, emptyList(), 0.7f, false, false, FfiConnectRepeatMode.OFF,
+        ).copy(coverArtId = "")
+        val pc = FfiConnectDevice("pc", "Studio PC", FfiDevicePlatform.DESKTOP, true, 100L, snapshot)
+        val state = AppUiState(
+            connectState = FfiConnectState(true, listOf(pc), pc.deviceId, mapOf(pc.deviceId to snapshot)),
+            controlledDeviceId = pc.deviceId,
+        )
+        var taps = 0
+        compose.setContent {
+            playerView = LocalView.current
+            SoulbeetTheme {
+                StudioScaffold(
+                    topBar = {
+                        SoulbeetTopAppBar(
+                            title = "Library", offlineOnly = false, unreadNotifications = 0, activeTransfers = 0,
+                            needsAttentionTransfers = 0, showConnectAction = true, isRemoteControlling = true,
+                            onOpenConnect = {}, onOpenNotifications = {}, onOpenTransfers = {}, onToggleOffline = {}, onOpenSettings = {},
+                        )
+                    },
+                    bottomBar = {
+                        StudioBottomPanel(AppTab.LIBRARY, {}, "test", null, true) { tint ->
+                            MiniPlayer(
+                                state, position, "test", onExpand = {}, onOpenConnect = {}, onTogglePlayPause = {},
+                                onSeekTo = {}, onSkipNext = {}, onSkipPrevious = {}, onContextAction = {}, onArtworkTint = tint,
+                            )
+                        }
+                    },
+                ) { padding ->
+                    LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
+                        item { Spacer(Modifier.height(12.dp)) }
+                        item { Box(Modifier.fillMaxWidth().height(48.dp).testTag("playlist").clickable { taps++ }) }
+                    }
+                }
+            }
+        }
+        compose.runOnIdle {
+            val inset = with(compose.density) { 24.dp.roundToPx() }
+            val cutout = DisplayCutout.Builder()
+                .setSafeInsets(Insets.of(inset, 0, 0, 0))
+                .setBoundingRectLeft(Rect(0, 284, inset, 356))
+                .build()
+            val bars = WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.statusBars(), Insets.of(0, inset, 0, 0))
+                .setInsets(WindowInsets.Type.navigationBars(), Insets.of(0, 0, 0, inset))
+                .setDisplayCutout(cutout)
+                .build()
+            playerView.rootView.findViewById<View>(android.R.id.content).dispatchApplyWindowInsets(bars)
+        }
+        val row = compose.onNodeWithTag("playlist").fetchSemanticsNode().boundsInRoot
+        val panel = compose.onNodeWithTag("StudioBottomPanel", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue("A full playlist row must fit above the remote player: $row, $panel", row.bottom <= panel.top)
+        compose.onNodeWithText(pc.name, useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Controlling Studio PC", useUnmergedTree = true).assertIsDisplayed()
+        val device = compose.onNodeWithContentDescription("Controlling Studio PC")
+        val card = compose.onNodeWithTag("MiniPlayerCard", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val target = device.fetchSemanticsNode().boundsInRoot
+        assertEquals("Keep the full row tappable", card.width, target.width, 1f)
+        val idle = sample()
+        device.performTouchInput { down(center) }
+        val pressed = sample()
+        val y = target.center.y.toInt()
+        val lit = (target.left.toInt() until target.right.toInt()).filter { x ->
+            pressed.getPixel(x, y) != idle.getPixel(x, y)
+        }
+        assertTrue("The device label should light up on press", lit.isNotEmpty())
+        assertTrue("The empty end of the row should stay clear", lit.last() < target.right - target.width / 8)
+        device.performTouchInput { cancel() }
+        assertTrue(idle.sameAs(sample()))
+        compose.onRoot().performTouchInput { click(row.center) }
+        compose.runOnIdle { assertEquals(1, taps) }
+    }
+
+    @Test
+    fun landscapeLeavesSpaceForTheTitleAndTheLibraryAroundSystemBars() {
+        assertTrue(useSideBySidePlayer(560.dp, 320.dp, 0.dp, 0.dp))
+        assertTrue(useSideBySidePlayer(560.dp, 320.dp, 48.dp, 24.dp))
+        assertTrue(useSideBySidePlayer(560.dp, 380.dp, 24.dp, 48.dp))
+        assertTrue(!useSideBySidePlayer(560.dp, 420.dp, 48.dp, 24.dp))
+        assertTrue(useSideBySidePlayer(560.dp, 260.dp, 48.dp, 0.dp))
+        assertTrue(useSideBySidePlayer(800.dp, 420.dp, 48.dp, 0.dp))
+        assertTrue(!useSideBySidePlayer(400.dp, 400.dp, 0.dp, 0.dp))
+    }
+
+    @Test
     @Config(sdk = [34], qualifiers = "en-w800dp-h320dp-land")
     fun landscapeDividerBisectsBothHalvesOfThePanel() {
         compose.setContent {
             SoulbeetTheme {
                 StudioBottomPanel(AppTab.LIBRARY, {}, "test", null, true) {
-                    Box(Modifier.fillMaxWidth().height(94.dp))
+                    Box(Modifier.fillMaxWidth().height(94.dp).testTag("wide-player"))
                 }
             }
         }
@@ -266,7 +382,12 @@ class PlaybackSeekBarTest {
         val divider = bounds("PlayerDivider")
         val panel = bounds("StudioBottomPanel")
         assertEquals(panel.center.x, divider.center.x, 1f)
-        assertEquals(bounds("WidePlayerContent").center.y, divider.center.y, 1f)
+        val content = bounds("WidePlayerContent")
+        with(compose.density) {
+            assertEquals(100.dp.toPx(), content.height, 1f)
+            assertEquals(6.dp.toPx(), bounds("wide-player").top - content.top, 1f)
+        }
+        assertEquals(content.center.y, divider.center.y, 1f)
         assertTrue(divider.height > divider.width)
     }
 
@@ -303,6 +424,161 @@ class PlaybackSeekBarTest {
             assertEquals(listOf("favorite", "play"), actions)
             assertTrue(seeks.isEmpty())
         }
+    }
+
+    private fun sample(): Bitmap {
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(300)
+        return compose.runOnIdle {
+            val bitmap = Bitmap.createBitmap(playerView.width, playerView.height, Bitmap.Config.ARGB_8888)
+            playerView.draw(Canvas(bitmap))
+            bitmap
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun swipeHighlightsTheWholeRowUntilReleaseOrCancel() {
+        val actions = showMiniPlayer()
+        val root = compose.onRoot()
+        val art = compose.onNodeWithTag("MiniPlayerArtwork", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val title = compose.onNodeWithText("Test song", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val play = compose.onNodeWithContentDescription("Play").fetchSemanticsNode().boundsInRoot
+        val rail = compose.onNodeWithTag("MiniPlayerRail", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val dp = compose.density.density
+        val idle = sample()
+        fun assertWholeRow() {
+            val image = sample()
+            fun lit(x: Float, y: Float) = image.getPixel(x.toInt(), y.toInt()) != idle.getPixel(x.toInt(), y.toInt())
+            val y = art.center.y
+            assertTrue(lit(art.left - 6 * dp, y))
+            assertTrue(lit(title.right + 20 * dp, y))
+            assertTrue(lit(play.right + 2 * dp, y))
+            assertTrue(!lit(play.right + 6 * dp, y))
+            assertTrue(!lit(art.left - 7 * dp, art.top - 5 * dp))
+            assertTrue(!lit(rail.center.x, rail.center.y - 5 * dp))
+        }
+
+        root.performTouchInput { down(title.center) }
+        assertWholeRow()
+        root.performTouchInput { moveTo(play.center) }
+        assertWholeRow()
+        compose.runOnIdle { assertTrue(actions.isEmpty()) }
+        root.performTouchInput { cancel() }
+        assertTrue(idle.sameAs(sample()))
+        compose.runOnIdle { assertTrue(actions.isEmpty()) }
+
+        root.performTouchInput {
+            down(title.center)
+            moveTo(play.center)
+            moveTo(title.center + Offset(10 * dp, 24 * dp))
+        }
+        assertWholeRow()
+        root.performTouchInput { up() }
+        assertTrue(idle.sameAs(sample()))
+        compose.runOnIdle { assertTrue(actions.isEmpty()) }
+
+        root.performTouchInput { down(title.center); moveTo(play.center) }
+        assertWholeRow()
+        root.performTouchInput { up() }
+        assertTrue(idle.sameAs(sample()))
+        root.performTouchInput { down(play.center); moveTo(title.center) }
+        assertWholeRow()
+        root.performTouchInput { up() }
+        assertTrue(idle.sameAs(sample()))
+        compose.runOnIdle {
+            assertEquals(listOf("previous", "next"), actions)
+            assertTrue(seeks.isEmpty())
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun changingTracksCancelsHeldGestures() {
+        val actions = showMiniPlayer()
+        val root = compose.onRoot()
+        val idle = sample()
+        val title = compose.onNodeWithText("Test song", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val play = compose.onNodeWithContentDescription("Play").fetchSemanticsNode().boundsInRoot
+        root.performTouchInput { down(title.center); moveTo(play.center) }
+        compose.runOnIdle { track.value = "second" }
+        assertTrue(idle.sameAs(sample()))
+        root.performTouchInput { up() }
+        compose.runOnIdle { assertTrue(actions.isEmpty()) }
+
+        val favorite = compose.onNodeWithContentDescription("Favorite").fetchSemanticsNode().boundsInRoot
+        root.performTouchInput { down(favorite.center) }
+        compose.runOnIdle { track.value = "third" }
+        compose.waitForIdle()
+        root.performTouchInput { up() }
+        compose.runOnIdle { assertEquals(emptyList<String>(), actions) }
+    }
+
+    @Test
+    @OptIn(ExperimentalTestApi::class)
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun miniPlayerHoverStaysOnTheVisibleTrackOrTheIndividualAction() {
+        val actions = showMiniPlayer()
+        val root = compose.onRoot()
+        val art = compose.onNodeWithTag("MiniPlayerArtwork", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val title = compose.onNodeWithText("Test song", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val play = compose.onNodeWithContentDescription("Play").fetchSemanticsNode().boundsInRoot
+        val cast = compose.onNodeWithContentDescription("Connect devices").fetchSemanticsNode().boundsInRoot
+        val heart = compose.onNodeWithContentDescription("Favorite").fetchSemanticsNode().boundsInRoot
+        val blank = Offset((title.right + cast.left) / 2, art.center.y)
+        val dp = compose.density.density
+
+        val idle = sample()
+        fun changed(image: Bitmap, x: Float, y: Float) =
+            image.getPixel(x.toInt(), y.toInt()) != idle.getPixel(x.toInt(), y.toInt())
+
+        root.performMouseInput { enter(title.center) }
+        val track = sample()
+        assertTrue(changed(track, art.left - 7 * dp, art.center.y))
+        assertTrue(changed(track, art.center.x, art.top - 5 * dp))
+        assertTrue(changed(track, art.center.x, art.bottom + 5 * dp))
+        assertTrue(changed(track, title.right + 10 * dp, art.center.y))
+        assertTrue(!changed(track, art.left - 7 * dp, art.top - 5 * dp))
+        assertTrue(!changed(track, blank.x, blank.y))
+        assertTrue(!changed(track, play.left + 5 * dp, play.center.y))
+        root.performMouseInput { moveTo(blank) }
+        assertTrue(idle.sameAs(sample()))
+
+        val buttons = listOf(cast, heart, play)
+        for (button in buttons) {
+            root.performMouseInput { moveTo(button.center) }
+            val image = sample()
+            assertTrue(!changed(image, art.left - 7 * dp, art.center.y))
+            for (target in buttons) {
+                assertEquals(button == target, changed(image, target.left + 5 * dp, target.center.y))
+                assertTrue(!changed(image, target.left, target.center.y))
+            }
+        }
+        root.performMouseInput { exit(Offset(-1f, -1f)) }
+        compose.runOnIdle { assertTrue(actions.isEmpty() && seeks.isEmpty()) }
+    }
+
+    @Test
+    @OptIn(ExperimentalTestApi::class)
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun longSongLeavesSpaceBeforeTheFirstAction() {
+        val song = "A song with a title that extends beyond the entire screen"
+        showMiniPlayer(width = 325.dp, name = song)
+        val root = compose.onRoot()
+        val title = compose.onNodeWithText(song, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val cast = compose.onNodeWithContentDescription("Connect devices").fetchSemanticsNode().boundsInRoot
+        val scale = compose.density.density
+        assertTrue("Text must reserve an inset before the first button", cast.left - title.right >= 13 * scale)
+        val idle = sample()
+        root.performMouseInput { enter(title.center) }
+        compose.mainClock.advanceTimeBy(300)
+        val hovered = sample()
+        val y = cast.center.y.toInt()
+        val end = (0 until hovered.width).last { x -> hovered.getPixel(x, y) != idle.getPixel(x, y) }
+        assertTrue(end in (title.right + 10 * scale).toInt() until cast.left.toInt())
+        root.performMouseInput { moveTo(Offset(cast.left - scale, cast.center.y)) }
+        compose.mainClock.advanceTimeBy(300)
+        assertTrue(idle.sameAs(sample()))
     }
 
     @Test
