@@ -276,7 +276,7 @@ pub fn MixEditor(
             div {
                 label { r#for: "discovery-mix", class: LABEL_CLASS, "{t.settings_discovery_choose_mix()}" }
                 select {
-                    id: "discovery-mix", class: "{SETTINGS_INPUT_CLASS} min-h-11",
+                    id: "discovery-mix", class: SETTINGS_INPUT_CLASS,
                     value: key, disabled: busy,
                     onchange: move |e| { selected.set(Some(e.value())); saver.clear(); },
                     for mix in &mixes {
@@ -306,7 +306,7 @@ pub fn MixEditor(
                         input {
                             id: "discovery-playlist-name", r#type: "text", required: true,
                             disabled: busy || !enabled,
-                            class: "{SETTINGS_INPUT_CLASS} min-h-11",
+                            class: SETTINGS_INPUT_CLASS,
                             value: name, aria_invalid: invalid_name,
                             oninput: move |e| {
                                 saver.clear();
@@ -327,7 +327,7 @@ pub fn MixEditor(
                             min: draft.count.is_some().then_some(*TRACK_COUNTS.start()),
                             max: draft.count.is_some().then_some(*TRACK_COUNTS.end()),
                             aria_invalid: invalid_count,
-                            class: "{SETTINGS_INPUT_CLASS} min-h-11", value: count,
+                            class: SETTINGS_INPUT_CLASS, value: count,
                             disabled: busy || !enabled,
                             oninput: move |e| {
                                 saver.clear();
@@ -348,7 +348,7 @@ pub fn MixEditor(
                             min: draft.days.is_some().then_some(*LIFETIME_DAYS.start()),
                             max: draft.days.is_some().then_some(*LIFETIME_DAYS.end()),
                             aria_invalid: invalid_days,
-                            class: "{SETTINGS_INPUT_CLASS} min-h-11", value: days,
+                            class: SETTINGS_INPUT_CLASS, value: days,
                             disabled: busy || !enabled,
                             oninput: move |e| {
                                 saver.clear();
@@ -368,13 +368,13 @@ pub fn MixEditor(
                 }
                 div { class: "flex flex-wrap gap-2",
                     button {
-                        r#type: "submit", class: "{PRIMARY_BUTTON_CLASS} min-h-11",
+                        r#type: "submit", class: PRIMARY_BUTTON_CLASS,
                         disabled: busy || !enabled || !valid_change,
                         if busy { "{t.settings_common_saving()}" } else { "{t.settings_save()}" }
                     }
                     if draft.dirty() {
                         button {
-                            r#type: "button", class: "{FORM_SECONDARY_BUTTON_CLASS} min-h-11",
+                            r#type: "button", class: FORM_SECONDARY_BUTTON_CLASS,
                             disabled: busy,
                             onclick: move |_| {
                                 drafts.write().by_mix.remove(key);

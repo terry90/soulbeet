@@ -179,9 +179,9 @@ fn AppList(
                         "{t.settings_apps_mcp_endpoint_desc()}"
                     }
                 }
-                div { class: "flex items-center gap-2 w-full min-w-0",
-                    div { class: "flex-1 min-w-0 flex items-center h-10 min-h-[40px] px-3 rounded-[8px] bg-beet-sunken border border-beet-border-subtle tabular-nums-mono text-[12px] text-beet-text-primary",
-                        span { class: "block truncate", "{mcp_url}" }
+                div { class: "flex flex-col sm:flex-row sm:items-center gap-2 w-full min-w-0",
+                    div { class: "flex-1 min-w-0 flex items-center min-h-[44px] px-3 py-1.5 rounded-[8px] bg-beet-sunken border border-beet-border-subtle tabular-nums-mono text-[12px] text-beet-text-primary",
+                        span { class: "min-w-0 [overflow-wrap:anywhere]", "{mcp_url}" }
                     }
                     button {
                         r#type: "button",

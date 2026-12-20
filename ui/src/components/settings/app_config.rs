@@ -163,7 +163,7 @@ fn AppConfigForm(
                                 if slskd_api_key_configured() {
                                     label {
                                         r#for: "clear-slskd-api-key",
-                                        class: "mt-2 flex items-center gap-2 min-h-[32px] text-[12.5px] text-beet-text-secondary cursor-pointer",
+                                        class: "mt-2 flex items-center gap-2 min-h-[44px] text-[12.5px] text-beet-text-secondary cursor-pointer",
                                         input {
                                             id: "clear-slskd-api-key",
                                             r#type: "checkbox",

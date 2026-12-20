@@ -83,11 +83,6 @@ pub(super) fn DiscoverySettingsForm(
             .any(|p| p.trim() == mix.profile)
     };
     let active_mixes = mixes.iter().filter(|mix| active(mix)).collect::<Vec<_>>();
-    let active_names = active_mixes
-        .iter()
-        .map(|mix| mix.title())
-        .collect::<Vec<_>>()
-        .join(", ");
     let history = if confirmed.scrobble_discovery_previews {
         t.settings_discovery_history_on()
     } else {
@@ -95,12 +90,7 @@ pub(super) fn DiscoverySettingsForm(
     };
     let warning = t.settings_discovery_remove_warning();
     let description = if enabled {
-        format!(
-            "{} {} {}",
-            t.settings_discovery_weekly_desc(),
-            warning,
-            active_names
-        )
+        format!("{} {}", t.settings_discovery_weekly_desc(), warning)
     } else {
         t.settings_discovery_weekly_desc().to_string()
     };
@@ -263,7 +253,7 @@ pub(super) fn ConnectedServices(
             SettingList {
                 SettingRow { stack: true,
                     button {
-                        r#type: "button", class: "flex min-h-11 items-center justify-between gap-3 cursor-pointer text-left",
+                        r#type: "button", class: "flex min-h-[44px] items-center justify-between gap-3 cursor-pointer text-left",
                         aria_expanded: expanded(), aria_controls: "listenbrainz-account",
                         onclick: move |_| expanded.toggle(),
                         span { class: TITLE, "ListenBrainz" }
@@ -281,7 +271,7 @@ pub(super) fn ConnectedServices(
                                     label { r#for: "listenbrainz-username", class: LABEL_CLASS, "{t.settings_discovery_lb_username_label()}" }
                                     input {
                                         id: "listenbrainz-username", r#type: "text",
-                                        class: "{SETTINGS_INPUT_CLASS} min-h-11",
+                                        class: SETTINGS_INPUT_CLASS,
                                         value: shown_username, disabled: busy,
                                         oninput: move |e| username.set(Some(e.value())),
                                         placeholder: t.settings_discovery_lb_username_placeholder(),
@@ -301,7 +291,7 @@ pub(super) fn ConnectedServices(
                             if changed_name || changed_token {
                                 div { class: "flex flex-wrap gap-2",
                                     button {
-                                        r#type: "button", disabled: busy, class: "{PRIMARY_BUTTON_CLASS} min-h-11",
+                                        r#type: "button", disabled: busy, class: PRIMARY_BUTTON_CLASS,
                                         onclick: move |_| {
                                             let change = UpdateUserSettings {
                                                 listenbrainz_username: username().filter(|_| changed_name).map(|s| s.trim().to_string()),
@@ -316,7 +306,7 @@ pub(super) fn ConnectedServices(
                                         "{t.settings_save()}"
                                     }
                                     button {
-                                        r#type: "button", disabled: busy, class: "{FORM_SECONDARY_BUTTON_CLASS} min-h-11",
+                                        r#type: "button", disabled: busy, class: FORM_SECONDARY_BUTTON_CLASS,
                                         onclick: move |_| {
                                             username.set(None);
                                             token.set(None);

@@ -2109,7 +2109,7 @@ mod tests {
         assert_eq!(resp.feel, EndlessFeel::Tight);
         assert_eq!(resp.tracks.len(), 3);
         assert_eq!(resp.tracks[0].song_id, "near-good");
-        assert_eq!(resp.tracks[0].reason_label, "Sonic match");
+        assert_eq!(resp.tracks[0].reason_label, "Similar sound");
         assert!(resp.tracks[0].replay_gain.is_some());
         // The track strongly similar to the skipped track must score lower than near-good.
         let good_score = resp
@@ -2588,7 +2588,7 @@ mod tests {
                         rating: 5,
                         starred: true,
                         is_discovery: false,
-                        reason_label: "Sonic match".into(),
+                        reason_label: "Similar sound".into(),
                         replay_gain: None,
                         score: 0.95,
                         suffix: None,

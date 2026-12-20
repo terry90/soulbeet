@@ -2064,6 +2064,7 @@ mod tests {
 
         // 1. When another profile already holds unused candidates and unseen tracks remain,
         //    single-profile regeneration stays strictly disjoint from the other profile's pool.
+        let settings = UserSettings::get_in(&db, "nana").await.unwrap();
         let mut conn = db.acquire().await.unwrap();
         DiscoveryCandidateRow::upsert_batch_in(
             &mut conn,
@@ -2101,12 +2102,16 @@ mod tests {
                     culture_bucket: None,
                 },
             ],
-            false,
+            settings.discovery_skip_live_recordings,
             &KnownMusic::default(),
         )
         .await
         .unwrap();
         drop(conn);
+        let balanced = DiscoveryCandidateRow::get_unused_in(&db, "nana", "Balanced", 50)
+            .await
+            .unwrap();
+        assert_eq!(tracks(balanced), ["Fresh One", "Fresh Two"]);
 
         generate_in(
             &db,

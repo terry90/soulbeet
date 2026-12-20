@@ -1174,9 +1174,9 @@ fn GeneralSettings(open: EventHandler<SettingsTarget>) -> Element {
     rsx! {
         ui::SettingList {
             div { class: "px-4 py-3 space-y-1",
-                p { class: DETAIL, "{scope}" }
                 ui::LanguageSelector {
                     id: "desktop-settings-language",
+                    scope: scope,
                     on_select: move |choice: Option<ui::Locale>| studio.set_locale_preference(choice, player),
                 }
             }

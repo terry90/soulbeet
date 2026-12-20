@@ -37,7 +37,7 @@ const TITLE: &str =
     "text-[14px] font-medium leading-snug text-beet-text-primary [overflow-wrap:anywhere]";
 const DETAIL: &str =
     "text-[13px] leading-normal text-beet-text-secondary max-w-[64ch] [overflow-wrap:anywhere]";
-const LINK: &str = "inline-flex min-h-11 items-center gap-2 text-[13px] font-medium text-beet-leaf-text hover:underline underline-offset-4 cursor-pointer text-left [overflow-wrap:anywhere]";
+const LINK: &str = "inline-flex min-h-[44px] items-center gap-2 text-[13px] font-medium text-beet-leaf-text hover:underline underline-offset-4 cursor-pointer text-left [overflow-wrap:anywhere]";
 
 /// The names of the backends among `enabled` whose files are lossy only, as one text; None when
 /// there is none.
@@ -210,7 +210,7 @@ pub fn LibrarySettingsPanel(
                                     button {
                                         r#type: "submit",
                                         disabled: saving_folder(),
-                                        class: "{PRIMARY_BUTTON_CLASS} min-h-11 max-w-full !whitespace-normal",
+                                        class: PRIMARY_BUTTON_CLASS,
                                         if saving_folder() {
                                             "{t.settings_common_saving()}"
                                         } else if current_folder.is_some() {
@@ -223,7 +223,7 @@ pub fn LibrarySettingsPanel(
                                         button {
                                             r#type: "button",
                                             disabled: saving_folder(),
-                                            class: "{FORM_SECONDARY_BUTTON_CLASS} min-h-11 max-w-full !whitespace-normal",
+                                            class: FORM_SECONDARY_BUTTON_CLASS,
                                             onclick: move |_| {
                                                 folder_name.set(existing.name.clone());
                                                 folder_path.set(existing.path.clone());
@@ -256,7 +256,7 @@ pub fn LibrarySettingsPanel(
                                 div { class: "flex flex-wrap items-center gap-2",
                                     button {
                                         r#type: "button",
-                                        class: "{PRIMARY_BUTTON_CLASS} min-h-11 max-w-full !whitespace-normal",
+                                        class: PRIMARY_BUTTON_CLASS,
                                         onclick: move |_| {
                                             error.set(String::new());
                                             import_modal_mode.set(None);
@@ -267,7 +267,7 @@ pub fn LibrarySettingsPanel(
                                     }
                                     button {
                                         r#type: "button",
-                                        class: "{FORM_SECONDARY_BUTTON_CLASS} min-h-11 max-w-full !whitespace-normal",
+                                        class: FORM_SECONDARY_BUTTON_CLASS,
                                         onclick: move |_| {
                                             error.set(String::new());
                                             import_modal_mode.set(Some(LibraryImportMode::EnrichInPlace));
@@ -278,7 +278,7 @@ pub fn LibrarySettingsPanel(
                                     }
                                     button {
                                         r#type: "button",
-                                        class: "{FORM_SECONDARY_BUTTON_CLASS} min-h-11 max-w-full !whitespace-normal",
+                                        class: FORM_SECONDARY_BUTTON_CLASS,
                                         onclick: move |_| {
                                             folder_name.set(existing.name.clone());
                                             folder_path.set(existing.path.clone());

@@ -139,6 +139,7 @@ pub async fn get_vapid_public_key() -> Result<VapidPublicKeyResponse, ServerFnEr
 
 /// Registers or refreshes a Web Push / UnifiedPush subscription for the signed-in user.
 /// Flat wire payload: `{"platform": "web", "endpoint": "...", "p256dh": "...", "auth_key": "...", "user_agent": ..., "expected_user_id": ...}`.
+#[allow(clippy::too_many_arguments)] // The flat request also supports older players.
 #[post("/api/notifications/push/subscribe", auth: AuthSession, headers: HeaderMap)]
 pub async fn subscribe_push(
     platform: String,

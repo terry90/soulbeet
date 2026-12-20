@@ -4241,20 +4241,24 @@ async fn reconcile_playlist(
     name: &str,
     comment: &str,
     place: &crate::core::library::NavidromePlace,
-) -> Result<Reconciled, soulbeet::NavidromeError> {
+) -> Result<Reconciled, String> {
     use soulbeet::navidrome::{filepath_rules, SmartPlaylistChange};
 
     let prefix = place.song_prefix();
     let existing = match stored_id {
-        Some(id) => navi.get_native_playlist(id).await?,
+        Some(id) => navi.get_native_playlist(id).await.map_err(|e| e.to_string())?,
         None => None,
     };
     let Some(playlist) = existing else {
         let id = navi
             .create_smart_playlist(name, comment, place.library_id, &prefix)
-            .await?;
+            .await
+            .map_err(|e| e.to_string())?;
         return Ok(Reconciled::Created(id));
     };
+    if !playlist.is_smart() || !playlist.owner_name.eq_ignore_ascii_case(navi.username()) {
+        return Err("The stored playlist is no longer this listener's smart playlist".into());
+    }
     let rules = filepath_rules(place.library_id, &prefix);
     let change = SmartPlaylistChange {
         name: (playlist.name != name).then_some(name),
@@ -4263,7 +4267,9 @@ async fn reconcile_playlist(
     if change.name.is_none() && change.rules.is_none() {
         return Ok(Reconciled::Unchanged);
     }
-    navi.update_smart_playlist(&playlist.id, &change).await?;
+    navi.update_smart_playlist(&playlist.id, &change)
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(Reconciled::Updated)
 }
 
@@ -5691,6 +5697,28 @@ mod tests {
             reconcile(&db, &of).await.unwrap();
             assert_eq!(navi.asked(), ["/auth/login", path.as_str()]);
             assert_eq!(sent(&navi, &path), [Value::Null]);
+            assert_eq!(stored_ids(&db).await, only_advent());
+        }
+
+        #[tokio::test]
+        async fn reconciliation_refuses_another_listeners_playlist_or_a_static_playlist() {
+            let db = discovering(&format!(r#"{{"Balanced":"{ADVENT}"}}"#)).await;
+            let navi = NavidromeStub::start();
+            let path = format!("/api/playlist/{ADVENT}");
+            let mut other: Value = serde_json::from_str(&native_playlist(
+                ADVENT, "Other mix", 2, false, Some(DISCOVERY_RULES),
+            ))
+            .unwrap();
+            other["ownerName"] = json!("bob");
+            let manual = native_playlist(ADVENT, "My playlist", 2, false, None);
+            navi.answer(&path, &[&other.to_string(), &manual]);
+            let of = NavidromeFor(Ok(navi.client()));
+            for _ in 0..2 {
+                let error = reconcile(&db, &of).await.unwrap_err();
+                assert!(error.contains("this listener's smart playlist"), "{error}");
+            }
+            assert_eq!(navi.asked(), ["/auth/login", path.as_str(), path.as_str()]);
+            assert_eq!(sent(&navi, &path), [Value::Null, Value::Null]);
             assert_eq!(stored_ids(&db).await, only_advent());
         }
 

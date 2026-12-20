@@ -128,7 +128,7 @@ pub(super) fn PlaybackAudioPanel() -> Element {
                         if preamp_db.abs() >= 0.05 && !is_off {
                             button {
                                 r#type: "button",
-                                class: "min-h-11 px-2.5 rounded-full bg-beet-surface border border-beet-border-default text-[10px] font-semibold uppercase tracking-[0.06em] text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors",
+                                class: "min-h-[44px] px-2.5 rounded-full bg-beet-surface border border-beet-border-default text-[10px] font-semibold uppercase tracking-[0.06em] text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors",
                                 onclick: move |_| player.set_replay_gain_preamp_db(0.0),
                                 "{t.settings_audio_reset()}"
                             }
@@ -146,7 +146,7 @@ pub(super) fn PlaybackAudioPanel() -> Element {
                         value: "{preamp_db}",
                         disabled: is_off,
                         aria_label: "{t.settings_audio_preamp_aria()}",
-                        class: "flex-1 min-w-0 min-h-11 accent-beet-leaf-solid cursor-pointer disabled:cursor-not-allowed",
+                        class: "flex-1 min-w-0 min-h-[44px] accent-beet-leaf-solid cursor-pointer disabled:cursor-not-allowed",
                         oninput: move |evt| {
                             if let Ok(val) = evt.value().parse::<f32>() {
                                 player.set_replay_gain_preamp_db(val);

@@ -2697,6 +2697,7 @@ mod tests {
             title: "Nightcall".into(),
             artist: "Kavinsky".into(),
             album: Some("OutRun".into()),
+            duration_secs: Some(210),
             is_discovery: true,
             days_remaining: Some(4),
             codec_badge: Some("FLAC".into()),
@@ -2704,6 +2705,15 @@ mod tests {
         };
 
         let html = render_player_bar(disc, true, None);
+        let sheet = html.split_once(r#"role="dialog""#).unwrap().1;
+        let seek = sheet
+            .split("<input")
+            .filter_map(|input| input.split_once('>').map(|(attrs, _)| attrs))
+            .find(|attrs| attrs.contains(r#"aria-label="Seek playback position""#))
+            .expect("Mobile Now Playing includes a seek control");
+        assert!(seek.contains(r#"max="210.0""#), "{seek}");
+        assert!(seek.contains(r#"value="64.0""#), "{seek}");
+        assert!(!seek.contains(" disabled="), "{seek}");
         assert!(
             html.contains("fixed inset-0 h-dvh z-50 bg-beet-canvas flex flex-col overflow-hidden"),
             "Mobile Now Playing dialog must lock to h-dvh with overflow-hidden: {html}"

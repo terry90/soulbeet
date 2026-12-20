@@ -105,19 +105,28 @@ async function verifyDocumentLocale(page: Page, targetPath: string): Promise<voi
   }
 }
 
-async function hydrate(page: Page, path = '/', waitSelector = 'main'): Promise<void> {
+async function hydrate(page: Page, path = '/'): Promise<void> {
   const targetPath = withPseudoQuery(path);
   await page.goto(`${BASE_URL}${targetPath}`, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector(waitSelector, { timeout: 25_000 });
+  await page.waitForSelector('main', { timeout: 25_000 });
   await page.waitForTimeout(1200);
+  // Auto-login can replace the query before the account locale has loaded.
+  if (DETECT_PSEUDO && await page.locator('html').getAttribute('lang') !== EXPECTED_DOC_LANG) {
+    if (path !== '/settings') await page.locator('a[href="/settings"]:visible').first().click();
+    await page.locator('#web-settings-language').click();
+    await page.getByRole('option', { name: /Pseudo/ }).click();
+    if (path !== '/settings') await page.goBack();
+    await page.waitForURL((url) => url.pathname === path);
+  }
   await verifyDocumentLocale(page, targetPath);
 }
 
 async function navTo(page: Page, href: string, settleMs = 650): Promise<void> {
   const link = page.locator(`a[href="${href}"]:visible`).first();
   if ((await link.count()) > 0) {
-    await link.click({ timeout: 4000 }).catch(() => {});
+    await link.click({ timeout: 4000 });
     await page.waitForTimeout(settleMs);
+    await verifyDocumentLocale(page, href);
   } else {
     await hydrate(page, href);
   }
@@ -273,11 +282,12 @@ async function auditLoginView(
   const ctx = await createLocalizedContext(browser, vp);
   const page = await ctx.newPage();
   try {
-    await hydrate(page, '/login', 'form, main');
-    const pathname = new URL(page.url()).pathname;
-    if (!pathname.startsWith('/login')) {
-      return;
-    }
+    const target = withPseudoQuery('/login');
+    await page.goto(`${BASE_URL}${target}`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('form input[type="password"], main', { timeout: 25_000 });
+    await page.waitForTimeout(1200);
+    if (!new URL(page.url()).pathname.startsWith('/login')) return;
+    await verifyDocumentLocale(page, target);
 
     reports.push(await scanWithScroll(page, `${vp.name}-login`, SCAN_OPTIONS));
 

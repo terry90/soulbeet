@@ -97,7 +97,7 @@ pub(super) fn SettingsFeedback(area: EditArea) -> Element {
             }
             button {
                 r#type: "button",
-                class: "min-h-11 font-semibold text-beet-leaf-text cursor-pointer",
+                class: "min-h-[44px] font-semibold text-beet-leaf-text cursor-pointer",
                 disabled: (edits.saving)().is_some(),
                 onclick: move |_| edits.save.call(edit.clone()),
                 "{t.errors_retry()}"
@@ -112,7 +112,7 @@ fn AdvancedLink(group: SettingsFocus, label: &'static str) -> Element {
     rsx! {
         button {
             r#type: "button",
-            class: "inline-flex items-center gap-1 min-h-11 text-[13px] text-beet-leaf-text font-medium cursor-pointer hover:underline",
+            class: "inline-flex items-center gap-1 min-h-[44px] text-[13px] text-beet-leaf-text font-medium cursor-pointer hover:underline",
             onclick: move |_| { nav.push(crate::Route::settings("advanced", Some(group.id()))); },
             "{label}"
             ui::IconArrowRight { size: 15 }
@@ -376,7 +376,7 @@ pub(super) fn Restore(
                     button {
                         r#type: "button",
                         disabled,
-                        class: "min-h-11 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink font-semibold cursor-pointer",
+                        class: "min-h-[44px] px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink font-semibold cursor-pointer",
                         onclick: move |_| {
                             review.set(false);
                             on_restore.call(());
@@ -385,7 +385,7 @@ pub(super) fn Restore(
                     }
                     button {
                         r#type: "button",
-                        class: "min-h-11 px-4 cursor-pointer",
+                        class: "min-h-[44px] px-4 cursor-pointer",
                         onclick: move |_| review.set(false),
                         "{t.settings_cancel()}"
                     }
@@ -394,7 +394,7 @@ pub(super) fn Restore(
         } else {
             button {
                 r#type: "button",
-                class: "min-h-11 text-[13px] text-beet-leaf-text font-medium cursor-pointer hover:underline",
+                class: "min-h-[44px] text-[13px] text-beet-leaf-text font-medium cursor-pointer hover:underline",
                 disabled,
                 onclick: move |_| review.set(true),
                 "{t.settings_advanced_reset()}"
@@ -510,7 +510,7 @@ pub(super) fn AdvancedPanel(
     rsx! {
         SettingsSection {
             title: t.settings_tab_advanced(),
-            label { class: "flex items-center gap-3 min-h-11 text-[14px] cursor-pointer",
+            label { class: "flex items-center gap-3 min-h-[44px] text-[14px] cursor-pointer",
                 input {
                     r#type: "checkbox",
                     checked: changed_only(),
@@ -541,7 +541,7 @@ pub(super) fn AdvancedPanel(
                                     r#type: "button",
                                     aria_expanded: if expanded { "true" } else { "false" },
                                     aria_controls: "settings-editor-{id}",
-                                    class: "w-full flex items-center justify-between gap-3 min-h-11 p-4 sm:px-5 rounded-[12px] text-left hover:bg-beet-surface cursor-pointer scroll-mt-5",
+                                    class: "w-full flex items-center justify-between gap-3 min-h-[44px] p-4 sm:px-5 rounded-[12px] text-left hover:bg-beet-surface cursor-pointer scroll-mt-5",
                                     onclick: move |_| {
                                         nav.replace(crate::Route::settings("advanced", (!expanded).then_some(id)));
                                     },

@@ -191,7 +191,7 @@ pub(super) fn SettingsNavigation(active: SettingsTab, is_admin: bool) -> Element
         div { class: "min-w-0 lg:hidden",
             label {
                 r#for: "settings-section-picker",
-                class: "block mb-1 text-[13px] font-medium text-beet-text-secondary",
+                class: "sr-only",
                 "{t.settings_sections_aria()}"
             }
             select {

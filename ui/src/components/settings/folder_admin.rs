@@ -310,8 +310,8 @@ pub fn FolderAdminPanel() -> Element {
                             }
                         }
                     }
-                    div { class: "flex gap-2 items-center mb-6",
-                        div { class: "flex-1",
+                    div { class: "flex flex-col sm:flex-row sm:items-center gap-2 mb-6",
+                        div { class: "min-w-0 flex-1",
                             TextInput {
                                 id: "approved-folder-root",
                                 aria_label: t.settings_folder_admin_root_path_aria(),
@@ -320,7 +320,7 @@ pub fn FolderAdminPanel() -> Element {
                                 oninput: move |v| new_root.set(v),
                                 placeholder: "/music",
                                 no_autocorrect: true,
-                                class: "bg-beet-sunken text-[13px] tabular-nums-mono focus:bg-beet-surface",
+                                class: "min-h-[44px] bg-beet-sunken text-[13px] tabular-nums-mono focus:bg-beet-surface",
                             }
                         }
                         button {
@@ -954,7 +954,7 @@ fn NavidromeAdminServiceSection(on_saved: EventHandler<()>) -> Element {
                                         placeholder: "navidrome-admin",
                                         aria_label: t.settings_nd_admin_username_label(),
                                         no_autocorrect: true,
-                                        class: "bg-beet-sunken text-[13px] focus:bg-beet-surface",
+                                        class: "min-h-[44px] bg-beet-sunken text-[13px] focus:bg-beet-surface",
                                     }
                                 }
                                 div {

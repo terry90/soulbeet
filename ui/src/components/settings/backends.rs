@@ -223,7 +223,7 @@ fn BackendSwitchRow(
                     }
                 } else {
                     details { class: "text-[12.5px] text-beet-text-tertiary",
-                        summary { class: "cursor-pointer select-none hover:text-beet-text-primary transition-colors list-none [&::-webkit-details-marker]:hidden inline-flex items-center gap-1.5 font-medium",
+                        summary { class: "min-h-[44px] cursor-pointer select-none hover:text-beet-text-primary transition-colors list-none [&::-webkit-details-marker]:hidden inline-flex items-center gap-1.5 font-medium",
                             "{t.settings_backends_notes_summary()}"
                         }
                         div { class: "mt-2 space-y-1.5 pl-0.5 text-beet-text-secondary",

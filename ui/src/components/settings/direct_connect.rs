@@ -129,7 +129,7 @@ fn DirectConnectForm(stored: SidecarSettings, save: Saver, check: Checker) -> El
                             placeholder: "http://airdcpp:5600",
                             aria_label: t.settings_dc_url_label(),
                             no_autocorrect: true,
-                            class: "bg-beet-sunken text-[13px] tabular-nums-mono focus:bg-beet-surface",
+                            class: "min-h-[44px] bg-beet-sunken text-[13px] tabular-nums-mono focus:bg-beet-surface",
                         }
                     }
                     div {
@@ -141,7 +141,7 @@ fn DirectConnectForm(stored: SidecarSettings, save: Saver, check: Checker) -> El
                             placeholder: t.settings_dc_username_placeholder(),
                             aria_label: t.settings_dc_username_label(),
                             no_autocorrect: true,
-                            class: "bg-beet-sunken text-[13px] focus:bg-beet-surface",
+                            class: "min-h-[44px] bg-beet-sunken text-[13px] focus:bg-beet-surface",
                         }
                     }
                     div {

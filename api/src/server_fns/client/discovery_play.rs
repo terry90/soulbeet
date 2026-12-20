@@ -1,7 +1,7 @@
 use crate::auth::UserCtx;
 use crate::core::delete_guard::paths;
 use crate::core::discovery::{expires_at_with_seasonal, SeasonalExpiryLookup};
-use crate::core::index::NavidromeOf;
+use crate::core::index::{is_imported_file, navidrome_keeps, NavidromeOf, LOOKUP_PAGE};
 use crate::core::library::{navidrome_failure, navidrome_for};
 use crate::models::discovery_playlist::DiscoveryTrackRow;
 use crate::models::user_settings::UserSettings;
@@ -11,8 +11,9 @@ use shared::client::{DiscoveryPlayOutcome as Outcome, DiscoveryPlayRequest as Pl
 use shared::events::StateDomain;
 use shared::failure::{Failure, RetryAdvice, Stage};
 use shared::navidrome::DiscoveryTrack;
+use soulbeet::navidrome::{models::NativeSong, NavidromeClient};
 use sqlx::{SqliteConnection, SqlitePool};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const DAY_MS: i64 = 86_400_000;
 
@@ -206,6 +207,77 @@ async fn verify_file(
     Ok(candidate)
 }
 
+// Keep can move the song and leave Navidrome's original ID marked missing.
+async fn promoted_song(
+    db: &SqlitePool,
+    navi: &NavidromeClient,
+    music_path: Option<&Path>,
+    rows: &[Candidate],
+    original: Option<&NativeSong>,
+) -> Result<(NativeSong, PathBuf), Outcome> {
+    let [candidate] = rows else {
+        return Err(Outcome::Unavailable);
+    };
+    let row = &candidate.row;
+    let ("Promoted", Some(moved), Some(id)) = (
+        row.status.as_str(),
+        &candidate.promoted_path,
+        row.song_id.as_deref().filter(|id| !id.is_empty()),
+    ) else {
+        return Err(Outcome::Unavailable);
+    };
+    let target = tokio::fs::canonicalize(moved)
+        .await
+        .map_err(|_| Outcome::Unavailable)?;
+    let root = tokio::fs::canonicalize(&candidate.folder_path)
+        .await
+        .map_err(|_| Outcome::Unavailable)?;
+    if !target.starts_with(root) {
+        return Err(Outcome::Unavailable);
+    }
+    let size = tokio::fs::metadata(&target)
+        .await
+        .map_err(|_| Outcome::Unavailable)?
+        .len();
+    let text = if let Some(old) = original {
+        if !paths::names_file(db, old, music_path, Path::new(&row.path))
+            .await
+            .map_err(before_dispatch)?
+        {
+            return Err(Outcome::Unavailable);
+        }
+        format!("{} {}", old.artist, old.title)
+    } else {
+        format!("{} {}", row.artist, row.title)
+    };
+    if !navidrome_keeps(&text) {
+        return Err(Outcome::Unavailable);
+    }
+    // Metadata only narrows one page. Require a unique exact local file, including its size.
+    let songs = navi
+        .find_songs(&text, 0, LOOKUP_PAGE)
+        .await
+        .map_err(|e| before_dispatch(navidrome_failure(Stage::LibraryCheck, &e)))?;
+    let mut found = None;
+    for song in songs {
+        if song.id == id
+            || !valid_id(&song.id)
+            || song.missing
+            || !is_imported_file(&song, &target, size)
+        {
+            continue;
+        }
+        if paths::local_file_in(db, &song, music_path)
+            .await
+            .is_ok_and(|(path, _)| path == target)
+            && found.replace(song).is_some()
+        {
+            return Err(Outcome::Unavailable);
+        }
+    }
+    Ok((found.ok_or(Outcome::Unavailable)?, target))
+}
+
 async fn claim(
     db: &SqlitePool,
     ctx: &UserCtx,
@@ -272,15 +344,22 @@ pub(super) async fn submit(
     let navi = navidrome_for(navidrome, ctx, Stage::LibraryCheck)
         .await
         .map_err(before_dispatch)?;
-    let song = navi
+    let original = navi
         .get_native_song(&req.song_id)
         .await
-        .map_err(|e| before_dispatch(navidrome_failure(Stage::LibraryCheck, &e)))?
-        .filter(|s| !s.missing && s.duration >= 30.0)
-        .ok_or(Outcome::Unavailable)?;
-    let (path, _) = paths::local_file_in(db, &song, music_path)
-        .await
-        .map_err(before_dispatch)?;
+        .map_err(|e| before_dispatch(navidrome_failure(Stage::LibraryCheck, &e)))?;
+    let (song, path) = match original {
+        Some(song) if !song.missing => {
+            let (path, _) = paths::local_file_in(db, &song, music_path)
+                .await
+                .map_err(before_dispatch)?;
+            (song, path)
+        }
+        old => promoted_song(db, &navi, music_path, &rows, old.as_ref()).await?,
+    };
+    if song.duration < 30.0 {
+        return Err(Outcome::Unavailable);
+    }
     let candidate = verify_file(db, ctx, rows, &path).await?;
     claim(db, ctx, req, &digest, &candidate).await?;
 
@@ -520,6 +599,63 @@ mod tests {
         req.play_id = "kept".into();
         assert_eq!(send(&lib, &stub, &req).await, Ok(()));
         assert_eq!(stub.posted("/rest/scrobble").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_keep_with_a_reassigned_id_counts_only_the_exact_imported_file_once() {
+        let lib = Library::new().await;
+        stage(&lib).await;
+        let moved = "alice/Noise Fixture/Weather Test/Rain Check (live) & more.flac";
+        let root = lib.root.join("music");
+        lib.write(moved, b"audio");
+        std::fs::remove_file(root.join(FILE)).unwrap();
+        sqlx::query("UPDATE discovery_tracks SET status = 'Promoted', promoted_path = ?")
+            .bind(root.join(moved).to_str().unwrap())
+            .execute(&lib.db)
+            .await
+            .unwrap();
+        let stub = NavidromeStub::start();
+        let mut old: serde_json::Value = serde_json::from_str(&native_song(FILE)).unwrap();
+        old[0]["missing"] = serde_json::json!(true);
+        let with_id = |id: &str, path: &str| {
+            let mut songs: serde_json::Value = serde_json::from_str(&native_song(path)).unwrap();
+            songs[0]["id"] = serde_json::json!(id);
+            songs[0].take()
+        };
+        let duplicate = with_id("unrelated", "alice/A/x.flac");
+        let kept = with_id("new", moved);
+        let wrong = serde_json::json!([duplicate]);
+        let ambiguous = serde_json::json!([kept, with_id("other", moved)]);
+        let unique = serde_json::json!([duplicate, kept]);
+        stub.answer_when("/api/song", "id=song", 200, &old.to_string());
+        stub.answer(
+            "/api/song",
+            &[
+                &wrong.to_string(),
+                &ambiguous.to_string(),
+                &unique.to_string(),
+            ],
+        );
+        let req = play();
+        assert_eq!(send(&lib, &stub, &req).await, Err(Outcome::Unavailable));
+        assert_eq!(send(&lib, &stub, &req).await, Err(Outcome::Unavailable));
+        assert!(stub.posted("/rest/scrobble").is_empty());
+        assert_eq!(send(&lib, &stub, &req).await, Ok(()));
+        let reads = stub.asked_with_queries();
+        assert_eq!(
+            reads
+                .iter()
+                .filter(|q| q.contains("title=Artist+Title"))
+                .count(),
+            3
+        );
+        assert!(reads.iter().all(|q| !q.contains("Fixture")));
+        assert_eq!(send(&lib, &stub, &req).await, Err(Outcome::Duplicate));
+        assert_eq!(stub.asked_with_queries(), reads);
+        assert_eq!(
+            stub.posted("/rest/scrobble"),
+            vec![format!("id=new&submission=true&time={}", req.started_at_ms)]
+        );
     }
 
     #[tokio::test]

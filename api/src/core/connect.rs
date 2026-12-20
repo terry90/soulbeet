@@ -1098,9 +1098,7 @@ impl ConnectHub {
             ConnectCommand::EnqueueNext { song_ids }
             | ConnectCommand::EnqueueLast { song_ids }
             | ConnectCommand::ReplaceUpcoming { song_ids } => {
-                if song_ids.len() > MAX_QUEUE_SONG_IDS {
-                    song_ids.truncate(MAX_QUEUE_SONG_IDS);
-                }
+                song_ids.truncate(MAX_QUEUE_SONG_IDS);
             }
             _ => {}
         }

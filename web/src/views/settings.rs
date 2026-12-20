@@ -135,7 +135,7 @@ fn SettingsWorkspace(query: crate::SettingsQuery) -> Element {
                                 "{t.settings_load_failed()}"
                                 button {
                                     r#type: "button",
-                                    class: "min-h-11 text-beet-leaf-text font-semibold cursor-pointer",
+                                    class: "min-h-[44px] text-beet-leaf-text font-semibold cursor-pointer",
                                     onclick: move |_| settings.refresh_silently(),
                                     "{t.errors_retry()}"
                                 }
@@ -275,7 +275,7 @@ fn RailTabButton(
             tabindex: if active { "0" } else { "-1" },
             aria_selected: if active { "true" } else { "false" },
             aria_controls: active.then(|| format!("settings-panel-{tab_id}")),
-            class: "inline-flex items-center w-full min-w-0 gap-2.5 min-h-11 px-3 py-2 rounded-[10px] border text-[14px] text-left leading-snug transition-colors cursor-pointer {state_cls}",
+            class: "inline-flex items-center w-full min-w-0 gap-2.5 min-h-[44px] px-3 py-2 rounded-[10px] border text-[14px] text-left leading-snug transition-colors cursor-pointer {state_cls}",
             onclick: move |e| onclick.call(e),
             onkeydown: move |e| onkeydown.call(e),
             span { class: "inline-flex items-center justify-center shrink-0 {icon_cls}",
@@ -353,9 +353,9 @@ fn AppearancePanel(ready: bool) -> Element {
             SettingList {
                 if ready {
                     SettingRow { stack: true,
-                        Scope { label: t.settings_scope_account() }
                         ui::LanguageSelector {
                             id: "web-settings-language",
+                            scope: t.settings_scope_account(),
                             disabled: (edits.saving)().is_some(),
                             on_select: move |choice: Option<ui::Locale>| {
                                 if !choice.is_some_and(|locale| locale.is_pseudo()) {
@@ -614,7 +614,7 @@ fn BrowserNotificationsPanel() -> Element {
                                 button {
                                     r#type: "button",
                                     disabled: busy,
-                                    class: "min-h-11 text-[13px] font-semibold text-beet-leaf-text cursor-pointer disabled:opacity-50",
+                                    class: "min-h-[44px] text-[13px] font-semibold text-beet-leaf-text cursor-pointer disabled:opacity-50",
                                     onclick: move |_| change.call(true),
                                     "{t.settings_notifications_allow()}"
                                 }
@@ -622,7 +622,7 @@ fn BrowserNotificationsPanel() -> Element {
                                 button {
                                     r#type: "button",
                                     disabled: busy,
-                                    class: "min-h-11 text-[13px] font-semibold text-beet-leaf-text cursor-pointer disabled:opacity-50",
+                                    class: "min-h-[44px] text-[13px] font-semibold text-beet-leaf-text cursor-pointer disabled:opacity-50",
                                     onclick: move |_| {
                                         #[cfg(feature = "web")]
                                         {
@@ -691,7 +691,7 @@ fn SessionSignOutPanel() -> Element {
                     button {
                         r#type: "button",
                         disabled: busy(),
-                        class: "h-11 sm:h-10 px-4 rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-solid/35 hover:border-beet-crimson-solid/60 text-beet-crimson-text text-[13px] font-semibold transition-colors inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 shrink-0",
+                        class: "min-h-[44px] px-4 rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-solid/35 hover:border-beet-crimson-solid/60 text-beet-crimson-text text-[13px] font-semibold transition-colors inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 shrink-0",
                         onclick: move |_| {
                             if *busy.peek() {
                                 return;

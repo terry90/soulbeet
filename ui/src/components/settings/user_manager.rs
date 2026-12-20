@@ -151,7 +151,7 @@ pub fn AccountPanel(sso_notice: Signal<Option<SsoLinkResult>>) -> Element {
                     oninput: move |v| new_username.set(v),
                     placeholder: t.settings_account_new_username_placeholder(),
                     no_autocorrect: true,
-                    class: "bg-beet-sunken text-[13px] focus:bg-beet-surface",
+                    class: "min-h-[44px] bg-beet-sunken text-[13px] focus:bg-beet-surface",
                   }
                 }
                 button {
@@ -226,7 +226,7 @@ fn OtherAccountPassword(
         placeholder,
         autofill: Autofill::Off,
         kind: FieldKind::Password,
-        class: "bg-beet-sunken text-[13px] focus:bg-beet-surface",
+        class: "min-h-[44px] bg-beet-sunken text-[13px] focus:bg-beet-surface",
       }
     }
 }
@@ -580,7 +580,7 @@ pub fn UserManager() -> Element {
                     oninput: move |v| new_username.set(v),
                     placeholder: t.settings_account_username_label(),
                     no_autocorrect: true,
-                    class: "bg-beet-sunken text-[13px] focus:bg-beet-surface",
+                    class: "min-h-[44px] bg-beet-sunken text-[13px] focus:bg-beet-surface",
                   }
                 }
                 div {

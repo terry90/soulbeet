@@ -1303,6 +1303,20 @@ mod tests {
         assert!(!html.contains("aria-modal=\"true\""), "{html}");
     }
 
+    fn assert_variety_controls(html: &str, labels: [&str; 3]) {
+        let options: Vec<_> = html
+            .split("</button>")
+            .filter(|option| option.contains(r#"role="radio""#))
+            .collect();
+        assert_eq!(options.len(), 3, "{html}");
+        for (index, label) in labels.iter().enumerate() {
+            let option = options[index].rsplit_once("<button").unwrap().1;
+            assert!(option.ends_with(&format!(">{label}")), "{option}");
+            let selected = index == 1;
+            assert!(option.contains(&format!(r#"aria-checked="{selected}""#)), "{option}");
+        }
+    }
+
     #[test]
     fn queue_renders_up_next_and_endless_sections_with_reason_chips() {
         let mut dom = VirtualDom::new(|| {
@@ -1310,7 +1324,7 @@ mod tests {
                 let mut s = PlayerState::default();
                 let mut e1 = sample_track("e1", "Endless Drift");
                 e1.origin = QueueItemOrigin::Endless;
-                e1.reason_label = Some("Sonic match".into());
+                e1.reason_label = Some("Similar sound".into());
                 s.current_track = Some(sample_track("c1", "Now Song"));
                 s.queue = vec![
                     sample_track("c1", "Now Song"),
@@ -1340,12 +1354,10 @@ mod tests {
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("Up Next · 1"), "{html}");
         assert!(html.contains("Endless · 1"), "{html}");
-        assert!(html.contains("Sonic match"), "{html}");
+        assert!(html.contains("Similar sound"), "{html}");
         assert!(html.contains("Paused while Repeat is active"), "{html}");
         assert!(html.contains("Finding next tracks..."), "{html}");
-        assert!(html.contains("Tight"), "{html}");
-        assert!(html.contains("Balanced"), "{html}");
-        assert!(html.contains("Adventurous"), "{html}");
+        assert_variety_controls(&html, ["Familiar", "Balanced", "Adventurous"]);
         assert!(
             !html.contains("Move Manual Next down"),
             "Last manual upcoming track must not move down past Endless items: {html}"
@@ -1633,16 +1645,12 @@ mod tests {
 
         let fr = render_in(Locale::Fr);
         assert!(fr.contains("Lecture continue"), "{fr}");
-        assert!(fr.contains("Fidèle"), "{fr}");
-        assert!(fr.contains("Équilibré"), "{fr}");
-        assert!(fr.contains("Audacieux"), "{fr}");
+        assert_variety_controls(&fr, ["Familier", "Équilibré", "Audacieux"]);
         assert!(fr.contains("Inspecteur"), "{fr}");
 
         let de = render_in(Locale::De);
         assert!(de.contains("Endlos-Modus"), "{de}");
-        assert!(de.contains("Nah"), "{de}");
-        assert!(de.contains("Ausgewogen"), "{de}");
-        assert!(de.contains("Entdecker"), "{de}");
+        assert_variety_controls(&de, ["Vertraut", "Ausgewogen", "Entdecker"]);
         assert!(de.contains("Texte"), "{de}");
     }
 }

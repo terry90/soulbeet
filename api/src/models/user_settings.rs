@@ -433,6 +433,8 @@ impl UserSettings {
         fn over<T: Into<U>, U>(given: Option<T>, default: U) -> U {
             given.map_or(default, Into::into)
         }
+        let touches_feedback = update.listenbrainz_publish_feedback == Some(true)
+            || update.listenbrainz_token.is_some();
         let clears_blocks = update.auto_delete_enabled == Some(false);
         let locale_update: Option<Option<String>> = match update.locale.as_deref() {
             Some(raw) => Some(normalize_locale_update(raw)?),
@@ -498,6 +500,19 @@ impl UserSettings {
             .execute(&mut *conn)
             .await
             .map_err(|e| e.to_string())?;
+        // A direct model write cannot enable publishing without a token.
+        // Keep this check inside the same transaction as the sparse save.
+        if touches_feedback {
+            sqlx::query(
+                "UPDATE user_settings SET listenbrainz_publish_feedback = 0
+                 WHERE user_id = ? AND listenbrainz_publish_feedback != 0
+                   AND TRIM(COALESCE(listenbrainz_token, '')) = ''",
+            )
+            .bind(user_id)
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
         if clears_blocks {
             super::deletion_block::DeletionBlockRow::clear_in(conn, user_id).await?;
         }

@@ -291,6 +291,7 @@ fn apply_locale_selection(ctx: Option<LocaleContext>, choice: Option<Locale>) {
 #[component]
 pub fn LanguageSelector(
     #[props(default = "settings-language-select".to_string(), into)] id: String,
+    #[props(default)] scope: Option<&'static str>,
     #[props(default)] disabled: bool,
     #[props(default)] on_select: Option<EventHandler<Option<Locale>>>,
 ) -> Element {
@@ -302,7 +303,7 @@ pub fn LanguageSelector(
     let current_value = selected_option_value(active, pref);
     let options = build_language_options(t);
     let label = t.settings_language_label();
-    let description = t.settings_language_description();
+    let description = scope.unwrap_or_else(|| t.settings_language_description());
 
     rsx! {
         div { class: "flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-5",
