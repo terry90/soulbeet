@@ -442,12 +442,15 @@ fn is_mutating_endpoint(canonical: &str) -> bool {
     matches!(canonical, "setRating" | "star" | "unstar" | "scrobble")
 }
 
-fn is_cross_site_fetch(headers: &HeaderMap) -> bool {
+/// Whether the browser says a page on another origin sent the request:
+/// another site, or another host of Soulbeet's own site, which the
+/// `SameSite=Lax` session cookie does not stop.
+fn is_cross_origin_fetch(headers: &HeaderMap) -> bool {
     headers
         .get("sec-fetch-site")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
-        .is_some_and(|v| v.eq_ignore_ascii_case("cross-site"))
+        .is_some_and(|v| !v.eq_ignore_ascii_case("same-origin") && !v.eq_ignore_ascii_case("none"))
 }
 
 /// Checks whether the parsed query pairs contain non-empty Subsonic auth parameters:
@@ -951,8 +954,9 @@ async fn proxy_subsonic(
         };
         authed_user_id = Some(auth_user.id());
 
-        // Block cross-site CSRF on state-mutating GET endpoints authenticated via ambient cookies.
-        if auth_via_cookie && is_mutating_endpoint(canonical) && is_cross_site_fetch(&req_headers) {
+        // Block cross-origin CSRF on state-mutating GET endpoints authenticated via ambient cookies.
+        if auth_via_cookie && is_mutating_endpoint(canonical) && is_cross_origin_fetch(&req_headers)
+        {
             return error_response(StatusCode::FORBIDDEN);
         }
 
@@ -2917,27 +2921,30 @@ mod tests {
             key,
         );
 
-        // Cross-site cookie-authenticated mutations are rejected with 403 before touching upstream.
+        // Cookie-authenticated mutations from another site, or from another host of the same
+        // site, are rejected with 403 before touching upstream.
         for endpoint in ["setRating", "star", "unstar", "scrobble"] {
-            let uri = format!(
-                "/api/navidrome-proxy/rest/{endpoint}?id=s-1&rating=5&v=1.16.1&c=Soulbeet&f=json"
-            );
-            let resp = app
-                .clone()
-                .oneshot(
-                    Request::get(&uri)
-                        .header("cookie", format!("auth_token={token}"))
-                        .header("sec-fetch-site", "cross-site")
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(
-                resp.status(),
-                StatusCode::FORBIDDEN,
-                "expected 403 for cross-site cookie auth on {endpoint}"
-            );
+            for site in ["cross-site", "same-site"] {
+                let uri = format!(
+                    "/api/navidrome-proxy/rest/{endpoint}?id=s-1&rating=5&v=1.16.1&c=Soulbeet&f=json"
+                );
+                let resp = app
+                    .clone()
+                    .oneshot(
+                        Request::get(&uri)
+                            .header("cookie", format!("auth_token={token}"))
+                            .header("sec-fetch-site", site)
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    resp.status(),
+                    StatusCode::FORBIDDEN,
+                    "expected 403 for {site} cookie auth on {endpoint}"
+                );
+            }
         }
         assert!(recorded.lock().await.is_empty());
 

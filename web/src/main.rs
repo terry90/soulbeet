@@ -398,6 +398,9 @@ fn main() {
                     .merge(pwa_assets_router())
                     .merge(api::cover_art::router())
                     .merge(api::navidrome_proxy::router())
+                    .layer(axum::middleware::from_fn(
+                        api::csrf::refuse_cross_origin_writes,
+                    ))
                     .layer(axum::middleware::map_response(security_headers))
                     .layer(CookieManagerLayer::new()),
             );
