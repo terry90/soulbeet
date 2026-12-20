@@ -3,13 +3,18 @@ package org.soulbeet.app.ui
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertHeightIsEqualTo
+import androidx.compose.ui.test.assertTouchHeightIsEqualTo
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -20,9 +25,11 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -34,6 +41,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.R
 import org.soulbeet.app.buildPlaybackSnapshotFromState
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.ConnectDevicesSheet
@@ -336,6 +344,119 @@ class NowPlayingSmallScreenComposeTest {
         composeRule.mainClock.autoAdvance = true
         composeRule.onNodeWithTag("LyricsAction").assertDoesNotExist()
         assertTransportOnScreen("landscape-lyrics-loading")
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi")
+    fun connectActionsMatchOnAPhone() {
+        checkConnectActions("connect-phone", 1f, stacked = false)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun connectActionsFitLongLabelsAtLargeFontSize() {
+        checkConnectActions("connect-narrow-font150", 1.5f, stacked = true)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun connectActionsMatchWhenThePhoneActionWraps() {
+        checkConnectActions("connect-narrow-font200", 2f, stacked = true)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w560dp-h260dp-xhdpi")
+    fun connectActionsRemainReachableInLandscape() {
+        checkConnectActions("connect-landscape", 1.5f, stacked = false)
+    }
+
+    private fun assertLabelFits(label: String) {
+        val text = composeRule.onNodeWithText(label, useUnmergedTree = true)
+        assertFullyVisible(text)
+        val layouts = mutableListOf<TextLayoutResult>()
+        text.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts)
+        val layout = layouts.single()
+        assertEquals(1, layout.lineCount)
+        assertTrue(
+            "$label should fit",
+            !layout.isLineEllipsized(0) && !layout.didOverflowHeight &&
+                layout.getLineRight(0) - layout.getLineLeft(0) <= layout.size.width + 1f,
+        )
+    }
+
+    private fun checkConnectActions(case: String, scale: Float, stacked: Boolean) {
+        RuntimeEnvironment.setFontScale(scale)
+        val context = RuntimeEnvironment.getApplication()
+        val controlLabel = context.getString(R.string.android_connect_action_control)
+        val transferLabel = context.getString(R.string.android_connect_action_transfer)
+        val phone = FfiConnectDevice("phone", "Pixel", FfiDevicePlatform.ANDROID, true, 1L, null)
+        val desk = FfiConnectDevice("desk", "Studio PC", FfiDevicePlatform.DESKTOP, false, 1L, null)
+        val state = playingState.copy(
+            config = playingState.config.copy(deviceId = phone.deviceId),
+            connectState = FfiConnectState(true, listOf(phone, desk), phone.deviceId, emptyMap()),
+        )
+        val current = mutableStateOf(state)
+        val actions = mutableListOf<String>()
+        composeRule.setContent {
+            SoulbeetTheme {
+                ConnectDevicesSheet(
+                    state = current.value,
+                    onDismiss = {},
+                    onReconnect = {},
+                    onControlRemote = { actions += "control $it" },
+                    onUseLocal = {},
+                    onClaimActive = {},
+                    onTransferTo = { actions += "transfer $it" },
+                    onRenameDevice = {},
+                )
+            }
+        }
+        val control = composeRule.onNodeWithText(controlLabel)
+        val transfer = composeRule.onNodeWithText(transferLabel)
+        val list = composeRule.onNode(hasScrollToIndexAction())
+        list.performScrollToNode(hasText("Pixel"))
+        assertLabelFits("Pixel")
+        list.performScrollToNode(hasText(transferLabel))
+        assertLabelFits(controlLabel)
+        assertLabelFits(transferLabel)
+        control.assertTouchHeightIsEqualTo(48.dp)
+        transfer.assertTouchHeightIsEqualTo(48.dp)
+        System.getenv("SOULBEET_SCREENSHOT_DIR")?.let { saveTopWindow(File(it), case) }
+        assertEquals(control.fetchSemanticsNode().size, transfer.fetchSemanticsNode().size)
+        val first = control.getBoundsInRoot()
+        val second = transfer.getBoundsInRoot()
+        if (stacked) {
+            assertEquals(first.left, second.left)
+            assertTrue(first.bottom <= second.top)
+        } else {
+            assertEquals(first.top, second.top)
+            assertEquals(8.dp, second.left - first.right)
+        }
+        control.performClick()
+        composeRule.runOnIdle { current.value = state.copy(controlledDeviceId = desk.deviceId) }
+        val useLocal = context.getString(R.string.android_connect_use_local)
+        val playHere = context.getString(R.string.android_connect_play_phone)
+        assertLabelFits(useLocal)
+        assertEquals(
+            composeRule.onNodeWithText(playHere).fetchSemanticsNode().size,
+            composeRule.onNodeWithText(useLocal).fetchSemanticsNode().size,
+        )
+        composeRule.onNodeWithContentDescription(context.getString(R.string.android_common_close))
+            .assertIsDisplayed().assertHeightIsEqualTo(48.dp)
+        System.getenv("SOULBEET_SCREENSHOT_DIR")?.let { saveTopWindow(File(it), "$case-controlled") }
+        val badge = context.getString(R.string.android_connect_badge_controlling)
+        list.performScrollToNode(hasText(badge))
+        composeRule.onNodeWithText(badge).assertIsDisplayed()
+        control.assertDoesNotExist()
+        transfer.assertDoesNotExist()
+        composeRule.runOnIdle { current.value = state.copy(playback = MediaPlaybackUiState()) }
+        list.performScrollToNode(hasText(controlLabel))
+        control.assertIsDisplayed()
+        transfer.assertDoesNotExist()
+        composeRule.runOnIdle { current.value = state }
+        list.performScrollToNode(hasText(transferLabel))
+        transfer.performClick()
+        composeRule.runOnIdle { assertEquals(listOf("control desk", "transfer desk"), actions) }
     }
 
     @Test
