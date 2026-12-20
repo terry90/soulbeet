@@ -974,6 +974,9 @@
   .min-h-11 {
     min-height: calc(var(--spacing) * 11);
   }
+  .min-h-12 {
+    min-height: calc(var(--spacing) * 12);
+  }
   .min-h-14 {
     min-height: calc(var(--spacing) * 14);
   }
@@ -1498,6 +1501,9 @@
   }
   .grow {
     flex-grow: 1;
+  }
+  .basis-40 {
+    flex-basis: calc(var(--spacing) * 40);
   }
   .basis-44 {
     flex-basis: calc(var(--spacing) * 44);
@@ -3851,6 +3857,9 @@
   .\[offset\:500\] {
     offset: 500;
   }
+  :is(:where(.group):is([open], :popover-open, :open) .group-open\:rotate-180) {
+    rotate: 180deg;
+  }
   :is(:where(.group\/status):is([open], :popover-open, :open) .group-open\/status\:rotate-180) {
     rotate: 180deg;
   }
@@ -5568,6 +5577,9 @@
     .\@3xl\:hidden {
       display: none;
     }
+    .\@3xl\:min-h-16 {
+      min-height: calc(var(--spacing) * 16);
+    }
     .\@3xl\:w-48 {
       width: calc(var(--spacing) * 48);
     }
@@ -5589,8 +5601,14 @@
     .\@3xl\:px-5 {
       padding-inline: calc(var(--spacing) * 5);
     }
+    .\@3xl\:py-3 {
+      padding-block: calc(var(--spacing) * 3);
+    }
     .\@3xl\:text-right {
       text-align: right;
+    }
+    .\@3xl\:text-\[22px\] {
+      font-size: 22px;
     }
     .\@3xl\:text-beet-leaf-text {
       color: var(--color-beet-leaf-text);
