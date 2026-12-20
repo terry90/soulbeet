@@ -133,10 +133,10 @@ impl Card {
                 state.status,
                 PlaybackStatus::Playing | PlaybackStatus::Paused
             )
-            || !state
+            || state
                 .current_track
                 .as_ref()
-                .is_some_and(|t| t.id == self.point.song_id)
+                .is_none_or(|t| t.id != self.point.song_id)
         {
             return false;
         }
