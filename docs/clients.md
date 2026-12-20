@@ -78,7 +78,7 @@ Soulbeet Connect provides live multi-device presence and playback handoff over W
 
 On Android, reopening the app brings back the phone's queue and your place in the song. If Android stopped the player, the queue comes back paused. The phone automatically controls another device only when its own queue is empty and the other device is playing.
 
-- Choose **Control** to use your phone as a remote. Your phone's queue stays in place.
+- Choose **Control** to use your phone as a remote. Your phone's queue stays in place. When you have a song or queue to send, **Transfer** appears beside **Control** or just below it if space is tight.
 - Tap the phone's name or **Use local** to return to that queue. The other player keeps playing until you start playback on your phone.
 - **Play here** and **Play on this phone** bring the active device's queue to your phone, replacing the phone's queue. **Transfer** sends the current queue to another device.
 
