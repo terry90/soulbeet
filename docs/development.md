@@ -219,7 +219,23 @@ On the mini-player, hold a sideways swipe from the title across Play. The whole 
 
 ## Refreshing the screenshots
 
-The [README gallery](../screenshots) uses the [seeded local build](#seeded-local-dev-build). Its sample library and mock Navidrome provide the albums, artwork and playback. Playwright stages the service checks, transfers and library statistics in the browser.
+### Android
+
+The README opens with two captures from the [Android app](#android-and-android-auto-android). Use a portrait emulator with a sample library and album art. Set `ANDROID_SERIAL` to that emulator's serial from `adb devices`. The current pair uses a 1080 × 2322 display at 390 dpi with gesture navigation.
+
+1. Start a track on Home. Wait for artwork to load and any temporary messages to clear. Capture the full screen with the mini player and all four tabs visible.
+   ```bash
+   adb -s "$ANDROID_SERIAL" exec-out screencap -p > screenshots/mobile.png
+   ```
+2. Tap the title in the mini player to open Now Playing. Keep the same track and display settings.
+   ```bash
+   adb -s "$ANDROID_SERIAL" exec-out screencap -p > screenshots/mobile-player.png
+   ```
+3. Check both images side by side for matching artwork, song and rating. Check for private details, clipped controls and notifications before committing. Update the README alt text if the sample changes.
+
+### Web
+
+The desktop gallery uses the [seeded local build](#seeded-local-dev-build). Its sample library and mock Navidrome provide the albums, artwork and playback. Playwright stages the service checks, transfers and library statistics in the browser.
 
 Install the web build tools, `sqlite3` and `ffmpeg`. From the repository root, run
 
@@ -231,4 +247,4 @@ npm ci
 ./scripts/dev-seeded.sh down
 ```
 
-The two mobile web captures use a 390 × 780 viewport at double resolution. The test starts *Glass Atlas* on Home (`mobile.png`) and opens Now Playing (`mobile-player.png`) without changing tracks. Check that the cover and song match in both images. To retake just this pair, append `-- --project=mobile` to `npm run screenshots`.
+The mobile web test saves its images under `e2e/test-results/` so refreshing the web gallery leaves the Android screenshots intact.

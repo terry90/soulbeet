@@ -7,8 +7,10 @@ Soulbeet is a mobile-first, self-hosted music player powered by Navidrome and be
 [Quick start](#quick-start) · [More screenshots](#screenshots)
 
 <p align="center">
-  <a href="screenshots/mobile.png"><img src="screenshots/mobile.png" alt="Mobile web Home with recent albums and Paper Lanterns playing in the mini player" width="300" /></a>
-  <a href="screenshots/mobile-player.png"><img src="screenshots/mobile-player.png" alt="Now Playing on mobile web with Glass Atlas artwork, playback controls and a four-star rating for Paper Lanterns" width="300" /></a>
+  <a href="screenshots/mobile.png"><img src="screenshots/mobile.png" alt="Android Home with recent playlists, albums and Paper Lanterns in the mini player" width="300" /></a>
+  <a href="screenshots/mobile-player.png"><img src="screenshots/mobile-player.png" alt="Android Now Playing with the Glass Atlas artwork, four-star rating and playback controls" width="300" /></a>
+  <br />
+  <sub>Home and Now Playing on Android</sub>
 </p>
 
 Discover new music and listen on Android, Android Auto, desktop, or the web. You can also ask your [AI assistant](docs/mcp.md) to build a playlist from your library.
