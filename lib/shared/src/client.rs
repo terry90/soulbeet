@@ -15,12 +15,42 @@ pub struct ClientBootstrap {
     pub promote_threshold: u8,
     pub auto_delete_enabled: bool,
     pub discovery_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scrobble_discovery_previews: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scrobble_discovery_generation: Option<i64>,
     #[serde(default)]
     pub active_culture_profile: Option<CultureProfileSummary>,
     #[serde(default)]
     pub active_seasonal_packs: Vec<SeasonalPackSummary>,
     #[serde(default)]
     pub locale: Option<String>,
+}
+
+/// One qualifying preview listen. Keep the payload unchanged through handoffs and retries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveryPlayRequest {
+    pub play_id: String,
+    pub song_id: String,
+    #[serde(default)]
+    pub discovery_track_id: Option<String>,
+    pub started_at_ms: i64,
+    pub generation: i64,
+    pub expected_user_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoveryPlayOutcome {
+    Forwarded,
+    Duplicate,
+    Revoked,
+    Unavailable,
+    Conflict,
+    /// Delivery could have succeeded. Never send this occurrence again.
+    Uncertain,
+    /// Temporary failure before dispatch. Retry with the same play ID.
+    Retry,
 }
 
 /// Scoped Navidrome OpenSubsonic connection parameters for direct media streaming, cover art,
@@ -332,6 +362,42 @@ pub struct ConnectDevice {
     pub snapshot: Option<PlaybackSnapshot>,
 }
 
+/// One playback occurrence, independent of the current queue position or Keep status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveDiscoveryPlay {
+    pub play_id: String,
+    pub song_id: String,
+    pub discovery_track_id: Option<String>,
+    pub started_at_ms: i64,
+    pub expected_server: String,
+    pub expected_user_id: String,
+    /// Absent when preview history was unavailable or disabled at playback start.
+    pub generation: Option<i64>,
+    /// Absent while the original song's Discovery status is unresolved.
+    pub is_preview: Option<bool>,
+    pub listened_ms: u64,
+    pub submitted: bool,
+}
+
+impl ActiveDiscoveryPlay {
+    /// Ignore an unreadable checkpoint without discarding the queue or position.
+    pub fn deserialize_optional<'de, D>(deserializer: D) -> Result<Option<Self>, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(serde_json::from_value(value).ok())
+    }
+
+    pub fn matches_song(&self, song_id: Option<&str>) -> bool {
+        song_id == Some(self.song_id.as_str())
+            && !self.song_id.trim().is_empty()
+            && !self.play_id.trim().is_empty()
+            && self.started_at_ms > 0
+            && self.listened_ms <= i64::MAX as u64
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlaybackSnapshot {
     #[serde(default)]
@@ -361,6 +427,12 @@ pub struct PlaybackSnapshot {
     pub volume: f32,
     #[serde(default)]
     pub is_pending_discovery: bool,
+    #[serde(
+        default,
+        deserialize_with = "ActiveDiscoveryPlay::deserialize_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub active_play: Option<ActiveDiscoveryPlay>,
     pub updated_at_unix: i64,
     #[serde(default)]
     pub updated_at_ms: i64,
@@ -536,6 +608,18 @@ pub enum ConnectServerEvent {
 mod tests {
     use super::*;
 
+    #[test]
+    fn old_bootstrap_is_not_preview_consent() {
+        let old = serde_json::json!({
+            "user_id": "one", "username": "listener", "is_admin": false,
+            "navidrome": null, "capabilities": ServerCapabilities::default(),
+            "promote_threshold": 3, "auto_delete_enabled": false, "discovery_enabled": true
+        });
+        let session: ClientBootstrap = serde_json::from_value(old).unwrap();
+        assert_eq!(session.scrobble_discovery_previews, None);
+        assert_eq!(session.scrobble_discovery_generation, None);
+    }
+
     fn base_snapshot(is_playing: bool) -> PlaybackSnapshot {
         PlaybackSnapshot {
             song_id: Some("song-1".to_string()),
@@ -552,6 +636,7 @@ mod tests {
             queue_window_start: 0,
             volume: 0.8,
             is_pending_discovery: false,
+            active_play: None,
             updated_at_unix: 1_700_000_000,
             updated_at_ms: 1_700_000_000_500,
             shuffle: false,
@@ -608,6 +693,14 @@ mod tests {
             "updated_at_unix": 1700000000
         }"#;
         let snap: PlaybackSnapshot = serde_json::from_str(legacy_json).unwrap();
+        assert!(snap.active_play.is_none());
+        let mut malformed = serde_json::to_value(&snap).unwrap();
+        assert!(malformed.get("active_play").is_none());
+        malformed["active_play"] = serde_json::json!({"song_id": "s1", "listened_ms": -1});
+        assert_eq!(
+            serde_json::from_value::<PlaybackSnapshot>(malformed).unwrap(),
+            snap
+        );
         assert_eq!(snap.updated_at_ms, 0);
         assert!(!snap.shuffle);
         assert_eq!(snap.repeat_mode, ConnectRepeatMode::Off);

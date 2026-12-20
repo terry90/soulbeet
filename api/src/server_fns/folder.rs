@@ -71,7 +71,9 @@ pub async fn get_user_folder() -> Result<Option<models::folder::Folder>, ServerF
 pub async fn create_user_folder(
     name: String,
     path: String,
+    expected_user_id: Option<String>,
 ) -> Result<models::folder::Folder, ServerFnError> {
+    super::check_account(&auth.0.user_id, expected_user_id.as_deref())?;
     let name = name.trim();
     if name.is_empty() {
         return Err(refusal_error("Folder name cannot be empty"));

@@ -102,6 +102,7 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.localizedLabel
+import org.soulbeet.app.ui.localizedMixTitle
 import org.soulbeet.app.ui.localizedPreparationStatusLabel
 import org.soulbeet.app.ui.components.ArtworkFallbackKind
 import org.soulbeet.app.ui.components.LibraryRefreshBox
@@ -424,9 +425,12 @@ fun LibraryScreen(
                     }
                     items(discoveryAndMixPlaylists, key = { "mix_${it.id}" }) { pl ->
                         val preparingMix = state.preparingMixForPlaylist(pl)
+                        val mixTitle = state.contextualMixes.firstOrNull {
+                            it.navidromePlaylistId == pl.id || it.slug == pl.slug
+                        }?.localizedMixTitle() ?: pl.name
                         if (pl.songCount == 0L && preparingMix != null) {
                             PreparingMixPlaylistRow(
-                                title = pl.name,
+                                title = mixTitle,
                                 mix = preparingMix,
                                 coverArtId = pl.coverArtId,
                                 artAuthority = artAuthority,
@@ -481,7 +485,7 @@ fun LibraryScreen(
                                 trackCountStr
                             }
                             PinnableContainerRow(
-                                title = pl.name,
+                                title = mixTitle,
                                 subtitle = subtitleText,
                                 coverArtId = pl.coverArtId,
                                 artAuthority = artAuthority,
@@ -496,13 +500,13 @@ fun LibraryScreen(
                                 badgeColor = tagTint,
                                 badgeBackground = tagBg,
                                 onClick = { onOpenPlaylist(pl) },
-                                onTogglePin = { onTogglePin(target, pl.name) },
+                                onTogglePin = { onTogglePin(target, mixTitle) },
                             )
                         }
                     }
                     items(preparingMixes, key = { "preparing_mix_${it.slug}" }) { mix ->
                         PreparingMixPlaylistRow(
-                            title = mix.title,
+                            title = mix.localizedMixTitle(),
                             mix = mix,
                             coverArtId = null,
                             artAuthority = artAuthority,

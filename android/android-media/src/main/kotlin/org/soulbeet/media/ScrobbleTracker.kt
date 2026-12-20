@@ -1,150 +1,182 @@
 package org.soulbeet.media
 
+import org.soulbeet.core.FfiActiveDiscoveryPlay
+import org.soulbeet.core.FfiDiscoveryHistory
+import org.soulbeet.core.FfiDiscoveryPlay
 import org.soulbeet.core.FfiOutboxMutation
+import java.util.UUID
 
-/**
- * Emitted once per track play when the OpenSubsonic scrobble threshold is reached.
- */
 data class ScrobbleEvent(
     val songId: String,
     val playedAtUnixSec: Long,
+    val preview: FfiDiscoveryPlay? = null,
 ) {
-    fun toOutboxMutation(): FfiOutboxMutation.Scrobble =
-        FfiOutboxMutation.Scrobble(
-            songId = songId,
-            submission = true,
-            playedAtUnix = playedAtUnixSec,
-        )
+    fun toOutboxMutation(): FfiOutboxMutation.Scrobble {
+        check(preview == null)
+        return FfiOutboxMutation.Scrobble(songId, true, playedAtUnixSec)
+    }
 }
 
-/**
- * Tracks real accumulated elapsed playback time per track play using a monotonic clock while
- * `isPlaying == true` (ignoring seeks and pauses).
- *
- * Enforces the standard OpenSubsonic / Last.fm scrobble rule:
- * - Track duration must be at least 30 seconds ([MIN_SCROBBLE_DURATION_MS]).
- * - Pending discovery preview tracks (`isPendingDiscovery == true`) never emit permanent scrobble
- *   (`submission = true`) mutations.
- * - Fires **at most once per play** once real accumulated listening time reaches
- *   `min(ceil(duration / 2), 240s)`.
- * - Resets automatically on track transition (including replaying the same track).
- */
+/** Accumulates monotonic playing time, independent of media position, buffering and seeks. */
 class ScrobbleTracker(
-    private val clockEpochSeconds: () -> Long = { System.currentTimeMillis() / 1_000L },
+    private val clockEpochMs: () -> Long = System::currentTimeMillis,
     private val monotonicClockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val history: () -> FfiDiscoveryHistory? = { null },
 ) {
     private var currentTrackId: String? = null
-    private var currentDurationMs: Long = 0L
-    private var startedAtUnixSec: Long = 0L
-    private var accumulatedPlayMs: Long = 0L
-    private var playingSinceMonotonicMs: Long? = null
-    private var isCurrentTrackDiscovery: Boolean = false
-    private var hasScrobbledCurrentPlay: Boolean = false
+    private var duration = 0L
+    private var sinceMs: Long? = null
+    private var preview: Boolean? = null
+    private var discoveryId: String? = null
+    private var play: FfiActiveDiscoveryPlay? = null
+    private var sessionId: String? = null
+    private var legacyResume = false
+    private var frozen = false
 
     fun activeTrackId(): String? = currentTrackId
-
-    fun hasScrobbled(): Boolean = hasScrobbledCurrentPlay
-
-    fun isCurrentTrackDiscovery(): Boolean = isCurrentTrackDiscovery
-
+    fun hasScrobbled(): Boolean = play?.submitted == true
+    fun isCurrentTrackDiscovery(): Boolean = preview == true
+    fun awaitingClassification(): Boolean = currentTrackId != null && preview == null
     fun accumulatedPlayMs(): Long {
-        if (isCurrentTrackDiscovery) return 0L
-        val base = accumulatedPlayMs
-        val since = playingSinceMonotonicMs ?: return base
-        val delta = (monotonicClockMs() - since).coerceAtLeast(0L)
-        return base + delta
+        val base = play?.listenedMs?.toLong() ?: 0L
+        val since = sinceMs ?: return base
+        return base + (monotonicClockMs() - since).coerceIn(0L, Long.MAX_VALUE - base)
     }
 
-    /**
-     * Begins tracking a newly started track play, resetting accumulated playback time and scrobble
-     * state even if the same track is replayed consecutively.
-     */
+    fun snapshot(): FfiActiveDiscoveryPlay? = play?.copy(
+        listenedMs = accumulatedPlayMs().toULong(),
+        isPreview = preview,
+        discoveryTrackId = discoveryId,
+    )
+
     fun onTrackStarted(
         trackId: String,
         durationMs: Long = 0L,
         isPlaying: Boolean = false,
-        isPendingDiscovery: Boolean = false,
+        isPendingDiscovery: Boolean? = false,
+        discoveryTrackId: String? = null,
+        resumed: Boolean = false,
+        activePlay: FfiActiveDiscoveryPlay? = null,
     ) {
+        reset()
         currentTrackId = trackId
-        currentDurationMs = durationMs.coerceAtLeast(0L)
-        startedAtUnixSec = clockEpochSeconds()
-        accumulatedPlayMs = 0L
-        isCurrentTrackDiscovery = isPendingDiscovery
-        playingSinceMonotonicMs = if (isPlaying && !isPendingDiscovery) monotonicClockMs() else null
-        hasScrobbledCurrentPlay = false
+        duration = durationMs.coerceAtLeast(0L)
+        val restored = activePlay?.takeIf {
+            it.songId == trackId && it.playId.isNotBlank() && it.startedAtMs > 0 &&
+                it.listenedMs <= Long.MAX_VALUE.toULong()
+        }
+        preview = when {
+            restored?.isPreview == true || isPendingDiscovery == true -> true
+            else -> restored?.isPreview ?: isPendingDiscovery
+        }
+        discoveryId = restored?.discoveryTrackId ?: discoveryTrackId
+        legacyResume = resumed && restored == null
+        if (restored != null) {
+            val policy = history()
+            sessionId = policy?.sessionId
+            play = restored
+            verifyConsent(policy)
+        }
+        if (isPlaying) startClock(trackId)
     }
 
-    /**
-     * Marks the active play as a pending discovery preview if a background SQLite refresh
-     * discovers that the playing track is pending discovery after [onTrackStarted] ran.
-     */
-    fun markPendingDiscovery(trackId: String) {
-        if (currentTrackId == trackId) {
-            isCurrentTrackDiscovery = true
-            accumulatedPlayMs = 0L
-            playingSinceMonotonicMs = null
+    private fun startClock(trackId: String) {
+        if (play == null) {
+            val policy = history()
+            sessionId = policy?.sessionId
+            play = FfiActiveDiscoveryPlay(
+                playId = UUID.randomUUID().toString(),
+                songId = trackId,
+                discoveryTrackId = discoveryId,
+                startedAtMs = clockEpochMs(),
+                expectedServer = policy?.server.orEmpty(),
+                expectedUserId = policy?.userId.orEmpty(),
+                generation = policy?.takeIf { it.enabled && !legacyResume }?.generation,
+                isPreview = preview,
+                listenedMs = 0uL,
+                submitted = false,
+            )
+        }
+        sinceMs = monotonicClockMs()
+    }
+
+    // Once revoked, this occurrence cannot be reauthorized by a later settings change.
+    private fun verifyConsent(policy: FfiDiscoveryHistory?) {
+        val active = play ?: return
+        if (active.generation == null || active.submitted) return
+        if (policy == null || !policy.enabled || policy.generation != active.generation ||
+            policy.userId != active.expectedUserId || policy.server != active.expectedServer ||
+            policy.sessionId != sessionId
+        ) {
+            play = active.copy(generation = null)
         }
     }
 
-    /**
-     * Updates active playing/paused state, flushing elapsed playback time before pausing and
-     * resuming the monotonic timer on play.
-     */
-    fun onPlayingStateChanged(
-        isPlaying: Boolean,
-        durationMs: Long = currentDurationMs,
-    ): ScrobbleEvent? = onTick(isPlaying = isPlaying, durationMs = durationMs)
+    fun markPendingDiscovery(trackId: String, discoveryTrackId: String? = null) {
+        if (currentTrackId != trackId || hasScrobbled()) return
+        preview = true
+        if (discoveryId == null) discoveryId = discoveryTrackId
+    }
 
-    /**
-     * Advances accumulated listening time if [isPlaying] is true and evaluates the scrobble
-     * threshold. Seeks never artificially advance accumulated listening time, and pending
-     * discovery previews never emit a scrobble.
-     */
+    fun markLibraryTrack(trackId: String) {
+        if (currentTrackId == trackId && preview == null) preview = false
+    }
+
+    fun freezeTransfer(playId: String, freeze: Boolean): FfiActiveDiscoveryPlay? {
+        if (play?.playId != playId) return null
+        verifyConsent(history())
+        play = snapshot()
+        sinceMs = null
+        frozen = freeze
+        return play
+    }
+
+    fun onPlayingStateChanged(isPlaying: Boolean, durationMs: Long = duration): ScrobbleEvent? =
+        onTick(isPlaying, durationMs)
+
     fun onTick(
-        isPlaying: Boolean = (playingSinceMonotonicMs != null),
-        durationMs: Long = currentDurationMs,
+        isPlaying: Boolean = sinceMs != null,
+        durationMs: Long = duration,
     ): ScrobbleEvent? {
-        val trackId = currentTrackId ?: return null
-        if (durationMs > 0L) {
-            currentDurationMs = durationMs
-        }
+        val id = currentTrackId ?: return null
+        if (durationMs > 0L) duration = durationMs
+        if (frozen) return null
+        if (isPlaying && sinceMs == null) startClock(id)
+        val elapsed = accumulatedPlayMs()
+        sinceMs = if (isPlaying) monotonicClockMs() else null
+        play = play?.copy(listenedMs = elapsed.toULong())
+        if (play?.generation != null && preview != false) verifyConsent(history())
+        val active = play ?: return null
+        val isPreview = preview ?: return null
+        if (active.submitted || duration < MIN_SCROBBLE_DURATION_MS) return null
+        if (elapsed < minOf(duration / 2L + duration % 2L, SCROBBLE_MAX_THRESHOLD_MS)) return null
 
-        if (isCurrentTrackDiscovery) {
-            playingSinceMonotonicMs = null
-            return null
-        }
-
-        val nowMs = monotonicClockMs()
-        val prevSince = playingSinceMonotonicMs
-        if (prevSince != null) {
-            accumulatedPlayMs += (nowMs - prevSince).coerceAtLeast(0L)
-        }
-        playingSinceMonotonicMs = if (isPlaying) nowMs else null
-
-        if (hasScrobbledCurrentPlay) return null
-        if (currentDurationMs < MIN_SCROBBLE_DURATION_MS) return null
-
-        val thresholdMs = minOf((currentDurationMs + 1L) / 2L, SCROBBLE_MAX_THRESHOLD_MS)
-        if (accumulatedPlayMs < thresholdMs) return null
-
-        hasScrobbledCurrentPlay = true
-        return ScrobbleEvent(
-            songId = trackId,
-            playedAtUnixSec = startedAtUnixSec,
-        )
+        val report = if (isPreview) {
+            FfiDiscoveryPlay(
+                playId = active.playId,
+                songId = id,
+                discoveryTrackId = discoveryId,
+                startedAtMs = active.startedAtMs,
+                generation = active.generation ?: return null,
+                expectedUserId = active.expectedUserId,
+                expectedServer = active.expectedServer,
+                expectedSessionId = sessionId ?: return null,
+            )
+        } else null
+        play = active.copy(submitted = true)
+        return ScrobbleEvent(id, active.startedAtMs / 1_000L, report)
     }
 
-    /**
-     * Clears tracking state (e.g., when playback stops or queue is cleared).
-     */
     fun reset() {
         currentTrackId = null
-        currentDurationMs = 0L
-        startedAtUnixSec = 0L
-        accumulatedPlayMs = 0L
-        playingSinceMonotonicMs = null
-        isCurrentTrackDiscovery = false
-        hasScrobbledCurrentPlay = false
+        duration = 0L
+        sinceMs = null
+        preview = null
+        discoveryId = null
+        play = null
+        sessionId = null
+        legacyResume = false
+        frozen = false
     }
 
     companion object {

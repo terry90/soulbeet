@@ -14,7 +14,7 @@ use shared::vibe::{SaveVibeMixRequest, VibeFilter, VibePreviewRequest, VibePrevi
 use ui::i18n::{
     format_mix_prep_status_localized, format_mix_subtitle_localized,
     format_mix_title_by_key_localized, format_mix_title_localized,
-    format_mix_window_badge_localized,
+    format_mix_window_badge_localized, waiting_for_picks,
 };
 use ui::soulbeet_i18n::use_locale_signal;
 use ui::{
@@ -187,10 +187,18 @@ pub fn DiscoverView() -> Element {
         })
         .cloned()
         .collect();
-    let weekly_radar_pl = playlists
+    let waiting =
+        !discovery_off && !offline_only && !is_generating && waiting_for_picks(&overlaid_mixes);
+    let mut discovery_playlists = playlists
         .iter()
-        .find(|p| p.playlist.kind == "discovery" && p.playlist.song_count > 0)
-        .cloned();
+        .filter(|p| p.playlist.kind == "discovery" && p.playlist.song_count > 0);
+    let weekly_radar_pl = discovery_playlists.next();
+    let mut ready_mixes = overlaid_mixes
+        .iter()
+        .filter(|m| m.kind == ContextualMixKind::Rolling && m.track_count > 0);
+    let first_ready = ready_mixes.next();
+    let combined = !visible_tracks.is_empty()
+        && (discovery_playlists.next().is_some() || ready_mixes.next().is_some());
 
     let current_id = player.current_track().map(|t| t.id);
     let is_playing = player.is_playing();
@@ -464,16 +472,40 @@ pub fn DiscoverView() -> Element {
                 }
             } else if !visible_tracks.is_empty() || weekly_radar_pl.is_some() {
                 {
-                    let radar_id = weekly_radar_pl.as_ref().map(|p| p.playlist.id.clone());
-                    let radar_id_inspect = radar_id.clone();
-                    let is_pinned = weekly_radar_pl.as_ref().is_some_and(|p| p.is_pinned);
+                    let playlist = weekly_radar_pl.map(|p| &p.playlist);
+                    let matched_mix = match playlist {
+                        Some(pl) => overlaid_mixes.iter().find(|mix| {
+                            mix.kind == ContextualMixKind::Rolling
+                                && (mix.navidrome_playlist_id.as_deref() == Some(pl.id.as_str())
+                                    || pl.slug.as_deref() == Some(mix.slug.as_str()))
+                        }),
+                        None => first_ready,
+                    };
+                    let playlist_title = matched_mix
+                        .map(|mix| format_mix_title_localized(mix, t))
+                        .or_else(|| playlist.map(|pl| pl.name.clone()))
+                        .unwrap_or_else(|| t.discover_new_picks_heading().to_string());
+                    let title = if combined {
+                        t.discover_new_picks_heading().to_string()
+                    } else {
+                        playlist_title.clone()
+                    };
+                    let title_play = title.clone();
+                    let title_pin = title.clone();
+                    let radar_id_inspect = playlist.map(|pl| pl.id.clone());
+                    let radar_id = radar_id_inspect.clone().filter(|_| !combined);
+                    let slug = matched_mix
+                        .map(|mix| mix.slug.clone())
+                        .or_else(|| playlist.and_then(|pl| pl.slug.clone()))
+                        .filter(|_| !combined);
+                    let play_slug = slug.clone();
+                    let is_pinned = weekly_radar_pl.is_some_and(|p| p.is_pinned);
                     let tracks_play = visible_tracks.clone();
                     let radar_count = if !visible_tracks.is_empty() {
                         visible_tracks.len() as u32
                     } else {
-                        weekly_radar_pl
-                            .as_ref()
-                            .map(|p| u32::try_from(p.playlist.song_count.max(0)).unwrap_or(0))
+                        playlist
+                            .map(|pl| u32::try_from(pl.song_count.max(0)).unwrap_or(0))
                             .unwrap_or(0)
                     };
                     let radar_is_active = radar_id
@@ -482,14 +514,15 @@ pub fn DiscoverView() -> Element {
                         || player
                             .active_mix_slug()
                             .as_deref()
-                            .is_some_and(|a| normalize_mix_slug(a) == "balanced");
+                            .zip(slug.as_deref())
+                            .is_some_and(|(active, current)| normalize_mix_slug(active) == normalize_mix_slug(current));
                     rsx! {
                         div { class: "space-y-2",
                             SeasonalHeroCard {
-                                title: t.mix_title_rolling_balanced().to_string(),
+                                title,
                                 subtitle: t.discover_fresh_picks_desktop_subtitle().to_string(),
                                 window_badge: Some(t.discover_triage_offline_ready_badge().to_string()),
-                                mix_slug: Some("balanced".to_string()),
+                                mix_slug: slug,
                                 track_count: radar_count,
                                 local_ratio: effective_ratio,
                                 local_label: local_code.clone(),
@@ -497,14 +530,15 @@ pub fn DiscoverView() -> Element {
                                 exclude_from_core_taste: false,
                                 is_active: radar_is_active,
                                 on_play: move |_| {
-                                    let fresh_label = t.mix_title_rolling_balanced();
+                                    let label = title_play.clone();
+                                    let source = play_slug.clone();
                                     if !tracks_play.is_empty() {
                                         studio.play_collection_from_source(
                                             player,
                                             tracks_play.clone(),
                                             0,
-                                            fresh_label,
-                                            Some("balanced".to_string()),
+                                            &label,
+                                            source,
                                             radar_id.clone(),
                                         );
                                     } else if let (Some(pid), Some(core)) = (radar_id.clone(), studio.core.peek().clone()) {
@@ -514,19 +548,19 @@ pub fn DiscoverView() -> Element {
                                                 player,
                                                 tracks,
                                                 0,
-                                                fresh_label,
-                                                Some("balanced".to_string()),
+                                                &label,
+                                                source,
                                                 Some(pid),
                                             );
                                         });
                                     }
                                 },
                                 on_pin_offline: move |_| {
-                                    let fresh_label = t.mix_title_rolling_balanced().to_string();
+                                    let label = title_pin.clone();
                                     if is_pinned {
-                                        studio.unpin_target_offline(PinTarget::WeeklyRadar, fresh_label);
+                                        studio.unpin_target_offline(PinTarget::WeeklyRadar, label);
                                     } else {
-                                        studio.pin_target_offline(PinTarget::WeeklyRadar, fresh_label);
+                                        studio.pin_target_offline(PinTarget::WeeklyRadar, label);
                                     }
                                 },
                             }
@@ -534,10 +568,11 @@ pub fn DiscoverView() -> Element {
                                 div { class: "flex justify-end",
                                     button {
                                         r#type: "button",
-                                        class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer transition-colors",
+                                        class: "inline-flex min-w-0 max-w-full items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer transition-colors",
+                                        title: "{playlist_title}",
                                         onclick: move |_| studio.open_playlist_detail(pid.clone()),
                                         IconListMusic { size: 13 }
-                                        span { "{t.discover_inspect_mix_tracklist()}" }
+                                        span { class: "min-w-0 truncate", "{t.mix_card_open_aria(&playlist_title)}" }
                                     }
                                 }
                             }
@@ -582,6 +617,7 @@ pub fn DiscoverView() -> Element {
                                 for (idx, mix) in preparing_mixes.iter().enumerate() {
                                     {
                                         let mix_title = format_mix_title_localized(mix, t);
+                                        let idle = !mix.is_actively_preparing() && !mix.is_queued();
                                         let matched_pl_id = mix
                                             .navidrome_playlist_id
                                             .as_deref()
@@ -600,6 +636,8 @@ pub fn DiscoverView() -> Element {
                                                 on_play: move |_| {
                                                     if let Some(ref pid) = matched_pl_id {
                                                         studio.open_playlist_detail(pid.clone());
+                                                    } else if idle {
+                                                        studio.show_notice(t.mix_prep_awaiting_first_fill_desc().to_string());
                                                     } else {
                                                         studio.show_notice(t.mix_prep_still_preparing_notice(&mix_title));
                                                     }
@@ -645,11 +683,11 @@ pub fn DiscoverView() -> Element {
                 if visible_tracks.is_empty() {
                     div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center space-y-2",
                         p { class: "text-[14px] font-medium text-beet-text-secondary",
-                            "{t.discover_desktop_all_caught_up()}"
+                            if waiting { "{t.mix_prep_awaiting_first_fill()}" } else { "{t.discover_desktop_all_caught_up()}" }
                         }
-                        if !discovery_off {
+                        if waiting {
                             p { class: "text-[12px] text-beet-text-tertiary",
-                                "{t.discover_desktop_refresh_hint()}"
+                                "{t.mix_prep_awaiting_first_fill_desc()}"
                             }
                         }
                     }
@@ -1297,7 +1335,7 @@ mod tests {
             let reason = t.discover_desktop_disabled();
             assert!(reason.contains(t.settings_tab_discovery()));
             assert_eq!(
-                html.replace("&#38;", "&").contains(reason),
+                html.replace("&#38;", "&").replace("&#39;", "'").contains(reason),
                 off,
                 "{locale:?}"
             );

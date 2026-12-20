@@ -105,12 +105,15 @@ test('a user who never takes lossy files is not offered them', async ({ context,
   await openSettings(page);
   await openLibraryTab(page);
   const choice = page.getByRole('radiogroup', { name: `When only ${YOUTUBE} has it` });
-  await expect(choice).toBeVisible();
+  await expect(choice.getByRole('radio', { name: 'Ask', exact: true })).toBeChecked();
+  const upgrades = page.getByRole('radiogroup', { name: 'Improve audio quality automatically' });
+  await expect(upgrades.getByRole('radio', { name: 'Off', exact: true })).toBeChecked();
   const saved = page.waitForResponse(
     (r) => new URL(r.url()).pathname === '/api/settings' && r.request().method() === 'POST',
   );
   await choice.getByRole('radio', { name: 'Never', exact: true }).click();
   expect((await saved).ok()).toBeTruthy();
+  await expect(upgrades.getByRole('radio', { name: 'Off', exact: true })).toBeChecked();
 
   await page.getByRole('link', { name: 'Search', exact: true }).click();
   await autoDownload(page, semaphoreGardens.title);

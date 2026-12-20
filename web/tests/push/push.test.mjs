@@ -556,3 +556,62 @@ test("push_client.js subscribe invokes Notification.requestPermission synchronou
   assert.equal(res.p256dh, encodeBase64Url(p256dh));
   assert.equal(res.auth, encodeBase64Url(auth));
 });
+
+test("checking alerts never prompts, subscribes or treats a failed lookup as off", async () => {
+  let prompts = 0;
+  let subscriptions = 0;
+  const { api } = loadPushClient({
+    requestPermissionImpl() {
+      prompts++;
+    },
+    registration: {
+      pushManager: {
+        async getSubscription() {
+          throw new Error("unavailable");
+        },
+        async subscribe() {
+          subscriptions++;
+        },
+      },
+    },
+  });
+  const result = await api.getStatus("AQID");
+  assert.equal(result.lookupFailed, true);
+  assert.equal(prompts, 0);
+  assert.equal(subscriptions, 0);
+});
+
+test("reusing a subscription does not register a duplicate or revoke a newer one", async () => {
+  let subscriptions = 0;
+  let removals = 0;
+  const key = new Uint8Array([1, 2, 3]);
+  const { api } = loadPushClient({
+    permission: "granted",
+    registration: {
+      pushManager: {
+        async getSubscription() {
+          return {
+            endpoint: "https://push.example/current",
+            options: { applicationServerKey: key.buffer },
+            getKey() {
+              return key.buffer;
+            },
+            async unsubscribe() {
+              removals++;
+              return true;
+            },
+          };
+        },
+        async subscribe() {
+          subscriptions++;
+        },
+      },
+    },
+  });
+  assert.equal((await api.subscribe("AQID")).ok, true);
+  assert.equal(subscriptions, 0);
+  assert.equal((await api.unsubscribe("https://push.example/stale")).unsubscribed, false);
+  assert.equal(removals, 0);
+  assert.equal((await api.unsubscribe("https://push.example/current")).unsubscribed, true);
+  assert.equal(removals, 1);
+});

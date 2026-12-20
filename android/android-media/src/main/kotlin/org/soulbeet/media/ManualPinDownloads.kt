@@ -22,6 +22,7 @@ data class PinDownloadProgress(
     val completed: Int = 0,
     val total: Int = 0,
     val phase: PinDownloadPhase = PinDownloadPhase.DOWNLOADING,
+    val storageLimitReached: Boolean = false,
 ) {
     val fraction: Float?
         get() = if (total > 0) (completed.toFloat() / total).coerceIn(0.08f, 1f) else null
@@ -35,6 +36,7 @@ object ManualPinDownloads {
     private const val PARALLEL_DOWNLOADS = 3
     private val pending = MutableStateFlow<Map<FfiPinTarget, PinDownloadProgress>>(emptyMap())
     val progress = pending.asStateFlow()
+    val pausedForStorage: Boolean get() = pending.value.values.any { it.storageLimitReached }
     private val saved = MutableSharedFlow<List<String>>()
     val savedTracks = saved.asSharedFlow()
 
@@ -64,7 +66,7 @@ object ManualPinDownloads {
     } catch (_: FfiException.Offline) {
         pending.update { current ->
             val item = current[target] ?: PinDownloadProgress()
-            current + (target to item.copy(phase = PinDownloadPhase.INCOMPLETE))
+            current + (target to item.copy(phase = PinDownloadPhase.INCOMPLETE, storageLimitReached = false))
         }
         null
     }
@@ -95,6 +97,7 @@ object ManualPinDownloads {
         quality: () -> FfiAudioQualityProfile,
     ): Boolean {
         var retry = false
+        var storageFull = false
         for (pin in core.listPinnedTargets()) {
             currentCoroutineContext().ensureActive()
             val target = pin.target
@@ -111,9 +114,13 @@ object ManualPinDownloads {
             var completed = 0
             var transient = false
             fun publish(phase: PinDownloadPhase) {
-                pending.update { it + (target to PinDownloadProgress(completed, missing.size, phase)) }
+                pending.update { it + (target to PinDownloadProgress(completed, missing.size, phase, storageFull)) }
             }
 
+            if (storageFull) {
+                publish(PinDownloadPhase.INCOMPLETE)
+                continue
+            }
             publish(PinDownloadPhase.DOWNLOADING)
             try {
                 for (batch in missing.chunked(PARALLEL_DOWNLOADS)) {
@@ -137,6 +144,10 @@ object ManualPinDownloads {
                     val downloaded = batch.filterIndexed { index, _ -> errors[index] == null }
                     if (downloaded.isNotEmpty()) saved.emit(downloaded)
                     completed += downloaded.size
+                    if (errors.any { it is FfiException.AudioStorageFull }) {
+                        storageFull = true
+                        break
+                    }
                     transient = transient || errors.any { it != null && OfflineSyncWorker.isRetryableError(it) }
                     publish(PinDownloadPhase.DOWNLOADING)
                 }
@@ -145,6 +156,7 @@ object ManualPinDownloads {
                 when {
                     remaining.isEmpty() -> forget(target)
                     core.isOfflineOnly() -> queue(target, remaining.size)
+                    storageFull -> publish(PinDownloadPhase.INCOMPLETE)
                     canRetry && (transient || completed == missing.size) -> {
                         retry = true
                         queue(target, remaining.size)
@@ -159,6 +171,6 @@ object ManualPinDownloads {
                 throw e
             }
         }
-        return retry
+        return retry && !storageFull
     }
 }

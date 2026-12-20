@@ -111,6 +111,22 @@ test('shows 5-tab mobile nav and opens Settings from the top bar gear', async ({
 
   // UX guard: fail if any primary title, heading, tab, or action button is severely cropped on mobile.
   await assertNoExcessiveTextCropping(page, 'mobile-settings');
+  const picker = page.getByRole('combobox', { name: 'Settings sections' });
+  await expect(picker.locator('option')).toHaveText([
+    'General', 'My Library', 'Discovery', 'Account', 'Advanced',
+  ]);
+  await expect(page.getByRole('tablist')).toHaveCount(0);
+  await picker.focus();
+  for (const section of ['library', 'discovery', 'account', 'advanced']) {
+    await picker.selectOption(section);
+    await expect(page.locator(`#settings-panel-${section}`)).toBeVisible();
+    await expect(picker).toBeFocused();
+    await assertNoExcessiveTextCropping(page, `mobile-settings-${section}`);
+  }
+  await page.locator('#settings-focus-history').tap();
+  await expect(page.getByRole('switch', { name: 'Include Discovery previews in listening history' })).toBeVisible();
+  await assertNoExcessiveTextCropping(page, 'mobile-settings-history');
+  await assertMobileNavInViewport();
   await page.getByRole('navigation', { name: 'Mobile navigation' }).getByRole('link', { name: 'Discover', exact: true }).tap();
   await expect(page.getByRole('heading', { name: 'Discover', exact: true })).toBeVisible();
   await assertMobileNavInViewport();

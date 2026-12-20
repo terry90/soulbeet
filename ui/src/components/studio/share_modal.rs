@@ -786,7 +786,7 @@ mod tests {
 
         let (cls, msg) = format_scan_status("failed");
         assert_eq!(cls, "text-beet-crimson-text");
-        assert!(msg.contains("System & Health"));
+        assert!(msg.contains("Service status in Settings > Account"));
 
         let (cls, msg) = format_scan_status("custom_state");
         assert_eq!(cls, "text-beet-text-tertiary");

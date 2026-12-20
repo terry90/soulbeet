@@ -1,4 +1,4 @@
-//! The Direct Connect settings under its switch in Settings > Config > Connections: where the
+//! The Direct Connect settings under its switch in Settings > Connections: where the
 //! AirDC++ sidecar is and how Soulful signs in to it, and a check of what the sidecar says of
 //! itself. The password is never shown, only whether one is stored.
 

@@ -19,7 +19,7 @@ pub async fn acquire_and_play(
         .map_err(failure_error)
 }
 
-/// Lists the caller's On-Keep background archival FLAC upgrade jobs (newest first).
+/// Lists the caller's background lossless upgrades, newest first.
 #[get("/api/archival-upgrades", auth: AuthSession)]
 pub async fn list_archival_upgrades() -> Result<Vec<ArchivalUpgradeJob>, ServerFnError> {
     crate::core::archival::list_for_user_in(&crate::db::DB, &auth.0)
@@ -27,8 +27,7 @@ pub async fn list_archival_upgrades() -> Result<Vec<ArchivalUpgradeJob>, ServerF
         .map_err(failure_error)
 }
 
-/// Evaluates and (when eligible) enqueues a background archival FLAC upgrade for a
-/// lossy fast-acquired track that the user explicitly kept, starred, or promoted.
+/// Requests a lossless upgrade after Keep, Star, promotion, or a manual request.
 #[post("/api/archival-upgrades/trigger", auth: AuthSession)]
 pub async fn trigger_archival_upgrade(
     req: TriggerArchivalUpgradeRequest,

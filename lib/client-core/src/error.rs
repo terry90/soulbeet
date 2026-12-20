@@ -19,6 +19,9 @@ pub enum CoreError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 
+    #[error("audio storage limit reached")]
+    AudioStorageFull,
+
     #[error("url parse error: {0}")]
     Url(#[from] url::ParseError),
 

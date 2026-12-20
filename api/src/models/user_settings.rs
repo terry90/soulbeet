@@ -1,8 +1,9 @@
 #[cfg(feature = "server")]
 use crate::db::DB;
 use serde::{Deserialize, Serialize};
+use shared::recommendation::DiscoveryProfile;
 #[cfg(feature = "server")]
-use shared::recommendation::{DiscoveryProfile, ProfileConfig};
+use shared::recommendation::ProfileConfig;
 use std::ops::RangeInclusive;
 
 // The bounds the server holds the discovery numbers to, shared with the Settings inputs so both
@@ -95,10 +96,30 @@ impl ArchivalUpgradeMode {
     }
 }
 
+/// A failed action on one of the listener's managed playlists.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaylistRepair {
+    Rename(String),
+    Remove(String),
+    Restore(String),
+    RemoveSeasonal,
+    RestoreSeasonal,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "server", derive(sqlx::FromRow))]
 pub struct UserSettings {
     pub user_id: String,
+    #[serde(default)]
+    pub supports_settings_preconditions: bool,
+    #[serde(default)]
+    pub scrobble_discovery_previews: bool,
+    #[serde(default)]
+    pub scrobble_discovery_generation: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "server", sqlx(skip))]
+    pub playlist_repairs: Vec<PlaylistRepair>,
     pub last_search_type: Option<String>,
     pub auto_delete_enabled: bool,
     pub discovery_promote_threshold: u8,
@@ -155,41 +176,36 @@ fn default_endless_trigger_remaining() -> i64 {
 
 impl Default for UserSettings {
     fn default() -> Self {
-        Self {
-            user_id: String::new(),
-            last_search_type: None,
-            auto_delete_enabled: false,
-            discovery_promote_threshold: 0,
-            navidrome_banner_dismissed: false,
-            listenbrainz_username: None,
-            listenbrainz_token: None,
-            listenbrainz_publish_feedback: false,
-            discovery_enabled: false,
-            discovery_seasonal_enabled: false,
-            discovery_skip_live_recordings: false,
-            discovery_track_count: String::new(),
-            discovery_lifetime_days: String::new(),
-            discovery_profiles: String::new(),
-            discovery_playlist_name: String::new(),
-            discovery_navidrome_playlist_id: None,
-            discovery_last_generated_at: None,
-            deezer_recommendations: false,
-            lossy_fallback: LossyFallback::default(),
-            archival_upgrade_mode: ArchivalUpgradeMode::default(),
-            external_rating_sync_enabled: false,
-            accept_shares: false,
-            endless_enabled: default_endless_enabled(),
-            endless_feel: default_endless_feel(),
-            endless_batch_size: default_endless_batch_size(),
-            endless_trigger_remaining: default_endless_trigger_remaining(),
-            endless_include_discovery: false,
-            locale: None,
-        }
+        Self::defaults("")
     }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
 pub struct UpdateUserSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_scrobble_discovery_generation: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scrobble_discovery_previews: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_discovery_track_count: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_discovery_lifetime_days: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_discovery_playlist_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_discovery_profiles: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_endless_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_endless_feel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_endless_batch_size: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_endless_trigger_remaining: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_endless_include_discovery: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_search_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -242,6 +258,96 @@ pub struct UpdateUserSettings {
     pub locale: Option<String>,
 }
 
+macro_rules! settings_columns {
+    ($visit:ident) => {
+        $visit!(
+            scrobble_discovery_previews,
+            last_search_type,
+            auto_delete_enabled,
+            discovery_promote_threshold,
+            navidrome_banner_dismissed,
+            listenbrainz_username,
+            listenbrainz_token,
+            listenbrainz_publish_feedback,
+            discovery_enabled,
+            discovery_seasonal_enabled,
+            discovery_skip_live_recordings,
+            discovery_track_count,
+            discovery_lifetime_days,
+            discovery_profiles,
+            discovery_playlist_name,
+            deezer_recommendations,
+            lossy_fallback,
+            archival_upgrade_mode,
+            external_rating_sync_enabled,
+            accept_shares,
+            endless_enabled,
+            endless_feel,
+            endless_batch_size,
+            endless_trigger_remaining,
+            endless_include_discovery
+        );
+    };
+}
+
+impl UpdateUserSettings {
+    /// Keep the caller's preconditions and only values that change the snapshot.
+    pub fn retain_changes(&mut self, current: &UserSettings) -> bool {
+        if current.last_search_type.is_none() && self.last_search_type.as_deref() == Some("album") {
+            self.last_search_type = None;
+        }
+        for (next, saved) in [
+            (
+                &mut self.discovery_track_count,
+                &current.discovery_track_count,
+            ),
+            (
+                &mut self.discovery_lifetime_days,
+                &current.discovery_lifetime_days,
+            ),
+            (
+                &mut self.discovery_playlist_name,
+                &current.discovery_playlist_name,
+            ),
+        ] {
+            if let Some(raw) = next {
+                if let (Ok(a), Ok(b)) = (
+                    serde_json::from_str::<serde_json::Value>(raw),
+                    serde_json::from_str::<serde_json::Value>(saved),
+                ) {
+                    if a == b {
+                        *next = None;
+                    }
+                }
+            }
+        }
+        if self
+            .locale
+            .as_deref()
+            .is_some_and(|s| normalize_locale_update(s).as_ref() == Ok(&current.locale))
+        {
+            self.locale = None;
+        }
+        let mut changed = self.locale.is_some();
+        macro_rules! compare {
+            ($($field:ident),*) => {
+                $(if let Some(value) = self.$field.as_ref() {
+                    if same(value, &current.$field) {
+                        self.$field = None;
+                    } else {
+                        changed = true;
+                    }
+                })*
+            };
+        }
+        fn same<T: Clone + Into<U>, U: PartialEq>(value: &T, current: &U) -> bool {
+            value.clone().into() == *current
+        }
+        settings_columns!(compare);
+        changed
+    }
+}
+
 /// Normalizes a locale update value for `user_settings.locale`.
 ///
 /// - `""` or `"auto"` (case-insensitive, trimmed) -> `Ok(None)` (store SQL `NULL`, follow system/browser default).
@@ -275,58 +381,54 @@ impl UserSettings {
         db: &sqlx::SqlitePool,
         user_id: &str,
     ) -> Result<UserSettings, String> {
-        let settings =
-            sqlx::query_as::<_, UserSettings>("SELECT * FROM user_settings WHERE user_id = ?")
-                .bind(user_id)
-                .fetch_optional(db)
-                .await
-                .map_err(|e| e.to_string())?;
+        Self::read(db, user_id).await
+    }
+
+    pub(crate) async fn read<'a>(
+        db: impl sqlx::Executor<'a, Database = sqlx::Sqlite>,
+        user_id: &str,
+    ) -> Result<UserSettings, String> {
+        // Partial inserts can still have integer totals in the two mix columns.
+        let settings = sqlx::query_as::<_, UserSettings>(
+            "SELECT user_id, last_search_type, auto_delete_enabled, discovery_promote_threshold,
+             navidrome_banner_dismissed, listenbrainz_username, listenbrainz_token,
+             listenbrainz_publish_feedback, discovery_enabled, discovery_seasonal_enabled,
+             discovery_skip_live_recordings, CAST(discovery_track_count AS TEXT) AS discovery_track_count,
+             CAST(discovery_lifetime_days AS TEXT) AS discovery_lifetime_days, discovery_profiles,
+             discovery_playlist_name, discovery_navidrome_playlist_id, discovery_last_generated_at,
+             deezer_recommendations, lossy_fallback, archival_upgrade_mode, external_rating_sync_enabled,
+             accept_shares, endless_enabled, endless_feel, endless_batch_size, endless_trigger_remaining,
+             endless_include_discovery, locale, scrobble_discovery_previews, scrobble_discovery_generation,
+             1 AS supports_settings_preconditions FROM user_settings WHERE user_id = ?",
+        )
+        .bind(user_id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?;
         Ok(settings.unwrap_or_else(|| Self::defaults(user_id)))
     }
 
-    /// What a user without a row has.
-    pub(crate) fn defaults(user_id: &str) -> UserSettings {
-        UserSettings {
-            user_id: user_id.to_string(),
-            last_search_type: Some("album".to_string()),
-            auto_delete_enabled: false,
-            discovery_promote_threshold: 3,
-            navidrome_banner_dismissed: false,
-            listenbrainz_username: None,
-            listenbrainz_token: None,
-            listenbrainz_publish_feedback: false,
-            discovery_enabled: false,
-            discovery_seasonal_enabled: true,
-            discovery_skip_live_recordings: false,
-            discovery_track_count: r#"{"Conservative":10,"Balanced":10,"Adventurous":10}"#.to_string(),
-            discovery_lifetime_days: r#"{"Conservative":7,"Balanced":7,"Adventurous":7}"#.to_string(),
-            discovery_profiles: "Conservative,Balanced,Adventurous".to_string(),
-            discovery_playlist_name: r#"{"Conservative":"Comfort Zone","Balanced":"Fresh Picks","Adventurous":"Deep Cuts"}"#.to_string(),
-            discovery_navidrome_playlist_id: None,
-            discovery_last_generated_at: None,
-            deezer_recommendations: false,
-            lossy_fallback: LossyFallback::Ask,
-            archival_upgrade_mode: ArchivalUpgradeMode::KeptOnly,
-            external_rating_sync_enabled: true,
-            accept_shares: true,
-            endless_enabled: true,
-            endless_feel: "balanced".to_string(),
-            endless_batch_size: 5,
-            endless_trigger_remaining: 2,
-            endless_include_discovery: false,
-            locale: None,
-        }
-    }
-
-    /// Stores the fields of `update` that are set, in one statement that writes no other
-    /// column, so two writes at once both stay; a new row takes `defaults` for the rest.
-    /// Switching auto-delete off drops the tracks its last run kept, in the same transaction,
-    /// so Settings does not show them as current.
+    #[cfg(test)]
     pub(crate) async fn upsert_in(
         db: &sqlx::SqlitePool,
         user_id: &str,
         update: UpdateUserSettings,
     ) -> Result<UserSettings, String> {
+        let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+        Self::write(&mut tx, user_id, update, None).await?;
+        let saved = Self::read(&mut *tx, user_id).await?;
+        tx.commit().await.map_err(|e| e.to_string())?;
+        Ok(saved)
+    }
+
+    /// Insert canonical defaults on first use, then update only the changed columns.
+    pub(crate) async fn write(
+        conn: &mut sqlx::SqliteConnection,
+        user_id: &str,
+        update: UpdateUserSettings,
+        generated_at: Option<String>,
+    ) -> Result<(), String> {
+        let increment_generation = update.scrobble_discovery_previews.is_some();
         /// `given` when set, else `default`, as the column's type.
         fn over<T: Into<U>, U>(given: Option<T>, default: U) -> U {
             given.map_or(default, Into::into)
@@ -342,7 +444,19 @@ impl UserSettings {
         // Every field of `update`, named once: a field added to it and not here fails to build.
         macro_rules! columns {
             ($($field:ident),*) => {
-                let UpdateUserSettings { locale: _, $($field),* } = update;
+                let UpdateUserSettings { locale: _,
+                    expected_user_id: _,
+                    expected_scrobble_discovery_generation: _,
+                    expected_discovery_track_count: _,
+                    expected_discovery_lifetime_days: _,
+                    expected_discovery_playlist_name: _,
+                    expected_discovery_profiles: _,
+                    expected_endless_enabled: _,
+                    expected_endless_feel: _,
+                    expected_endless_batch_size: _,
+                    expected_endless_trigger_remaining: _,
+                    expected_endless_include_discovery: _,
+                    $($field),* } = update;
                 $(if $field.is_some() {
                     given.push(stringify!($field));
                 })*
@@ -352,41 +466,21 @@ impl UserSettings {
                 insert.push(concat!(
                     "INSERT INTO user_settings (user_id",
                     $(", ", stringify!($field),)*
-                    ", locale) VALUES ("
+                    ", locale, scrobble_discovery_generation, discovery_last_generated_at) VALUES ("
                 ));
                 let mut values = insert.separated(", ");
                 values.push_bind(user_id);
                 $(values.push_bind(over($field, defaults.$field));)*
                 values.push_bind(locale_update.unwrap_or(defaults.locale));
+                values.push_bind(i64::from(increment_generation));
+                if generated_at.is_some() {
+                    given.push("discovery_last_generated_at");
+                }
+                values.push_bind(generated_at);
                 insert.push(")");
             };
         }
-        columns!(
-            last_search_type,
-            auto_delete_enabled,
-            discovery_promote_threshold,
-            navidrome_banner_dismissed,
-            listenbrainz_username,
-            listenbrainz_token,
-            listenbrainz_publish_feedback,
-            discovery_enabled,
-            discovery_seasonal_enabled,
-            discovery_skip_live_recordings,
-            discovery_track_count,
-            discovery_lifetime_days,
-            discovery_profiles,
-            discovery_playlist_name,
-            deezer_recommendations,
-            lossy_fallback,
-            archival_upgrade_mode,
-            external_rating_sync_enabled,
-            accept_shares,
-            endless_enabled,
-            endless_feel,
-            endless_batch_size,
-            endless_trigger_remaining,
-            endless_include_discovery
-        );
+        settings_columns!(columns);
         if given.is_empty() {
             insert.push(" ON CONFLICT(user_id) DO NOTHING");
         } else {
@@ -395,34 +489,19 @@ impl UserSettings {
             for column in &given {
                 set.push(format!("{column} = excluded.{column}"));
             }
+            if increment_generation {
+                set.push("scrobble_discovery_generation = user_settings.scrobble_discovery_generation + 1");
+            }
         }
-
-        // The first statement writes, so the transaction waits for other writers instead of
-        // failing as one that read first would.
-        let mut tx = db.begin().await.map_err(|e| e.to_string())?;
         insert
             .build()
-            .execute(&mut *tx)
+            .execute(&mut *conn)
             .await
             .map_err(|e| e.to_string())?;
-        // Keep the token-required invariant atomic against concurrent token-clear / toggle races.
-        sqlx::query(
-            "UPDATE user_settings
-             SET listenbrainz_publish_feedback = 0
-             WHERE user_id = ?
-               AND listenbrainz_publish_feedback != 0
-               AND TRIM(COALESCE(listenbrainz_token, '')) = ''",
-        )
-        .bind(user_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
         if clears_blocks {
-            super::deletion_block::DeletionBlockRow::clear_in(&mut tx, user_id).await?;
+            super::deletion_block::DeletionBlockRow::clear_in(conn, user_id).await?;
         }
-        tx.commit().await.map_err(|e| e.to_string())?;
-
-        Self::get_in(db, user_id).await
+        Ok(())
     }
 
     /// Stores `playlist_id` as the Navidrome playlist of discovery `profile`. One statement sets
@@ -434,6 +513,8 @@ impl UserSettings {
         profile: &str,
         playlist_id: &str,
     ) -> Result<(), String> {
+        let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+        Self::write(&mut tx, user_id, UpdateUserSettings::default(), None).await?;
         sqlx::query(
             "UPDATE user_settings SET discovery_navidrome_playlist_id = json_set(
                  CASE WHEN json_valid(discovery_navidrome_playlist_id)
@@ -444,10 +525,10 @@ impl UserSettings {
         .bind(format!("$.{profile}"))
         .bind(playlist_id)
         .bind(user_id)
-        .execute(db)
+        .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
-        Ok(())
+        tx.commit().await.map_err(|e| e.to_string())
     }
 
     pub fn get_playlist_id_for_profile(
@@ -460,32 +541,23 @@ impl UserSettings {
             .and_then(|m| m.get(profile).cloned())
     }
 
-    /// Get the playlist name for a specific profile
-    pub fn get_playlist_name_for_profile(names_json: &str, profile: &str) -> String {
-        serde_json::from_str::<std::collections::HashMap<String, String>>(names_json)
-            .ok()
-            .and_then(|m| m.get(profile).cloned())
-            .unwrap_or_else(|| match profile {
-                "Conservative" => "Comfort Zone".to_string(),
-                "Balanced" => "Fresh Picks".to_string(),
-                "Adventurous" => "Deep Cuts".to_string(),
-                _ => "Discovery".to_string(),
-            })
-    }
-
     /// Update the last generated timestamp for discovery
     pub async fn update_discovery_last_generated(user_id: &str) -> Result<(), String> {
-        let now = chrono::Utc::now().to_rfc3339();
-        sqlx::query(
-            "INSERT INTO user_settings (user_id, discovery_last_generated_at) VALUES (?, ?)
-             ON CONFLICT(user_id) DO UPDATE SET discovery_last_generated_at = excluded.discovery_last_generated_at",
+        Self::update_discovery_last_generated_in(&DB, user_id).await
+    }
+
+    async fn update_discovery_last_generated_in(
+        db: &sqlx::SqlitePool,
+        user_id: &str,
+    ) -> Result<(), String> {
+        let mut conn = db.acquire().await.map_err(|e| e.to_string())?;
+        Self::write(
+            &mut conn,
+            user_id,
+            UpdateUserSettings::default(),
+            Some(chrono::Utc::now().to_rfc3339()),
         )
-        .bind(user_id)
-        .bind(&now)
-        .execute(&*DB)
         .await
-        .map_err(|e| e.to_string())?;
-        Ok(())
     }
 
     pub async fn reset_navidrome_banner(user_id: &str) -> Result<(), String> {
@@ -503,42 +575,89 @@ impl UserSettings {
             .map_err(|e| e.to_string())?;
         Ok(())
     }
+}
+
+impl UserSettings {
+    /// What a user without a row has.
+    pub fn defaults(user_id: &str) -> UserSettings {
+        UserSettings {
+            user_id: user_id.to_string(),
+            supports_settings_preconditions: !user_id.is_empty(),
+            scrobble_discovery_previews: false,
+            scrobble_discovery_generation: 0,
+            playlist_repairs: Vec::new(),
+            last_search_type: Some("album".to_string()),
+            auto_delete_enabled: false,
+            discovery_promote_threshold: 3,
+            navidrome_banner_dismissed: false,
+            listenbrainz_username: None,
+            listenbrainz_token: None,
+            listenbrainz_publish_feedback: false,
+            discovery_enabled: true,
+            discovery_seasonal_enabled: true,
+            discovery_skip_live_recordings: true,
+            discovery_track_count: r#"{"Conservative":10,"Balanced":10,"Adventurous":10}"#.to_string(),
+            discovery_lifetime_days: r#"{"Conservative":7,"Balanced":7,"Adventurous":7}"#.to_string(),
+            discovery_profiles: "Conservative,Balanced,Adventurous".to_string(),
+            discovery_playlist_name: r#"{"Conservative":"Comfort Zone","Balanced":"Fresh Picks","Adventurous":"Deep Cuts"}"#.to_string(),
+            discovery_navidrome_playlist_id: None,
+            discovery_last_generated_at: None,
+            deezer_recommendations: false,
+            lossy_fallback: LossyFallback::Ask,
+            archival_upgrade_mode: ArchivalUpgradeMode::AllLossy,
+            external_rating_sync_enabled: false,
+            accept_shares: true,
+            endless_enabled: true,
+            endless_feel: "balanced".to_string(),
+            endless_batch_size: 5,
+            endless_trigger_remaining: 2,
+            endless_include_discovery: false,
+            locale: None,
+        }
+    }
+
+    /// Get the playlist name for a specific profile
+    pub fn get_playlist_name_for_profile(names_json: &str, profile: &str) -> String {
+        serde_json::from_str::<serde_json::Value>(names_json)
+            .ok()
+            .and_then(|m| m.get(profile)?.as_str().map(str::to_owned))
+            .unwrap_or_else(|| match profile {
+                "Conservative" => "Comfort Zone".to_string(),
+                "Balanced" => "Fresh Picks".to_string(),
+                "Adventurous" => "Deep Cuts".to_string(),
+                _ => "Discovery".to_string(),
+            })
+    }
 
     /// Parse per-profile track counts from the JSON column, with fallback for legacy integer values.
     pub fn parse_track_counts(&self) -> std::collections::HashMap<String, u32> {
-        if let Ok(map) = serde_json::from_str::<std::collections::HashMap<String, u32>>(
-            &self.discovery_track_count,
-        ) {
-            return map;
-        }
-        // Legacy fallback: plain integer -> split evenly across profiles
-        let total: u32 = self.discovery_track_count.parse().unwrap_or(30);
-        let per = total / 3;
-        [
-            ("Conservative".to_string(), per),
-            ("Balanced".to_string(), per),
-            ("Adventurous".to_string(), total - per * 2),
-        ]
-        .into_iter()
-        .collect()
+        Self::track_counts(&self.discovery_track_count)
     }
 
-    /// Parse per-profile lifetime days from the JSON column, with fallback for legacy integer values.
+    pub fn track_counts(raw: &str) -> std::collections::HashMap<String, u32> {
+        let total: u32 = raw.parse().unwrap_or(30);
+        let per = total / 3;
+        Self::profile_numbers(raw, [per, per, total - per * 2])
+    }
+
     pub fn parse_lifetime_days(&self) -> std::collections::HashMap<String, u32> {
-        if let Ok(map) = serde_json::from_str::<std::collections::HashMap<String, u32>>(
-            &self.discovery_lifetime_days,
-        ) {
-            return map;
-        }
-        // Legacy fallback: plain integer -> same value for all profiles
-        let days: u32 = self.discovery_lifetime_days.parse().unwrap_or(7);
-        [
-            ("Conservative".to_string(), days),
-            ("Balanced".to_string(), days),
-            ("Adventurous".to_string(), days),
-        ]
-        .into_iter()
-        .collect()
+        Self::lifetime_days(&self.discovery_lifetime_days)
+    }
+
+    pub fn lifetime_days(raw: &str) -> std::collections::HashMap<String, u32> {
+        Self::profile_numbers(raw, [raw.parse().unwrap_or(7); 3])
+    }
+
+    fn profile_numbers(raw: &str, fallback: [u32; 3]) -> std::collections::HashMap<String, u32> {
+        let stored = serde_json::from_str::<serde_json::Value>(raw).unwrap_or_default();
+        DiscoveryProfile::NAMES
+            .into_iter()
+            .zip(fallback)
+            .map(|(key, default)| {
+                let number = stored[key].as_u64().and_then(|v| u32::try_from(v).ok());
+                (key.to_owned(), number.unwrap_or(default))
+            })
+            .collect()
     }
 
     /// Get track count for a specific profile.
@@ -554,6 +673,62 @@ impl UserSettings {
 mod tests {
     use super::*;
     use crate::db::test_db;
+
+    #[test]
+    fn legacy_peers_cannot_confirm_preview_support() {
+        let mut json = serde_json::to_value(UserSettings::defaults("alice")).unwrap();
+        let fields = json.as_object_mut().unwrap();
+        fields.remove("supports_settings_preconditions");
+        fields.remove("scrobble_discovery_previews");
+        fields.remove("scrobble_discovery_generation");
+        let saved: UserSettings = serde_json::from_value(json).unwrap();
+        assert!(!saved.supports_settings_preconditions);
+        assert!(!saved.scrobble_discovery_previews);
+        assert_eq!(saved.scrobble_discovery_generation, 0);
+        let mut no_op = UpdateUserSettings {
+            discovery_track_count: Some(
+                r#"{"Balanced":10,"Conservative":10,"Adventurous":10}"#.into(),
+            ),
+            locale: Some("auto".into()),
+            expected_user_id: Some("alice".into()),
+            ..Default::default()
+        };
+        assert!(!no_op.retain_changes(&saved));
+        assert_eq!(
+            serde_json::to_value(no_op).unwrap(),
+            serde_json::json!({"expected_user_id":"alice"})
+        );
+    }
+
+    #[tokio::test]
+    async fn first_generation_and_playlist_id_insert_the_same_new_account_defaults() {
+        let db = test_db::migrated().await;
+        for id in ["first-generation", "first-playlist"] {
+            crate::core::folder_of(&db, id).await;
+            let defaults = UserSettings::get_in(&db, id).await.unwrap();
+            assert!(defaults.discovery_enabled && defaults.discovery_skip_live_recordings);
+            assert!(!defaults.external_rating_sync_enabled);
+            if id == "first-generation" {
+                UserSettings::update_discovery_last_generated_in(&db, id)
+                    .await
+                    .unwrap();
+            } else {
+                UserSettings::update_discovery_playlist_id_in(&db, id, "Balanced", "playlist")
+                    .await
+                    .unwrap();
+            }
+            let mut stored = UserSettings::get_in(&db, id).await.unwrap();
+            if id == "first-generation" {
+                assert!(stored.discovery_last_generated_at.take().is_some());
+            } else {
+                assert_eq!(
+                    stored.discovery_navidrome_playlist_id.take().as_deref(),
+                    Some(r#"{"Balanced":"playlist"}"#)
+                );
+            }
+            assert_eq!(stored, defaults);
+        }
+    }
 
     #[tokio::test]
     async fn a_write_keeps_what_another_write_changed_meanwhile() {
@@ -703,11 +878,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn archival_upgrade_mode_defaults_to_kept_only_and_enforces_check_constraint() {
+    async fn archival_upgrade_mode_defaults_to_all_lossy_and_enforces_check_constraint() {
         let db = test_db::migrated().await;
         crate::core::folder_of(&db, "alice").await;
         let s = UserSettings::get_in(&db, "alice").await.unwrap();
-        assert_eq!(s.archival_upgrade_mode, ArchivalUpgradeMode::KeptOnly);
+        assert_eq!(s.archival_upgrade_mode, ArchivalUpgradeMode::AllLossy);
         for choice in ArchivalUpgradeMode::ALL {
             let s = UserSettings::upsert_in(
                 &db,
@@ -742,11 +917,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn external_rating_sync_defaults_to_on_and_can_be_toggled() {
+    async fn external_rating_sync_defaults_to_off_and_can_be_toggled() {
         let db = test_db::migrated().await;
         crate::core::folder_of(&db, "alice").await;
         assert!(
-            UserSettings::get_in(&db, "alice")
+            !UserSettings::get_in(&db, "alice")
                 .await
                 .unwrap()
                 .external_rating_sync_enabled

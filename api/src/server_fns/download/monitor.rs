@@ -4588,7 +4588,7 @@ mod tests {
         assert_failed(
             &rows[0],
             FailureCode::BackendNotConfigured,
-            "Internet Archive is turned off in Settings > Config > Connections",
+            "Internet Archive is turned off in Settings > Connections",
         );
         let action = rows[0]
             .failure

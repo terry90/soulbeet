@@ -142,7 +142,8 @@ impl Drop for SingleSongSyncGuard {
 #[derive(Clone)]
 pub struct SyncEngine {
     pool: SqlitePool,
-    http: Client,
+    pub(crate) http: Client,
+    pub(crate) history: Arc<crate::history::HistoryState>,
     subsonic_http: Client,
     soulbeet_base_url: Option<String>,
     soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
@@ -167,6 +168,7 @@ impl SyncEngine {
         Self {
             pool,
             http,
+            history: Arc::default(),
             subsonic_http,
             soulbeet_base_url: crate::normalize_base_url(soulbeet_base_url),
             soulbeet_auth,
@@ -316,7 +318,11 @@ impl SyncEngine {
         let locale_gen_before = self.locale.pref_generation();
         let url = format!("{}/api/client/bootstrap", base.trim_end_matches('/'));
         let mut req = self.http.get(&url);
-        if let Some(auth) = self.soulbeet_auth.read().await.as_ref() {
+        let (auth, epoch) = {
+            let current = self.soulbeet_auth.read().await;
+            (current.clone(), self.history.epoch())
+        };
+        if let Some(auth) = &auth {
             let (name, val) = auth.header_name_and_value();
             req = req.header(name, val);
         }
@@ -325,7 +331,11 @@ impl SyncEngine {
         if !status.is_success() {
             let status_code = status.as_u16();
             if matches!(status_code, 401 | 403) {
-                *self.navidrome.write().await = None;
+                let current = self.soulbeet_auth.write().await;
+                if *current == auth && self.history.epoch() == epoch {
+                    self.history.invalidate(&self.pool).await?;
+                    *self.navidrome.write().await = None;
+                }
             }
             let body = resp.text().await.unwrap_or_default();
             return Err(CoreError::ServerHttp {
@@ -333,7 +343,30 @@ impl SyncEngine {
                 body,
             });
         }
-        let mut dto: ClientBootstrapDto = resp.json().await?;
+        let response = resp.json::<ClientBootstrapDto>().await;
+        let current = self.soulbeet_auth.write().await;
+        if *current != auth || self.history.epoch() != epoch {
+            return Err(CoreError::InvalidInput("Bootstrap session changed".into()));
+        }
+        let mut dto = match response {
+            Ok(dto) => dto,
+            Err(error) => {
+                self.history.invalidate(&self.pool).await?;
+                return Err(error.into());
+            }
+        };
+        let policy = if let Some(auth) = &auth {
+            let reply = crate::history::HistoryReply {
+                user_id: dto.user_id.clone(),
+                scrobble_discovery_previews: dto.scrobble_discovery_previews,
+                scrobble_discovery_generation: dto.scrobble_discovery_generation,
+            };
+            self.history.confirm(&self.pool, auth, base, reply).await?
+        } else {
+            None
+        };
+        dto.scrobble_discovery_previews = policy.as_ref().map(|p| p.enabled);
+        dto.scrobble_discovery_generation = policy.map(|p| p.generation);
         if let Some(ref mut creds) = dto.navidrome {
             creds.resolve_against_server(Some(base));
             *self.navidrome.write().await = Some(creds.clone());
@@ -342,6 +375,7 @@ impl SyncEngine {
                 "bootstrap returned navidrome=None; preserving existing cached Navidrome credentials"
             );
         }
+        drop(current);
         set_cursor(
             &self.pool,
             CURSOR_PROMOTE_THRESHOLD,
@@ -2022,12 +2056,19 @@ impl SyncEngine {
         cancelled: &AtomicBool,
     ) -> CoreResult<usize> {
         let base_trimmed = base.trim_end_matches('/');
-        let auth_header = self
-            .soulbeet_auth
-            .read()
-            .await
-            .as_ref()
-            .map(SoulbeetAuth::header_name_and_value);
+        let (auth, epoch) = {
+            let current = self.soulbeet_auth.read().await;
+            (current.clone(), self.history.epoch())
+        };
+        let auth_header = auth.as_ref().map(SoulbeetAuth::header_name_and_value);
+        // Songs inserted while this request is in flight need the next map.
+        sqlx::query("INSERT OR IGNORE INTO sync_cursor (key, value, updated_at) VALUES ('discovery_map', '', ?)")
+            .bind(now)
+            .execute(&self.pool)
+            .await?;
+        let through: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM unchecked_discovery_tracks")
+            .fetch_one(&self.pool)
+            .await?;
 
         // Prefer `/api/discovery/pending` so local SQLite mirrors ALL pending discovery tracks
         // (both rolling and seasonal) for `is_discovery` flags, Keep/Drop curation, and scrobble
@@ -2038,6 +2079,7 @@ impl SyncEngine {
             req = req.header(name, val);
         }
         let mut resp = req.send().await?;
+        let includes_seasonal = resp.status().is_success();
         if matches!(
             resp.status(),
             reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::METHOD_NOT_ALLOWED
@@ -2092,6 +2134,10 @@ impl SyncEngine {
         }
 
         let items: Vec<TriageItem> = resp.json().await?;
+        let complete = includes_seasonal && items.iter().all(|item| {
+            !item.status.trim().eq_ignore_ascii_case("pending")
+                || item.song_id.as_deref().is_some_and(|id| !id.trim().is_empty())
+        });
         let count = items.len();
         let mut synced_ids = HashSet::with_capacity(count);
         let mut synced_pending_song_ids: HashSet<String> = HashSet::new();
@@ -2099,7 +2145,11 @@ impl SyncEngine {
         let mut removed_disappeared: Vec<(String, String)> = Vec::new();
 
         {
-            let mut tx = self.pool.begin().await?;
+            let current = self.soulbeet_auth.read().await;
+            if *current != auth || self.history.epoch() != epoch {
+                return Err(CoreError::InvalidInput("Discovery session changed".into()));
+            }
+            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
 
             for (idx, item) in items.into_iter().enumerate() {
                 synced_ids.insert(item.id.clone());
@@ -2261,6 +2311,18 @@ impl SyncEngine {
                 }
             }
 
+            if let Some(auth) = auth.as_ref().filter(|_| complete) {
+                sqlx::query("DELETE FROM unchecked_discovery_tracks WHERE seq <= ?")
+                    .bind(through)
+                    .execute(&mut *tx)
+                    .await?;
+                let owner = crate::discovery_play::map_owner(&mut tx, base, auth).await?;
+                sqlx::query("UPDATE sync_cursor SET value = ?1, updated_at = ?2 WHERE key = 'discovery_map' AND value != ?1")
+                    .bind(owner)
+                    .bind(now)
+                    .execute(&mut *tx)
+                    .await?;
+            }
             tx.commit().await?;
         }
 

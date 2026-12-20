@@ -144,6 +144,7 @@ import org.soulbeet.app.ui.components.SoulbeetSliderTrack
 import org.soulbeet.app.ui.components.StarStrip
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.UndoDropSnackbar
+import org.soulbeet.app.ui.previewHintResource
 import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.media.ENDLESS_FEEL_ADVENTUROUS
 import org.soulbeet.media.ENDLESS_FEEL_BALANCED
@@ -344,6 +345,7 @@ fun NowPlayingSheet(
     val type = LocalSoulbeetTypography.current
     val haptics = LocalHapticFeedback.current
     val pb = state.effectivePlayback
+    val previewHint = stringResource(pb.previewHintResource())
     val controlledDevice = state.controlledDevice
     val isRemote = state.isRemoteControlling
     val effectiveShuffle = state.effectiveShuffleEnabled
@@ -656,7 +658,7 @@ fun NowPlayingSheet(
                             modifier = modifier.fillMaxWidth().padding(bottom = 6.dp),
                         ) {
                             Text(
-                                text = if (preview) stringResource(R.string.android_player_preview_info_banner) else signalChainText,
+                                text = if (preview) previewHint else signalChainText,
                                 style = type.monoXs,
                                 color = colors.textSecondary,
                                 modifier = Modifier
@@ -727,7 +729,6 @@ fun NowPlayingSheet(
                                         )
                                     }
                                     if (pb.isPendingDiscovery && !showPreviewInfo) {
-                                        val previewCd = stringResource(R.string.android_player_preview_cd)
                                         val previewBadge = stringResource(R.string.android_player_preview).uppercase()
                                         Surface(
                                             onClick = {
@@ -739,7 +740,7 @@ fun NowPlayingSheet(
                                             shape = SoulbeetShapes.full,
                                             border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.45f)),
                                             modifier = Modifier.semantics {
-                                                contentDescription = previewCd
+                                                contentDescription = previewHint
                                             },
                                         ) {
                                             Text(
@@ -813,7 +814,6 @@ fun NowPlayingSheet(
                                 album(Modifier.weight(1f, fill = false))
                             }
                             if (pb.isPendingDiscovery && state.showLyricsPanel) {
-                                val previewCd = stringResource(R.string.android_player_preview_cd)
                                 Surface(
                                     onClick = {
                                         val next = !showPreviewInfo
@@ -824,7 +824,7 @@ fun NowPlayingSheet(
                                     shape = SoulbeetShapes.full,
                                     border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.45f)),
                                     modifier = Modifier.semantics {
-                                        contentDescription = previewCd
+                                        contentDescription = previewHint
                                     },
                                 ) {
                                     Text(
@@ -2049,31 +2049,33 @@ private fun EndlessQueueSectionHeader(
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = if (endlessCount > 0) {
+                        text = if (!isRemote) {
+                            stringResource(R.string.android_settings_endless_title)
+                        } else if (endlessCount > 0) {
                             stringResource(R.string.android_endless_title_count, endlessCount)
                         } else {
                             stringResource(R.string.android_endless_title)
                         },
                         style = type.titleMd,
                         color = colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                     if (isPausedByRepeat) {
                         Text(
                             text = stringResource(R.string.android_endless_paused_repeat),
                             style = type.monoXs,
                             color = colors.textMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     } else if (!enabled) {
                         Text(
-                            text = stringResource(R.string.android_endless_description),
+                            text = stringResource(R.string.android_settings_endless_sub),
                             style = type.bodySm,
                             color = colors.textMuted,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else if (!isRemote && endlessCount > 0) {
+                        Text(
+                            text = stringResource(R.string.android_endless_title_count, endlessCount),
+                            style = type.bodySm,
+                            color = colors.textSecondary,
                         )
                     }
                 }
@@ -2086,7 +2088,7 @@ private fun EndlessQueueSectionHeader(
                     IconButton(
                         onClick = onRefresh,
                         enabled = !isLoading,
-                        modifier = Modifier.size(40.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Refresh,
@@ -2154,6 +2156,7 @@ internal fun EndlessFeelSelector(
             feelOptions.forEach { (key, label) ->
                 val selected = feel == key
                 Surface(
+                    selected = selected,
                     onClick = { if (!selected) onSelectFeel(key) },
                     color = if (selected) colors.leafSurface else Color.Transparent,
                     shape = SoulbeetShapes.xs,
@@ -2164,7 +2167,7 @@ internal fun EndlessFeelSelector(
                     },
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 44.dp),
+                        .heightIn(min = 48.dp),
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
@@ -2174,9 +2177,6 @@ internal fun EndlessFeelSelector(
                             text = label,
                             style = feelLabelStyle,
                             color = if (selected) colors.leafText else colors.textSecondary,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center,
                         )
                     }

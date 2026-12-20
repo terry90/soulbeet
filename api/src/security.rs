@@ -52,7 +52,7 @@ const WEAK_SECRET_KEY: &str = "SECRET_KEY is shorter than 32 bytes, so Soulbeet 
      SECRET_KEY, or set it to a random value of at least 32 bytes, for example the output of \
      `openssl rand -hex 32`. Setting a new SECRET_KEY ends every session and makes the stored \
      Navidrome passwords unreadable: each user enters theirs again once, by signing in with it \
-     or under Connect Navidrome in Settings > Users.";
+     or under Connect Navidrome in Settings > Account.";
 
 /// The reasons the instance is not safe to expose. Empty means open. Never hashes.
 #[cfg(feature = "server")]
@@ -99,7 +99,7 @@ pub(crate) fn gate_reasons_from(weak_key: bool, default_admin_password: bool) ->
     if default_admin_password {
         reasons.push(GateReason {
             code: GateCode::DefaultAdminPassword,
-            message: "The seeded admin account still has the password 'admin'. Change it in Settings > Users."
+            message: "The seeded admin account still has the password 'admin'. Change it in Settings > Account."
                 .to_string(),
         });
     }

@@ -1,6 +1,27 @@
 import test from "node:test";
+import { webcrypto } from "node:crypto";
 import assert from "node:assert/strict";
 import { createAudioEngineHarness, createFakeFetch, FakeBody } from "./harness.mjs";
+
+function historyHarness(context = {}, options = {}) {
+  const h = createAudioEngineHarness(options);
+  h.window.crypto = webcrypto;
+  h.updateHistory = (next) => {
+    Object.assign(context, next);
+    h.engine.setHistoryContext({
+      userId: "listener",
+      generation: null,
+      resolved: true,
+      pending: {},
+      ...context,
+    });
+  };
+  h.updateHistory({});
+  h.historyEvents = () => h.events.filter((e) =>
+    ["scrobbleNowPlaying", "scrobbleSubmit", "discoveryPlay"].includes(e.type)
+  );
+  return h;
+}
 
 function makeTrack(id, overrides = {}) {
   return {
@@ -601,7 +622,7 @@ test("6. Remote-control abort & MediaSession handler dedup", () => {
 // =============================================================================
 
 test("7. Scrobble isolation: standby events never scrobble, outgoing flushes before swap, discovery tracks never scrobble", () => {
-  const h = createAudioEngineHarness({ isIos: false, preloadLeadSecs: 25 });
+  const h = historyHarness({}, { isIos: false, preloadLeadSecs: 25 });
   const { engine, events } = h;
   const deckA = engine._audioElement();
   const deckB = engine._standbyElement();
@@ -863,7 +884,7 @@ test("8. Per-deck ReplayGain GainNode: lazy per-deck attach, no double-bind, imm
 // =============================================================================
 
 test("9. Duplicate consecutive tracks [A, B, B]: clean preload, swap, gen increment, independent scrobbles", () => {
-  const h = createAudioEngineHarness({ isIos: false, preloadLeadSecs: 25 });
+  const h = historyHarness({}, { isIos: false, preloadLeadSecs: 25 });
   const { engine, events } = h;
   const deckA = engine._audioElement();
   const deckB = engine._standbyElement();
@@ -1281,4 +1302,224 @@ test("12. Adversarial regressions: sync NotAllowedError fallback preserves activ
     "/api/stream/ef2",
     "transient failure at readyState===0 did not poison fallbackTrackIds"
   );
+});
+
+test("Preview eligibility is frozen on first playback through Keep, opt-in and repeat", () => {
+  const h = historyHarness();
+  const deck = h.engine._audioElement();
+  h.engine.loadTrack(makeTrack("preview", { duration: 45, isDiscovery: true, repeatOne: true }));
+  deck.simulateMetadata(45);
+  assert.equal(h.engine.getSnapshot().activePlay, null);
+  deck.simulatePlaying();
+  const first = h.engine.getSnapshot().activePlay;
+  h.updateHistory({ generation: 3 });
+  h.advanceTime(30000);
+  deck.simulateTimeUpdate(30);
+  assert.deepEqual(h.historyEvents(), []);
+  deck.simulateEnded();
+  deck.simulatePlaying();
+  const second = h.engine.getSnapshot().activePlay;
+  assert.notEqual(first.play_id, second.play_id);
+  h.engine.setDiscovery("preview", false);
+  h.advanceTime(22499);
+  deck.simulateTimeUpdate(22.499);
+  assert.deepEqual(h.historyEvents(), []);
+  h.advanceTime(1);
+  deck.simulateTimeUpdate(22.5);
+  assert.equal(h.historyEvents().length, 1);
+  assert.equal(h.historyEvents()[0].type, "discoveryPlay");
+  assert.equal(h.historyEvents()[0].play.play_id, second.play_id);
+  assert.equal(h.historyEvents()[0].play.generation, 3);
+
+  deck.simulateEnded();
+  deck.simulatePlaying();
+  h.advanceTime(23000);
+  deck.simulateTimeUpdate(23);
+  assert.deepEqual(h.historyEvents().map((e) => e.type),
+    ["discoveryPlay", "scrobbleNowPlaying", "scrobbleSubmit"]);
+});
+
+test("An unresolved track waits for pending song IDs on direct and proxied streams", () => {
+  for (const url of ["https://nav.test/rest/stream", "/api/navidrome-proxy/rest/stream"]) {
+    const h = historyHarness({ resolved: false, generation: 9 });
+    const deck = h.engine._audioElement();
+    h.engine.loadTrack(makeTrack("seasonal", { url, duration: 200 }));
+    deck.simulateMetadata(200);
+    deck.simulatePlaying();
+    h.advanceTime(100000);
+    deck.simulateTimeUpdate(100);
+    assert.deepEqual(h.historyEvents(), []);
+    h.updateHistory({ resolved: true, pending: { seasonal: "pack-row" } });
+    h.updateHistory({ pending: {} });
+    h.engine.setDiscovery("seasonal", false);
+    h.engine.pause();
+    const [submission] = h.historyEvents();
+    assert.equal(h.historyEvents().length, 1);
+    assert.equal(submission.type, "discoveryPlay");
+    assert.equal(submission.play.discovery_track_id, "pack-row");
+    assert.equal(submission.play.started_at_ms, 10000);
+    assert.equal(submission.play.expected_user_id, "listener");
+    assert.equal(submission.play.listened_ms, 100000);
+  }
+});
+
+test("Late classification releases ordinary history and qualifies the outgoing preview once", () => {
+  const h = historyHarness({ resolved: false, generation: 4 });
+  const deck = h.engine._audioElement();
+  h.engine.loadTrack(makeTrack("outgoing", { duration: 100 }));
+  deck.simulateMetadata(100);
+  deck.simulatePlaying();
+  h.advanceTime(50000);
+  deck.currentTime = 50;
+  h.engine.loadTrack(makeTrack("owned", { duration: 100 }));
+  deck.simulateMetadata(100);
+  deck.simulatePlaying();
+  assert.deepEqual(h.historyEvents(), []);
+  h.updateHistory({ resolved: true, pending: { outgoing: "row" } });
+  h.advanceTime(51000);
+  deck.simulateTimeUpdate(51);
+  assert.deepEqual(h.historyEvents().map((e) => [e.type, e.trackId || e.play.song_id]), [
+    ["scrobbleNowPlaying", "owned"],
+    ["discoveryPlay", "outgoing"],
+    ["scrobbleSubmit", "owned"],
+  ]);
+});
+
+test("An active play survives pause, seek, waiting, handoff and a second reload", () => {
+  const track = makeTrack("preview", { duration: 200, isDiscovery: true });
+  const src = historyHarness({ generation: 2 });
+  const deck = src.engine._audioElement();
+  src.engine.loadTrack(track);
+  deck.simulateMetadata(200);
+  deck.simulatePlaying();
+  src.advanceTime(60000);
+  deck.simulateTimeUpdate(60);
+  src.engine.pause();
+  src.advanceTime(150000);
+  const saved = src.engine.getSnapshot().activePlay;
+  assert.equal(saved.listened_ms, 60000);
+  assert.deepEqual(src.historyEvents(), []);
+
+  const dst = historyHarness({ generation: 2 });
+  const target = dst.engine._audioElement();
+  dst.engine.loadTrack({ ...track, activePlay: saved, restoring: true, autoplay: false });
+  target.simulateMetadata(200);
+  dst.advanceTime(200000);
+  target.simulateSeeking();
+  dst.advanceTime(80000);
+  target.simulateSeeked(120);
+  assert.deepEqual(dst.historyEvents(), []);
+  target.simulatePlaying();
+  target.simulateWaiting();
+  dst.advanceTime(50000);
+  target.simulatePlaying();
+  dst.advanceTime(39000);
+  target.simulateTimeUpdate(159);
+  assert.deepEqual(dst.historyEvents(), []);
+  dst.advanceTime(1000);
+  target.simulateTimeUpdate(160);
+  assert.equal(dst.historyEvents().length, 1);
+  assert.equal(dst.historyEvents()[0].play.play_id, saved.play_id);
+  assert.equal(dst.historyEvents()[0].play.listened_ms, 100000);
+  const submitted = dst.engine.getSnapshot().activePlay;
+  assert.equal(submitted.submitted, true);
+  const reload = historyHarness({ generation: 2 });
+  reload.engine.loadTrack({ ...track, restoring: true, activePlay: submitted });
+  const third = reload.engine._audioElement();
+  third.simulateMetadata(200);
+  third.simulatePlaying();
+  reload.advanceTime(105000);
+  third.simulateTimeUpdate(105);
+  assert.deepEqual(reload.historyEvents(), []);
+});
+
+test("No preview credit for short songs, legacy restores, revoked plays or another account", () => {
+  for (const variant of ["short", "legacy", "revoked", "other", "late"]) {
+    const h = historyHarness({ generation: variant === "late" ? null : 1, resolved: false });
+    const deck = h.engine._audioElement();
+    const duration = variant === "short" ? 29 : 60;
+    h.engine.loadTrack(makeTrack("p", {
+      duration, isDiscovery: variant !== "late", restoring: variant === "legacy",
+    }));
+    deck.simulateMetadata(duration);
+    deck.simulatePlaying();
+    if (variant === "revoked") {
+      h.updateHistory({ generation: null });
+      h.updateHistory({ generation: 3 });
+    }
+    if (variant === "other") h.updateHistory({ userId: "different" });
+    if (variant === "late") h.updateHistory({ generation: 1, resolved: true, pending: { p: "row" } });
+    h.advanceTime(duration * 1000);
+    deck.simulateTimeUpdate(duration);
+    h.engine.pause();
+    assert.deepEqual(h.historyEvents(), [], variant);
+  }
+});
+
+test("A pending row without an ID needs explicit classification, even for direct playback", () => {
+  for (const preview of [true, false, null]) {
+    const h = historyHarness({ resolved: false, incomplete: true, generation: 1 });
+    const deck = h.engine._audioElement();
+    h.engine.loadTrack(makeTrack("scan", { duration: 100, url: "https://nav.test/rest/stream" }));
+    deck.simulateMetadata(100);
+    deck.simulateCanPlay();
+    assert.equal(h.events.filter((e) => e.type === "classifyPlay").length, 0);
+    deck.simulatePlaying();
+    h.advanceTime(51000);
+    deck.simulateTimeUpdate(51);
+    h.updateHistory({});
+    const requests = h.events.filter((e) => e.type === "classifyPlay");
+    assert.equal(requests.length, 1);
+    assert.deepEqual(h.historyEvents(), []);
+    const { playId } = requests[0];
+    h.engine.setPlayClassification({ playId, preview });
+    h.engine.setPlayClassification({ playId, preview });
+    const emitted = h.historyEvents().map((e) => e.type);
+    if (preview === null) assert.deepEqual(emitted, []);
+    if (preview === true) assert.deepEqual(emitted, ["discoveryPlay"]);
+    if (preview === false) assert.deepEqual(emitted, ["scrobbleNowPlaying", "scrobbleSubmit"]);
+  }
+});
+
+test("An error retry keeps the original play while a new selection counts separately", () => {
+  const h = historyHarness({ generation: 2 });
+  const track = makeTrack("retry", { duration: 200, isDiscovery: true });
+  const deck = h.engine._audioElement();
+  h.engine.loadTrack(track);
+  deck.simulateMetadata(200);
+  deck.simulatePlaying();
+  h.advanceTime(101000);
+  deck.simulateTimeUpdate(101);
+  deck.simulateError(2);
+  h.engine.setDiscovery("retry", false);
+  const saved = h.engine.getSnapshot().activePlay;
+  h.engine.loadTrack({ ...track, isDiscovery: false, restoring: true, activePlay: saved });
+  deck.simulateMetadata(200);
+  deck.simulatePlaying();
+  h.advanceTime(101000);
+  deck.simulateTimeUpdate(101);
+  assert.deepEqual(h.historyEvents().map((e) => e.type), ["discoveryPlay"]);
+  h.engine.loadTrack(track);
+  deck.simulateMetadata(200);
+  deck.simulatePlaying();
+  assert.notEqual(h.engine.getSnapshot().activePlay.play_id, saved.play_id);
+});
+
+test("A source retry while metadata is delayed releases only one qualifying listen", () => {
+  const h = historyHarness({ resolved: false, generation: 5 });
+  const track = makeTrack("retry", { duration: 100 });
+  const deck = h.engine._audioElement();
+  h.engine.loadTrack(track);
+  deck.simulateMetadata(100);
+  deck.simulatePlaying();
+  h.advanceTime(50000);
+  deck.simulateTimeUpdate(50);
+  deck.simulateError(2);
+  const saved = h.engine.getSnapshot().activePlay;
+  h.engine.loadTrack({ ...track, restoring: true, activePlay: saved });
+  deck.simulateMetadata(100);
+  deck.simulatePlaying();
+  h.updateHistory({ resolved: true });
+  deck.simulateTimeUpdate(51);
+  assert.deepEqual(h.historyEvents().map((e) => e.type), ["scrobbleNowPlaying", "scrobbleSubmit"]);
 });

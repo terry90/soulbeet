@@ -598,7 +598,7 @@ impl User {
     /// Creates an account that signs in through OpenID Connect, always a
     /// plain user: the provider's first user is not this instance's admin,
     /// even on an empty install. It has no password, so the password form
-    /// stays closed to it until one is set in Settings > Users. A Navidrome
+    /// stays closed to it until one is set in Settings > Users & Libraries. A Navidrome
     /// login of that name does not join it: the provider and Navidrome may
     /// give the name to different people.
     pub(crate) async fn create_oidc_in(
@@ -708,7 +708,7 @@ pub async fn log_username_collisions() {
         Ok(names) if !names.is_empty() => tracing::warn!(
             "These accounts have names that differ only in letter case, so each signs in only \
              with its exact name: {}. An admin can delete the ones that are not used in \
-             Settings > Users.",
+             Settings > Users & Libraries.",
             names.join(", ")
         ),
         Ok(_) => {}

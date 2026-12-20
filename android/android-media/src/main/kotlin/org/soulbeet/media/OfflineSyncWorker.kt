@@ -16,6 +16,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.CancellationException
 import org.soulbeet.core.FfiAudioQualityProfile
+import org.soulbeet.core.FfiCachePolicy
 import org.soulbeet.core.FfiDrainReport
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiSyncReport
@@ -48,13 +49,12 @@ class OfflineSyncWorker(
         val runSync = inputData.getBoolean(KEY_RUN_SYNC, true)
         val forceFullSync = inputData.getBoolean(KEY_FORCE_FULL_SYNC, false)
         val runAutoCache = inputData.getBoolean(KEY_RUN_AUTO_CACHE, false)
-        val isUnmeteredWifi = isUnmeteredConnection(applicationContext)
-        val profile = parseQualityProfile(
-            raw = inputData.getString(KEY_QUALITY_PROFILE),
-            isUnmetered = isUnmeteredWifi,
-        )
 
         return try {
+            if (runAutoCache && !canAutoDownload(core.cachePolicy(), isUnmeteredConnection(applicationContext))) {
+                return Result.success()
+            }
+            if (runSync) DiscoveryPlayWorker.recover(applicationContext, core)
             if (drainOutbox) {
                 SoulbeetWorkScheduler.drainOutbox(applicationContext, core)
             }
@@ -81,8 +81,14 @@ class OfflineSyncWorker(
                 SoulbeetMediaRepository.shared.notifyMixesSynced()
                 if (retry) return Result.retry()
             }
-            if (runAutoCache) {
-                core.runAutoCacheRules(profile = profile, isWifi = isUnmeteredWifi)
+            if (runAutoCache && !core.isOfflineOnly()) {
+                // Sync can outlast the network or quality choice that started the worker.
+                val unmetered = isUnmeteredConnection(applicationContext)
+                val profile = parseQualityProfile(
+                    SoulbeetMediaRepository.shared.playbackState.value.qualityProfileKey,
+                    unmetered,
+                )
+                core.runAutoCacheRules(profile = profile, isWifi = unmetered)
             }
             Result.success()
         } catch (e: CancellationException) {
@@ -108,13 +114,16 @@ class OfflineSyncWorker(
         const val KEY_FORCE_FULL_SYNC: String = "force_full_sync"
         const val KEY_MANUAL_PINS: String = "manual_pins"
         const val KEY_RUN_AUTO_CACHE: String = "run_auto_cache"
-        const val KEY_QUALITY_PROFILE: String = "quality_profile"
 
         const val PROFILE_AUTO: String = "auto"
         const val PROFILE_LOSSLESS_FLAC: String = "lossless_flac"
         const val PROFILE_CELLULAR_OPUS_160: String = "cellular_opus_160"
 
         internal const val MAX_RETRY_ATTEMPTS: Int = 5
+
+        internal fun canAutoDownload(policy: FfiCachePolicy, unmetered: Boolean): Boolean =
+            (!policy.wifiOnlyAutoCache || unmetered) &&
+                (policy.autoPinDriveMix || policy.autoPinStarred || policy.autoPinWeeklyRadar || policy.autoPinActiveSeasonal)
 
         /**
          * Returns `true` only for transient network/server errors. Permanent client HTTP errors
@@ -170,7 +179,6 @@ object SoulbeetWorkScheduler {
         syncIntervalHours: Long = 6L,
         autoCacheIntervalHours: Long = 12L,
         wifiOnlyAutoCache: Boolean = true,
-        qualityProfile: String = OfflineSyncWorker.PROFILE_AUTO,
     ) {
         val workManager = WorkManager.getInstance(context)
 
@@ -213,7 +221,6 @@ object SoulbeetWorkScheduler {
             .putBoolean(OfflineSyncWorker.KEY_DRAIN_OUTBOX, true)
             .putBoolean(OfflineSyncWorker.KEY_RUN_SYNC, true)
             .putBoolean(OfflineSyncWorker.KEY_RUN_AUTO_CACHE, true)
-            .putString(OfflineSyncWorker.KEY_QUALITY_PROFILE, qualityProfile)
             .build()
 
         val cacheRequest = PeriodicWorkRequestBuilder<OfflineSyncWorker>(

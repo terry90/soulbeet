@@ -80,6 +80,8 @@ class LocaleSyncViewModelTest {
             promoteThreshold = 3u,
             autoDeleteEnabled = false,
             discoveryEnabled = false,
+            scrobbleDiscoveryPreviews = null,
+            scrobbleDiscoveryGeneration = null,
             locale = locale,
         )
 

@@ -1,4 +1,4 @@
-//! "Link a Device" QR pairing card and modal for Settings -> Account & Apps.
+//! "Link a Device" QR pairing card and modal for Settings > Account.
 //!
 //! Generates a 90-second, single-use QR code and 8-character fallback code via
 //! `POST /api/auth/pairing/create`, polls `GET /api/auth/pairing/status` every 2s
@@ -94,7 +94,7 @@ fn encode_svg_data_uri(svg: &str) -> String {
     out
 }
 
-/// Shown in Settings -> Account & Apps so users can link Android or Desktop apps
+/// Shown in Settings > Account so users can link Android or Desktop apps
 /// with a single-use QR code or 8-character pairing code.
 #[component]
 pub fn LinkDevicePanel() -> Element {

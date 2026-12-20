@@ -1,7 +1,7 @@
 // Desktop showcase screenshots (2560x1600 @ 2x) covering every flagship v1.0
 // Studio view: Home + Endless Queue, Discover For You, Play a Mood Vibe Mixer,
 // Library Insights (dashboard), Library Care Studio, Unified Search, Album
-// Detail, Settings System Readiness, Active Transfers drawer, and Empty-Library
+// Detail, Settings Service status, Active Transfers drawer, and Empty-Library
 // Onboarding Workbench.
 
 import { expect, test } from '@playwright/test';
@@ -124,10 +124,11 @@ test('desktop v1.0 Studio showcase screenshots', async ({ page }) => {
     });
   await save(page, 'search');
 
-  // 8. settings.png: Settings -> System & Health showing clean System Readiness checklist.
+  // 8. settings.png: Settings > Account showing Service status.
   await openSettings(page);
-  await page.getByRole('tab', { name: 'System & Health', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'System Readiness', exact: true })).toBeVisible({ timeout: 15_000 });
+  await page.getByRole('tab', { name: 'Account', exact: true }).click();
+  await page.locator('#settings-focus-status').scrollIntoViewIfNeeded();
+  await expect(page.getByRole('heading', { name: 'Service status', exact: true })).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText('Everything looks good')).toBeVisible();
   await save(page, 'settings');
 

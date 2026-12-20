@@ -77,8 +77,8 @@ class MobileErgonomicsAndWidgetTest {
         assertEquals(OfflineSyncWorker.PROFILE_AUTO, cfg.qualityProfileKey)
         assertTrue(cfg.autoPinDriveMix)
         assertTrue(cfg.autoPinStarred)
-        assertTrue(cfg.autoPinWeeklyRadar)
-        assertTrue(cfg.autoPinActiveSeasonal)
+        assertFalse(cfg.autoPinWeeklyRadar)
+        assertFalse(cfg.autoPinActiveSeasonal)
         assertTrue(cfg.wifiOnlyAutoCache)
     }
 

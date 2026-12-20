@@ -4,9 +4,13 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import org.soulbeet.core.FfiAudioQualityProfile
 
 /**
@@ -105,6 +109,20 @@ class NetworkQualityMonitor(
         _isUnmetered.value = unmetered
         if (changed) {
             onUnmeteredChanged(unmetered)
+        }
+    }
+
+    // A transfer started on unmetered data may use a different format and network allowance.
+    internal suspend fun prefetch(block: suspend (Boolean) -> Unit) {
+        if (!isUnmetered.value) return block(false)
+        coroutineScope {
+            val transfer = launch(start = CoroutineStart.LAZY) { block(true) }
+            val monitor = launch(start = CoroutineStart.UNDISPATCHED) {
+                isUnmetered.first { !it }
+                transfer.cancel()
+            }
+            transfer.join()
+            monitor.cancel()
         }
     }
 

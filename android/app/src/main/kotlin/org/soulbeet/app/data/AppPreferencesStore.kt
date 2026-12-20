@@ -3,6 +3,7 @@ package org.soulbeet.app.data
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import androidx.datastore.core.DataMigration
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -44,6 +45,7 @@ import java.util.UUID
 
 private val Context.soulbeetDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "soulbeet_app_preferences",
+    produceMigrations = { listOf(AppPreferencesStore.autoDownloadMigration) },
 )
 
 enum class StoredAuthKind {
@@ -68,6 +70,7 @@ data class PersistedAppConfig(
     val librarySecondaryAction: LibrarySecondaryAction = LibrarySecondaryAction.START_RADIO,
     val qualityProfileKey: String = OfflineSyncWorker.PROFILE_AUTO,
     val replayGainMode: String = ReplayGainMode.TRACK.storageKey,
+    val lastEnabledReplayGainMode: String = ReplayGainMode.TRACK.storageKey,
     val replayGainPreampDb: Float = 0.0f,
     val endlessEnabled: Boolean = true,
     val endlessFeel: String = ENDLESS_FEEL_BALANCED,
@@ -78,8 +81,8 @@ data class PersistedAppConfig(
     val downloadTreeUri: String? = null,
     val autoPinDriveMix: Boolean = true,
     val autoPinStarred: Boolean = true,
-    val autoPinWeeklyRadar: Boolean = true,
-    val autoPinActiveSeasonal: Boolean = true,
+    val autoPinWeeklyRadar: Boolean = false,
+    val autoPinActiveSeasonal: Boolean = false,
     val wifiOnlyAutoCache: Boolean = true,
     val recentSearches: List<String> = emptyList(),
 ) {
@@ -138,10 +141,9 @@ class AppPreferencesStore internal constructor(
     private val context: Context,
     private val encryptSecret: (String) -> String,
     private val decryptSecret: (String) -> String,
+    private val dataStore: DataStore<Preferences> = context.soulbeetDataStore,
 ) {
     constructor(context: Context) : this(context, SecretCipher::encrypt, SecretCipher::decrypt)
-
-    private val dataStore: DataStore<Preferences> get() = context.soulbeetDataStore
 
     // Called on the core's blocking I/O pool at the start of each transfer.
     internal val audioStorage = DeviceAudioStorage(context) {
@@ -194,6 +196,11 @@ class AppPreferencesStore internal constructor(
             recentRaw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.take(MAX_RECENT_SEARCHES)
         }
 
+        val mode = ReplayGainMode.fromStorageKey(prefs[KEY_REPLAY_GAIN_MODE])
+        val lastEnabled = if (mode == ReplayGainMode.OFF) {
+            ReplayGainMode.fromStorageKey(prefs[KEY_LAST_ENABLED_REPLAY_GAIN_MODE])
+                .takeUnless { it == ReplayGainMode.OFF } ?: ReplayGainMode.TRACK
+        } else mode
         PersistedAppConfig(
             serverUrl = serverUrl,
             authKind = authKind,
@@ -210,7 +217,8 @@ class AppPreferencesStore internal constructor(
             librarySecondaryAction = secondaryAction,
             qualityProfileKey = prefs[KEY_QUALITY_PROFILE]
                 ?: OfflineSyncWorker.PROFILE_AUTO,
-            replayGainMode = ReplayGainMode.fromStorageKey(prefs[KEY_REPLAY_GAIN_MODE]).storageKey,
+            replayGainMode = mode.storageKey,
+            lastEnabledReplayGainMode = lastEnabled.storageKey,
             replayGainPreampDb = ReplayGainCalculator.sanitizePreampDb(
                 prefs[KEY_REPLAY_GAIN_PREAMP_DB] ?: 0.0f,
             ),
@@ -225,8 +233,8 @@ class AppPreferencesStore internal constructor(
             cacheMaxAudioBytes = prefs[KEY_CACHE_MAX_AUDIO_BYTES]?.takeIf { it > 0L },
             autoPinDriveMix = prefs[KEY_AUTO_PIN_DRIVE_MIX] ?: true,
             autoPinStarred = prefs[KEY_AUTO_PIN_STARRED] ?: true,
-            autoPinWeeklyRadar = prefs[KEY_AUTO_PIN_WEEKLY_RADAR] ?: true,
-            autoPinActiveSeasonal = prefs[KEY_AUTO_PIN_ACTIVE_SEASONAL] ?: true,
+            autoPinWeeklyRadar = prefs[KEY_AUTO_PIN_WEEKLY_RADAR] ?: false,
+            autoPinActiveSeasonal = prefs[KEY_AUTO_PIN_ACTIVE_SEASONAL] ?: false,
             wifiOnlyAutoCache = prefs[KEY_WIFI_ONLY_AUTO_CACHE] ?: true,
             recentSearches = recentList,
         )
@@ -319,6 +327,11 @@ class AppPreferencesStore internal constructor(
             prefs.remove(KEY_NAVI_API_VERSION)
             prefs.remove(KEY_NAVI_CLIENT_NAME)
             prefs.remove(KEY_UI_LOCALE)
+            prefs.remove(KEY_ENDLESS_ENABLED)
+            prefs.remove(KEY_ENDLESS_FEEL)
+            prefs.remove(KEY_ENDLESS_BATCH_SIZE)
+            prefs.remove(KEY_ENDLESS_TRIGGER_REMAINING)
+            prefs.remove(KEY_ENDLESS_INCLUDE_DISCOVERY)
         }
         syncLocaleMirror()
         audioStorage.forgetFolders()
@@ -382,8 +395,15 @@ class AppPreferencesStore internal constructor(
     }
 
     suspend fun setReplayGainMode(modeKey: String) {
-        val normalized = ReplayGainMode.fromStorageKey(modeKey).storageKey
-        dataStore.edit { it[KEY_REPLAY_GAIN_MODE] = normalized }
+        val mode = ReplayGainMode.fromStorageKey(modeKey)
+        dataStore.edit { prefs ->
+            val previous = ReplayGainMode.fromStorageKey(prefs[KEY_REPLAY_GAIN_MODE])
+            if (previous == mode) return@edit
+            if (mode == ReplayGainMode.OFF) {
+                prefs[KEY_LAST_ENABLED_REPLAY_GAIN_MODE] = previous.storageKey
+            }
+            prefs[KEY_REPLAY_GAIN_MODE] = mode.storageKey
+        }
     }
 
     suspend fun setReplayGainPreampDb(preampDb: Float) {
@@ -397,8 +417,10 @@ class AppPreferencesStore internal constructor(
         batchSize: Int,
         triggerRemaining: Int,
         includeDiscovery: Boolean,
+        isCurrent: () -> Boolean,
     ) {
         dataStore.edit { prefs ->
+            if (!isCurrent()) return@edit
             prefs[KEY_ENDLESS_ENABLED] = enabled
             prefs[KEY_ENDLESS_FEEL] = normalizeEndlessFeelKey(feel)
             prefs[KEY_ENDLESS_BATCH_SIZE] = batchSize.coerceIn(MIN_ENDLESS_BATCH_SIZE, MAX_ENDLESS_BATCH_SIZE)
@@ -408,33 +430,6 @@ class AppPreferencesStore internal constructor(
             )
             prefs[KEY_ENDLESS_INCLUDE_DISCOVERY] = includeDiscovery
         }
-    }
-
-    suspend fun setEndlessEnabled(enabled: Boolean) {
-        dataStore.edit { it[KEY_ENDLESS_ENABLED] = enabled }
-    }
-
-    suspend fun setEndlessFeel(feel: String) {
-        dataStore.edit { it[KEY_ENDLESS_FEEL] = normalizeEndlessFeelKey(feel) }
-    }
-
-    suspend fun setEndlessBatchSize(batchSize: Int) {
-        dataStore.edit {
-            it[KEY_ENDLESS_BATCH_SIZE] = batchSize.coerceIn(MIN_ENDLESS_BATCH_SIZE, MAX_ENDLESS_BATCH_SIZE)
-        }
-    }
-
-    suspend fun setEndlessTriggerRemaining(triggerRemaining: Int) {
-        dataStore.edit {
-            it[KEY_ENDLESS_TRIGGER_REMAINING] = triggerRemaining.coerceIn(
-                MIN_ENDLESS_TRIGGER_REMAINING,
-                MAX_ENDLESS_TRIGGER_REMAINING,
-            )
-        }
-    }
-
-    suspend fun setEndlessIncludeDiscovery(includeDiscovery: Boolean) {
-        dataStore.edit { it[KEY_ENDLESS_INCLUDE_DISCOVERY] = includeDiscovery }
     }
 
     suspend fun setDownloadFolder(tree: Uri?) {
@@ -562,6 +557,7 @@ class AppPreferencesStore internal constructor(
         private val KEY_AUTO_SECONDARY_ACTION = stringPreferencesKey("auto_secondary_action")
         private val KEY_QUALITY_PROFILE = stringPreferencesKey("quality_profile")
         private val KEY_REPLAY_GAIN_MODE = stringPreferencesKey("replay_gain_mode")
+        private val KEY_LAST_ENABLED_REPLAY_GAIN_MODE = stringPreferencesKey("last_enabled_replay_gain_mode")
         private val KEY_REPLAY_GAIN_PREAMP_DB = floatPreferencesKey("replay_gain_preamp_db")
         private val KEY_ENDLESS_ENABLED = booleanPreferencesKey("endless_enabled")
         private val KEY_ENDLESS_FEEL = stringPreferencesKey("endless_feel")
@@ -580,6 +576,22 @@ class AppPreferencesStore internal constructor(
         private val KEY_PENDING_OIDC_STATE = stringPreferencesKey("pending_oidc_state")
         private val KEY_PENDING_OIDC_CREATED_AT = longPreferencesKey("pending_oidc_created_at")
         private val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_searches")
+
+        // Existing stores treated absent switches as enabled. Record both before the first device ID write.
+        internal val autoDownloadMigration = object : DataMigration<Preferences> {
+            override suspend fun shouldMigrate(currentData: Preferences): Boolean =
+                currentData[KEY_AUTO_PIN_WEEKLY_RADAR] == null || currentData[KEY_AUTO_PIN_ACTIVE_SEASONAL] == null
+
+            override suspend fun migrate(currentData: Preferences): Preferences {
+                val oldDefault = currentData.asMap().isNotEmpty()
+                return currentData.toMutablePreferences().apply {
+                    this[KEY_AUTO_PIN_WEEKLY_RADAR] = currentData[KEY_AUTO_PIN_WEEKLY_RADAR] ?: oldDefault
+                    this[KEY_AUTO_PIN_ACTIVE_SEASONAL] = currentData[KEY_AUTO_PIN_ACTIVE_SEASONAL] ?: oldDefault
+                }
+            }
+
+            override suspend fun cleanUp() = Unit
+        }
 
         private fun defaultDeviceName(): String {
             val brand = Build.MANUFACTURER.orEmpty().trim()

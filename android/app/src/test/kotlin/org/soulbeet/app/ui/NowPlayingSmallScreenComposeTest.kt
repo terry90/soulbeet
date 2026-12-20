@@ -46,6 +46,7 @@ import org.soulbeet.app.buildPlaybackSnapshotFromState
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.ConnectDevicesSheet
 import org.soulbeet.app.ui.screens.NowPlayingSheet
+import org.soulbeet.core.FfiActiveDiscoveryPlay
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
@@ -199,14 +200,42 @@ class NowPlayingSmallScreenComposeTest {
     }
 
     @Test
+    @Config(sdk = [34])
+    fun previewHintUsesOnlyTheMatchingPlay() {
+        val play = FfiActiveDiscoveryPlay(
+            playId = "current",
+            songId = "t-1",
+            discoveryTrackId = null,
+            startedAtMs = 100L,
+            expectedServer = "https://music.example",
+            expectedUserId = "listener",
+            generation = 3L,
+            isPreview = true,
+            listenedMs = 0uL,
+            submitted = false,
+        )
+        val preview = playingState.playback.copy(isPendingDiscovery = true, activePlay = play)
+        assertEquals(R.string.android_player_preview_can_count, preview.previewHintResource())
+        assertEquals(R.string.android_player_preview_can_count, preview.copy(durationMs = 0L).previewHintResource())
+        assertEquals(R.string.android_player_preview_can_count, preview.copy(durationMs = 30_000L).previewHintResource())
+        assertEquals(R.string.android_player_preview_wont_count, preview.copy(durationMs = 29_999L).previewHintResource())
+        assertEquals(
+            R.string.android_player_preview_wont_count,
+            preview.copy(activePlay = play.copy(generation = null)).previewHintResource(),
+        )
+        assertEquals(R.string.android_player_preview_cd, preview.copy(currentTrackId = "t-2").previewHintResource())
+        assertEquals(R.string.android_player_preview_cd, preview.copy(activePlay = null).previewHintResource())
+    }
+
+    @Test
     @Config(sdk = [34], qualifiers = "w400dp-h400dp-xhdpi")
     fun smallSquareRetainsDiscoveryPreviewAndCover() {
         showPlayer(1.3f, playingState.copy(playback = playingState.playback.copy(isPendingDiscovery = true, coverArtId = null)))
         composeRule.onNodeWithText("I", useUnmergedTree = true).assertIsDisplayed()
-        val badge = composeRule.onNodeWithContentDescription("Preview, not scrobbled until kept")
+        val badge = composeRule.onNodeWithContentDescription("Waiting for Keep or Drop")
         assertTransportOnScreen("small-square-preview-badge")
         badge.assertIsDisplayed().performClick()
-        val message = composeRule.onNodeWithText("PREVIEW:", substring = true, useUnmergedTree = true)
+        val message = composeRule.onNodeWithText("Waiting for Keep or Drop", useUnmergedTree = true)
         val layouts = mutableListOf<TextLayoutResult>()
         message.assertIsDisplayed().fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult]
             .action!!.invoke(layouts)
@@ -219,7 +248,7 @@ class NowPlayingSmallScreenComposeTest {
         assertFullyVisible(title)
         assertFullyVisible(composeRule.onNodeWithTag("NowPlayingCover", useUnmergedTree = true))
         assertTrue("Preview covers the song title", title.getBoundsInRoot().top >= visible.bottom)
-        composeRule.onNodeWithText("PREVIEW:", substring = true).performClick()
+        composeRule.onNodeWithText("Waiting for Keep or Drop").performClick()
         message.assertDoesNotExist()
         val end = composeRule.onNodeWithContentDescription("Rate 5 stars").performScrollTo()
         assertFullyVisible(end)

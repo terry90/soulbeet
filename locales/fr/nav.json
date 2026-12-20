@@ -113,7 +113,7 @@
   "setup.default_password_error": "Ce compte utilise encore le mot de passe par défaut. Modifiez-le d'abord dans Soulbeet Web, puis reconnectez-vous ici.",
   "setup.default_password_pair_error": "Ce compte utilise encore le mot de passe par défaut. Modifiez-le d'abord dans Soulbeet Web, puis associez à nouveau.",
   "setup.pairing_instructions_prefix": "Ouvrez Soulbeet Web sur un appareil connecté et accédez à ",
-  "setup.pairing_instructions_path": "Paramètres > Compte et apps > Associer un appareil",
+  "setup.pairing_instructions_path": "Paramètres > Compte > Associer un appareil",
   "setup.pairing_input_aria": "Code d'association à 8 caractères ou lien d'association",
   "setup.pairing_submit": "Associer cet ordinateur",
   "setup.pairing_submitting": "Association en cours...",

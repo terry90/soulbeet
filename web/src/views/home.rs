@@ -936,19 +936,13 @@ fn HomeOnboarding(
     });
 
     let open_settings_account = use_callback(move |()| {
-        nav.push(Route::SettingsPage {
-            tab: Some(SettingsTab::Account.id().to_string()),
-        });
+        nav.push(Route::settings(SettingsTab::Account.id(), None));
     });
     let open_settings_library = use_callback(move |()| {
-        nav.push(Route::SettingsPage {
-            tab: Some(SettingsTab::Library.id().to_string()),
-        });
+        nav.push(Route::settings(SettingsTab::Library.id(), None));
     });
     let open_settings_system = use_callback(move |()| {
-        nav.push(Route::SettingsPage {
-            tab: Some(SettingsTab::System.id().to_string()),
-        });
+        nav.push(Route::settings(SettingsTab::System.id(), None));
     });
     let open_search = use_callback(move |()| {
         nav.push(Route::SearchPage {
@@ -1308,9 +1302,7 @@ fn SessionHome(user_id: String) -> Element {
                     checklist: setup_checklist,
                     hide_import_footer: show_guide || library == HomeLibrary::Checking,
                     on_open_tab: move |tab: SettingsTab| {
-                        nav.push(Route::SettingsPage {
-                            tab: Some(tab.id().to_string()),
-                        });
+                        nav.push(Route::settings(tab.id(), None));
                     },
                     on_import_library: move |_| {
                         import_modal_mode.set(None);

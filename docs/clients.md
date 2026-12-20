@@ -2,9 +2,28 @@
 
 Soulbeet ships three client surfaces backed by your Soulbeet server and Navidrome library: the Web Studio Player, the native Desktop app (Linux, macOS, and Windows), and the Android + Android Auto app.
 
-The Desktop and Android apps both embed `lib/client-core`, an offline-first Rust engine that mirrors your library into local SQLite (WAL mode with FTS5 full-text search), manages an LRU audio and artwork cache (`Smart Auto`, `LosslessFlac`, `CellularOpus160`, or custom Navidrome transcode profiles), queues offline ratings and scrobbles in a mutation outbox, and connects to Soulbeet Connect.
+Desktop and Android use `lib/client-core` to mirror your library in SQLite, cache audio and artwork and connect to other players. The apps queue offline ratings and ordinary plays together. They keep preview reports separate so a pending report cannot delay a change to the song.
 
 If the server cannot refresh the mix list, Desktop and Android keep the last synced mixes, their pins and songs downloaded just for those mixes. A successful refresh removes mixes that are no longer active.
+
+## Settings across devices
+
+**General** controls playback, appearance and alerts. Volume and alerts belong to this device. **My Library** controls whether your account accepts shared music. On Android it also manages this phone’s downloads. **Account** manages sign-in. Use **Advanced** to fine-tune volume, queue timing and listening history. Change your [Discovery mixes](discovery.md#soulbeet-configuration), server music folder and rating rules in the [web settings](configuration.md#settings-in-the-web-ui).
+
+## Discovery previews in listening history
+
+To count songs you try even if you drop them later, go online and turn on **Settings > Advanced > Listening history > Include Discovery previews in listening history**. This account setting starts off. It applies to new plays of rolling and seasonal previews, including ones you queue yourself. It does not keep a song, change its rating or send a live Now Playing announcement to Navidrome.
+
+**Check sharing first.** Even if you stream directly, Soulbeet sends qualifying previews through its server. The server’s player in Navidrome may share plays with linked services even if sharing is off for your browser or phone. [Public feedback](discovery.md#soulbeet-configuration) and including previews in **Queue and radio** are separate choices.
+
+- **What counts.** Listen to half the song or four minutes, whichever comes first. Songs shorter than 30 seconds never qualify. Desktop requires at least 30 seconds of listening. Pausing and skipping ahead add no listening time.
+- **Keeping or dropping.** Keeping a preview mid-song leaves that play under the preview rule. Play the kept song again and it counts like any library track. Dropping a song cannot retract an earlier report. Soulbeet excludes unkept songs when picking tracks to base regular mixes on. Plays can still influence statistics and artist suggestions.
+- **Offline.** After a confirmed opt-in, desktop and Android can queue reports. The server rejects plays older than 30 days. The browser sends reports online only. A play may be lost if the song expires or disappears before sync, the server cannot verify it or delivery is uncertain.
+- **Turning it off.** Confirm the change online. This invalidates unsent reports, even if you turn it back on later. A report already being sent may finish. Older players may skip previews entirely. Apps connected directly to Navidrome follow their own reporting rules.
+
+## Offline storage limits
+
+Desktop and Android count temporary music, automatic downloads and manual downloads toward the audio limit. To make room for a manual download, Soulbeet can remove temporary music first, then automatic downloads. Manual downloads stay playable even if they already exceed the limit after an upgrade. To save more, free space or raise the limit. Replacing a download can require room for both versions.
 
 ## Web Studio Player
 
@@ -18,7 +37,7 @@ The web player uses the connection details returned by `/api/client/bootstrap` t
 - **Inline star rating & fast curation:** Rate tracks inline or with `1` to `5`, favorite with `S`, triage pending Discovery tracks with `P` (Keep) and `X` (Drop with 5-second undo), and inspect or retag tracks in place from **Library > Library Care**.
 - **Discover Studio:** Switch between **For You**, **Play a Mood**, **Living Mixes**, and **Your Sound**, or open any track's **Sound Profile & Similar** (`Sounds Like This` / `Drift From Here`). See [Discovery](discovery.md).
 - **Web PWA Share Target:** When installed as a PWA (`manifest.webmanifest`), Soulbeet registers `/share-capture` as an OS share target so links shared from Spotify, YouTube Music, Deezer, or ListenBrainz open straight into Soulbeet for instant playback or library acquisition.
-- **Clickable Share Notifications & opt-in Web Push:** When a household member shares tracks or an album with you, live alerts appear in the **Notifications** drawer (and as clickable native browser notifications if you opt in under **Settings > General & Playback > Browser Notifications**, requiring HTTPS and, on iOS, adding the PWA to the Home Screen). Opening any share notification or `/shared/:batch_id` deep-link launches the non-hijacking **"Shared With You"** preview (`Play Now`, `Play Next`, `Add to Queue`, `Open Album`) without interrupting what is currently playing.
+- **Shared music** appears in the Notifications drawer. Choose **Allow alerts** under **Settings > General** to enable [browser notifications](configuration.md#browser-notifications-web-push). Opening a notification or `/shared/:batch_id` lets you preview, play or queue the music. Opening the notification leaves playback alone.
 
 ### Navidrome URL, built-in proxy, and CORS
 
@@ -56,7 +75,7 @@ Global shortcuts are active across both Web and Desktop whenever focus is outsid
 
 ### Audio Normalization (ReplayGain) & Web Media Session
 
-- **ReplayGain volume normalization:** Configure `Track`, `Album`, `Auto` (uses album gain when playing an album context and track gain otherwise), or `Off`, plus a preamp offset in dB, under **Settings > General & Playback > Audio & Loudness**. On same-origin streams (including the default built-in `/api/navidrome-proxy`), the Web Studio Player attaches a Web Audio API `GainNode` with smooth 20 ms gain ramps to support positive ReplayGain boosts; on cross-origin streams or suspended audio contexts, it falls back cleanly to `audio.volume`.
+- **Keep volume consistent** in **Settings > General** levels each song using ReplayGain. Choose a method and adjust the gain in **Advanced > Volume**. Auto uses album gain when you play an album and song gain otherwise. On same-origin streams the player applies boosts through a Web Audio `GainNode` with 20 ms ramps. Cross-origin streams and suspended audio contexts use `audio.volume`.
 - **Web Media Session API (`navigator.mediaSession`):** Publishes live track metadata, cover artwork, playback state, and seek position to OS lock screens, notification trays, Bluetooth headsets, and browser hardware media keys (Play, Pause, Previous, Next, Seek Backward/Forward, and Seek To).
 
 ### Reactive Real-Time Sync
@@ -68,7 +87,7 @@ All clients stay synchronized without manual page refreshes via monotonic server
 Endless continuous playback is enabled by default in the Web Studio Player, Desktop app, and Android app. Opening the Queue drawer (`Q`) or Queue sheet displays two sections:
 
 - **`Up Next`:** Tracks you explicitly queued (`Manual`).
-- **`Endless`:** Automatically appended continuation tracks with reason chips (`Similar vibe`, `Related artist`, `Same mood`, `Harmonic flow`, `Smooth tempo flow`, `Forgotten gem`, `From your favorites`), an ON/OFF toggle, a 3-way feel switcher (`Tight`, `Balanced`, `Adventurous`), and a **Refresh** button.
+- **`Endless`** shows automatic suggestions and why each song was picked. You can turn it off, adjust music variety or refresh the suggestions.
 
 Dragging or moving an Endless track upward into `Up Next` promotes it to a manual queue item. Skipping a track early steers upcoming picks away from its sound neighborhood and artist. All **Start Radio** buttons (track menus, album/artist headers, `R`, and Command Palette) use the unified engine (`POST /api/radio/start`). See [Endless](endless.md) for full details.
 
@@ -82,14 +101,14 @@ On Android, reopening the app brings back the phone's queue and your place in th
 - Tap the phone's name or **Use local** to return to that queue. The other player keeps playing until you start playback on your phone.
 - **Play here** and **Play on this phone** bring the active device's queue to your phone, replacing the phone's queue. **Transfer** sends the current queue to another device.
 
-### 1-Tap Acquire & Play and On-Keep Archival Upgrade
+### 1-Tap Acquire & Play and quality upgrades
 
 From Studio Search, clicking play on a track you do not yet own runs the 1-tap Acquire & Play flow:
 
 1. Soulbeet checks your Navidrome library first. If the track is already owned, playback starts immediately with zero downloads.
 2. Otherwise Soulbeet searches enabled backends, prioritizing fast `Delivery::LossyOnly` sources when enabled and falling back to archival backends (such as Soulseek or Internet Archive).
 3. Live stage events (`Acquiring -> Importing -> Indexing -> Ready`) stream over the user WebSocket, and playback starts automatically once Navidrome indexes the file.
-4. Lossy fast acquisitions are recorded in `fast_acquisitions` without automatically re-downloading FLAC. If you later **Keep**, **Star**, or **Promote** the track, Soulbeet queues a low-priority background archival FLAC upgrade on an archival backend and replaces the file cleanly while preserving Navidrome identity, ratings, and playlists.
+4. New accounts automatically look for better copies of eligible downloads. In **Settings > My Library > Download quality**, you can limit replacements to favorites and kept songs or turn them off. Music imported with **Leave files untouched** is excluded. See [automatic quality upgrades](discovery.md#automatic-quality-upgrades).
 
 ### Multi-Listener Deletion Guard
 
@@ -117,17 +136,17 @@ In **Offline Only** mode, album and artist playback skips missing or incomplete 
 
 After you reconnect, **Activity** shows the changes still waiting to sync. While the player waits for your Navidrome sign-in details, it keeps your listening history queued without using up its retries. Turning **Offline Only** back on pauses further submissions.
 
-When Discovery is off for your account, **Discover** explains why **Refresh Discovery** is unavailable. To turn it on, open **Settings → Discovery & Taste** in the web app.
+When Discovery is off for your account, **Discover** explains why **Refresh Discovery** is unavailable. To turn it on, open **Settings → Discovery** in the web app.
 
 ### Sign-in and offline storage
 
 You can connect the desktop player in three ways.
 
 1. **Browser Sign-In (native loopback SSO):** Opens your system browser to your server's OIDC login flow and listens on an ephemeral IPv4 loopback socket (`http://127.0.0.1:<port>/callback`) with S256 PKCE verification and single-use handoff code exchange. Requires **zero** additional redirect URIs in your identity provider (see [sso.md](sso.md#native-browser-sso-and-qr-device-pairing)).
-2. **Pairing Code:** Open **Settings > Account & Apps > Link a Device** in a signed-in browser. On desktop, paste the complete pairing link or enter the server address and the eight-character code.
+2. For a **pairing code**, open **Settings > Account > Link a Device** in a signed-in browser. On desktop, paste the complete pairing link or enter the server address and the eight-character code.
 3. **Password:** Sign in with your Soulbeet or Navidrome username and password (or paste a session token).
 
-Desktop saves credentials in its configuration directory with `0600` permissions on Unix. Pin music to keep it on this device. When the cache fills, Soulbeet removes the least recently used unpinned tracks first.
+Desktop saves credentials in its configuration directory with `0600` permissions on Unix. Pin music to keep it on this device. Pinned songs count toward the [audio limit](#offline-storage-limits).
 
 **Shared computers.** Use a separate operating system account for each listener. Desktop keeps pending offline changes in its local database after sign-out. Reconnect and let changes finish syncing before switching accounts.
 
@@ -196,10 +215,10 @@ On first play, Navidrome can send audio before it knows the byte length. Android
 
 ### Zero-friction sign-in & OS Share-Sheet capture
 
-- **3-second QR Device Pairing:** Open **Settings > Account & Apps > Link a Device** on your browser and scan the QR code from Android Onboarding using the built-in FOSS **CameraX + ZXing** scanner (no Google Play Services required), or enter the short pairing code manually.
+- To **pair a phone**, open **Settings > Account > Link a Device** in your browser. Scan the QR code during Android setup or enter the short code. The built-in CameraX and ZXing scanner works without Google Play Services.
 - **Native Browser SSO:** Tap **Sign in with Browser** to authenticate via Chrome Custom Tabs and return straight to `soulbeet://auth/callback` with a single-use PKCE handoff code. Requires zero extra redirect URIs in your OIDC provider (see [sso.md](sso.md#native-browser-sso-and-qr-device-pairing)).
 - **OS Share-Sheet capture (`ACTION_SEND`):** Share any track, album, or playlist link from Spotify, YouTube Music, Deezer, or ListenBrainz directly to Soulbeet from Android's system share sheet. Owned tracks play or queue immediately; missing music can be added to your library in one tap.
-- **Share Notifications (no FCM):** Household track and album shares trigger clickable Android notifications fetched directly from your own Soulbeet server via the live WebSocket connection plus a periodic 15-minute Android WorkManager background poll, with zero dependency on Google Firebase Cloud Messaging (FCM). Toggle them under **Settings > Share Notifications**. Tapping a notification opens `soulbeet://share/<batch_id>` into the non-hijacking **"Shared With You"** preview (`Play Now`, `Play Next`, `Add to Queue`, `Open Album`) so current playback is never interrupted, or `soulbeet://notifications` for the full notifications inbox.
+- **Shared music alerts** are on by default for new installs. Android may ask for notification permission after sign-in. Change alerts in **Settings > General** on this phone. Turning them off still lets you receive songs. The app checks your own server over a live connection and through a periodic background check without Firebase Cloud Messaging. Tap an alert to open the shared music without interrupting playback.
 
 ### Mobile listening ergonomics & Discover studio
 
@@ -210,11 +229,12 @@ On first play, Navidrome can send audio before it knows the byte length. Android
 - **Lockscreen & Quick Settings media controls:** Context-aware 2-slot notification actions adapt automatically: pending Discovery tracks show **Keep** and **Drop**, while permanent library tracks show **Star / Unstar** plus your configured secondary action (**1★ & Skip** or **Track Radio**).
 - **4x2 Glance Home Screen Widget:** Control playback, view current track artwork and metadata, and jump straight into Now Playing from your launcher.
 
-### Smart Auto quality, offline sync, and credential storage
+### Playback quality, offline sync and credential storage
 
-- **Smart Auto audio quality (default):** `NetworkQualityMonitor` automatically switches between **Lossless FLAC** on unmetered Wi-Fi and **Opus 160 kbps** (`CellularOpus160`) on metered cellular networks without polling. Users can also lock playback to Lossless FLAC or Opus 160 kbps in Settings.
-- **Offline cache & Auto-Pin controls:** Defaults to a **4 GB audio cache quota** (plus 256 MB cover art cache) with LRU eviction for unpinned tracks. Toggle Wi-Fi-only auto-caching and individual Auto-Pin rules (**Drive Mix**, **Starred**, **Weekly Radar**, **Active Seasonal**) directly in Settings.
-- **Background sync & Outbox recovery:** `OfflineSyncWorker` (Android WorkManager) drains the offline scrobble/curation outbox, refreshes the local SQLite mirror from Soulbeet and Navidrome, delta-syncs compact top-15 neighbor edges into `track_sonic_neighbors` (`GET /api/client/sonic-neighbors?since_version=<v>`) for offline Endless and Track Sound fallback, and runs Wi-Fi auto-cache rules. Any dead-lettered outbox mutations can be retried in one tap with **Retry Failed** in Settings.
+- **Automatic quality** uses a lossless profile on unmetered connections and Opus at 160 kbps on metered connections, including metered Wi-Fi. You can also choose a fixed quality for streams and downloads. Higher quality can use more data.
+- **Settings > My Library** controls downloads on this phone. A fresh install automatically downloads Drive Mix and favorites on unmetered networks. Weekly Radar and seasonal downloads start off. The network restriction applies to automatic downloads. Streaming or starting a download yourself can still use mobile data.
+- **Offline storage** defaults to 4 GB of audio, including pinned songs, plus a separate 256 MB artwork cache. Lowering the limit can immediately remove temporary songs, then automatic downloads, including those Soulbeet saved in a shared folder. If manual downloads or inaccessible files prevent the reduction, the previous limit stays in effect. **Clear temporary music** keeps pinned songs. See [offline storage limits](#offline-storage-limits).
+- **Background sync** sends queued changes and refreshes the local library. Use **Retry Failed** in Settings to retry failed edits. Reconnect and finish syncing before signing out. On Android, signing out discards unsent edits and private downloads. Files in shared folders remain.
 - **Encrypted credentials:** Session secrets (`auth_token`, `subsonic_token`, `subsonic_salt`) are encrypted with an Android Keystore AES-256-GCM key (`SecretCipher`) before being stored in DataStore Preferences.
 
 ### Android Auto

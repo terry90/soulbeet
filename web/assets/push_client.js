@@ -82,15 +82,8 @@
     if (!("serviceWorker" in navigator)) {
       return null;
     }
-    try {
-      var reg = await navigator.serviceWorker.getRegistration("/");
-      if (reg) {
-        return reg;
-      }
-      return (await navigator.serviceWorker.getRegistration()) || null;
-    } catch (_err) {
-      return null;
-    }
+    var reg = await navigator.serviceWorker.getRegistration("/");
+    return reg || (await navigator.serviceWorker.getRegistration()) || null;
   }
 
   async function getStatus(expectedVapidKey) {
@@ -161,9 +154,7 @@
         }
       }
     } catch (_err) {
-      subscribed = false;
-      keyMismatch = false;
-      endpoint = null;
+      return { lookupFailed: true };
     }
 
     return {
@@ -299,7 +290,7 @@
     }
   }
 
-  async function unsubscribe() {
+  async function unsubscribe(expectedEndpoint) {
     if (!("serviceWorker" in navigator)) {
       return { unsubscribed: false, endpoint: null };
     }
@@ -309,7 +300,7 @@
         return { unsubscribed: false, endpoint: null };
       }
       var sub = await reg.pushManager.getSubscription();
-      if (!sub) {
+      if (!sub || (expectedEndpoint && sub.endpoint !== expectedEndpoint)) {
         return { unsubscribed: false, endpoint: null };
       }
       var endpoint = sub.endpoint || null;

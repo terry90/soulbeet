@@ -1,12 +1,8 @@
-use std::rc::Rc;
-
 use api::auth::SsoLinkResult;
 use api::UpdateUserSettings;
 use dioxus::prelude::*;
 use shared::endless::{EndlessFeel, SonicControlAction, SonicIndexStatus, SonicIndexerState};
-use shared::replaygain::{
-    sanitize_preamp_db, ReplayGainMode, MAX_PREAMP_DB, MIN_PREAMP_DB,
-};
+use shared::replaygain::{sanitize_preamp_db, ReplayGainMode, MAX_PREAMP_DB, MIN_PREAMP_DB};
 use shared::system::{HealthLevel, StorageHealth};
 use ui::settings::{
     AccountPanel, AppConfigManager, BadgeTone, ConnectedAppsPanel, ConnectionStatusPanel,
@@ -24,116 +20,13 @@ use ui::{
 use crate::views::{set_web_oled_mode, OledMode};
 use crate::web_player::clear_persisted_web_session;
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
-pub(crate) enum SettingsTab {
-    #[default]
-    General,
-    Library,
-    Discovery,
-    Account,
-    Users,
-    Connections,
-    System,
-}
+mod audio;
+mod navigation;
+mod playback;
 
-impl SettingsTab {
-    const PERSONAL: [Self; 4] = [
-        Self::General,
-        Self::Library,
-        Self::Discovery,
-        Self::Account,
-    ];
-    const ADMIN: [Self; 3] = [Self::Users, Self::Connections, Self::System];
-    const ALL: [Self; 7] = [
-        Self::General,
-        Self::Library,
-        Self::Discovery,
-        Self::Account,
-        Self::Users,
-        Self::Connections,
-        Self::System,
-    ];
-
-    fn visible(is_admin: bool) -> &'static [Self] {
-        if is_admin {
-            &Self::ALL
-        } else {
-            // Non-admins see the 4 personal tabs plus System & Health (status + sonic).
-            &[
-                Self::General,
-                Self::Library,
-                Self::Discovery,
-                Self::Account,
-                Self::System,
-            ]
-        }
-    }
-
-    fn is_admin_only(self) -> bool {
-        matches!(self, Self::Users | Self::Connections)
-    }
-
-    pub(crate) fn id(self) -> &'static str {
-        match self {
-            Self::General => "general",
-            Self::Library => "library",
-            Self::Discovery => "discovery",
-            Self::Account => "account",
-            Self::Users => "users",
-            Self::Connections => "connections",
-            Self::System => "system",
-        }
-    }
-
-    pub(crate) fn from_slug(slug: &str) -> Option<Self> {
-        match slug.trim().to_ascii_lowercase().as_str() {
-            "general" => Some(Self::General),
-            "library" => Some(Self::Library),
-            "discovery" => Some(Self::Discovery),
-            "account" => Some(Self::Account),
-            "users" => Some(Self::Users),
-            "connections" => Some(Self::Connections),
-            "system" => Some(Self::System),
-            _ => None,
-        }
-    }
-
-    fn label(self, t: ui::Translator) -> &'static str {
-        match self {
-            Self::General => t.settings_tab_general(),
-            Self::Library => t.settings_tab_library(),
-            Self::Discovery => t.settings_tab_discovery(),
-            Self::Account => t.settings_tab_account(),
-            Self::Users => t.settings_tab_users(),
-            Self::Connections => t.settings_tab_connections(),
-            Self::System => t.settings_tab_system(),
-        }
-    }
-
-    fn index(self) -> usize {
-        match self {
-            Self::General => 0,
-            Self::Library => 1,
-            Self::Discovery => 2,
-            Self::Account => 3,
-            Self::Users => 4,
-            Self::Connections => 5,
-            Self::System => 6,
-        }
-    }
-
-    fn navigate(self, key: &Key, is_admin: bool) -> Option<Self> {
-        let list = Self::visible(is_admin);
-        let pos = list.iter().position(|t| *t == self).unwrap_or(0);
-        match key {
-            Key::ArrowRight | Key::ArrowDown => Some(list[(pos + 1) % list.len()]),
-            Key::ArrowLeft | Key::ArrowUp => Some(list[(pos + list.len() - 1) % list.len()]),
-            Key::Home => list.first().copied(),
-            Key::End => list.last().copied(),
-            _ => None,
-        }
-    }
-}
+use navigation::{destination, focus_element, SettingsNavigation};
+pub(crate) use navigation::{SettingsFocus, SettingsTab};
+use playback::{use_playback_edits, AdvancedPanel, GeneralPlayback, SettingsFeedback};
 
 /// How a single sign-on link that just came back from the provider ended,
 /// until Settings shows it.
@@ -149,201 +42,143 @@ pub fn SsoLinkResultPage(code: String) -> Element {
 
     use_effect(move || {
         notice.set(Some(SsoLinkResult::from_code(&code)));
-        nav.replace(crate::Route::SettingsPage {
-            tab: Some("account".to_string()),
-        });
+        nav.replace(crate::Route::settings("account", None));
     });
 
     rsx! {}
 }
 
-fn resolve_settings_tab(tab_param: Option<&str>, is_admin: bool) -> SettingsTab {
-    let parsed = tab_param
-        .and_then(SettingsTab::from_slug)
-        .unwrap_or_default();
-    if parsed.is_admin_only() && !is_admin {
-        SettingsTab::General
-    } else {
-        parsed
-    }
+pub(crate) fn focus_settings_group(key: SettingsFocus) {
+    focus_element(format!("settings-focus-{}", key.id()), true);
 }
 
 #[component]
-pub fn SettingsPage(#[props(default)] tab: Option<String>) -> Element {
+pub fn SettingsPage(#[props(default)] query: crate::SettingsQuery) -> Element {
+    let user_id = crate::auth::use_auth().user_id().unwrap_or_default();
+    rsx! { SettingsWorkspace { key: "{user_id}", query } }
+}
+
+#[component]
+fn SettingsWorkspace(query: crate::SettingsQuery) -> Element {
     let t = ui::use_i18n();
     let SsoLinkNotice(sso_notice) = use_context();
     let auth = crate::auth::use_auth();
     let is_admin = auth.is_admin();
-    let mut active_tab = use_signal(|| resolve_settings_tab(tab.as_deref(), is_admin));
-    let mut tab_elements =
-        use_hook(|| CopyValue::new([None::<Rc<MountedData>>, None, None, None, None, None, None]));
     let mut studio = crate::web_player::use_studio();
     let nav = use_navigator();
+    let settings = use_settings();
+    let current = settings.get();
+    let ready = current
+        .as_ref()
+        .is_some_and(|s| s.supports_settings_preconditions);
+    let (active, focus) = destination(&query, is_admin);
+    let tab_id = active.id();
+    let needs_settings = matches!(
+        active,
+        SettingsTab::General
+            | SettingsTab::Advanced
+            | SettingsTab::Library
+            | SettingsTab::Discovery
+    );
+    ui::settings::use_mix_drafts();
+    use_playback_edits();
 
-    // One-way route query -> signal sync so Back/Forward updates the active tab without replace loops.
-    use_effect(use_reactive(&tab, move |next_param| {
-        let resolved = resolve_settings_tab(next_param.as_deref(), auth.is_admin());
-        if *active_tab.peek() != resolved {
-            active_tab.set(resolved);
+    let target = focus.filter(|key| {
+        current.is_some()
+            || matches!(
+                key,
+                SettingsFocus::Status | SettingsFocus::Playback | SettingsFocus::Volume
+            )
+    });
+    use_effect(use_reactive(&target, move |key| {
+        if let Some(key) = key {
+            focus_settings_group(key);
         }
     }));
 
-    let mut select_tab = move |next_tab: SettingsTab| {
-        let resolved = if next_tab.is_admin_only() && !auth.is_admin() {
-            SettingsTab::General
-        } else {
-            next_tab
-        };
-        if *active_tab.peek() != resolved {
-            active_tab.set(resolved);
+    let discovery_changed = use_callback(move |()| {
+        if !*studio.ws_connected.peek() {
+            studio.refresh_playlists();
+            studio.refresh_contextual_mixes();
         }
-        nav.replace(crate::Route::SettingsPage {
-            tab: Some(resolved.id().to_string()),
+        spawn(async move {
+            if let Ok(progress) = auth.call(api::get_discovery_progress()).await {
+                if *studio.discovery_progress.peek() != progress {
+                    studio.discovery_progress.set(progress);
+                }
+            }
         });
-    };
-
-    let active = {
-        let cur = active_tab();
-        if cur.is_admin_only() && !is_admin {
-            SettingsTab::General
-        } else {
-            cur
-        }
-    };
-    let tab_id = active.id();
-    let admin_tabs: &[SettingsTab] = if is_admin {
-        &SettingsTab::ADMIN
-    } else {
-        &[SettingsTab::System]
-    };
+    });
 
     rsx! {
         div { class: "w-full max-w-5xl mx-auto space-y-6 text-beet-text-primary",
-            header { class: "space-y-1",
-                h1 { class: "text-[24px] font-bold tracking-[-0.025em] leading-[1.2] text-beet-text-primary font-display",
-                    "{t.settings_title()}"
-                }
-                p { class: "text-[13.5px] leading-[1.45] text-beet-text-secondary",
-                    "{t.settings_subtitle()}"
-                }
+            h1 { class: "text-[24px] font-bold tracking-[-0.025em] leading-[1.2] font-display",
+                "{t.settings_title()}"
             }
-
-            // 2-column Studio Settings workspace on md+, horizontal scrollable pills on mobile
-            div { class: "grid grid-cols-1 md:grid-cols-[248px_minmax(0,1fr)] gap-5 md:gap-8 items-start",
-                // Left Category Rail (desktop) / Full-bleed Scrollable Pill Bar (mobile)
-                nav {
-                    role: "tablist",
-                    aria_label: "{t.settings_sections_aria()}",
-                    class: "md:sticky md:top-6 -mx-4 px-4 md:mx-0 md:px-0 flex md:flex-col gap-1.5 md:gap-4 overflow-x-auto md:overflow-visible pb-1 md:pb-0 no-scrollbar",
-                    div { class: "flex md:flex-col gap-1.5 md:gap-1 shrink-0",
-                        span { class: "hidden md:block px-3 pb-1 tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.1em] text-beet-text-tertiary",
-                            "{t.settings_rail_personal()}"
-                        }
-                        for tab in SettingsTab::PERSONAL {
-                            RailTabButton {
-                                key: "{tab.id()}",
-                                tab,
-                                active: active == tab,
-                                onclick: move |_| select_tab(tab),
-                                onmounted: move |evt: MountedEvent| {
-                                    tab_elements.write()[tab.index()] = Some(evt.data());
-                                },
-                                onkeydown: move |evt: KeyboardEvent| {
-                                    if let Some(next_tab) = tab.navigate(&evt.key(), is_admin) {
-                                        evt.prevent_default();
-                                        select_tab(next_tab);
-                                        if let Some(el) = tab_elements.read()[next_tab.index()].clone() {
-                                            spawn(async move {
-                                                let _ = el.set_focus(true).await;
-                                            });
-                                        }
-                                    }
-                                },
-                            }
-                        }
-                    }
-
-                    span {
-                        "aria-hidden": "true",
-                        class: "md:hidden w-px h-5 bg-beet-border-default self-center shrink-0 mx-1",
-                    }
-
-                    div { class: "flex md:flex-col gap-1.5 md:gap-1 shrink-0 md:pt-3 md:border-t md:border-beet-border-subtle",
-                        span { class: "hidden md:block px-3 pb-1 tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.1em] text-beet-text-tertiary",
-                            if is_admin { "{t.settings_rail_administration()}" } else { "{t.settings_rail_server()}" }
-                        }
-                        for &tab in admin_tabs {
-                            RailTabButton {
-                                key: "{tab.id()}",
-                                tab,
-                                active: active == tab,
-                                onclick: move |_| select_tab(tab),
-                                onmounted: move |evt: MountedEvent| {
-                                    tab_elements.write()[tab.index()] = Some(evt.data());
-                                },
-                                onkeydown: move |evt: KeyboardEvent| {
-                                    if let Some(next_tab) = tab.navigate(&evt.key(), is_admin) {
-                                        evt.prevent_default();
-                                        select_tab(next_tab);
-                                        if let Some(el) = tab_elements.read()[next_tab.index()].clone() {
-                                            spawn(async move {
-                                                let _ = el.set_focus(true).await;
-                                            });
-                                        }
-                                    }
-                                },
-                            }
-                        }
-                    }
-                }
-
-                // Active category panel
+            div { class: "grid grid-cols-1 lg:grid-cols-[224px_minmax(0,1fr)] gap-5 lg:gap-8 items-start",
+                SettingsNavigation { active, is_admin }
                 div {
                     id: "settings-panel-{tab_id}",
                     role: "tabpanel",
                     tabindex: "0",
-                    aria_labelledby: "settings-tab-{tab_id}",
-                    class: "min-w-0 max-w-[740px] space-y-8",
+                    aria_label: "{active.label(t)}",
+                    class: "min-w-0 max-w-[740px] space-y-6 [overflow-wrap:anywhere]",
+                    if needs_settings && !ready {
+                        if settings.is_loading() {
+                            p { role: "status", class: "text-sm text-beet-text-secondary", "{t.settings_common_loading()}" }
+                        } else if current.is_some() {
+                            if focus != Some(SettingsFocus::History) && matches!(active, SettingsTab::General | SettingsTab::Advanced) {
+                                p { role: "status", class: "text-sm text-beet-text-secondary", "{t.settings_history_unsupported()}" }
+                            }
+                        } else {
+                            div { role: "alert", class: "flex flex-wrap items-center gap-x-4 text-[14px] text-beet-crimson-text",
+                                "{t.settings_load_failed()}"
+                                button {
+                                    r#type: "button",
+                                    class: "min-h-11 text-beet-leaf-text font-semibold cursor-pointer",
+                                    onclick: move |_| settings.refresh_silently(),
+                                    "{t.errors_retry()}"
+                                }
+                            }
+                        }
+                    }
+                    if matches!(active, SettingsTab::Library | SettingsTab::Discovery) && current.is_some() {
+                        Scope { label: t.settings_scope_account() }
+                    }
                     match active {
                         SettingsTab::General => rsx! {
-                            LanguagePanel {}
-                            AppearancePanel {}
+                            AppearancePanel { ready }
                             BrowserNotificationsPanel {}
-                            PlaybackAudioPanel {}
-                            EndlessPlaybackPanel {}
-                            div { class: "sm:hidden",
-                                SessionSignOutPanel {}
-                            }
+                            GeneralPlayback {}
+                            div { class: "sm:hidden", SessionSignOutPanel {} }
                         },
-                        SettingsTab::Library => rsx! {
+                        SettingsTab::Library if current.is_some() => rsx! {
                             LibrarySettingsPanel {
+                                on_open_ratings: move |_| {
+                                    nav.push(crate::Route::settings("advanced", Some("ratings")));
+                                },
                                 on_import_started: move |_| {
-                                    nav.push(crate::Route::ActivityPage {
-                                        tab: Some("imports".to_string()),
-                                    });
+                                    nav.push(crate::Route::ActivityPage { tab: Some("imports".to_string()) });
                                 },
                                 on_open_upgrades: move |_| {
-                                    nav.push(crate::Route::ActivityPage {
-                                        tab: Some("upgrades".to_string()),
-                                    });
+                                    nav.push(crate::Route::ActivityPage { tab: Some("upgrades".to_string()) });
                                 },
                             }
                             DeletionChecksPanel {}
                         },
-                        SettingsTab::Discovery => rsx! {
+                        SettingsTab::Discovery if current.is_some() => rsx! {
                             DiscoverySettingsPanel {
-                                on_discovery_settings_changed: move |_| {
-                                    studio.refresh_playlists();
-                                    studio.refresh_contextual_mixes();
-                                    let mut s = studio;
-                                    spawn(async move {
-                                        if let Ok(progress) = auth.call(api::get_discovery_progress()).await {
-                                            if *s.discovery_progress.peek() != progress {
-                                                s.discovery_progress.set(progress);
-                                            }
-                                        }
-                                    });
+                                on_open_mixes: move |profile: Option<String>| {
+                                    let key = profile.map(|name| format!("mix-{name}")).unwrap_or_else(|| "mixes".to_string());
+                                    nav.push(crate::Route::settings("advanced", Some(&key)));
                                 },
+                                on_open_library: move |_| {
+                                    nav.push(crate::Route::settings("library", None));
+                                },
+                                on_open_history: move |_| {
+                                    nav.push(crate::Route::settings("advanced", Some("history")));
+                                },
+                                on_discovery_settings_changed: discovery_changed,
                                 on_open_discover: move |_| {
                                     nav.push(crate::Route::DiscoverPage { panel: None });
                                 },
@@ -353,39 +188,60 @@ pub fn SettingsPage(#[props(default)] tab: Option<String>) -> Element {
                             AccountPanel { sso_notice }
                             LinkDevicePanel {}
                             ConnectedAppsPanel {}
+                            ServiceStatus { is_admin: false }
+                            if !is_admin {
+                                AudioAnalysisPanel {}
+                            }
                             SessionSignOutPanel {}
                         },
-                        SettingsTab::Users => rsx! {
-                            if is_admin {
-                                UserManager {}
-                                FolderAdminPanel {}
-                            }
+                        SettingsTab::Advanced => rsx! { AdvancedPanel { focus, discovery_changed } },
+                        SettingsTab::Users if is_admin => rsx! {
+                            UserManager {}
+                            FolderAdminPanel {}
                         },
-                        SettingsTab::Connections => rsx! {
-                            if is_admin {
-                                AppConfigManager {}
-                                NavidromeAdminServicePanel {}
-                            }
+                        SettingsTab::Connections if is_admin => rsx! {
+                            AppConfigManager {}
+                            NavidromeAdminServicePanel {}
                         },
-                        SettingsTab::System => rsx! {
-                            SystemReadinessPanel {
-                                is_admin,
-                                on_navigate_route: move |path: String| {
-                                    if let Ok(target) = path.parse::<crate::Route>() {
-                                        nav.push(target);
-                                    }
-                                },
-                            }
+                        SettingsTab::System if is_admin => rsx! {
+                            ServiceStatus { is_admin }
                             AudioAnalysisPanel {}
-                            if is_admin {
-                                ConnectionStatusPanel {}
-                                StorageHealthPanel {}
-                                SecurityStatusPanel {}
-                                RemoteAccessPanel {}
-                            }
+                            ConnectionStatusPanel {}
+                            StorageHealthPanel {}
+                            SecurityStatusPanel {}
+                            RemoteAccessPanel {}
                         },
+                        _ => rsx! {},
                     }
                 }
+            }
+        }
+    }
+}
+
+#[component]
+fn Scope(label: &'static str) -> Element {
+    rsx! { span { class: "text-xs font-medium text-beet-text-secondary", "{label}" } }
+}
+
+#[component]
+fn ServiceStatus(is_admin: bool) -> Element {
+    let nav = use_navigator();
+    let t = ui::use_i18n();
+    rsx! {
+        div {
+            id: "settings-focus-status",
+            tabindex: "-1",
+            role: "region",
+            aria_label: "{t.care_readiness_title()}",
+            class: "scroll-mt-5",
+            SystemReadinessPanel {
+                is_admin,
+                on_navigate_route: move |path: String| {
+                    if let Ok(target) = path.parse::<crate::Route>() {
+                        nav.push(target);
+                    }
+                },
             }
         }
     }
@@ -397,17 +253,16 @@ fn RailTabButton(
     active: bool,
     onclick: EventHandler<MouseEvent>,
     onkeydown: EventHandler<KeyboardEvent>,
-    onmounted: EventHandler<MountedEvent>,
 ) -> Element {
     let t = ui::use_i18n();
     let tab_id = tab.id();
     let state_cls = if active {
-        "bg-beet-leaf-solid md:bg-beet-surface text-beet-leaf-ink md:text-beet-text-primary border-beet-leaf-solid md:border-beet-border-default font-semibold"
+        "bg-beet-surface text-beet-text-primary border-beet-border-default font-semibold"
     } else {
-        "bg-beet-surface-low md:bg-transparent text-beet-text-secondary border-beet-border-subtle md:border-transparent hover:text-beet-text-primary hover:bg-beet-surface-low font-medium"
+        "bg-transparent text-beet-text-secondary border-transparent hover:text-beet-text-primary hover:bg-beet-surface-low font-medium"
     };
     let icon_cls = if active {
-        "text-beet-leaf-ink md:text-beet-leaf-text"
+        "text-beet-leaf-text"
     } else {
         "text-beet-text-tertiary"
     };
@@ -420,14 +275,13 @@ fn RailTabButton(
             tabindex: if active { "0" } else { "-1" },
             aria_selected: if active { "true" } else { "false" },
             aria_controls: active.then(|| format!("settings-panel-{tab_id}")),
-            class: "inline-flex items-center md:w-full min-w-0 gap-2.5 h-10 min-h-[40px] md:h-9 md:min-h-[36px] px-3.5 md:px-3 rounded-full md:rounded-[10px] border text-[13px] leading-none whitespace-nowrap transition-colors duration-150 cursor-pointer shrink-0 {state_cls}",
+            class: "inline-flex items-center w-full min-w-0 gap-2.5 min-h-11 px-3 py-2 rounded-[10px] border text-[14px] text-left leading-snug transition-colors cursor-pointer {state_cls}",
             onclick: move |e| onclick.call(e),
             onkeydown: move |e| onkeydown.call(e),
-            onmounted: move |e| onmounted.call(e),
             span { class: "inline-flex items-center justify-center shrink-0 {icon_cls}",
                 TabIcon { tab, active }
             }
-            span { class: "min-w-0 truncate", "{tab.label(t)}" }
+            span { class: "min-w-0 [overflow-wrap:anywhere]", "{tab.label(t)}" }
         }
     }
 }
@@ -444,6 +298,7 @@ fn TabIcon(tab: SettingsTab, active: bool) -> Element {
                 circle { cx: "12", cy: "7", r: "4" }
             }
         },
+        SettingsTab::Advanced => rsx! { IconSparkles { size: 15 } },
         SettingsTab::Users => rsx! { IconUsers { size: 15 } },
         SettingsTab::Connections => rsx! {
             svg { width: "15", height: "15", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.75", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
@@ -487,111 +342,49 @@ fn IconUsers(#[props(default = 15)] size: u32) -> Element {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
-enum LanguageSaveFeedback {
-    Saved,
-    Error(String),
-}
-
-/// Display language selector under Settings > General, synced to `user_settings.locale`
-/// and `localStorage['soulbeet_locale']` (dev-only pseudo-localization stays client-local).
 #[component]
-fn LanguagePanel() -> Element {
-    let t = ui::use_i18n();
-    let mut settings = use_settings();
-    let mut feedback = use_signal(|| None::<LanguageSaveFeedback>);
-    let mut save_gen = use_signal(|| 0u64);
-
-    rsx! {
-        SettingsSection {
-            title: t.settings_language_section(),
-            div { class: "bg-beet-surface-low border border-beet-border-subtle rounded-[12px] px-4 sm:px-5 py-4 space-y-2.5",
-                ui::LanguageSelector {
-                    id: "web-settings-language",
-                    on_select: move |choice: Option<ui::Locale>| {
-                        if choice.is_some_and(|loc| loc.is_pseudo()) {
-                            feedback.set(None);
-                            return;
-                        }
-                        ui::write_stored_locale(choice);
-                        let raw_tag = choice
-                            .map(|loc| loc.bcp47().to_string())
-                            .unwrap_or_else(|| "auto".to_string());
-                        let gen = save_gen.peek().wrapping_add(1);
-                        save_gen.set(gen);
-                        feedback.set(None);
-                        spawn(async move {
-                            let res = settings
-                                .update(UpdateUserSettings {
-                                    locale: Some(raw_tag),
-                                    ..Default::default()
-                                })
-                                .await;
-                            if *save_gen.peek() != gen {
-                                return;
-                            }
-                            match res {
-                                Ok(_) => feedback.set(Some(LanguageSaveFeedback::Saved)),
-                                Err(err) => {
-                                    feedback.set(Some(LanguageSaveFeedback::Error(friendly_error(
-                                        &err,
-                                    ))));
-                                }
-                            }
-                        });
-                    },
-                }
-                if let Some(ref state) = feedback() {
-                    match state {
-                        LanguageSaveFeedback::Saved => rsx! {
-                            p {
-                                role: "status",
-                                class: "text-[12px] text-beet-leaf-text",
-                                "{t.settings_saved()}"
-                            }
-                        },
-                        LanguageSaveFeedback::Error(msg) => rsx! {
-                            p {
-                                role: "alert",
-                                class: "text-[12px] text-beet-crimson-text",
-                                "{msg}"
-                            }
-                        },
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Appearance & Display settings panel (True-Black OLED mode, persisted in localStorage).
-#[component]
-fn AppearancePanel() -> Element {
+fn AppearancePanel(ready: bool) -> Element {
     let t = ui::use_i18n();
     let OledMode(oled_mode) = use_context();
-    let enabled = oled_mode();
-
+    let edits = use_context::<playback::PlaybackEdits>();
     rsx! {
         SettingsSection {
             title: t.settings_appearance_section(),
-            header_right: Some(rsx! {
-                SettingBadge { label: t.settings_this_browser(), tone: BadgeTone::Muted }
-            }),
             SettingList {
-                SettingRow {
-                    div { class: "min-w-0 flex-1 space-y-1",
-                        p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                            "{t.settings_appearance_oled_label()}"
+                if ready {
+                    SettingRow { stack: true,
+                        Scope { label: t.settings_scope_account() }
+                        ui::LanguageSelector {
+                            id: "web-settings-language",
+                            disabled: (edits.saving)().is_some(),
+                            on_select: move |choice: Option<ui::Locale>| {
+                                if !choice.is_some_and(|locale| locale.is_pseudo()) {
+                                    edits.save.call(UpdateUserSettings {
+                                        locale: Some(choice.map(|loc| loc.bcp47()).unwrap_or("auto").to_string()),
+                                        ..Default::default()
+                                    });
+                                }
+                            },
                         }
-                        p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                            "{t.settings_appearance_oled_description()}"
-                        }
+                        SettingsFeedback { area: playback::EditArea::Language }
                     }
-                    Toggle {
-                        on: enabled,
-                        on_class: "bg-beet-leaf-solid",
-                        aria_label: t.settings_appearance_oled_label(),
-                        onclick: move |_| set_web_oled_mode(oled_mode, !enabled),
+                }
+                SettingRow { stack: true,
+                    div { class: "flex flex-col xl:flex-row xl:items-center justify-between gap-3 xl:gap-5",
+                        div { class: "space-y-1",
+                            p { class: "text-[14px] font-medium", "{t.settings_appearance_theme()}" }
+                            Scope { label: t.settings_this_browser() }
+                        }
+                        SegmentedControl {
+                            aria_label: t.settings_appearance_theme(),
+                            value: (if oled_mode() { "black" } else { "midnight" }).to_owned(),
+                            options: vec![
+                                SegmentOption::new("midnight", t.settings_appearance_midnight_default()),
+                                SegmentOption::new("black", t.settings_appearance_oled_on()),
+                            ],
+                            full_width_mobile: true,
+                            on_change: move |val| set_web_oled_mode(oled_mode, val == "black"),
+                        }
                     }
                 }
             }
@@ -599,293 +392,261 @@ fn AppearancePanel() -> Element {
     }
 }
 
-/// Queries browser push state and verifies server ownership for the currently signed-in
-/// user so stale or cross-account browser subscriptions never render as "Active".
 #[cfg(feature = "web")]
-async fn resolve_verified_push_status(
-    auth: ui::Auth,
-    expected_vapid_key: Option<&str>,
-) -> crate::push_bridge::PushBrowserStatus {
-    let mut st = crate::push_bridge::get_status(expected_vapid_key).await;
-    if st.subscribed {
-        if let Some(ep) = st.endpoint.clone() {
-            match auth.call(api::check_push_subscription(ep)).await {
-                Ok(true) => {}
-                Ok(false) => {
-                    // Subscription belongs to another account or was pruned after 410 Gone.
-                    let _ = crate::push_bridge::unsubscribe().await;
-                    st.subscribed = false;
-                    st.endpoint = None;
-                }
-                Err(_) => {
-                    st.subscribed = false;
-                }
-            }
-        } else {
-            st.subscribed = false;
-        }
-    }
-    st
+#[derive(Clone)]
+struct BrowserAlerts {
+    user_id: String,
+    key: String,
+    endpoint: Option<String>,
+    state: crate::push_bridge::AlertState,
 }
 
-/// Web Push browser notifications opt-in card under Settings > General.
+#[cfg(feature = "web")]
+async fn resolve_verified_push_status(auth: ui::Auth) -> Option<BrowserAlerts> {
+    use crate::push_bridge as push;
+    let user_id = auth.peek_user_id()?;
+    let key = auth
+        .call(api::get_vapid_public_key())
+        .await
+        .ok()
+        .map(|reply| reply.public_key)
+        .filter(|key| !key.trim().is_empty());
+    let status = push::get_status(key.as_deref()).await?;
+    let mut owned = None;
+    if let Some(endpoint) = status.endpoint.as_ref().filter(|_| status.subscribed) {
+        owned = auth
+            .call(api::check_push_subscription(
+                endpoint.clone(),
+                Some(user_id.clone()),
+            ))
+            .await
+            .ok();
+        if owned == Some(false) && auth.peek_user_id().as_ref() == Some(&user_id) {
+            // A previous account's endpoint must not receive alerts on this browser.
+            let _ = push::unsubscribe(Some(endpoint)).await;
+        }
+    }
+    let state = status.alert_state(owned, push::alerts_opted_out(&user_id));
+    if (key.is_none() && state.editable()) || auth.peek_user_id().as_ref() != Some(&user_id) {
+        return None;
+    }
+    Some(BrowserAlerts {
+        user_id,
+        key: key.unwrap_or_default(),
+        endpoint: status.endpoint,
+        state,
+    })
+}
+
+#[cfg(feature = "web")]
+async fn change_browser_alerts(
+    auth: ui::Auth,
+    t: ui::Translator,
+    current: BrowserAlerts,
+    subscribe: Option<impl std::future::Future<Output = crate::push_bridge::PushSubscribeResult>>,
+) -> Result<(), String> {
+    use crate::push_bridge::{self as push, PushSubscribeResult};
+
+    let push_error = |error| match error {
+        ServerFnError::ServerError {
+            code: api::FORBIDDEN_CODE,
+            ..
+        } => t.errors_permission_denied().to_owned(),
+        _ => friendly_error(&error),
+    };
+    if let Some(subscribe) = subscribe {
+        match subscribe.await {
+            PushSubscribeResult::Subscribed {
+                endpoint,
+                p256dh,
+                auth: key,
+                user_agent,
+            } => {
+                if auth.peek_user_id().as_ref() != Some(&current.user_id) {
+                    return Ok(());
+                }
+                auth.call(api::subscribe_push(
+                    "web".to_string(),
+                    endpoint,
+                    p256dh,
+                    key,
+                    user_agent,
+                    Some(current.user_id.clone()),
+                ))
+                .await
+                .map_err(push_error)?;
+                push::save_alert_opt_out(&current.user_id, false);
+            }
+            PushSubscribeResult::Failed(code) => {
+                let message = match code.as_str() {
+                    "insecure_context" => t.settings_notifications_status_https(),
+                    "ios_install_required" => t.settings_notifications_status_ios(),
+                    "unsupported" => t.settings_notifications_status_unsupported(),
+                    "denied" => t.settings_notifications_status_denied_short(),
+                    _ => t.settings_notifications_permission_not_granted(),
+                };
+                return Err(message.to_owned());
+            }
+        }
+    } else {
+        if let Some(endpoint) = current.endpoint {
+            auth.call(api::unsubscribe_push(
+                endpoint.clone(),
+                Some(current.user_id.clone()),
+            ))
+            .await
+            .map_err(push_error)?;
+            if auth.peek_user_id().as_ref() == Some(&current.user_id) {
+                let _ = push::unsubscribe(Some(&endpoint)).await;
+            }
+        }
+        if !push::save_alert_opt_out(&current.user_id, true) {
+            return Err(t.settings_notifications_save_failed().to_owned());
+        }
+    }
+    Ok(())
+}
+
 #[component]
 fn BrowserNotificationsPanel() -> Element {
+    use crate::push_bridge::AlertState;
+
     let t = ui::use_i18n();
     #[cfg(feature = "web")]
     let auth = crate::auth::use_auth();
     #[cfg(feature = "web")]
-    let mut status = use_signal(|| None::<crate::push_bridge::PushBrowserStatus>);
+    let mut status = use_resource(move || resolve_verified_push_status(auth));
     #[cfg(feature = "web")]
-    let mut busy = use_signal(|| false);
+    let mut saving = use_signal(|| false);
     #[cfg(feature = "web")]
-    let mut notice = use_signal(|| None::<(bool, String)>);
+    let mut notice = use_signal(|| None::<String>);
 
     #[cfg(feature = "web")]
-    let mut expected_vapid_key = use_signal(|| None::<String>);
+    let (state, busy, error) = (
+        if status.state().cloned() == UseResourceState::Ready {
+            status
+                .read()
+                .as_ref()
+                .and_then(Option::as_ref)
+                .map_or(AlertState::Unverified, |view| view.state)
+        } else {
+            AlertState::Checking
+        },
+        saving(),
+        notice(),
+    );
+    #[cfg(not(feature = "web"))]
+    let (state, busy, error) = (AlertState::Checking, false, None::<String>);
 
-    #[cfg(feature = "web")]
-    use_effect(move || {
-        let _uid = auth.user_id();
-        spawn(async move {
-            let vapid_key = auth
-                .call(api::get_vapid_public_key())
-                .await
-                .ok()
-                .map(|v| v.public_key)
-                .filter(|k| !k.trim().is_empty());
-            expected_vapid_key.set(vapid_key.clone());
-            let st = resolve_verified_push_status(auth, vapid_key.as_deref()).await;
-            status.set(Some(st));
-        });
-    });
-
-    #[cfg(feature = "web")]
-    let (badge, subtitle, can_toggle, is_subscribed) = match status.read().as_ref() {
-        None => (
-            rsx! { SettingBadge { label: t.settings_notifications_badge_checking(), tone: BadgeTone::Muted } },
-            t.settings_notifications_status_checking().to_string(),
-            false,
-            false,
-        ),
-        Some(st) if !st.secure_context => (
-            rsx! { SettingBadge { label: t.settings_notifications_badge_https(), tone: BadgeTone::Muted } },
-            t.settings_notifications_status_https().to_string(),
-            false,
-            false,
-        ),
-        Some(st) if st.ios_needs_home_screen => (
-            rsx! { SettingBadge { label: t.settings_notifications_badge_home_screen(), tone: BadgeTone::Muted } },
-            t.settings_notifications_status_ios().to_string(),
-            false,
-            false,
-        ),
-        Some(st) if !st.supported || st.permission == "unsupported" => (
-            rsx! { SettingBadge { label: t.settings_notifications_badge_unavailable(), tone: BadgeTone::Muted } },
-            t.settings_notifications_status_unsupported().to_string(),
-            false,
-            false,
-        ),
-        Some(st) if st.permission == "denied" => (
-            rsx! { SettingBadge { label: t.settings_notifications_badge_blocked(), tone: BadgeTone::Crimson, dot: true } },
-            t.settings_notifications_status_denied().to_string(),
-            false,
-            false,
-        ),
-        Some(st) if st.key_mismatch => (
-            rsx! { SettingBadge { label: t.settings_notifications_badge_off(), tone: BadgeTone::Muted } },
-            t.settings_notifications_status_refreshed().to_string(),
-            true,
-            false,
-        ),
-        Some(st) if st.subscribed => (
-            rsx! { SettingBadge { label: t.settings_notifications_badge_active(), tone: BadgeTone::Leaf, dot: true } },
-            t.settings_notifications_status_ready().to_string(),
-            true,
-            true,
-        ),
-        Some(_) => (
-            rsx! { SettingBadge { label: t.settings_notifications_badge_off(), tone: BadgeTone::Muted } },
-            t.settings_notifications_status_ready().to_string(),
-            true,
-            false,
-        ),
+    let subtitle = match state {
+        AlertState::Checking => t.settings_notifications_status_checking(),
+        AlertState::Unverified => t.settings_notifications_status_failed(),
+        AlertState::Insecure => t.settings_notifications_status_https(),
+        AlertState::Install => t.settings_notifications_status_ios(),
+        AlertState::Unsupported => t.settings_notifications_status_unsupported(),
+        AlertState::Blocked => t.settings_notifications_status_denied(),
+        AlertState::KeyChanged => t.settings_notifications_status_refreshed(),
+        AlertState::AwaitingPermission => t.settings_notifications_status_pending(),
+        AlertState::Active | AlertState::Off => t.settings_notifications_status_ready(),
     };
 
-    #[cfg(not(feature = "web"))]
-    let (badge, subtitle, can_toggle, is_subscribed) = (
-        rsx! { SettingBadge { label: t.settings_this_browser(), tone: BadgeTone::Muted } },
-        t.settings_notifications_status_ready().to_string(),
-        false,
-        false,
-    );
-
-    #[cfg(feature = "web")]
-    let current_notice = notice();
-    #[cfg(not(feature = "web"))]
-    let current_notice: Option<(bool, String)> = None;
-
-    #[cfg(feature = "web")]
-    let is_busy = busy();
-    #[cfg(not(feature = "web"))]
-    let is_busy = false;
+    let change = use_callback(move |_enabled: bool| {
+        #[cfg(feature = "web")]
+        {
+            if !state.editable()
+                || *saving.peek()
+                || status.state().cloned() != UseResourceState::Ready
+            {
+                return;
+            }
+            let Some(mut view) = status.peek().clone().flatten() else {
+                return;
+            };
+            if auth.peek_user_id().as_ref() != Some(&view.user_id) || view.state != state {
+                return;
+            }
+            notice.set(None);
+            if !_enabled && view.endpoint.is_none() {
+                if crate::push_bridge::save_alert_opt_out(&view.user_id, true) {
+                    view.state = AlertState::Off;
+                    status.set(Some(Some(view)));
+                } else {
+                    notice.set(Some(t.settings_notifications_save_failed().to_owned()));
+                }
+                return;
+            }
+            saving.set(true);
+            // The browser permission request must run synchronously in the click.
+            let subscribe = _enabled.then(|| crate::push_bridge::subscribe(&view.key));
+            spawn(async move {
+                let result = change_browser_alerts(auth, t, view, subscribe).await;
+                notice.set(result.err());
+                status.restart();
+                saving.set(false);
+            });
+        }
+    });
 
     rsx! {
         SettingsSection {
             title: t.settings_notifications_section(),
-            header_right: Some(badge),
-            if let Some((is_ok, msg)) = current_notice {
-                div {
-                    role: if is_ok { "status" } else { "alert" },
-                    class: if is_ok {
-                        "px-4 py-3 bg-beet-leaf-surface border border-beet-leaf-solid/35 rounded-[8px] text-beet-leaf-text text-[13px] leading-[1.4]"
-                    } else {
-                        "px-4 py-3 bg-beet-crimson-surface border border-beet-crimson-solid/35 rounded-[8px] text-beet-crimson-text text-[13px] leading-[1.4]"
-                    },
-                    "{msg}"
-                }
-            }
+            header_right: Some(rsx! { Scope { label: t.settings_this_browser() } }),
             SettingList {
-                SettingRow {
-                    div { class: "min-w-0 flex-1 space-y-1",
-                        div { class: "flex items-center gap-2",
-                            IconBell { size: 15, class: "text-beet-accent-text shrink-0".to_string() }
-                            p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                                "{t.settings_notifications_shared_title()}"
+                SettingRow { stack: true,
+                    div { class: "flex items-start justify-between gap-3",
+                        div { class: "min-w-0 flex-1 space-y-1",
+                            div { class: "flex items-center gap-2",
+                                IconBell { size: 15, class: "text-beet-accent-text shrink-0".to_string() }
+                                p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
+                                    "{t.settings_notifications_shared_title()}"
+                                }
+                            }
+                            p {
+                                id: "shared-alert-status",
+                                role: "status",
+                                class: "text-[13px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
+                                "{subtitle}"
+                            }
+                            if let Some(message) = error {
+                                p { role: "alert", class: "text-[13px] text-beet-crimson-text", "{message}" }
+                            }
+                            if state == AlertState::AwaitingPermission {
+                                button {
+                                    r#type: "button",
+                                    disabled: busy,
+                                    class: "min-h-11 text-[13px] font-semibold text-beet-leaf-text cursor-pointer disabled:opacity-50",
+                                    onclick: move |_| change.call(true),
+                                    "{t.settings_notifications_allow()}"
+                                }
+                            } else if matches!(state, AlertState::Blocked | AlertState::Unverified) {
+                                button {
+                                    r#type: "button",
+                                    disabled: busy,
+                                    class: "min-h-11 text-[13px] font-semibold text-beet-leaf-text cursor-pointer disabled:opacity-50",
+                                    onclick: move |_| {
+                                        #[cfg(feature = "web")]
+                                        {
+                                            notice.set(None);
+                                            status.restart();
+                                        }
+                                    },
+                                    "{t.errors_retry()}"
+                                }
                             }
                         }
-                        p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                            "{subtitle}"
-                        }
-                    }
-                    if is_busy {
-                        div { class: "w-11 h-6 flex items-center justify-center shrink-0 self-center sm:self-auto",
-                            IconLoader { size: 16, class: "text-beet-accent-text animate-spin".to_string() }
-                        }
-                    } else {
-                        Toggle {
-                            on: is_subscribed,
-                            on_class: "bg-beet-leaf-solid",
-                            aria_label: t.settings_notifications_shared_aria(),
-                            disabled: !can_toggle,
-                            onclick: move |_| {
-                                #[cfg(feature = "web")]
-                                {
-                                    if !can_toggle || *busy.peek() {
-                                        return;
-                                    }
-                                    busy.set(true);
-                                    notice.set(None);
-                                    let turn_on = !is_subscribed;
-                                    // Start `subscribe(&key)` synchronously inside the click handler
-                                    // using the already-cached public key so `Notification.requestPermission()`
-                                    // keeps the active user gesture on Safari/iOS and Firefox.
-                                    let cached_subscribe_fut = if turn_on {
-                                        expected_vapid_key
-                                            .peek()
-                                            .clone()
-                                            .filter(|k| !k.trim().is_empty())
-                                            .map(|key| crate::push_bridge::subscribe(&key))
-                                    } else {
-                                        None
-                                    };
-                                    spawn(async move {
-                                        if turn_on {
-                                            let subscribe_res = if let Some(fut) = cached_subscribe_fut {
-                                                Ok(fut.await)
-                                            } else {
-                                                match auth.call(api::get_vapid_public_key()).await {
-                                                    Ok(vapid) => {
-                                                        if !vapid.public_key.trim().is_empty() {
-                                                            expected_vapid_key
-                                                                .set(Some(vapid.public_key.clone()));
-                                                        }
-                                                        Ok(crate::push_bridge::subscribe(
-                                                            &vapid.public_key,
-                                                        )
-                                                        .await)
-                                                    }
-                                                    Err(err) => Err(err),
-                                                }
-                                            };
-
-                                            match subscribe_res {
-                                                Ok(crate::push_bridge::PushSubscribeResult::Subscribed {
-                                                    endpoint,
-                                                    p256dh,
-                                                    auth: auth_key,
-                                                    user_agent,
-                                                }) => {
-                                                    match auth
-                                                        .call(api::subscribe_push(
-                                                            "web".to_string(),
-                                                            endpoint,
-                                                            p256dh,
-                                                            auth_key,
-                                                            user_agent,
-                                                        ))
-                                                        .await
-                                                    {
-                                                        Ok(()) => {
-                                                            notice.set(Some((
-                                                                true,
-                                                                t.settings_notifications_enabled_notice().to_string(),
-                                                            )));
-                                                        }
-                                                        Err(err) => {
-                                                            let _ = crate::push_bridge::unsubscribe().await;
-                                                            notice.set(Some((
-                                                                false,
-                                                                friendly_error(&err),
-                                                            )));
-                                                        }
-                                                    }
-                                                }
-                                                Ok(crate::push_bridge::PushSubscribeResult::Failed(code)) => {
-                                                    let msg = match code.as_str() {
-                                                        "insecure_context" => t.settings_notifications_status_https(),
-                                                        "ios_install_required" => t.settings_notifications_status_ios(),
-                                                        "unsupported" => t.settings_notifications_status_unsupported(),
-                                                        "denied" => t.settings_notifications_status_denied_short(),
-                                                        _ => t.settings_notifications_permission_not_granted(),
-                                                    };
-                                                    notice.set(Some((
-                                                        false,
-                                                        msg.to_string(),
-                                                    )));
-                                                }
-                                                Err(err) => {
-                                                    notice.set(Some((
-                                                        false,
-                                                        friendly_error(&err),
-                                                    )));
-                                                }
-                                            }
-                                        } else {
-                                            let unsub = crate::push_bridge::unsubscribe().await;
-                                            if let Some(ep) = unsub.endpoint {
-                                                if let Err(err) = auth
-                                                    .call(api::unsubscribe_push(ep))
-                                                    .await
-                                                {
-                                                    notice.set(Some((
-                                                        false,
-                                                        friendly_error(&err),
-                                                    )));
-                                                }
-                                            }
-                                        }
-                                        let key = expected_vapid_key.peek().clone();
-                                        let fresh = resolve_verified_push_status(
-                                            auth,
-                                            key.as_deref(),
-                                        )
-                                        .await;
-                                        status.set(Some(fresh));
-                                        busy.set(false);
-                                    });
-                                }
-                            },
+                        if state == AlertState::Checking || busy {
+                            div { class: "w-11 h-11 flex items-center justify-center shrink-0",
+                                IconLoader { size: 16, class: "text-beet-accent-text animate-spin motion-reduce:animate-none".to_string() }
+                            }
+                        } else if state != AlertState::Unverified {
+                            Toggle {
+                                on: state.requested(),
+                                on_class: "bg-beet-leaf-solid",
+                                aria_label: t.settings_notifications_shared_aria(),
+                                aria_describedby: "shared-alert-status",
+                                disabled: !state.editable(),
+                                onclick: move |_| change.call(!state.requested()),
+                            }
                         }
                     }
                 }
@@ -968,399 +729,6 @@ fn SessionSignOutPanel() -> Element {
     }
 }
 
-/// Formats a ReplayGain preamp offset in dB with an explicit sign (e.g., `+0.0 dB`, `-2.5 dB`).
-fn format_preamp_db(db: f32) -> String {
-    let clamped = sanitize_preamp_db(db);
-    if clamped.abs() < 0.05 {
-        "+0.0 dB".to_string()
-    } else if clamped > 0.0 {
-        format!("+{clamped:.1} dB")
-    } else {
-        format!("{clamped:.1} dB")
-    }
-}
-
-fn replaygain_mode_label(mode: ReplayGainMode, t: ui::Translator) -> &'static str {
-    match mode {
-        ReplayGainMode::Off => t.settings_audio_rg_off(),
-        ReplayGainMode::Track => t.settings_audio_rg_track(),
-        ReplayGainMode::Album => t.settings_audio_rg_album(),
-        ReplayGainMode::Auto => t.settings_audio_rg_auto(),
-    }
-}
-
-fn replaygain_mode_description(mode: ReplayGainMode, t: ui::Translator) -> &'static str {
-    match mode {
-        ReplayGainMode::Off => t.settings_audio_rg_desc_off(),
-        ReplayGainMode::Track => t.settings_audio_rg_desc_track(),
-        ReplayGainMode::Album => t.settings_audio_rg_desc_album(),
-        ReplayGainMode::Auto => t.settings_audio_rg_desc_auto(),
-    }
-}
-
-fn endless_feel_label(feel: EndlessFeel, t: ui::Translator) -> &'static str {
-    match feel {
-        EndlessFeel::Tight => t.player_endless_feel_tight(),
-        EndlessFeel::Balanced => t.player_endless_feel_balanced(),
-        EndlessFeel::Adventurous => t.player_endless_feel_adventurous(),
-    }
-}
-
-/// Playback & Loudness settings panel (ReplayGain mode + Preamp dB, persisted in localStorage).
-#[component]
-fn PlaybackAudioPanel() -> Element {
-    let t = ui::use_i18n();
-    let player = use_player();
-    let mode = player.replay_gain_mode();
-    let preamp_db = sanitize_preamp_db(player.replay_gain_preamp_db());
-    let is_off = mode == ReplayGainMode::Off;
-    let preamp_label = format_preamp_db(preamp_db);
-
-    rsx! {
-        SettingsSection {
-            title: t.settings_audio_section(),
-            header_right: Some(rsx! {
-                SettingBadge { label: t.settings_this_browser(), tone: BadgeTone::Muted }
-            }),
-            SettingList {
-                SettingRow { stack: true,
-                    div { class: "flex flex-col xl:flex-row xl:items-center justify-between gap-3 xl:gap-5",
-                        div { class: "min-w-0 flex-1 space-y-1",
-                            p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                                "{t.settings_audio_replaygain_label()}"
-                            }
-                            p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                                "{replaygain_mode_description(mode, t)}"
-                            }
-                        }
-                        SegmentedControl {
-                            aria_label: t.settings_audio_replaygain_aria(),
-                            value: mode.as_str().to_string(),
-                            full_width_mobile: true,
-                            options: ReplayGainMode::ALL
-                                .into_iter()
-                                .map(|o| SegmentOption::new(o.as_str(), replaygain_mode_label(o, t)))
-                                .collect(),
-                            on_change: move |val: String| {
-                                if let Some(opt) = ReplayGainMode::ALL.into_iter().find(|o| o.as_str() == val) {
-                                    player.set_replay_gain_mode(opt);
-                                }
-                            },
-                        }
-                    }
-                }
-
-                SettingRow {
-                    stack: true,
-                    class: if is_off { "opacity-50".to_string() } else { String::new() },
-                    div { class: "flex items-center justify-between gap-3",
-                        div { class: "min-w-0 space-y-0.5",
-                            label {
-                                r#for: "replaygain-preamp-slider",
-                                class: "text-[14px] font-medium text-beet-text-primary block",
-                                "{t.settings_audio_preamp_label()}"
-                            }
-                            p { class: "text-[12.5px] text-beet-text-secondary",
-                                "{t.settings_audio_preamp_description()}"
-                            }
-                        }
-                        div { class: "flex items-center gap-2 shrink-0",
-                            SettingBadge { label: preamp_label, tone: BadgeTone::Muted, mono: true }
-                            if preamp_db.abs() >= 0.05 && !is_off {
-                                button {
-                                    r#type: "button",
-                                    class: "h-[22px] px-2.5 rounded-full bg-beet-surface border border-beet-border-default text-[10px] font-semibold uppercase tracking-[0.06em] text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors",
-                                    onclick: move |_| player.set_replay_gain_preamp_db(0.0),
-                                    "{t.settings_audio_reset()}"
-                                }
-                            }
-                        }
-                    }
-                    div { class: "flex items-center gap-3",
-                        span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary shrink-0", "-6 dB" }
-                        input {
-                            id: "replaygain-preamp-slider",
-                            r#type: "range",
-                            min: "{MIN_PREAMP_DB}",
-                            max: "{MAX_PREAMP_DB}",
-                            step: "0.5",
-                            value: "{preamp_db}",
-                            disabled: is_off,
-                            aria_label: "{t.settings_audio_preamp_aria()}",
-                            class: "flex-1 accent-beet-leaf-solid cursor-pointer disabled:cursor-not-allowed",
-                            oninput: move |evt| {
-                                if let Ok(val) = evt.value().parse::<f32>() {
-                                    player.set_replay_gain_preamp_db(val);
-                                }
-                            },
-                        }
-                        span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary shrink-0", "+6 dB" }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Endless Playback preferences panel under Settings > General & Playback.
-#[component]
-fn EndlessPlaybackPanel() -> Element {
-    let t = ui::use_i18n();
-    let mut settings = use_settings();
-    let current = settings.get().unwrap_or_default();
-
-    let mut enabled_sig = use_signal(|| current.endless_enabled);
-    let mut feel_sig = use_signal(|| EndlessFeel::from_str_lossy(&current.endless_feel));
-    let mut batch_sig = use_signal(|| current.endless_batch_size.clamp(1, 20));
-    let mut trigger_sig = use_signal(|| current.endless_trigger_remaining.clamp(1, 10));
-    let mut include_disc_sig = use_signal(|| current.endless_include_discovery);
-    let mut saving = use_signal(|| false);
-    let mut feedback = use_signal(|| None::<(bool, String)>);
-    let mut req_gen = use_signal(|| 0u64);
-    let mut last_synced = use_signal(|| {
-        (
-            current.endless_enabled,
-            current.endless_feel.clone(),
-            current.endless_batch_size,
-            current.endless_trigger_remaining,
-            current.endless_include_discovery,
-        )
-    });
-
-    use_effect(move || {
-        if let Some(s) = settings.get() {
-            let next_tuple = (
-                s.endless_enabled,
-                s.endless_feel.clone(),
-                s.endless_batch_size,
-                s.endless_trigger_remaining,
-                s.endless_include_discovery,
-            );
-            if *last_synced.peek() != next_tuple {
-                last_synced.set(next_tuple);
-                enabled_sig.set(s.endless_enabled);
-                feel_sig.set(EndlessFeel::from_str_lossy(&s.endless_feel));
-                batch_sig.set(s.endless_batch_size.clamp(1, 20));
-                trigger_sig.set(s.endless_trigger_remaining.clamp(1, 10));
-                include_disc_sig.set(s.endless_include_discovery);
-            }
-        }
-    });
-
-    let persist = use_callback(move |update: UpdateUserSettings| {
-        let gen = req_gen.peek().wrapping_add(1);
-        req_gen.set(gen);
-        saving.set(true);
-        feedback.set(None);
-        spawn(async move {
-            let res = settings.update(update).await;
-            if *req_gen.peek() != gen {
-                return;
-            }
-            match res {
-                Ok(saved) => {
-                    last_synced.set((
-                        saved.endless_enabled,
-                        saved.endless_feel.clone(),
-                        saved.endless_batch_size,
-                        saved.endless_trigger_remaining,
-                        saved.endless_include_discovery,
-                    ));
-                    enabled_sig.set(saved.endless_enabled);
-                    feel_sig.set(EndlessFeel::from_str_lossy(&saved.endless_feel));
-                    batch_sig.set(saved.endless_batch_size.clamp(1, 20));
-                    trigger_sig.set(saved.endless_trigger_remaining.clamp(1, 10));
-                    include_disc_sig.set(saved.endless_include_discovery);
-                    feedback.set(Some((true, t.settings_saved().to_string())));
-                }
-                Err(err) => {
-                    if let Some(s) = settings.get() {
-                        enabled_sig.set(s.endless_enabled);
-                        feel_sig.set(EndlessFeel::from_str_lossy(&s.endless_feel));
-                        batch_sig.set(s.endless_batch_size.clamp(1, 20));
-                        trigger_sig.set(s.endless_trigger_remaining.clamp(1, 10));
-                        include_disc_sig.set(s.endless_include_discovery);
-                    }
-                    feedback.set(Some((false, friendly_error(&err))));
-                }
-            }
-            saving.set(false);
-        });
-    });
-
-    let enabled = enabled_sig();
-    let feel = feel_sig();
-    let batch_size = batch_sig();
-    let trigger_remaining = trigger_sig();
-    let include_discovery = include_disc_sig();
-    let feel_desc = match feel {
-        EndlessFeel::Tight => t.settings_endless_feel_desc_tight(),
-        EndlessFeel::Balanced => t.settings_endless_feel_desc_balanced(),
-        EndlessFeel::Adventurous => t.settings_endless_feel_desc_adventurous(),
-    };
-
-    let error_banner = feedback()
-        .and_then(|(ok, msg)| (!ok).then_some(msg));
-
-    let header_status = if saving() {
-        rsx! { SettingBadge { label: t.settings_endless_saving(), tone: BadgeTone::Muted } }
-    } else if error_banner.is_some() {
-        rsx! { SettingBadge { label: t.settings_endless_error(), tone: BadgeTone::Crimson, dot: true } }
-    } else if feedback().is_some() {
-        rsx! { SettingBadge { label: t.settings_saved(), tone: BadgeTone::Leaf, dot: true } }
-    } else {
-        rsx! { SettingBadge { label: t.settings_endless_synced(), tone: BadgeTone::Leaf } }
-    };
-
-    let dim_cls = if enabled { "" } else { "opacity-55" };
-
-    rsx! {
-        SettingsSection {
-            title: t.settings_endless_section(),
-            header_right: Some(header_status),
-            if let Some(err_msg) = error_banner {
-                div {
-                    role: "alert",
-                    class: "px-4 py-3 bg-beet-crimson-surface border border-beet-crimson-solid/35 rounded-[8px] text-beet-crimson-text text-[13px] leading-[1.4]",
-                    "{err_msg}"
-                }
-            }
-            SettingList {
-                // Master toggle
-                SettingRow {
-                    div { class: "min-w-0 flex-1 space-y-1",
-                        div { class: "flex items-center gap-2",
-                            IconSparkles { size: 15, class: "text-beet-leaf-text shrink-0".to_string() }
-                            p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                                "{t.settings_endless_continuation_label()}"
-                            }
-                        }
-                        p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                            "{t.settings_endless_continuation_description()}"
-                        }
-                    }
-                    Toggle {
-                        on: enabled,
-                        on_class: "bg-beet-leaf-solid",
-                        aria_label: t.settings_endless_section(),
-                        onclick: move |_| {
-                            let next = !enabled;
-                            enabled_sig.set(next);
-                            persist.call(UpdateUserSettings {
-                                endless_enabled: Some(next),
-                                ..Default::default()
-                            });
-                        },
-                    }
-                }
-
-                // Feel segmented control
-                SettingRow {
-                    stack: true,
-                    class: dim_cls.to_string(),
-                    div { class: "flex flex-col xl:flex-row xl:items-center justify-between gap-3 xl:gap-5",
-                        div { class: "min-w-0 flex-1 space-y-1",
-                            p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                                "{t.settings_endless_feel_label()}"
-                            }
-                            p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                                "{feel_desc}"
-                            }
-                        }
-                        SegmentedControl {
-                            aria_label: t.player_endless_feel_aria(),
-                            value: feel.as_str().to_string(),
-                            full_width_mobile: true,
-                            options: EndlessFeel::ALL
-                                .into_iter()
-                                .map(|o| SegmentOption::new(o.as_str(), endless_feel_label(o, t)))
-                                .collect(),
-                            on_change: move |val: String| {
-                                let opt = EndlessFeel::from_str_lossy(&val);
-                                if feel_sig() != opt {
-                                    feel_sig.set(opt);
-                                    persist.call(UpdateUserSettings {
-                                        endless_feel: Some(opt.as_str().to_string()),
-                                        ..Default::default()
-                                    });
-                                }
-                            },
-                        }
-                    }
-                }
-
-                // Batch size & refill trigger (hairline-split 2-column row at xl+, stacked below xl)
-                div { class: "grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-beet-border-subtle {dim_cls}",
-                    div { class: "px-4 sm:px-5 py-4 flex items-center justify-between gap-4",
-                        div { class: "min-w-0 space-y-0.5",
-                            p { class: "text-[14px] font-medium text-beet-text-primary", "{t.settings_endless_batch_size()}" }
-                            p { class: "text-[12px] text-beet-text-tertiary", "{t.settings_endless_batch_size_hint()}" }
-                        }
-                        NumberStepper {
-                            aria_label: t.settings_endless_batch_size_aria(),
-                            value: batch_size,
-                            min: 1,
-                            max: 20,
-                            on_change: move |next: i64| {
-                                batch_sig.set(next);
-                                persist.call(UpdateUserSettings {
-                                    endless_batch_size: Some(next),
-                                    ..Default::default()
-                                });
-                            },
-                        }
-                    }
-                    div { class: "px-4 sm:px-5 py-4 flex items-center justify-between gap-4",
-                        div { class: "min-w-0 space-y-0.5",
-                            p { class: "text-[14px] font-medium text-beet-text-primary", "{t.settings_endless_refill_trigger()}" }
-                            p { class: "text-[12px] text-beet-text-tertiary", "{t.settings_endless_refill_trigger_hint()}" }
-                        }
-                        NumberStepper {
-                            aria_label: t.settings_endless_refill_trigger_aria(),
-                            value: trigger_remaining,
-                            min: 1,
-                            max: 10,
-                            on_change: move |next: i64| {
-                                trigger_sig.set(next);
-                                persist.call(UpdateUserSettings {
-                                    endless_trigger_remaining: Some(next),
-                                    ..Default::default()
-                                });
-                            },
-                        }
-                    }
-                }
-
-                // Include unreviewed Discovery picks
-                SettingRow {
-                    class: dim_cls.to_string(),
-                    div { class: "min-w-0 flex-1 space-y-1",
-                        p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
-                            "{t.settings_endless_include_discovery_label()}"
-                        }
-                        p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                            "{t.settings_endless_include_discovery_description()}"
-                        }
-                    }
-                    Toggle {
-                        on: include_discovery,
-                        on_class: "bg-beet-leaf-solid",
-                        aria_label: t.settings_endless_include_discovery_aria(),
-                        onclick: move |_| {
-                            let next = !include_discovery;
-                            include_disc_sig.set(next);
-                            persist.call(UpdateUserSettings {
-                                endless_include_discovery: Some(next),
-                                ..Default::default()
-                            });
-                        },
-                    }
-                }
-            }
-        }
-    }
-}
-
 fn sonic_state_badge(state: SonicIndexerState, t: ui::Translator) -> (&'static str, BadgeTone) {
     match state {
         SonicIndexerState::Idle => (t.settings_sonic_state_idle(), BadgeTone::Leaf),
@@ -1372,7 +740,7 @@ fn sonic_state_badge(state: SonicIndexerState, t: ui::Translator) -> (&'static s
     }
 }
 
-/// Audio Analysis status & admin controls panel under Settings > System & Health.
+/// Analysis status in Account for listeners and System for admins.
 #[component]
 fn AudioAnalysisPanel() -> Element {
     let t = ui::use_i18n();
@@ -1401,10 +769,12 @@ fn AudioAnalysisPanel() -> Element {
     });
 
     use_effect(move || {
-        let active = status_sig
-            .read()
-            .as_ref()
-            .is_some_and(|s| matches!(s.state, SonicIndexerState::Indexing | SonicIndexerState::Yielding));
+        let active = status_sig.read().as_ref().is_some_and(|s| {
+            matches!(
+                s.state,
+                SonicIndexerState::Indexing | SonicIndexerState::Yielding
+            )
+        });
         if !active {
             return;
         }
@@ -1611,7 +981,7 @@ fn AudioAnalysisPanel() -> Element {
     }
 }
 
-/// Storage & mount diagnostics panel under Settings > System & Health (admin-only).
+/// Storage and mount diagnostics under Settings > System (admin-only).
 #[component]
 fn StorageHealthPanel() -> Element {
     let health = use_system_health();
@@ -1730,14 +1100,24 @@ pub(crate) fn StorageHealthCard(storage: StorageHealth) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use navigation::resolve_settings_tab;
 
     #[test]
     fn settings_open_on_general() {
         assert_eq!(SettingsTab::default(), SettingsTab::General);
         assert_eq!(resolve_settings_tab(None, false), SettingsTab::General);
-        assert_eq!(resolve_settings_tab(Some("users"), false), SettingsTab::General);
-        assert_eq!(resolve_settings_tab(Some("users"), true), SettingsTab::Users);
-        assert_eq!(resolve_settings_tab(Some("library"), false), SettingsTab::Library);
+        assert_eq!(
+            resolve_settings_tab(Some("users"), false),
+            SettingsTab::General
+        );
+        assert_eq!(
+            resolve_settings_tab(Some("users"), true),
+            SettingsTab::Users
+        );
+        assert_eq!(
+            resolve_settings_tab(Some("library"), false),
+            SettingsTab::Library
+        );
     }
 
     #[test]
@@ -1756,7 +1136,7 @@ mod tests {
         );
         assert_eq!(
             SettingsTab::Account.navigate(&Key::ArrowDown, false),
-            Some(SettingsTab::System)
+            Some(SettingsTab::Advanced)
         );
         assert_eq!(
             SettingsTab::Users.navigate(&Key::Home, true),

@@ -5,11 +5,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -28,21 +26,22 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.assertWidthIsAtLeast
-import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -52,33 +51,40 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppTab
+import org.soulbeet.app.AppUiState
+import org.soulbeet.app.DiscoveryHistoryState
 import org.soulbeet.app.R
 import org.soulbeet.app.TriageCardItem
 import org.soulbeet.app.data.FavoriteEraPortraitUi
 import org.soulbeet.app.data.ListeningStylePortraitUi
+import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.VibeStudioUiState
 import org.soulbeet.app.data.YourSoundPortraitUi
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.DiscoveryCurationRow
+import org.soulbeet.app.ui.screens.Appearance
+import org.soulbeet.app.ui.screens.AutomaticDownloads
+import org.soulbeet.app.ui.screens.CarControls
 import org.soulbeet.app.ui.screens.CompactTriageStrip
 import org.soulbeet.app.ui.screens.DailyMixSegmentedSwitch
 import org.soulbeet.app.ui.screens.DailyMixTab
+import org.soulbeet.app.ui.screens.DownloadQuality
 import org.soulbeet.app.ui.screens.EndlessFeelSelector
+import org.soulbeet.app.ui.screens.ListeningHistory
 import org.soulbeet.app.ui.screens.NowPlayingUtilityStrip
 import org.soulbeet.app.ui.screens.OnboardingScreen
-import org.soulbeet.app.ui.screens.SegmentedOptionChip
-import org.soulbeet.app.ui.screens.SettingsAutoSecondaryActionChips
+import org.soulbeet.app.ui.screens.QueueSettings
 import org.soulbeet.app.ui.screens.SettingsEndlessFeelChips
-import org.soulbeet.app.ui.screens.SettingsStreamingQualityChips
+import org.soulbeet.app.ui.screens.StorageLimit
+import org.soulbeet.app.ui.screens.VolumeSettings
+import org.soulbeet.app.ui.screens.VolumeSwitch
 import org.soulbeet.app.ui.screens.YourSoundView
+import org.soulbeet.core.FfiDiscoveryHistory
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.media.ENDLESS_FEEL_BALANCED
-import org.soulbeet.media.LibrarySecondaryAction
 import org.soulbeet.media.LocalizedContext
-import org.soulbeet.media.OfflineSyncWorker
-import org.soulbeet.media.ReplayGainMode
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -229,12 +235,14 @@ class LocalizationOverflowComposeTest {
             }
         }
 
+        fun familiar(locale: String) = LocalizedContext.wrap(ApplicationProvider.getApplicationContext(), locale)
+            .getString(R.string.android_endless_feel_tight)
         val expectedByLocale = mapOf(
-            "en" to listOf("Devices", "Lyrics", "Queue", "Tight", "Balanced", "Adventurous"),
-            "fr" to listOf("Appareils", "Paroles", "File", "Fidèle", "Équilibré", "Audacieux"),
-            "de" to listOf("Geräte", "Songtexte", "Liste", "Nah", "Ausgewogen", "Entdecker"),
-            "es" to listOf("Dispositivos", "Letras", "Cola", "Fiel", "Equilibrado", "Aventurero"),
-            "ru" to listOf("Устройства", "Текст", "Очередь", "Точнее", "Баланс", "Смелее"),
+            "en" to listOf("Devices", "Lyrics", "Queue", familiar("en"), "Balanced", "Adventurous"),
+            "fr" to listOf("Appareils", "Paroles", "File", familiar("fr"), "Équilibré", "Audacieux"),
+            "de" to listOf("Geräte", "Songtexte", "Liste", familiar("de"), "Ausgewogen", "Entdecker"),
+            "es" to listOf("Dispositivos", "Letras", "Cola", familiar("es"), "Equilibrado", "Aventurero"),
+            "ru" to listOf("Устройства", "Текст", "Очередь", familiar("ru"), "Баланс", "Смелее"),
         )
 
         for ((locale, labels) in expectedByLocale) {
@@ -309,118 +317,59 @@ class LocalizationOverflowComposeTest {
         }
     }
 
-    @OptIn(ExperimentalLayoutApi::class)
     @Test
-    fun settingsLanguageAndReplayGainChipsFitWithoutOverflowAcrossAllLocalesAndFontScales() {
+    fun settingsPagesWrapInEveryLanguageAndAtDoubleFontSize() {
         var activeLocale by mutableStateOf("en")
-        var activeScale by mutableFloatStateOf(1.0f)
-
+        var activeScale by mutableFloatStateOf(1f)
+        var width by mutableStateOf(360.dp)
+        val state = AppUiState(config = PersistedAppConfig(cacheMaxAudioBytes = 4L shl 30))
+        val history = DiscoveryHistoryState(
+            FfiDiscoveryHistory("https://music.test", "user", "session", false, 1L),
+            loading = false,
+        )
         composeRule.setContent {
             LocalizedViewport(localeTag = activeLocale, fontScale = activeScale) {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    Modifier.width(width).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    val autoLabel = stringResource(R.string.settings_language_auto)
-                    val languageOptions = listOf(
-                        null to autoLabel,
-                        "en" to "English",
-                        "fr" to "Français",
-                        "de" to "Deutsch",
-                        "es" to "Español",
-                        "ru" to "Русский",
-                    )
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        languageOptions.forEach { (tag, label) ->
-                            SegmentedOptionChip(
-                                label = label,
-                                selected = tag == null,
-                                onClick = {},
-                                horizontalPadding = 12.dp,
-                                modifier = Modifier.widthIn(min = 72.dp),
-                            )
-                        }
-                    }
-
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        ReplayGainMode.entries.forEach { modeOption ->
-                            SegmentedOptionChip(
-                                label = modeOption.localizedLabel(),
-                                selected = modeOption == ReplayGainMode.AUTO,
-                                onClick = {},
-                                horizontalPadding = 12.dp,
-                                modifier = Modifier.widthIn(min = 72.dp),
-                            )
-                        }
-                    }
-
-                    SettingsStreamingQualityChips(
-                        activeQualityKey = OfflineSyncWorker.PROFILE_AUTO,
-                        onSelectQualityProfile = {},
-                    )
-
-                    SettingsEndlessFeelChips(
-                        endlessFeel = ENDLESS_FEEL_BALANCED,
-                        onSelectEndlessFeel = {},
-                    )
-
-                    SettingsAutoSecondaryActionChips(
-                        selectedAction = LibrarySecondaryAction.START_RADIO,
-                        onSelectAction = {},
-                    )
+                    Appearance(state, {}, {})
+                    VolumeSwitch(state, {})
+                    SettingsEndlessFeelChips(ENDLESS_FEEL_BALANCED, {})
+                    CarControls(state.config.librarySecondaryAction, {})
+                    VolumeSettings(state, {}, {})
+                    QueueSettings(state, {}, {}, {}, {})
+                    ListeningHistory(history, false, {}, {})
+                    StorageLimit(state, false, {}, {})
+                    DownloadQuality(state, {})
+                    AutomaticDownloads(state, {}, {}, {}, {}, {})
                 }
             }
         }
-
-        val expectedByLocale = mapOf(
-            "en" to listOf("Auto (System)", "Off", "Track", "Album", "Auto", "Opus 160", "Lossless", "Tight", "Balanced", "Adventurous", "1★ & Skip", "Track Radio"),
-            "fr" to listOf("Automatique (Système)", "Désactivé", "Titre", "Album", "Auto", "Opus 160", "Lossless", "Fidèle", "Équilibré", "Audacieux", "1★ et ignorer", "Radio du titre"),
-            "de" to listOf("Automatisch (System)", "Aus", "Titel", "Album", "Auto", "Opus 160", "Lossless", "Nah", "Ausgewogen", "Entdecker", "1★ & Weiter", "Titel-Radio"),
-            "es" to listOf("Automático (Sistema)", "No", "Canción", "Álbum", "Auto", "Opus 160", "Lossless", "Fiel", "Equilibrado", "Aventurero", "1★ y saltar", "Radio de canción"),
-            "ru" to listOf("Авто (система)", "Выкл", "Трек", "Альбом", "Авто", "Opus 160", "Lossless", "Точнее", "Баланс", "Смелее", "1★ и дальше", "Радио по треку"),
-        )
-        val staticLabels = listOf("English", "Français", "Deutsch", "Español", "Русский")
-
-        for ((locale, localizedLabels) in expectedByLocale) {
-            for (scale in fontScales) {
+        for (locale in LocalizedContext.SUPPORTED_LOCALES) {
+            for ((size, scale) in listOf(360.dp to 1f, 360.dp to 1.3f, 320.dp to 2f, 360.dp to 2f)) {
                 activeLocale = locale
                 activeScale = scale
+                width = size
                 composeRule.waitForIdle()
-                localizedLabels.forEach { label ->
-                    // Note: "Auto" / "Авто" appears in both ReplayGain and Streaming Quality rows; verify first node fits.
-                    val nodes = composeRule.onAllNodesWithText(label, useUnmergedTree = true)
-                    val rootBounds = composeRule.onNodeWithTag("viewport_root").fetchSemanticsNode().boundsInRoot
-                    val count = nodes.fetchSemanticsNodes().size
-                    assertTrue("[$locale @ ${scale}x] expected '$label' to be present", count >= 1)
-                    for (idx in 0 until count) {
-                        val node = nodes[idx]
-                        node.assertIsDisplayed()
-                        val semanticsNode = node.fetchSemanticsNode()
-                        val bounds = semanticsNode.boundsInRoot
-                        assertTrue("[$locale @ ${scale}x] '$label'[$idx] left overflow", bounds.left >= rootBounds.left - 1f)
-                        assertTrue("[$locale @ ${scale}x] '$label'[$idx] right overflow", bounds.right <= rootBounds.right + 1f)
-                        val layoutResults = mutableListOf<TextLayoutResult>()
-                        semanticsNode.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layoutResults)
-                        if (layoutResults.isNotEmpty()) {
-                            val layout = layoutResults.first()
-                            val lastLine = (layout.lineCount - 1).coerceAtLeast(0)
-                            val ellipsized = layout.lineCount > 0 && layout.isLineEllipsized(lastLine)
-                            assertFalse("[$locale @ ${scale}x] '$label'[$idx] ellipsized", ellipsized)
+                val nodes = composeRule.onAllNodes(
+                    SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult),
+                    useUnmergedTree = true,
+                ).fetchSemanticsNodes()
+                assertTrue("Expected all settings pages to be composed", nodes.size > 40)
+                nodes.forEach { node ->
+                    val layouts = mutableListOf<TextLayoutResult>()
+                    node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
+                    layouts.forEach { layout ->
+                        val label = layout.layoutInput.text.text
+                        val hint = "[$locale at ${size.value}dp, ${scale}x] $label, size ${layout.size}"
+                        assertFalse(hint, layout.didOverflowHeight)
+                        for (line in 0 until layout.lineCount) {
+                            assertFalse(hint, layout.isLineEllipsized(line))
+                            val lineWidth = layout.getLineRight(line) - layout.getLineLeft(line)
+                            assertTrue("$hint, line $line width $lineWidth", lineWidth <= layout.size.width + 1f)
                         }
                     }
-                }
-                staticLabels.forEach { label ->
-                    assertTextFitsWithoutOverflow(label, locale, scale)
                 }
             }
         }

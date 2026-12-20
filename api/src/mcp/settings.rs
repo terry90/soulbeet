@@ -218,7 +218,7 @@ fn auto_delete_on_refused() -> Failure {
     .with_user_action(UserAction::new(
         UserActionCode::EnableAutoDelete,
         "Turn on auto-delete yourself",
-        "Soulbeet Settings > Library",
+        "Soulbeet Settings > My Library",
     ))
 }
 
@@ -237,8 +237,7 @@ fn promote_threshold_refused() -> Failure {
     .with_user_action(UserAction::new(
         UserActionCode::ChangeDiscoverySettings,
         "Change the discovery promote threshold yourself",
-        // Its own row of the Library tab, below the Discovery block.
-        "Soulbeet Settings > Library",
+        "Soulbeet Settings > Advanced > Ratings from other apps",
     ))
 }
 
@@ -410,9 +409,9 @@ mod tests {
             json!({
                 "auto_delete_enabled": false,
                 "accept_shares": true,
-                "archival_upgrade_mode": "kept_only",
+                "archival_upgrade_mode": "all_lossy",
                 "listenbrainz": {"username": "alice_lb", "token_saved": true, "publish_feedback": false},
-                "discovery": {"enabled": false, "seasonal_enabled": true, "skip_live_recordings": false, "profiles": ["Conservative", "Balanced", "Adventurous"],
+                "discovery": {"enabled": true, "seasonal_enabled": true, "skip_live_recordings": true, "profiles": ["Conservative", "Balanced", "Adventurous"],
                     "track_count": {"Conservative": 10, "Balanced": 10, "Adventurous": 10},
                     "lifetime_days": {"Conservative": 7, "Balanced": 7, "Adventurous": 7},
                     "playlist_names": {"Conservative": "Comfort Zone", "Balanced": "Fresh Picks", "Adventurous": "Deep Cuts"},
@@ -516,6 +515,32 @@ mod tests {
     use crate::models::user_settings::{LIFETIME_DAYS, TRACK_COUNTS};
 
     #[tokio::test]
+    async fn connected_apps_cannot_grant_preview_history_or_supply_its_generation() {
+        let (db, app, token) = mcp_app().await;
+        for field in [
+            "scrobble_discovery_previews",
+            "scrobble_discovery_generation",
+            "expected_scrobble_discovery_generation",
+        ] {
+            let response = call_tool(
+                app.clone(),
+                &token,
+                "update_settings",
+                json!({"accept_shares": false, (field): true}),
+            )
+            .await;
+            assert!(document(&response)["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(field));
+        }
+        let settings = UserSettings::get_in(&db, "u1").await.unwrap();
+        assert!(settings.accept_shares);
+        assert!(!settings.scrobble_discovery_previews);
+        assert_eq!(settings.scrobble_discovery_generation, 0);
+    }
+
+    #[tokio::test]
     async fn auto_delete_is_turned_on_only_in_soulfuls_settings() {
         let (db, app, token) = mcp_app().await;
         for allow_delete in [0, 1] {
@@ -551,7 +576,7 @@ mod tests {
             );
             assert_eq!(
                 error["user_action"],
-                json!({"code": "enable_auto_delete", "what": "Turn on auto-delete yourself", "where": "Soulbeet Settings > Library"})
+                json!({"code": "enable_auto_delete", "what": "Turn on auto-delete yourself", "where": "Soulbeet Settings > My Library"})
             );
             assert_eq!(
                 (&error["facts"], &error["next"]),
@@ -620,7 +645,7 @@ mod tests {
             );
             assert_eq!(
                 error["user_action"],
-                json!({"code": "change_discovery_settings", "what": "Change the discovery promote threshold yourself", "where": "Soulbeet Settings > Library"}),
+                json!({"code": "change_discovery_settings", "what": "Change the discovery promote threshold yourself", "where": "Soulbeet Settings > Advanced > Ratings from other apps"}),
                 "allow_delete {allow_delete}"
             );
             assert_eq!(

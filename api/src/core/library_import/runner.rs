@@ -2202,7 +2202,7 @@ mod tests {
         let (db, alice_lib, _) = setup_db_and_folder(&root).await;
 
         let f1 = alice_lib.join("a_dup.flac");
-        let f2 = alice_lib.join("b_ok.flac");
+        let f2 = alice_lib.join("b_ok.mp3");
         std::fs::write(&f1, b"a").unwrap();
         std::fs::write(&f2, b"b").unwrap();
 
@@ -2271,6 +2271,19 @@ mod tests {
 
         // 1 chunk call + 2 individual fallback calls = 3 register calls.
         assert_eq!(stub.register_batches().len(), 3);
+        assert_eq!(std::fs::read(&f2).unwrap(), b"b");
+        let original = crate::core::delete_guard::PreviewedFile {
+            song_id: "personal-file".into(),
+            path: f2.clone(),
+            file: crate::core::delete_guard::unlink::FileId::of(&std::fs::metadata(&f2).unwrap()),
+        };
+        assert!(crate::core::archival::imported_as_is_in(&db, "alice", &original)
+            .await
+            .unwrap());
+        assert!(crate::core::archival::list_for_user_in(&db, &alice_ctx())
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]

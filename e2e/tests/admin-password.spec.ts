@@ -37,6 +37,14 @@ test('the shipped admin password signs in only to choose a new one', async ({ br
   await expect(page).toHaveURL(/\/$/);
   await expect(page.getByRole('link', { name: 'Settings' })).toBeVisible();
   expect((await page.request.get('/api/users')).ok()).toBeTruthy();
+  const settings = await page.request.get('/api/settings');
+  expect(settings.ok()).toBeTruthy();
+  expect(await settings.json()).toMatchObject({
+    discovery_enabled: true,
+    external_rating_sync_enabled: false,
+    archival_upgrade_mode: 'all_lossy',
+    scrobble_discovery_previews: false,
+  });
 
   // Another admin must also be refused from resetting the seeded admin back
   // to the shipped default password.

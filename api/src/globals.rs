@@ -650,12 +650,17 @@ fn first_recommendation_delay(rng: &mut impl rand::Rng) -> Duration {
 #[cfg(feature = "server")]
 async fn run_recommendations() {
     use crate::core::index::ServerNavidrome;
-    use crate::core::recommend::{due_in, generate_in, DiscoveryServices};
+    use crate::core::recommend::{
+        automatic_discovery_ready, due_in, generate_in, DiscoveryServices, DiscoveryStart,
+    };
     use crate::db::DB;
 
     match crate::models::knowledge_cache::prune_expired_in(&DB).await {
         Ok(n) => info!("Recommendations: pruned {n} expired cached facts"),
         Err(e) => warn!("Recommendations: could not prune expired cached facts: {e}"),
+    }
+    if let Err(e) = crate::server_fns::client::discovery_play::prune_receipts(&DB).await {
+        warn!("Could not prune expired preview receipts: {e}");
     }
     let due = match due_in(&DB).await {
         Ok(due) => due,
@@ -667,6 +672,9 @@ async fn run_recommendations() {
     let services = DiscoveryServices::live();
     for (user, profiles) in &due {
         let id = UserId::new(&user.id);
+        if !automatic_discovery_ready(&user.id, DiscoveryStart::Automatic).await {
+            continue;
+        }
         match generate_in(&DB, &ServerNavidrome, &services, &id, profiles).await {
             Ok(count) => {
                 info!(
@@ -733,11 +741,14 @@ async fn run_seasonal_asap_check() {
 
     let now_utc = chrono::Utc::now();
     for user in connected_users {
-        let settings = match UserSettings::get(&user.id).await {
-            Ok(s) if s.discovery_enabled && s.discovery_seasonal_enabled => s,
-            _ => continue,
-        };
-        let _ = settings;
+        // The first rolling run checks seasonal packs too, using the same rating sync.
+        if !UserSettings::get(&user.id).await.is_ok_and(|s| {
+            s.discovery_enabled
+                && s.discovery_seasonal_enabled
+                && s.discovery_last_generated_at.is_some()
+        }) {
+            continue;
+        }
         let Ok(Some(folder)) = Folder::get_for_user(&user.id).await else {
             continue;
         };
@@ -835,7 +846,7 @@ async fn run_automation() {
 
     // 1. Sync ratings for each connected user. Expiry deletes only what this cycle's sync of the
     // user found not rated to keep, so a user whose sync failed has no entry and nothing expires.
-    let mut expirable_by_user = HashMap::new();
+    let mut synced = HashMap::new();
     for user in &connected_users {
         info!("Automation: syncing ratings for user {}...", user.username);
         let ctx = crate::auth::UserCtx {
@@ -851,7 +862,10 @@ async fn run_automation() {
                     user.username, result.total_songs_scanned, result.deleted_tracks,
                     result.promoted_tracks, result.removed_tracks, result.kept_tracks
                 );
-                expirable_by_user.insert(user.id.clone(), report.expirable);
+                synced.insert(
+                    user.id.clone(),
+                    (report.expirable, report.has_discovery_seed),
+                );
             }
             Err(f) => info!(
                 "Automation: sync failed for {}: {}",
@@ -893,13 +907,13 @@ async fn run_automation() {
             }
         };
 
-        match (&folder, expirable_by_user.get(&user.id)) {
+        match (&folder, synced.get(&user.id)) {
             (None, _) => {}
             (Some(_), None) => info!(
                 "Automation: the rating sync of user {} failed, so no track expires",
                 user.username
             ),
-            (Some(folder), Some(expirable)) => {
+            (Some(folder), Some((expirable, _))) => {
                 let guard = crate::core::delete_guard::Guard::live();
                 let expired = crate::core::discovery::expire_checked_in(
                     &crate::db::DB,
@@ -993,6 +1007,18 @@ async fn run_automation() {
         }
 
         if !needs_rolling && !needs_seasonal {
+            continue;
+        }
+
+        let Some((_, has_seed)) = synced.get(user_id) else {
+            continue;
+        };
+        if !crate::core::recommend::automatic_discovery_ready(
+            user_id,
+            crate::core::recommend::DiscoveryStart::AfterRatingSync(*has_seed),
+        )
+        .await
+        {
             continue;
         }
 

@@ -2,6 +2,7 @@ package org.soulbeet.app.ui.screens
 
 import android.Manifest
 import android.app.Activity
+import android.app.NotificationManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -9,12 +10,9 @@ import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.app.ActivityCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,27 +31,32 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AllInclusive
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Nightlight
-import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -64,6 +67,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -76,41 +80,61 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import java.util.Locale
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.DiscoveryHistoryState
 import org.soulbeet.app.MainActivity
 import org.soulbeet.app.R
 import org.soulbeet.app.UiNotice
+import org.soulbeet.app.data.DeviceAudioStorage
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.ShareNotificationManager
 import org.soulbeet.app.theme.LocalSoulbeetColors
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import org.soulbeet.app.data.DeviceAudioStorage
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.SheetNoticeBanner
 import org.soulbeet.app.ui.localizedDescription
 import org.soulbeet.app.ui.localizedLabel
+import org.soulbeet.core.FfiEndlessSync
+import org.soulbeet.media.DEFAULT_ENDLESS_BATCH_SIZE
+import org.soulbeet.media.DEFAULT_ENDLESS_TRIGGER_REMAINING
 import org.soulbeet.media.ENDLESS_FEEL_ADVENTUROUS
 import org.soulbeet.media.ENDLESS_FEEL_BALANCED
 import org.soulbeet.media.ENDLESS_FEEL_TIGHT
@@ -122,11 +146,8 @@ import org.soulbeet.media.MIN_ENDLESS_TRIGGER_REMAINING
 import org.soulbeet.media.OfflineSyncWorker
 import org.soulbeet.media.ReplayGainCalculator
 import org.soulbeet.media.ReplayGainMode
-import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsSheet(
     state: AppUiState,
@@ -142,6 +163,13 @@ fun SettingsSheet(
     onChangeEndlessBatchSize: (Int) -> Unit = {},
     onChangeEndlessTriggerRemaining: (Int) -> Unit = {},
     onToggleEndlessIncludeDiscovery: (Boolean) -> Unit = {},
+    onRetryEndless: () -> Unit,
+    onResolveEndless: (Boolean) -> Unit,
+    onResetEndlessTiming: () -> Unit,
+    history: DiscoveryHistoryState,
+    onChangeHistory: (Boolean) -> Unit,
+    onRetryHistory: () -> Unit,
+    onOpenTasteAndWeather: () -> Unit,
     onSelectCacheQuota: (Long) -> Unit,
     onSelectDownloadFolder: (Uri?) -> Unit,
     onClearUnpinnedCache: () -> Unit,
@@ -168,9 +196,16 @@ fun SettingsSheet(
     val type = LocalSoulbeetTypography.current
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val outbox = state.outboxSummary
-    var showDisconnectConfirm by remember { mutableStateOf(false) }
+    var showDisconnectConfirm by rememberSaveable { mutableStateOf(false) }
+    var restoreFolderFocus by rememberSaveable { mutableStateOf(false) }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { result ->
+        restoreFolderFocus = true
+        result?.let(onSelectDownloadFolder)
+    }
+    var restoreNotificationFocus by rememberSaveable { mutableStateOf(false) }
+    val notificationSettings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        restoreNotificationFocus = true
+    }
     var hasOsNotificationPermission by remember(context) {
         mutableStateOf(ShareNotificationManager.hasPostNotificationsPermission(context))
     }
@@ -181,6 +216,7 @@ fun SettingsSheet(
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        restoreNotificationFocus = true
         hasOsNotificationPermission = granted || ShareNotificationManager.hasPostNotificationsPermission(context)
         hasPromptedNotificationPermission = true
         permissionCheckRevision += 1
@@ -218,7 +254,7 @@ fun SettingsSheet(
         val appSettingsIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
             putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
         }
-        runCatching { context.startActivity(appSettingsIntent) }
+        runCatching { notificationSettings.launch(appSettingsIntent) }
     }
     val requestNotificationPermissionOrOpenSettings: () -> Unit = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && canRequestNotificationRuntimePermission) {
@@ -229,1070 +265,170 @@ fun SettingsSheet(
             openAppNotificationSettings()
         }
     }
-
+    val notifications = remember(context) { context.getSystemService(NotificationManager::class.java) }
+    val appAlertsEnabled = remember(notifications, permissionCheckRevision) {
+        notifications?.areNotificationsEnabled() == true
+    }
+    val channelBlocked = remember(notifications, permissionCheckRevision) {
+        notifications?.getNotificationChannel(ShareNotificationManager.CHANNEL_ID)?.importance ==
+            NotificationManager.IMPORTANCE_NONE
+    }
+    val openChannelSettings: () -> Unit = {
+        ShareNotificationManager.ensureChannel(context)
+        val intent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            putExtra(Settings.EXTRA_CHANNEL_ID, ShareNotificationManager.CHANNEL_ID)
+        }
+        runCatching { notificationSettings.launch(intent) }.onFailure { openAppNotificationSettings() }
+    }
+    var stack by rememberSaveable { mutableStateOf(listOf(SettingsPage.Home)) }
+    val page = stack.last()
+    val pages = rememberSaveableStateHolder()
+    val open: (SettingsPage) -> Unit = { stack = stack + it }
+    val back: () -> Unit = {
+        if (stack.size == 1) onDismiss() else stack = stack.dropLast(1)
+    }
+    val volumeMode = ReplayGainMode.fromStorageKey(state.config.replayGainMode)
+    val storageFull = state.pinningTargets.values.any { it.storageLimitReached } ||
+        state.cacheStats?.let { it.totalAudioBytes > it.maxAudioBytes } == true
+    val historyAvailable = history.supported || history.loading || history.failed || state.config.offlineOnly
+    val historySummary = stringResource(
+        when {
+            history.loading -> R.string.android_settings_loading_pref
+            history.saving -> R.string.android_settings_saving
+            history.failed -> R.string.android_settings_history_failed
+            !history.supported && state.config.offlineOnly -> R.string.android_settings_history_offline
+            !history.supported -> R.string.settings_history_unsupported
+            history.enabled -> R.string.android_settings_history_on
+            else -> R.string.android_settings_history_off
+        },
+    )
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
         containerColor = colors.surfaceHigh,
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding(),
-        ) {
+        BackHandler(onBack = back)
+        Box(modifier = Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
+            val title = stringResource(page.title)
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 32.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-            ) {
-            Text(text = stringResource(R.string.android_settings_title), style = type.titleLg, color = colors.textPrimary)
-
-            // 1. Server & Account Info
-            Surface(
-                color = colors.surface,
-                shape = SoulbeetShapes.md,
-                border = BorderStroke(1.dp, colors.borderSubtle),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = state.config.username.ifBlank { stringResource(R.string.android_settings_connected_account) },
-                        style = type.body,
-                        color = colors.textPrimary,
-                    )
-                    Text(
-                        text = state.config.serverUrl,
-                        style = type.monoSm,
-                        color = colors.textMuted,
-                    )
-                    if (!state.config.offlineOnly) {
-                        Spacer(Modifier.size(6.dp))
-                        OutlinedButton(
-                            onClick = onOpenChangePassword,
-                            shape = SoulbeetShapes.full,
-                            border = BorderStroke(1.dp, colors.borderDefault),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                            modifier = Modifier.heightIn(min = 44.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Lock,
-                                contentDescription = null,
-                                tint = colors.accentText,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = stringResource(R.string.android_settings_change_password),
-                                style = type.bodySm,
-                                color = colors.textPrimary,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 2. Appearance: True-Black OLED Mode
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().semantics { paneTitle = title },
             ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.weight(1f),
                 ) {
-                    Icon(Icons.Filled.Nightlight, contentDescription = null, tint = colors.accentText)
-                    Column {
-                        Text(stringResource(R.string.android_settings_oled_title), style = type.body, color = colors.textPrimary)
-                        Text(
-                            stringResource(R.string.android_settings_oled_sub),
-                            style = type.bodySm,
-                            color = colors.textSecondary,
-                        )
-                    }
-                }
-                Switch(
-                    checked = state.config.oledMode,
-                    onCheckedChange = onToggleOled,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = colors.leafInk,
-                        checkedTrackColor = colors.leafSolid,
-                        uncheckedThumbColor = colors.textMuted,
-                        uncheckedTrackColor = colors.surface,
-                    ),
-                )
-            }
-
-            HorizontalDivider(color = colors.borderSubtle)
-
-            // 2a. Language
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                val selectedLocale = state.config.localePreference?.trim()?.takeIf { it.isNotEmpty() }
-                val autoLabel = stringResource(R.string.settings_language_auto)
-                val languageOptions = listOf(
-                    null to autoLabel,
-                    "en" to "English",
-                    "fr" to "Français",
-                    "de" to "Deutsch",
-                    "es" to "Español",
-                    "ru" to "Русский",
-                )
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(Icons.Filled.Language, contentDescription = null, tint = colors.accentText)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.settings_language_label),
-                            style = type.body,
-                            color = colors.textPrimary,
-                        )
-                        Text(
-                            text = stringResource(R.string.settings_language_description),
-                            style = type.bodySm,
-                            color = colors.textSecondary,
-                        )
-                    }
-                }
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    languageOptions.forEach { (tag, label) ->
-                        SegmentedOptionChip(
-                            label = label,
-                            selected = selectedLocale == tag,
-                            onClick = { onSelectLocale(tag) },
-                            horizontalPadding = 12.dp,
-                            modifier = Modifier.widthIn(min = 72.dp),
-                        )
-                    }
-                }
-            }
-
-            HorizontalDivider(color = colors.borderSubtle)
-
-            // 3. Audio Quality Profile
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                val activeQualityKey = state.config.qualityProfileKey
-                val isAutoQuality = activeQualityKey != OfflineSyncWorker.PROFILE_LOSSLESS_FLAC &&
-                    activeQualityKey != OfflineSyncWorker.PROFILE_CELLULAR_OPUS_160
-                val isFlac = activeQualityKey == OfflineSyncWorker.PROFILE_LOSSLESS_FLAC
-                val isOpus = activeQualityKey == OfflineSyncWorker.PROFILE_CELLULAR_OPUS_160
-                val networkStatusLabel = if (state.playback.isUnmeteredNetwork) {
-                    stringResource(R.string.android_settings_wifi_lossless)
-                } else {
-                    stringResource(R.string.android_settings_cellular_opus)
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = colors.leafText)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(stringResource(R.string.android_settings_quality_title), style = type.body, color = colors.textPrimary)
-                        Text(
-                            text = when {
-                                isAutoQuality -> stringResource(R.string.android_settings_quality_auto_sub, networkStatusLabel)
-                                isFlac -> stringResource(R.string.android_settings_quality_flac_sub)
-                                else -> stringResource(R.string.android_settings_quality_opus_sub)
-                            },
-                            style = type.bodySm,
-                            color = colors.textSecondary,
-                        )
-                    }
-                }
-                SettingsStreamingQualityChips(
-                    activeQualityKey = activeQualityKey,
-                    onSelectQualityProfile = onSelectQualityProfile,
-                )
-            }
-
-            HorizontalDivider(color = colors.borderSubtle)
-
-            // 3a. Volume Normalization (ReplayGain)
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                val activeRgMode = ReplayGainMode.fromStorageKey(state.config.replayGainMode)
-                val preampDb = ReplayGainCalculator.sanitizePreampDb(state.config.replayGainPreampDb)
-                val isRgOff = activeRgMode == ReplayGainMode.OFF
-                val formattedPreamp = if (abs(preampDb) < 0.05f) {
-                    String.format(Locale.getDefault(), "+%.1f dB", 0.0f)
-                } else if (preampDb > 0f) {
-                    String.format(Locale.getDefault(), "+%.1f dB", preampDb)
-                } else {
-                    String.format(Locale.getDefault(), "%.1f dB", preampDb)
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(Icons.Filled.Tune, contentDescription = null, tint = colors.leafText)
-                    Column {
-                        Text(stringResource(R.string.android_settings_replaygain_title), style = type.body, color = colors.textPrimary)
-                        Text(
-                            text = activeRgMode.localizedDescription(),
-                            style = type.bodySm,
-                            color = colors.textSecondary,
-                        )
-                    }
-                }
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    ReplayGainMode.entries.forEach { modeOption ->
-                        SegmentedOptionChip(
-                            label = modeOption.localizedLabel(),
-                            selected = activeRgMode == modeOption,
-                            onClick = { onSelectReplayGainMode(modeOption.storageKey) },
-                            horizontalPadding = 12.dp,
-                            modifier = Modifier.widthIn(min = 72.dp),
-                        )
-                    }
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.android_settings_preamp_gain),
-                            style = type.bodySm,
-                            color = if (isRgOff) colors.textMuted else colors.textPrimary,
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = formattedPreamp,
-                                style = type.monoSm,
-                                color = if (isRgOff) colors.textMuted else colors.textSecondary,
-                            )
-                            if (abs(preampDb) >= 0.05f && !isRgOff) {
-                                TextButton(
-                                    onClick = { onChangeReplayGainPreampDb(0.0f) },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                ) {
-                                    Text(stringResource(R.string.android_common_reset), style = type.bodySm, color = colors.leafText)
-                                }
-                            }
+                    if (stack.size > 1) {
+                        val parent = stringResource(stack[stack.lastIndex - 1].title)
+                        IconButton(onClick = back) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.android_search_back_to_name, parent))
                         }
+                    } else {
+                        Spacer(Modifier.width(12.dp))
                     }
-                    Slider(
-                        value = preampDb,
-                        onValueChange = { raw ->
-                            val snapped = (raw * 2f).roundToInt() / 2f
-                            if (abs(snapped - preampDb) >= 0.01f) {
-                                onChangeReplayGainPreampDb(snapped)
-                            }
-                        },
-                        valueRange = ReplayGainCalculator.MIN_PREAMP_DB..ReplayGainCalculator.MAX_PREAMP_DB,
-                        steps = 23,
-                        enabled = !isRgOff,
-                        colors = SliderDefaults.colors(
-                            thumbColor = colors.leafSolid,
-                            activeTrackColor = colors.leafSolid,
-                            inactiveTrackColor = colors.surface,
-                        ),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("-6 dB", style = type.monoXs, color = colors.textMuted)
-                        Text("0 dB", style = type.monoXs, color = colors.textMuted)
-                        Text("+6 dB", style = type.monoXs, color = colors.textMuted)
+                    Text(title, Modifier.weight(1f).semantics { heading() }, style = type.titleLg, color = colors.textPrimary)
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Filled.Close, stringResource(R.string.android_common_close))
                     }
                 }
-            }
-
-            HorizontalDivider(color = colors.borderSubtle)
-
-            // 3b. Endless Playback
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                val endlessEnabled = state.playback.endlessEnabled
-                val endlessFeel = state.playback.endlessFeel
-                val endlessBatchSize = state.playback.endlessBatchSize
-                    .coerceIn(MIN_ENDLESS_BATCH_SIZE, MAX_ENDLESS_BATCH_SIZE)
-                val endlessTriggerRemaining = state.playback.endlessTriggerRemaining
-                    .coerceIn(MIN_ENDLESS_TRIGGER_REMAINING, MAX_ENDLESS_TRIGGER_REMAINING)
-                val endlessIncludeDiscovery = state.playback.endlessIncludeDiscovery
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Filled.AllInclusive, contentDescription = null, tint = colors.leafText)
-                        Column {
-                            Text(stringResource(R.string.android_settings_endless_title), style = type.body, color = colors.textPrimary)
-                            Text(
-                                stringResource(R.string.android_settings_endless_sub),
-                                style = type.bodySm,
-                                color = colors.textSecondary,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Switch(
-                        checked = endlessEnabled,
-                        onCheckedChange = onToggleEndlessEnabled,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = colors.leafInk,
-                            checkedTrackColor = colors.leafSolid,
-                            uncheckedThumbColor = colors.textMuted,
-                            uncheckedTrackColor = colors.surface,
-                        ),
-                    )
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = stringResource(R.string.android_settings_endless_feel),
-                        style = type.bodySm,
-                        color = if (endlessEnabled) colors.textPrimary else colors.textMuted,
-                    )
-                    SettingsEndlessFeelChips(
-                        endlessFeel = endlessFeel,
-                        onSelectEndlessFeel = onSelectEndlessFeel,
-                    )
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.android_settings_endless_batch),
-                            style = type.bodySm,
-                            color = if (endlessEnabled) colors.textPrimary else colors.textMuted,
-                        )
-                        Text(
-                            text = pluralStringResource(R.plurals.android_plural_tracks, endlessBatchSize, endlessBatchSize),
-                            style = type.monoSm,
-                            color = if (endlessEnabled) colors.textSecondary else colors.textMuted,
-                        )
-                    }
-                    Slider(
-                        value = endlessBatchSize.toFloat(),
-                        onValueChange = { raw ->
-                            val snapped = raw.roundToInt().coerceIn(MIN_ENDLESS_BATCH_SIZE, MAX_ENDLESS_BATCH_SIZE)
-                            if (snapped != endlessBatchSize) {
-                                onChangeEndlessBatchSize(snapped)
-                            }
-                        },
-                        valueRange = MIN_ENDLESS_BATCH_SIZE.toFloat()..MAX_ENDLESS_BATCH_SIZE.toFloat(),
-                        steps = (MAX_ENDLESS_BATCH_SIZE - MIN_ENDLESS_BATCH_SIZE - 1).coerceAtLeast(0),
-                        enabled = endlessEnabled,
-                        colors = SliderDefaults.colors(
-                            thumbColor = colors.leafSolid,
-                            activeTrackColor = colors.leafSolid,
-                            inactiveTrackColor = colors.surface,
-                        ),
-                    )
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.android_settings_endless_threshold),
-                            style = type.bodySm,
-                            color = if (endlessEnabled) colors.textPrimary else colors.textMuted,
-                        )
-                        Text(
-                            text = pluralStringResource(
-                                R.plurals.android_plural_remaining,
-                                endlessTriggerRemaining,
-                                endlessTriggerRemaining,
-                            ),
-                            style = type.monoSm,
-                            color = if (endlessEnabled) colors.textSecondary else colors.textMuted,
-                        )
-                    }
-                    Slider(
-                        value = endlessTriggerRemaining.toFloat(),
-                        onValueChange = { raw ->
-                            val snapped = raw.roundToInt()
-                                .coerceIn(MIN_ENDLESS_TRIGGER_REMAINING, MAX_ENDLESS_TRIGGER_REMAINING)
-                            if (snapped != endlessTriggerRemaining) {
-                                onChangeEndlessTriggerRemaining(snapped)
-                            }
-                        },
-                        valueRange = MIN_ENDLESS_TRIGGER_REMAINING.toFloat()..MAX_ENDLESS_TRIGGER_REMAINING.toFloat(),
-                        steps = (MAX_ENDLESS_TRIGGER_REMAINING - MIN_ENDLESS_TRIGGER_REMAINING - 1).coerceAtLeast(0),
-                        enabled = endlessEnabled,
-                        colors = SliderDefaults.colors(
-                            thumbColor = colors.leafSolid,
-                            activeTrackColor = colors.leafSolid,
-                            inactiveTrackColor = colors.surface,
-                        ),
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.android_settings_endless_include_disc),
-                            style = type.bodySm,
-                            color = if (endlessEnabled) colors.textPrimary else colors.textMuted,
-                        )
-                        Text(
-                            text = stringResource(R.string.android_settings_endless_include_disc_sub),
-                            style = type.bodySm,
-                            color = colors.textSecondary,
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Switch(
-                        checked = endlessIncludeDiscovery,
-                        onCheckedChange = onToggleEndlessIncludeDiscovery,
-                        enabled = endlessEnabled,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = colors.leafInk,
-                            checkedTrackColor = colors.leafSolid,
-                            uncheckedThumbColor = colors.textMuted,
-                            uncheckedTrackColor = colors.surface,
-                        ),
-                    )
-                }
-            }
-
-            HorizontalDivider(color = colors.borderSubtle)
-
-            DownloadLocation(state.config.downloadTreeUri, permissionCheckRevision, onSelectDownloadFolder)
-
-            HorizontalDivider(color = colors.borderSubtle)
-
-            // 3c. Offline Cache Quota & Cleanup
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                val cacheStats = state.cacheStats
-                val usedBytes = cacheStats?.totalAudioBytes?.toLong() ?: 0L
-                val unpinnedBytes = cacheStats?.unpinnedAudioBytes?.toLong() ?: 0L
-                val effectiveMaxBytes = state.config.cacheMaxAudioBytes
-                    ?: cacheStats?.maxAudioBytes?.toLong()
-                    ?: (4L * 1024L * 1024L * 1024L)
-                val cachedCount = cacheStats?.cachedTrackCount ?: 0uL
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(Icons.Filled.Storage, contentDescription = null, tint = colors.leafText)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(stringResource(R.string.android_settings_offline_cache), style = type.body, color = colors.textPrimary)
-                        val cachedCountInt = cachedCount.toInt()
-                        Text(
-                            text = if (cacheStats == null) {
-                                stringResource(R.string.android_settings_loading_cache)
-                            } else {
-                                stringResource(
-                                    R.string.android_settings_cache_summary,
-                                    FormattingUtils.formatCacheBudget(usedBytes, effectiveMaxBytes),
-                                    pluralStringResource(R.plurals.android_plural_tracks, cachedCountInt, cachedCountInt),
-                                    FormattingUtils.formatBytes(unpinnedBytes),
-                                )
-                            },
-                            style = type.monoSm,
-                            color = if (cacheStats == null) colors.textMuted else colors.textSecondary,
-                        )
-                    }
-                }
-
-                val quotaOptions = remember {
-                    listOf(
-                        1L * 1024L * 1024L * 1024L to "1 GB",
-                        2L * 1024L * 1024L * 1024L to "2 GB",
-                        4L * 1024L * 1024L * 1024L to "4 GB",
-                        8L * 1024L * 1024L * 1024L to "8 GB",
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    quotaOptions.forEach { (bytes, label) ->
-                        SegmentedOptionChip(
-                            label = label,
-                            selected = effectiveMaxBytes == bytes,
-                            onClick = { onSelectCacheQuota(bytes) },
-                            horizontalPadding = 4.dp,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-
-                // Auto-Download on Wi-Fi toggles
-                Surface(
-                    color = colors.surface,
-                    shape = SoulbeetShapes.md,
-                    border = BorderStroke(1.dp, colors.borderSubtle),
-                ) {
+                pages.SaveableStateProvider(page.name) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp)
+                            .padding(top = 12.dp, bottom = 32.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        Text(
-                            text = stringResource(R.string.android_settings_auto_download),
-                            style = type.bodySm,
-                            color = colors.textSecondary,
-                            modifier = Modifier.padding(bottom = 4.dp),
-                        )
-                        AutoPinToggleRow(
-                            title = stringResource(R.string.android_settings_autopin_drive),
-                            subtitle = stringResource(R.string.android_settings_autopin_drive_sub),
-                            checked = state.config.autoPinDriveMix,
-                            onCheckedChange = onToggleAutoPinDriveMix,
-                        )
-                        AutoPinToggleRow(
-                            title = stringResource(R.string.android_settings_autopin_starred),
-                            subtitle = stringResource(R.string.android_settings_autopin_starred_sub),
-                            checked = state.config.autoPinStarred,
-                            onCheckedChange = onToggleAutoPinStarred,
-                        )
-                        AutoPinToggleRow(
-                            title = stringResource(R.string.android_settings_autopin_radar),
-                            subtitle = stringResource(R.string.android_settings_autopin_radar_sub),
-                            checked = state.config.autoPinWeeklyRadar,
-                            onCheckedChange = onToggleAutoPinWeeklyRadar,
-                        )
-                        AutoPinToggleRow(
-                            title = stringResource(R.string.android_settings_autopin_seasonal),
-                            subtitle = stringResource(R.string.android_settings_autopin_seasonal_sub),
-                            checked = state.config.autoPinActiveSeasonal,
-                            onCheckedChange = onToggleAutoPinActiveSeasonal,
-                        )
-                        HorizontalDivider(color = colors.borderSubtle, modifier = Modifier.padding(vertical = 4.dp))
-                        AutoPinToggleRow(
-                            title = stringResource(R.string.android_settings_autopin_wifi),
-                            subtitle = stringResource(R.string.android_settings_autopin_wifi_sub),
-                            checked = state.config.wifiOnlyAutoCache,
-                            onCheckedChange = onToggleWifiOnlyAutoCache,
-                        )
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = onClearUnpinnedCache,
-                    shape = SoulbeetShapes.full,
-                    border = BorderStroke(1.dp, colors.borderDefault),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.android_settings_clear_unpinned),
-                        style = type.bodySm,
-                        color = colors.textPrimary,
-                    )
-                }
-            }
-
-            HorizontalDivider(color = colors.borderSubtle)
-
-            // 4. Android Auto Secondary Library Action
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(Icons.Filled.DirectionsCar, contentDescription = null, tint = colors.gold)
-                    Column {
-                        Text(stringResource(R.string.android_settings_auto_controls), style = type.body, color = colors.textPrimary)
-                        Text(
-                            stringResource(R.string.android_settings_auto_controls_sub),
-                            style = type.bodySm,
-                            color = colors.textSecondary,
-                        )
-                    }
-                }
-                SettingsAutoSecondaryActionChips(
-                    selectedAction = state.config.librarySecondaryAction,
-                    onSelectAction = onSelectAutoSecondaryAction,
-                )
-            }
-
-            HorizontalDivider(color = colors.borderSubtle)
-
-            // 5. Household Sharing
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                val acceptSharesError = state.acceptSharesError
-                val showAcceptSharesError = state.acceptShares == null &&
-                    acceptSharesError != null &&
-                    !state.config.offlineOnly
-                val showAcceptSharesSpinner = (state.acceptSharesLoading && state.acceptShares == null) ||
-                    state.acceptSharesSaving
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Filled.Share, contentDescription = null, tint = colors.leafText)
-                        Column {
-                            Text(stringResource(R.string.android_settings_accept_shares), style = type.body, color = colors.textPrimary)
-                            Text(
-                                text = when {
-                                    state.config.offlineOnly -> stringResource(R.string.android_settings_accept_shares_offline)
-                                    showAcceptSharesError -> acceptSharesError
-                                    showAcceptSharesSpinner && state.acceptShares == null -> stringResource(R.string.android_settings_loading_pref)
-                                    else -> stringResource(R.string.android_settings_accept_shares_sub)
-                                },
-                                style = type.bodySm,
-                                color = if (showAcceptSharesError) colors.crimsonText else colors.textSecondary,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    if (showAcceptSharesSpinner) {
-                        Box(
-                            modifier = Modifier.size(48.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CircularProgressIndicator(
-                                color = colors.leafSolid,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    } else if (showAcceptSharesError) {
-                        OutlinedButton(
-                            onClick = onRetryAcceptShares,
-                            shape = SoulbeetShapes.full,
-                            border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.45f)),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.android_common_retry),
-                                style = type.bodySm,
-                                color = colors.textPrimary,
-                            )
-                        }
-                    } else if (state.config.offlineOnly && state.acceptShares == null) {
-                        Surface(
-                            color = colors.surface,
-                            shape = SoulbeetShapes.full,
-                            border = BorderStroke(1.dp, colors.borderSubtle),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.android_common_offline_upper),
-                                style = type.monoXs,
-                                color = colors.textMuted,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            )
-                        }
-                    } else {
-                        val switchEnabled = !state.config.offlineOnly &&
-                            !state.acceptSharesLoading &&
-                            !state.acceptSharesSaving &&
-                            state.acceptShares != null
-                        Switch(
-                            checked = state.acceptShares == true,
-                            onCheckedChange = onToggleAcceptShares,
-                            enabled = switchEnabled,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = colors.leafInk,
-                                checkedTrackColor = colors.leafSolid,
-                                uncheckedThumbColor = colors.textMuted,
-                                uncheckedTrackColor = colors.surface,
-                            ),
-                        )
-                    }
-                }
-
-                // Share Notifications toggle
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Notifications,
-                            contentDescription = null,
-                            tint = colors.leafText,
-                        )
-                        Column {
-                            Text(stringResource(R.string.android_settings_share_notifs), style = type.body, color = colors.textPrimary)
-                            Text(
-                                text = stringResource(R.string.android_settings_share_notifs_sub),
-                                style = type.bodySm,
-                                color = colors.textSecondary,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Switch(
-                        checked = state.shareNotificationsEnabled,
-                        onCheckedChange = { enabled ->
-                            onToggleShareNotifications(enabled)
-                            if (enabled &&
-                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                !hasOsNotificationPermission &&
-                                canRequestNotificationRuntimePermission
-                            ) {
-                                MainActivity.markNotificationPermissionPrompted(context)
-                                hasPromptedNotificationPermission = true
-                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            }
-                        },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = colors.leafInk,
-                            checkedTrackColor = colors.leafSolid,
-                            uncheckedThumbColor = colors.textMuted,
-                            uncheckedTrackColor = colors.surface,
-                        ),
-                    )
-                }
-
-                if (
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                    !hasOsNotificationPermission &&
-                    state.shareNotificationsEnabled
-                ) {
-                    Surface(
-                        color = colors.goldSurface,
-                        shape = SoulbeetShapes.md,
-                        border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.4f)),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                text = if (canRequestNotificationRuntimePermission) {
-                                    stringResource(R.string.android_settings_notif_perm_ask)
-                                } else {
-                                    stringResource(R.string.android_settings_notif_perm_blocked)
-                                },
-                                style = type.bodySm,
-                                color = colors.gold,
-                            )
-                            OutlinedButton(
-                                onClick = requestNotificationPermissionOrOpenSettings,
-                                shape = SoulbeetShapes.full,
-                                border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.6f)),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp),
-                            ) {
-                                Text(
-                                    text = if (canRequestNotificationRuntimePermission) {
-                                        stringResource(R.string.android_settings_allow_notifs)
-                                    } else {
-                                        stringResource(R.string.android_settings_open_android_settings)
-                                    },
-                                    style = type.bodySm,
-                                    color = colors.gold,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Notification Sound & Style system channel link
-                Surface(
-                    onClick = {
-                        ShareNotificationManager.ensureChannel(context)
-                        val channelIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
-                                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                putExtra(Settings.EXTRA_CHANNEL_ID, ShareNotificationManager.CHANNEL_ID)
-                            }
-                        } else {
-                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                            }
-                        }
-                        runCatching { context.startActivity(channelIntent) }
-                            .onFailure {
-                                val fallback = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        when (page) {
+                            SettingsPage.Home -> SettingsHome(historyAvailable, storageFull, open)
+                            SettingsPage.General -> {
+                                VolumeSwitch(state, onSelectReplayGainMode)
+                                SettingLink(SettingsPage.Volume, volumeMode.localizedLabel(), open)
+                                HorizontalDivider(color = colors.borderSubtle)
+                                EndlessSettings(state, onRetryEndless, onResolveEndless) {
+                                    SettingsToggle(
+                                        title = stringResource(R.string.android_settings_endless_title),
+                                        subtitle = stringResource(R.string.android_settings_endless_sub),
+                                        checked = state.playback.endlessEnabled,
+                                        onCheckedChange = onToggleEndlessEnabled,
+                                    )
+                                    if (state.playback.endlessEnabled) {
+                                        SettingsHeading(R.string.android_settings_endless_feel)
+                                        SettingsEndlessFeelChips(state.playback.endlessFeel, onSelectEndlessFeel)
+                                    }
                                 }
-                                runCatching { context.startActivity(fallback) }
+                                SettingLink(SettingsPage.Queue, queueSummary(state), open)
+                                HorizontalDivider(color = colors.borderSubtle)
+                                Appearance(state, onToggleOled, onSelectLocale)
+                                HorizontalDivider(color = colors.borderSubtle)
+                                NotificationSettings(
+                                    loaded = state.shareNotificationPreferenceLoaded,
+                                    enabled = state.shareNotificationsEnabled,
+                                    permissionGranted = hasOsNotificationPermission && appAlertsEnabled && !channelBlocked,
+                                    canRequest = canRequestNotificationRuntimePermission,
+                                    requestPermission = if (channelBlocked && appAlertsEnabled) {
+                                        openChannelSettings
+                                    } else {
+                                        requestNotificationPermissionOrOpenSettings
+                                    },
+                                    onToggle = onToggleShareNotifications,
+                                    openChannel = openChannelSettings,
+                                    restoreFocus = restoreNotificationFocus,
+                                    onFocusRestored = { restoreNotificationFocus = false },
+                                )
+                                HorizontalDivider(color = colors.borderSubtle)
+                                CarControls(state.config.librarySecondaryAction, onSelectAutoSecondaryAction)
                             }
-                    },
-                    color = colors.surface,
-                    shape = SoulbeetShapes.md,
-                    border = BorderStroke(1.dp, colors.borderSubtle),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.NotificationsActive,
-                                contentDescription = null,
-                                tint = colors.accentText,
-                            )
-                            Column {
-                                Text(
-                                    text = stringResource(R.string.android_settings_notif_sound),
-                                    style = type.body,
-                                    color = colors.textPrimary,
-                                )
-                                Text(
-                                    text = stringResource(R.string.android_settings_notif_sound_sub),
-                                    style = type.bodySm,
-                                    color = colors.textSecondary,
-                                )
+                            SettingsPage.Library -> {
+                                SettingLink(SettingsPage.Downloads, storageSummary(state), open)
+                                if (storageFull) StorageWarning()
+                                AccountSharing(state, onToggleAcceptShares, onRetryAcceptShares, onOpenShareHistory)
+                                SyncSettings(state, onTriggerSync, onDrainOutbox, onRetryFailedOutbox)
                             }
-                        }
-                        Icon(
-                            imageVector = Icons.Filled.ChevronRight,
-                            contentDescription = stringResource(R.string.android_settings_notif_sound_cd),
-                            tint = colors.textMuted,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-
-                Surface(
-                    onClick = onOpenShareHistory,
-                    color = colors.surface,
-                    shape = SoulbeetShapes.md,
-                    border = BorderStroke(1.dp, colors.borderSubtle),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.History,
-                                contentDescription = null,
-                                tint = colors.accentText,
-                            )
-                            Column {
-                                Text(
-                                    text = stringResource(R.string.android_settings_share_history),
-                                    style = type.body,
-                                    color = colors.textPrimary,
+                            SettingsPage.Downloads -> {
+                                SettingsScope(R.string.settings_scope_device)
+                                StorageLimit(state, storageFull, onSelectCacheQuota, onClearUnpinnedCache)
+                                HorizontalDivider(color = colors.borderSubtle)
+                                DownloadQuality(state, onSelectQualityProfile)
+                                HorizontalDivider(color = colors.borderSubtle)
+                                AutomaticDownloads(
+                                    state, onToggleAutoPinDriveMix, onToggleAutoPinStarred,
+                                    onToggleAutoPinWeeklyRadar, onToggleAutoPinActiveSeasonal, onToggleWifiOnlyAutoCache,
                                 )
-                                Text(
-                                    text = stringResource(R.string.android_settings_share_history_sub),
-                                    style = type.bodySm,
-                                    color = colors.textSecondary,
+                                DownloadLocation(
+                                    state.config.downloadTreeUri, permissionCheckRevision, onSelectDownloadFolder,
+                                    onPick = { folderPicker.launch(it) },
+                                    restoreFocus = restoreFolderFocus,
+                                    onFocusRestored = { restoreFolderFocus = false },
                                 )
                             }
-                        }
-                        Icon(
-                            imageVector = Icons.Filled.ChevronRight,
-                            contentDescription = stringResource(R.string.android_settings_share_history_cd),
-                            tint = colors.textMuted,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-            }
-
-            HorizontalDivider(color = colors.borderSubtle)
-
-            // 6. Sync & Offline Outbox Status
-            Surface(
-                color = colors.surface,
-                shape = SoulbeetShapes.md,
-                border = BorderStroke(1.dp, colors.borderSubtle),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(Icons.Filled.CloudSync, contentDescription = null, tint = colors.leafText)
-                        Column {
-                            Text(stringResource(R.string.android_settings_sync_title), style = type.body, color = colors.textPrimary)
-                            if (outbox == null) {
-                                Text(
-                                    text = stringResource(R.string.android_settings_loading_sync),
-                                    style = type.monoSm,
-                                    color = colors.textMuted,
+                            SettingsPage.Discovery -> {
+                                SettingsLinkRow(
+                                    stringResource(R.string.android_discover_taste_weather),
+                                    stringResource(R.string.android_discover_taste_subtitle),
+                                    Icons.Filled.Explore, onOpenTasteAndWeather,
                                 )
-                            } else {
-                                val pending = outbox.pendingCount
-                                val dead = outbox.deadLetterCount
-                                Text(
-                                    text = stringResource(
-                                        R.string.android_settings_outbox_summary,
-                                        pending.toString(),
-                                        dead.toString(),
-                                    ),
-                                    style = type.monoSm,
-                                    color = if (dead > 0uL) colors.crimsonText else colors.textSecondary,
+                                if (historyAvailable) SettingLink(SettingsPage.History, historySummary, open)
+                            }
+                            SettingsPage.Account -> AccountSettings(state, onOpenChangePassword) {
+                                showDisconnectConfirm = true
+                            }
+                            SettingsPage.Advanced -> AdvancedSettings(state, history, historySummary, open)
+                            SettingsPage.History -> ListeningHistory(history, state.config.offlineOnly, onChangeHistory, onRetryHistory)
+                            SettingsPage.Volume -> VolumeSettings(state, onSelectReplayGainMode, onChangeReplayGainPreampDb)
+                            SettingsPage.Queue -> EndlessSettings(state, onRetryEndless, onResolveEndless) {
+                                QueueSettings(
+                                    state, onChangeEndlessBatchSize, onChangeEndlessTriggerRemaining,
+                                    onToggleEndlessIncludeDiscovery, onResetEndlessTiming,
                                 )
                             }
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = onTriggerSync,
-                            shape = SoulbeetShapes.full,
-                            border = BorderStroke(1.dp, colors.borderDefault),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp),
-                        ) {
-                            Text(
-                                text = if (state.isSyncing) {
-                                    stringResource(R.string.android_common_syncing)
-                                } else {
-                                    stringResource(R.string.android_settings_sync_now)
-                                },
-                                style = type.bodySm,
-                                color = colors.leafText,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = onDrainOutbox,
-                            shape = SoulbeetShapes.full,
-                            border = BorderStroke(1.dp, colors.borderDefault),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.android_settings_sync_changes),
-                                style = type.bodySm,
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-
-                    if (outbox != null && outbox.deadLetterCount > 0uL) {
-                        OutlinedButton(
-                            onClick = onRetryFailedOutbox,
-                            shape = SoulbeetShapes.full,
-                            border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.55f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp),
-                        ) {
-                            Text(
-                                text = stringResource(
-                                    R.string.android_settings_retry_failed,
-                                    outbox.deadLetterCount.toInt(),
-                                ),
-                                style = type.bodySm,
-                                color = colors.crimsonText,
-                            )
                         }
                     }
                 }
-            }
-
-            // 6. Disconnect / Sign Out
-            OutlinedButton(
-                onClick = { showDisconnectConfirm = true },
-                shape = SoulbeetShapes.full,
-                border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.45f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.Logout,
-                    contentDescription = null,
-                    tint = colors.crimsonText,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.android_settings_disconnect_server), style = type.body, color = colors.crimsonText)
-            }
             }
 
             SheetNoticeBanner(
@@ -1319,6 +455,7 @@ fun SettingsSheet(
             text = {
                 Text(
                     text = stringResource(R.string.android_settings_disconnect_body),
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                     style = type.bodySm,
                     color = colors.textSecondary,
                 )
@@ -1356,8 +493,957 @@ fun SettingsSheet(
     }
 }
 
+private enum class SettingsPage(val title: Int, val icon: ImageVector) {
+    Home(R.string.android_settings_title, Icons.Filled.Settings),
+    General(R.string.settings_tab_general, Icons.Filled.Tune),
+    Library(R.string.settings_tab_library, Icons.Filled.LibraryMusic),
+    Discovery(R.string.settings_tab_discovery, Icons.Filled.Explore),
+    Account(R.string.settings_tab_account, Icons.Filled.AccountCircle),
+    Advanced(R.string.settings_tab_advanced, Icons.Filled.Settings),
+    Downloads(R.string.android_settings_downloads, Icons.Filled.Storage),
+    History(R.string.settings_history_title, Icons.Filled.History),
+    Volume(R.string.settings_advanced_volume, Icons.AutoMirrored.Filled.VolumeUp),
+    Queue(R.string.settings_advanced_queue, Icons.Filled.AllInclusive),
+}
+
 @Composable
-private fun DownloadLocation(treeUri: String?, revision: Int, onSelect: (Uri?) -> Unit) {
+private fun SettingsHome(historyAvailable: Boolean, storageFull: Boolean, open: (SettingsPage) -> Unit) {
+    val colors = LocalSoulbeetColors.current
+    var query by rememberSaveable { mutableStateOf("") }
+    BackHandler(enabled = query.isNotEmpty()) { query = "" }
+    OutlinedTextField(
+        value = query,
+        onValueChange = { query = it },
+        singleLine = true,
+        placeholder = { Text(stringResource(R.string.android_settings_search)) },
+        leadingIcon = { Icon(Icons.Filled.Search, null) },
+        trailingIcon = if (query.isEmpty()) null else {
+            { IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, stringResource(R.string.android_search_clear_cd)) } }
+        },
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = colors.leafSolid,
+            unfocusedBorderColor = colors.borderDefault,
+            focusedTextColor = colors.textPrimary,
+            unfocusedTextColor = colors.textPrimary,
+            focusedPlaceholderColor = colors.textSecondary,
+            unfocusedPlaceholderColor = colors.textSecondary,
+            cursorColor = colors.leafSolid,
+        ),
+        shape = SoulbeetShapes.md,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    val search = query.trim()
+    val entries = listOf(
+        SettingsPage.General to listOf(
+            R.string.android_settings_general_summary, R.string.settings_language_label,
+            R.string.android_settings_oled_title, R.string.android_settings_share_notifs,
+            R.string.android_settings_notif_sound, R.string.android_settings_auto_controls,
+            R.string.android_settings_endless_title, R.string.android_settings_endless_feel,
+        ),
+        SettingsPage.Library to listOf(
+            R.string.android_settings_library_summary, R.string.android_settings_accept_shares,
+            R.string.android_settings_share_history, R.string.android_settings_sync_title,
+        ),
+        SettingsPage.Discovery to listOf(R.string.android_discover_taste_weather),
+        SettingsPage.Account to listOf(R.string.android_settings_change_password, R.string.android_settings_disconnect_server),
+        SettingsPage.Advanced to listOf(R.string.android_settings_advanced_summary),
+        SettingsPage.Downloads to listOf(
+            R.string.android_settings_offline_cache, R.string.android_settings_quality_title,
+            R.string.android_settings_download_location, R.string.android_settings_auto_download,
+            R.string.android_settings_autopin_wifi, R.string.android_settings_clear_unpinned,
+            R.string.android_settings_autopin_drive, R.string.android_settings_autopin_starred,
+            R.string.android_settings_autopin_radar, R.string.android_settings_autopin_seasonal,
+        ),
+        SettingsPage.History to listOf(R.string.settings_history_previews),
+        SettingsPage.Volume to listOf(R.string.android_settings_volume_switch, R.string.android_settings_preamp_gain),
+        SettingsPage.Queue to listOf(
+            R.string.android_settings_endless_include_disc, R.string.android_settings_endless_batch,
+            R.string.android_settings_endless_threshold,
+        ),
+    )
+    var found = false
+    val resources = LocalContext.current.resources
+    val visible = if (search.isEmpty()) entries.takeWhile { it.first != SettingsPage.Downloads } else entries.asReversed()
+    for ((page, labels) in visible) {
+        if (!historyAvailable && page == SettingsPage.History) continue
+        val match = labels.firstOrNull {
+            it != R.string.android_settings_advanced_summary && resources.getString(it).contains(search, ignoreCase = true)
+        }
+        val alias = when (page) {
+            SettingsPage.History -> "scrobble"
+            SettingsPage.Volume -> "replaygain"
+            SettingsPage.Queue -> "endless"
+            else -> ""
+        }
+        if (match == null && !stringResource(page.title).contains(search, true) && !alias.contains(search, true)) continue
+        val summary = when {
+            page == SettingsPage.Library && storageFull -> R.string.android_settings_storage_full
+            search.isNotEmpty() && match != null -> match
+            page == SettingsPage.Account -> null
+            page == SettingsPage.Advanced && !historyAvailable -> R.string.settings_advanced_queue
+            else -> labels.first()
+        }
+        SettingLink(page, summary?.let { stringResource(it) }, open)
+        found = true
+    }
+    if (!found) SettingsDetail(stringResource(R.string.android_settings_no_matches))
+}
+
+@Composable
+private fun SettingLink(page: SettingsPage, summary: String?, open: (SettingsPage) -> Unit) {
+    SettingsLinkRow(stringResource(page.title), summary, page.icon, { open(page) })
+}
+
+@Composable
+private fun SettingsLinkRow(
+    title: String,
+    summary: String?,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    Surface(
+        onClick = onClick,
+        color = colors.surface,
+        shape = SoulbeetShapes.md,
+        border = BorderStroke(1.dp, colors.borderSubtle),
+        modifier = modifier.fillMaxWidth().heightIn(min = 56.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(icon, contentDescription = null, tint = colors.accentText)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(title, style = type.body, color = colors.textPrimary)
+                if (summary != null) SettingsDetail(summary)
+            }
+            Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = colors.textSecondary)
+        }
+    }
+}
+
+@Composable
+private fun SettingsHeading(label: Int) {
+    Text(
+        stringResource(label), modifier = Modifier.semantics { heading() },
+        style = LocalSoulbeetTypography.current.body, color = LocalSoulbeetColors.current.textPrimary,
+    )
+}
+
+@Composable
+private fun SettingsDetail(text: String, error: Boolean = false) {
+    val colors = LocalSoulbeetColors.current
+    Text(text, style = LocalSoulbeetTypography.current.bodySm, color = if (error) colors.crimsonText else colors.textSecondary)
+}
+
+@Composable
+private fun SettingsScope(label: Int) {
+    Text(stringResource(label), style = LocalSoulbeetTypography.current.bodySm, color = LocalSoulbeetColors.current.leafText)
+}
+
+@Composable
+private fun SettingsToggle(
+    title: String,
+    subtitle: String?,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val colors = LocalSoulbeetColors.current
+    Row(
+        modifier = modifier.fillMaxWidth().heightIn(min = 52.dp)
+            .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, style = LocalSoulbeetTypography.current.body, color = colors.textPrimary)
+            if (subtitle != null) SettingsDetail(subtitle)
+        }
+        Switch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = null,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = colors.leafInk,
+                checkedTrackColor = colors.leafSolid,
+                uncheckedThumbColor = colors.textMuted,
+                uncheckedTrackColor = colors.surfaceLow,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun AdvancedSettings(
+    state: AppUiState,
+    history: DiscoveryHistoryState,
+    historySummary: String,
+    open: (SettingsPage) -> Unit,
+) {
+    var changedOnly by rememberSaveable { mutableStateOf(false) }
+    val pb = state.playback
+    val mode = ReplayGainMode.fromStorageKey(state.config.replayGainMode)
+    val volumeChanged = mode != ReplayGainMode.TRACK || state.config.replayGainPreampDb != 0f
+    val queueChanged = pb.endlessSync != FfiEndlessSync.LOADING && pb.endlessSync != FfiEndlessSync.UNAVAILABLE &&
+        (pb.endlessIncludeDiscovery || pb.endlessBatchSize != DEFAULT_ENDLESS_BATCH_SIZE ||
+            pb.endlessTriggerRemaining != DEFAULT_ENDLESS_TRIGGER_REMAINING)
+    val historyChanged = history.supported && history.enabled && !history.loading && !history.failed
+    SettingsToggle(stringResource(R.string.settings_advanced_changed), null, changedOnly, { changedOnly = it })
+    if (historyChanged || (!changedOnly && (history.supported || history.loading || history.failed || state.config.offlineOnly))) {
+        SettingLink(SettingsPage.History, historySummary, open)
+    }
+    if (!changedOnly || volumeChanged) SettingLink(SettingsPage.Volume, mode.localizedLabel(), open)
+    if (!changedOnly || queueChanged) SettingLink(SettingsPage.Queue, queueSummary(state), open)
+    if (changedOnly && !volumeChanged && !queueChanged && !historyChanged) {
+        SettingsDetail(stringResource(R.string.android_settings_no_changes))
+    }
+}
+
+@Composable
+internal fun ListeningHistory(
+    history: DiscoveryHistoryState,
+    offline: Boolean,
+    onChange: (Boolean) -> Unit,
+    onRetry: () -> Unit,
+) {
+    SettingsScope(R.string.settings_scope_account)
+    when {
+        history.loading -> SettingsDetail(stringResource(R.string.android_settings_loading_pref))
+        !history.supported && !history.failed -> SettingsDetail(
+            stringResource(if (offline) R.string.android_settings_history_offline else R.string.settings_history_unsupported),
+        )
+        history.supported -> {
+            SettingsToggle(
+                title = stringResource(R.string.settings_history_previews),
+                subtitle = stringResource(R.string.settings_history_detail),
+                checked = history.enabled,
+                onCheckedChange = onChange,
+                enabled = !offline && !history.saving && !history.failed,
+            )
+            SettingsDetail(stringResource(R.string.android_settings_history_sharing))
+            if (offline) SettingsDetail(stringResource(R.string.android_settings_history_offline))
+            if (history.saving) SettingsDetail(stringResource(R.string.android_settings_saving))
+        }
+    }
+    if (history.failed) {
+        SettingsDetail(stringResource(R.string.android_settings_history_failed), error = true)
+        if (!offline) SettingsButton(R.string.android_common_retry, onRetry)
+    }
+}
+
+@Composable
+private fun SettingsButton(label: Int, onClick: () -> Unit) {
+    val colors = LocalSoulbeetColors.current
+    OutlinedButton(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        border = BorderStroke(1.dp, colors.borderDefault),
+    ) {
+        Text(stringResource(label), style = LocalSoulbeetTypography.current.bodySm, color = colors.leafText)
+    }
+}
+
+@Composable
+private fun ConfirmSettings(
+    title: Int,
+    detail: String,
+    confirm: Int,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surfaceHigh,
+        title = { Text(stringResource(title), style = type.titleMd, color = colors.textPrimary) },
+        text = { Text(detail, Modifier.verticalScroll(rememberScrollState()), style = type.bodySm, color = colors.textSecondary) },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onDismiss()
+                    onConfirm()
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = colors.leafSolid, contentColor = colors.leafInk),
+            ) {
+                Text(stringResource(confirm), style = type.bodySm)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.android_common_cancel), style = type.bodySm, color = colors.textSecondary)
+            }
+        },
+    )
+}
+
+@Composable
+internal fun VolumeSwitch(state: AppUiState, onSelect: (String) -> Unit) {
+    SettingsToggle(
+        title = stringResource(R.string.android_settings_volume_switch),
+        subtitle = stringResource(R.string.settings_scope_device),
+        checked = ReplayGainMode.fromStorageKey(state.config.replayGainMode) != ReplayGainMode.OFF,
+        onCheckedChange = { enabled ->
+            onSelect(if (enabled) state.config.lastEnabledReplayGainMode else ReplayGainMode.OFF.storageKey)
+        },
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun VolumeSettings(state: AppUiState, onSelect: (String) -> Unit, onAdjust: (Float) -> Unit) {
+    val mode = ReplayGainMode.fromStorageKey(state.config.replayGainMode)
+    val adjustment = ReplayGainCalculator.sanitizePreampDb(state.config.replayGainPreampDb)
+    SettingsScope(R.string.settings_scope_device)
+    SettingsHeading(R.string.android_settings_replaygain_title)
+    SettingsDetail(mode.localizedDescription())
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        ReplayGainMode.entries.forEach { method ->
+            SegmentedOptionChip(
+                label = method.localizedLabel(),
+                selected = mode == method,
+                onClick = { onSelect(method.storageKey) },
+                horizontalPadding = 12.dp,
+                modifier = Modifier.widthIn(min = 72.dp),
+            )
+        }
+    }
+    SettingsSlider(
+        label = stringResource(R.string.android_settings_preamp_gain),
+        value = adjustment,
+        range = ReplayGainCalculator.MIN_PREAMP_DB..ReplayGainCalculator.MAX_PREAMP_DB,
+        steps = 23,
+        enabled = mode != ReplayGainMode.OFF,
+        display = { String.format(Locale.getDefault(), "%+.1f dB", it) },
+        onCommit = onAdjust,
+    )
+    if (mode != ReplayGainMode.TRACK || adjustment != 0f) {
+        var confirm by remember(mode, adjustment) { mutableStateOf(false) }
+        SettingsButton(R.string.settings_advanced_reset) { confirm = true }
+        if (confirm) {
+            ConfirmSettings(
+                R.string.settings_advanced_reset,
+                listOf(
+                    stringResource(R.string.settings_scope_device),
+                    stringResource(R.string.android_settings_replaygain_title) + " · " + ReplayGainMode.TRACK.localizedLabel(),
+                    stringResource(R.string.android_settings_preamp_gain) + " · 0 dB",
+                ).joinToString("\n"),
+                R.string.android_common_save,
+                onDismiss = { confirm = false },
+                onConfirm = {
+                    if (mode != ReplayGainMode.TRACK) onSelect(ReplayGainMode.TRACK.storageKey)
+                    if (adjustment != 0f) onAdjust(0f)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsSlider(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    steps: Int,
+    enabled: Boolean,
+    display: @Composable (Float) -> String,
+    onCommit: (Float) -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    var pending by remember(value, enabled) { mutableStateOf<Float?>(null) }
+    val shown = pending ?: value
+    val formatted = display(shown)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, style = type.body, color = colors.textPrimary)
+        SettingsDetail(formatted)
+        Slider(
+            modifier = Modifier.semantics {
+                contentDescription = label
+                stateDescription = formatted
+            },
+            value = shown,
+            onValueChange = { raw ->
+                val step = (range.endInclusive - range.start) / (steps + 1)
+                pending = range.start + ((raw - range.start) / step).roundToInt() * step
+            },
+            onValueChangeFinished = {
+                pending?.takeIf { it != value }?.let(onCommit)
+                pending = null
+            },
+            valueRange = range,
+            steps = steps,
+            enabled = enabled,
+            colors = SliderDefaults.colors(
+                thumbColor = colors.leafSolid,
+                activeTrackColor = colors.leafSolid,
+                inactiveTrackColor = colors.surface,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun queueSummary(state: AppUiState): String {
+    val pb = state.playback
+    if (pb.endlessSync == FfiEndlessSync.LOADING) return stringResource(R.string.android_settings_loading_pref)
+    if (pb.endlessSync == FfiEndlessSync.UNAVAILABLE) return stringResource(R.string.android_settings_endless_unavailable)
+    return queueTiming(pb.endlessBatchSize, pb.endlessTriggerRemaining)
+}
+
+@Composable
+private fun queueTiming(batch: Int, remaining: Int) =
+    pluralStringResource(R.plurals.android_plural_tracks, batch, batch) + " · " +
+        pluralStringResource(R.plurals.android_plural_remaining, remaining, remaining)
+
+@Composable
+private fun EndlessSettings(
+    state: AppUiState,
+    onRetry: () -> Unit,
+    onResolve: (Boolean) -> Unit,
+    content: @Composable () -> Unit,
+) {
+    SettingsScope(R.string.settings_scope_account)
+    val sync = state.playback.endlessSync
+    when (sync) {
+        FfiEndlessSync.CURRENT -> Unit
+        FfiEndlessSync.LOADING -> SettingsDetail(stringResource(R.string.android_settings_loading_pref))
+        FfiEndlessSync.OFFLINE -> SettingsDetail(stringResource(R.string.android_settings_endless_offline))
+        FfiEndlessSync.FAILED, FfiEndlessSync.UNAVAILABLE -> {
+            SettingsDetail(
+                stringResource(
+                    if (sync == FfiEndlessSync.FAILED) R.string.android_settings_endless_failed
+                    else R.string.android_settings_endless_unavailable,
+                ),
+                error = true,
+            )
+            SettingsButton(R.string.android_common_retry, onRetry)
+        }
+        FfiEndlessSync.CONFLICT -> {
+            SettingsDetail(stringResource(R.string.android_settings_endless_conflict), error = true)
+            SettingsButton(R.string.android_settings_endless_keep_local) { onResolve(true) }
+            SettingsButton(R.string.android_settings_endless_use_server) { onResolve(false) }
+        }
+    }
+    if (sync != FfiEndlessSync.UNAVAILABLE && sync != FfiEndlessSync.LOADING) content()
+}
+
+@Composable
+internal fun QueueSettings(
+    state: AppUiState,
+    onBatchSize: (Int) -> Unit,
+    onRemaining: (Int) -> Unit,
+    onPreviews: (Boolean) -> Unit,
+    onResetTiming: () -> Unit,
+) {
+    val pb = state.playback
+    SettingsSlider(
+        label = stringResource(R.string.android_settings_endless_batch),
+        value = pb.endlessBatchSize.toFloat(),
+        range = MIN_ENDLESS_BATCH_SIZE.toFloat()..MAX_ENDLESS_BATCH_SIZE.toFloat(),
+        steps = MAX_ENDLESS_BATCH_SIZE - MIN_ENDLESS_BATCH_SIZE - 1,
+        enabled = pb.endlessEnabled,
+        display = { pluralStringResource(R.plurals.android_plural_tracks, it.roundToInt(), it.roundToInt()) },
+        onCommit = { onBatchSize(it.roundToInt()) },
+    )
+    SettingsSlider(
+        label = stringResource(R.string.android_settings_endless_threshold),
+        value = pb.endlessTriggerRemaining.toFloat(),
+        range = MIN_ENDLESS_TRIGGER_REMAINING.toFloat()..MAX_ENDLESS_TRIGGER_REMAINING.toFloat(),
+        steps = MAX_ENDLESS_TRIGGER_REMAINING - MIN_ENDLESS_TRIGGER_REMAINING - 1,
+        enabled = pb.endlessEnabled,
+        display = { pluralStringResource(R.plurals.android_plural_remaining, it.roundToInt(), it.roundToInt()) },
+        onCommit = { onRemaining(it.roundToInt()) },
+    )
+    SettingsToggle(
+        stringResource(R.string.android_settings_endless_include_disc),
+        stringResource(R.string.android_settings_endless_include_disc_sub),
+        pb.endlessIncludeDiscovery, onPreviews,
+    )
+    if (pb.endlessBatchSize != DEFAULT_ENDLESS_BATCH_SIZE || pb.endlessTriggerRemaining != DEFAULT_ENDLESS_TRIGGER_REMAINING) {
+        var confirm by remember(pb.endlessBatchSize, pb.endlessTriggerRemaining) { mutableStateOf(false) }
+        SettingsButton(R.string.settings_advanced_reset) { confirm = true }
+        if (confirm) {
+            ConfirmSettings(
+                R.string.settings_advanced_reset,
+                listOf(
+                    stringResource(R.string.settings_scope_account),
+                    stringResource(R.string.android_settings_endless_batch) + " · " + DEFAULT_ENDLESS_BATCH_SIZE,
+                    stringResource(R.string.android_settings_endless_threshold) + " · " + DEFAULT_ENDLESS_TRIGGER_REMAINING,
+                ).joinToString("\n"),
+                R.string.android_common_save,
+                onDismiss = { confirm = false },
+                onConfirm = onResetTiming,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun Appearance(state: AppUiState, onToggleOled: (Boolean) -> Unit, onSelectLocale: (String?) -> Unit) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    SettingsScope(R.string.settings_scope_account)
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        val selectedLocale = state.config.localePreference?.trim()?.takeIf { it.isNotEmpty() }
+        val autoLabel = stringResource(R.string.settings_language_auto)
+        val languageOptions = listOf(
+            null to autoLabel,
+            "en" to "English",
+            "fr" to "Français",
+            "de" to "Deutsch",
+            "es" to "Español",
+            "ru" to "Русский",
+        )
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(Icons.Filled.Language, contentDescription = null, tint = colors.accentText)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.settings_language_label),
+                    style = type.body,
+                    color = colors.textPrimary,
+                )
+                Text(
+                    text = stringResource(R.string.settings_language_description),
+                    style = type.bodySm,
+                    color = colors.textSecondary,
+                )
+            }
+        }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            languageOptions.forEach { (tag, label) ->
+                SegmentedOptionChip(
+                    label = label,
+                    selected = selectedLocale == tag,
+                    onClick = { onSelectLocale(tag) },
+                    horizontalPadding = 12.dp,
+                    modifier = Modifier.widthIn(min = 72.dp),
+                )
+            }
+        }
+    }
+    SettingsScope(R.string.settings_scope_device)
+    SettingsToggle(
+        stringResource(R.string.android_settings_oled_title),
+        stringResource(R.string.android_settings_oled_sub),
+        state.config.oledMode, onToggleOled,
+    )
+}
+
+@Composable
+private fun NotificationSettings(
+    loaded: Boolean,
+    enabled: Boolean,
+    permissionGranted: Boolean,
+    canRequest: Boolean,
+    requestPermission: () -> Unit,
+    onToggle: (Boolean) -> Unit,
+    openChannel: () -> Unit,
+    restoreFocus: Boolean,
+    onFocusRestored: () -> Unit,
+) {
+    if (!loaded) {
+        SettingsHeading(R.string.android_settings_share_notifs)
+        SettingsDetail(stringResource(R.string.android_settings_loading_pref))
+        return
+    }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(restoreFocus) {
+        if (restoreFocus) {
+            focus.requestFocus()
+            onFocusRestored()
+        }
+    }
+    SettingsToggle(
+        stringResource(R.string.android_settings_share_notifs),
+        stringResource(R.string.android_settings_share_notifs_sub),
+        enabled,
+        onCheckedChange = {
+            onToggle(it)
+            if (it && !permissionGranted && canRequest) requestPermission()
+        },
+        modifier = Modifier.focusRequester(focus),
+    )
+    if (enabled && !permissionGranted) {
+        SettingsDetail(
+            stringResource(
+                if (canRequest) R.string.android_settings_notif_perm_ask else R.string.android_settings_notif_perm_blocked,
+            ),
+            error = true,
+        )
+        SettingsButton(
+            if (canRequest) R.string.android_settings_allow_notifs else R.string.android_settings_open_android_settings,
+            requestPermission,
+        )
+    }
+    SettingsLinkRow(
+        stringResource(R.string.android_settings_notif_sound),
+        stringResource(R.string.android_settings_notif_sound_sub),
+        Icons.Rounded.NotificationsActive,
+        openChannel,
+    )
+}
+
+@Composable
+internal fun CarControls(action: LibrarySecondaryAction, onSelect: (LibrarySecondaryAction) -> Unit) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(Icons.Filled.DirectionsCar, contentDescription = null, tint = colors.gold)
+            Column {
+                Text(stringResource(R.string.android_settings_auto_controls), style = type.body, color = colors.textPrimary)
+                Text(
+                    stringResource(R.string.android_settings_auto_controls_sub),
+                    style = type.bodySm,
+                    color = colors.textSecondary,
+                )
+            }
+        }
+        SettingsAutoSecondaryActionChips(
+            selectedAction = action,
+            onSelectAction = onSelect,
+        )
+    }
+}
+
+@Composable
+private fun AccountSettings(state: AppUiState, onOpenChangePassword: () -> Unit, onDisconnect: () -> Unit) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    Surface(
+        color = colors.surface,
+        shape = SoulbeetShapes.md,
+        border = BorderStroke(1.dp, colors.borderSubtle),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = state.config.username.ifBlank { stringResource(R.string.android_settings_connected_account) },
+                style = type.body,
+                color = colors.textPrimary,
+            )
+            Text(
+                text = state.config.serverUrl,
+                style = type.monoSm,
+                color = colors.textMuted,
+            )
+            if (!state.config.offlineOnly) {
+                Spacer(Modifier.size(6.dp))
+                OutlinedButton(
+                    onClick = onOpenChangePassword,
+                    shape = SoulbeetShapes.full,
+                    border = BorderStroke(1.dp, colors.borderDefault),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = null,
+                        tint = colors.accentText,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.android_settings_change_password),
+                        style = type.bodySm,
+                        color = colors.textPrimary,
+                    )
+                }
+            }
+        }
+    }
+    OutlinedButton(
+        onClick = onDisconnect,
+        shape = SoulbeetShapes.full,
+        border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
+    ) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.Logout,
+            contentDescription = null,
+            tint = colors.crimsonText,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(stringResource(R.string.android_settings_disconnect_server), style = type.body, color = colors.crimsonText)
+    }
+}
+
+@Composable
+private fun AccountSharing(
+    state: AppUiState,
+    onToggle: (Boolean) -> Unit,
+    onRetry: () -> Unit,
+    onHistory: () -> Unit,
+) {
+    SettingsScope(R.string.settings_scope_account)
+    val offline = state.config.offlineOnly
+    val error = state.acceptSharesError
+    if (state.acceptShares == null) {
+        SettingsHeading(R.string.android_settings_accept_shares)
+        SettingsDetail(
+            when {
+                offline -> stringResource(R.string.android_settings_accept_shares_offline)
+                error != null -> error
+                else -> stringResource(R.string.android_settings_loading_pref)
+            },
+            error = error != null && !offline,
+        )
+    } else {
+        SettingsToggle(
+            stringResource(R.string.android_settings_accept_shares),
+            stringResource(
+                when {
+                    offline -> R.string.android_settings_accept_shares_offline
+                    state.acceptSharesSaving -> R.string.android_settings_saving
+                    else -> R.string.android_settings_accept_shares_sub
+                },
+            ),
+            state.acceptShares,
+            onToggle,
+            enabled = !offline && !state.acceptSharesLoading && !state.acceptSharesSaving,
+        )
+        if (error != null && !offline) SettingsDetail(error, error = true)
+    }
+    if (error != null && !offline && !state.acceptSharesLoading && !state.acceptSharesSaving) {
+        SettingsButton(R.string.android_common_retry, onRetry)
+    }
+    SettingsLinkRow(
+        stringResource(R.string.android_settings_share_history),
+        stringResource(R.string.android_settings_share_history_sub),
+        Icons.Filled.History,
+        onHistory,
+    )
+}
+
+@Composable
+private fun SyncSettings(
+    state: AppUiState,
+    onTriggerSync: () -> Unit,
+    onDrainOutbox: () -> Unit,
+    onRetryFailedOutbox: () -> Unit,
+) {
+    val outbox = state.outboxSummary
+    SettingsHeading(R.string.android_settings_sync_title)
+    if (outbox == null) {
+        SettingsDetail(stringResource(R.string.android_settings_loading_sync))
+    } else if (outbox.pendingCount > 0uL || outbox.deadLetterCount > 0uL) {
+        SettingsDetail(
+            stringResource(R.string.android_settings_outbox_summary, outbox.pendingCount.toString(), outbox.deadLetterCount.toString()),
+            error = outbox.deadLetterCount > 0uL,
+        )
+    }
+    if (state.config.offlineOnly) {
+        SettingsDetail(stringResource(R.string.android_common_offline_only_mode))
+        return
+    }
+    if (state.isSyncing) {
+        SettingsDetail(stringResource(R.string.android_common_syncing))
+    } else {
+        SettingsButton(R.string.android_settings_sync_now, onTriggerSync)
+    }
+    SettingsButton(R.string.android_settings_sync_changes, onDrainOutbox)
+    if (outbox != null && outbox.deadLetterCount > 0uL) {
+        val colors = LocalSoulbeetColors.current
+        OutlinedButton(
+            onClick = onRetryFailedOutbox,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.55f)),
+        ) {
+            Text(
+                stringResource(R.string.android_settings_retry_failed, outbox.deadLetterCount.toInt()),
+                style = LocalSoulbeetTypography.current.bodySm,
+                color = colors.crimsonText,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun DownloadQuality(state: AppUiState, onSelectQualityProfile: (String) -> Unit) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        val activeQualityKey = state.config.qualityProfileKey
+        val isAutoQuality = activeQualityKey != OfflineSyncWorker.PROFILE_LOSSLESS_FLAC &&
+            activeQualityKey != OfflineSyncWorker.PROFILE_CELLULAR_OPUS_160
+        val isFlac = activeQualityKey == OfflineSyncWorker.PROFILE_LOSSLESS_FLAC
+        val networkStatusLabel = if (state.playback.isUnmeteredNetwork) {
+            stringResource(R.string.android_settings_wifi_lossless)
+        } else {
+            stringResource(R.string.android_settings_cellular_opus)
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = colors.leafText)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(stringResource(R.string.android_settings_quality_title), style = type.body, color = colors.textPrimary)
+                Text(
+                    text = when {
+                        isAutoQuality -> stringResource(R.string.android_settings_quality_auto_sub, networkStatusLabel)
+                        isFlac -> stringResource(R.string.android_settings_quality_flac_sub)
+                        else -> stringResource(R.string.android_settings_quality_opus_sub)
+                    },
+                    style = type.bodySm,
+                    color = colors.textSecondary,
+                )
+            }
+        }
+        SettingsStreamingQualityChips(
+            activeQualityKey = activeQualityKey,
+            onSelectQualityProfile = onSelectQualityProfile,
+        )
+    }
+}
+
+@Composable
+private fun storageSummary(state: AppUiState): String {
+    val stats = state.cacheStats ?: return stringResource(R.string.android_settings_loading_cache)
+    val budget = state.config.cacheMaxAudioBytes ?: stats.maxAudioBytes.toLong()
+    val count = stats.cachedTrackCount.toInt()
+    return stringResource(
+        R.string.android_settings_cache_summary,
+        FormattingUtils.formatCacheBudget(stats.totalAudioBytes.toLong(), budget),
+        pluralStringResource(R.plurals.android_plural_tracks, count, count),
+        FormattingUtils.formatBytes(stats.unpinnedAudioBytes.toLong()),
+    )
+}
+
+@Composable
+private fun StorageWarning() {
+    SettingsDetail(stringResource(R.string.android_settings_storage_full), error = true)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun StorageLimit(
+    state: AppUiState,
+    full: Boolean,
+    onSelect: (Long) -> Unit,
+    onClear: () -> Unit,
+) {
+    SettingsHeading(R.string.android_settings_offline_cache)
+    SettingsDetail(storageSummary(state))
+    state.downloadSettingsError?.let { SettingsDetail(it, error = true) }
+    if (full) StorageWarning()
+    val current = state.config.cacheMaxAudioBytes ?: state.cacheStats?.maxAudioBytes?.toLong() ?: return
+    var pending by rememberSaveable(current) { mutableStateOf<Long?>(null) }
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        for (gb in listOf(1, 2, 4, 8)) {
+            val bytes = gb * 1024L * 1024L * 1024L
+            SegmentedOptionChip(
+                label = "$gb GB",
+                selected = current == bytes,
+                onClick = {
+                    if (bytes < current) pending = bytes else if (bytes > current) onSelect(bytes)
+                },
+                horizontalPadding = 12.dp,
+            )
+        }
+    }
+    SettingsDetail(stringResource(R.string.android_settings_limit_detail))
+    SettingsButton(R.string.android_settings_clear_unpinned, onClear)
+    pending?.let { bytes ->
+        ConfirmSettings(
+            R.string.android_settings_lower_limit,
+            FormattingUtils.formatBytes(current) + " → " + FormattingUtils.formatBytes(bytes) + "\n" +
+                stringResource(R.string.android_settings_lower_detail),
+            R.string.android_common_save,
+            onDismiss = { pending = null },
+            onConfirm = { onSelect(bytes) },
+        )
+    }
+}
+
+@Composable
+internal fun AutomaticDownloads(
+    state: AppUiState,
+    onToggleAutoPinDriveMix: (Boolean) -> Unit,
+    onToggleAutoPinStarred: (Boolean) -> Unit,
+    onToggleAutoPinWeeklyRadar: (Boolean) -> Unit,
+    onToggleAutoPinActiveSeasonal: (Boolean) -> Unit,
+    onToggleWifiOnlyAutoCache: (Boolean) -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    SettingsHeading(R.string.android_settings_auto_download)
+    SettingsToggle(
+        title = stringResource(R.string.android_settings_autopin_wifi),
+        subtitle = stringResource(R.string.android_settings_autopin_wifi_sub),
+        checked = state.config.wifiOnlyAutoCache,
+        onCheckedChange = onToggleWifiOnlyAutoCache,
+    )
+    HorizontalDivider(color = colors.borderSubtle)
+    SettingsToggle(
+        title = stringResource(R.string.android_settings_autopin_drive),
+        subtitle = stringResource(R.string.android_settings_autopin_drive_sub),
+        checked = state.config.autoPinDriveMix,
+        onCheckedChange = onToggleAutoPinDriveMix,
+    )
+    SettingsToggle(
+        title = stringResource(R.string.android_settings_autopin_starred),
+        subtitle = stringResource(R.string.android_settings_autopin_starred_sub),
+        checked = state.config.autoPinStarred,
+        onCheckedChange = onToggleAutoPinStarred,
+    )
+    SettingsToggle(
+        title = stringResource(R.string.android_settings_autopin_radar),
+        subtitle = stringResource(R.string.android_settings_autopin_radar_sub),
+        checked = state.config.autoPinWeeklyRadar,
+        onCheckedChange = onToggleAutoPinWeeklyRadar,
+    )
+    SettingsToggle(
+        title = stringResource(R.string.android_settings_autopin_seasonal),
+        subtitle = stringResource(R.string.android_settings_autopin_seasonal_sub),
+        checked = state.config.autoPinActiveSeasonal,
+        onCheckedChange = onToggleAutoPinActiveSeasonal,
+    )
+}
+
+@Composable
+private fun DownloadLocation(
+    treeUri: String?,
+    revision: Int,
+    onSelect: (Uri?) -> Unit,
+    onPick: (Uri) -> Unit,
+    restoreFocus: Boolean,
+    onFocusRestored: () -> Unit,
+) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val context = LocalContext.current
@@ -1368,8 +1454,12 @@ private fun DownloadLocation(treeUri: String?, revision: Int, onSelect: (Uri?) -
             DeviceAudioStorage.canWrite(context.contentResolver, tree)
         }
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { result ->
-        result?.let(onSelect)
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(restoreFocus) {
+        if (restoreFocus) {
+            focus.requestFocus()
+            onFocusRestored()
+        }
     }
     val unavailable = tree != null && !available
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1402,14 +1492,10 @@ private fun DownloadLocation(treeUri: String?, revision: Int, onSelect: (Uri?) -
             style = type.bodySm,
             color = if (unavailable) colors.crimsonText else colors.textSecondary,
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = {
-                    picker.launch(
+                    onPick(
                         if (tree != null && available) DocumentsContract.buildDocumentUriUsingTree(
                             tree, DocumentsContract.getTreeDocumentId(tree),
                         ) else DeviceAudioStorage.musicFolder,
@@ -1418,7 +1504,7 @@ private fun DownloadLocation(treeUri: String?, revision: Int, onSelect: (Uri?) -
                 shape = SoulbeetShapes.full,
                 border = BorderStroke(1.dp, colors.borderDefault),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).focusRequester(focus),
             ) {
                 Text(
                     text = if (tree == null || !available) {
@@ -1429,23 +1515,19 @@ private fun DownloadLocation(treeUri: String?, revision: Int, onSelect: (Uri?) -
                     style = type.bodySm,
                     color = colors.leafText,
                     textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
             if (tree != null) {
                 TextButton(
                     onClick = { onSelect(null) },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
                     Text(
                         text = stringResource(R.string.android_settings_use_private_storage),
                         style = type.bodySm,
                         color = colors.textPrimary,
                         textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -1496,7 +1578,7 @@ private fun ChangePasswordDialog(
             Text(text = stringResource(R.string.android_settings_change_password), style = type.titleMd, color = colors.textPrimary)
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = stringResource(R.string.android_settings_pw_desc),
                     style = type.bodySm,
@@ -1622,52 +1704,6 @@ private fun ChangePasswordDialog(
     )
 }
 
-@Composable
-private fun AutoPinToggleRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = type.bodySm,
-                color = colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = subtitle,
-                style = type.bodySm,
-                color = colors.textMuted,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = colors.leafInk,
-                checkedTrackColor = colors.leafSolid,
-                uncheckedThumbColor = colors.textMuted,
-                uncheckedTrackColor = colors.surfaceLow,
-            ),
-        )
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SettingsStreamingQualityChips(
@@ -1783,7 +1819,8 @@ internal fun SegmentedOptionChip(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     Surface(
-        onClick = onClick,
+        selected = selected,
+        onClick = { if (!selected) onClick() },
         color = if (selected) colors.leafSurface else colors.surface,
         shape = SoulbeetShapes.full,
         border = BorderStroke(
@@ -1800,9 +1837,6 @@ internal fun SegmentedOptionChip(
                 text = label,
                 style = type.bodySm,
                 color = if (selected) colors.leafText else colors.textSecondary,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
             )
         }
     }

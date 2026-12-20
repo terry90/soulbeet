@@ -7,22 +7,26 @@
   "settings.tab.general": {
     "slot": "settings_rail_tab",
     "max_chars": 24,
-    "context": "Settings rail tab for general preferences and playback"
+    "context": "Settings rail tab for general preferences and playback",
+    "android": "app"
   },
   "settings.tab.library": {
     "slot": "settings_rail_tab",
     "max_chars": 24,
-    "context": "Settings rail tab for library folders and audio quality"
+    "context": "Settings rail tab for library folders and audio quality",
+    "android": "app"
   },
   "settings.tab.discovery": {
     "slot": "settings_rail_tab",
     "max_chars": 24,
-    "context": "Settings rail tab for discovery preferences and taste"
+    "context": "Settings rail tab for discovery preferences and taste",
+    "android": "app"
   },
   "settings.tab.account": {
     "slot": "settings_rail_tab",
     "max_chars": 24,
-    "context": "Settings rail tab for account and connected apps"
+    "context": "Settings rail tab for account and connected apps",
+    "android": "app"
   },
   "settings.tab.users": {
     "slot": "settings_rail_tab",
@@ -32,12 +36,14 @@
   "settings.tab.connections": {
     "slot": "settings_rail_tab",
     "max_chars": 24,
-    "context": "Admin settings rail tab for backend connections"
+    "context": "Admin settings rail tab for backend connections",
+    "android": "app"
   },
   "settings.tab.system": {
     "slot": "settings_rail_tab",
     "max_chars": 24,
-    "context": "Settings rail tab for system health and diagnostics"
+    "context": "Settings rail tab for system health and diagnostics",
+    "android": "app"
   },
   "settings.language.section": {
     "slot": "section_title",
@@ -94,58 +100,37 @@
   "settings.appearance.oled_label": {
     "slot": "setting_label",
     "max_chars": 32,
-    "context": "Toggle label for True-Black OLED display mode",
-    "protected_terms": [
-      "OLED"
-    ]
+    "context": "Toggle label for True-Black OLED display mode"
   },
   "settings.appearance.oled_description": {
     "slot": "setting_description",
     "max_chars": 120,
-    "context": "Helper description for True-Black OLED mode",
-    "protected_terms": [
-      "OLED"
-    ]
+    "context": "Helper description for True-Black OLED mode"
   },
   "settings.appearance.oled_on": {
     "slot": "compact_pill",
     "max_chars": 18,
-    "context": "Active state pill for OLED mode toggle on Desktop",
-    "protected_terms": [
-      "OLED"
-    ]
+    "context": "Active state pill for OLED mode toggle on Desktop"
   },
   "settings.audio.replaygain_label": {
     "slot": "setting_label",
     "max_chars": 32,
-    "context": "Setting label for ReplayGain loudness normalization",
-    "protected_terms": [
-      "ReplayGain"
-    ]
+    "context": "Setting label for ReplayGain loudness normalization"
   },
   "settings.audio.replaygain_aria": {
     "slot": "aria_label",
     "max_chars": 24,
-    "context": "Accessible label for ReplayGain mode segmented control",
-    "protected_terms": [
-      "ReplayGain"
-    ]
+    "context": "Accessible label for ReplayGain mode segmented control"
   },
   "settings.audio.preamp_description": {
     "slot": "setting_description",
     "max_chars": 90,
-    "context": "Helper text for ReplayGain preamp slider",
-    "protected_terms": [
-      "ReplayGain"
-    ]
+    "context": "Helper text for ReplayGain preamp slider"
   },
   "settings.audio.preamp_aria": {
     "slot": "aria_label",
     "max_chars": 44,
-    "context": "Accessible label for ReplayGain preamp range input",
-    "protected_terms": [
-      "ReplayGain"
-    ]
+    "context": "Accessible label for ReplayGain preamp range input"
   },
   "settings.notifications.status_ios": {
     "slot": "setting_description",
@@ -166,10 +151,7 @@
   "settings.desktop.engine_description": {
     "slot": "setting_description",
     "max_chars": 100,
-    "context": "Subtitle describing Desktop audio playback engine capabilities",
-    "protected_terms": [
-      "ReplayGain"
-    ]
+    "context": "Subtitle describing Desktop audio playback engine capabilities"
   },
   "settings.desktop.volume_leveling_label": {
     "slot": "setting_label",
@@ -214,10 +196,7 @@
   "settings.apps.title": {
     "slot": "section_title",
     "max_chars": 40,
-    "context": "Section title for connected MCP applications",
-    "protected_terms": [
-      "MCP"
-    ]
+    "context": "Section for authorizing connected apps"
   },
   "settings.slskd.title": {
     "slot": "section_title",
@@ -231,10 +210,7 @@
   "settings.quality.flac_title": {
     "slot": "setting_label",
     "max_chars": 44,
-    "context": "Setting label for automatic FLAC upgrades",
-    "protected_terms": [
-      "FLAC"
-    ]
+    "context": "Setting label for automatic FLAC upgrades"
   },
   "settings.quality.flac_badge": {
     "slot": "compact_pill",
@@ -267,5 +243,303 @@
     "protected_terms": [
       "QR"
     ]
+  },
+  "settings.notifications.status_pending": {
+    "slot": "setting_description",
+    "max_chars": 104,
+    "context": "Browser alerts for shared music"
+  },
+  "settings.notifications.allow": {
+    "slot": "setting_description",
+    "max_chars": 32,
+    "context": "Browser alerts for shared music"
+  },
+  "settings.notifications.status_failed": {
+    "slot": "setting_description",
+    "max_chars": 96,
+    "context": "Browser alerts for shared music"
+  },
+  "settings.notifications.save_failed": {
+    "slot": "setting_description",
+    "max_chars": 64,
+    "context": "Browser alerts for shared music"
+  },
+  "settings.tab.advanced": {
+    "slot": "settings_rail_tab",
+    "max_chars": 24,
+    "context": "Destination in Settings",
+    "android": "app"
+  },
+  "settings.history.title": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Listening history for pending Discovery picks",
+    "android": "app"
+  },
+  "settings.history.previews": {
+    "slot": "setting_description",
+    "max_chars": 96,
+    "context": "Listening history for pending Discovery picks",
+    "android": "app"
+  },
+  "settings.history.detail": {
+    "slot": "setting_description",
+    "max_chars": 64,
+    "context": "Listening history for pending Discovery picks",
+    "android": "app"
+  },
+  "settings.history.unsupported": {
+    "slot": "setting_description",
+    "max_chars": 64,
+    "context": "Listening history for pending Discovery picks",
+    "android": "app"
+  },
+  "settings.scope.account": {
+    "slot": "settings_scope",
+    "max_chars": 32,
+    "context": "Indicates where the setting applies",
+    "android": "app"
+  },
+  "settings.scope.device": {
+    "slot": "settings_scope",
+    "max_chars": 32,
+    "context": "Indicates where the setting applies",
+    "android": "app"
+  },
+  "settings.advanced.volume": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Advanced preferences",
+    "android": "app"
+  },
+  "settings.advanced.queue": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Advanced preferences",
+    "android": "app"
+  },
+  "settings.advanced.mixes": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Advanced preferences",
+    "android": "app"
+  },
+  "settings.advanced.ratings": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Advanced preferences",
+    "android": "app"
+  },
+  "settings.advanced.changed": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Advanced preferences",
+    "android": "app"
+  },
+  "settings.advanced.reset": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Advanced preferences",
+    "android": "app"
+  },
+  "settings.history.save_failed": {
+    "slot": "setting_description",
+    "max_chars": 112,
+    "context": "Listening history for pending Discovery picks"
+  },
+  "settings.desktop.device": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Desktop device preferences"
+  },
+  "settings.desktop.disconnect_detail": {
+    "slot": "setting_description",
+    "max_chars": 120,
+    "context": "Desktop device preferences"
+  },
+  "settings.desktop.offline": {
+    "slot": "setting_description",
+    "max_chars": 96,
+    "context": "Desktop device preferences"
+  },
+  "settings.desktop.storage_full": {
+    "slot": "setting_description",
+    "max_chars": 96,
+    "context": "Desktop device preferences"
+  },
+  "settings.desktop.save_failed": {
+    "slot": "setting_description",
+    "max_chars": 96,
+    "context": "Desktop device preferences"
+  },
+  "settings.desktop.files": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Desktop device preferences"
+  },
+  "settings.desktop.history_share": {
+    "slot": "setting_description",
+    "max_chars": 152,
+    "context": "Listening history for pending Discovery picks"
+  },
+  "settings.desktop.storage_limit": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Desktop device preferences"
+  },
+  "settings.desktop.storage_info": {
+    "slot": "setting_description",
+    "max_chars": 144,
+    "context": "Desktop device preferences"
+  },
+  "settings.desktop.limit_too_low": {
+    "slot": "setting_description",
+    "max_chars": 96,
+    "context": "Desktop device preferences"
+  },
+  "settings.desktop.sync_failed": {
+    "slot": "setting_description",
+    "max_chars": 96,
+    "context": "Desktop device preferences"
+  },
+  "settings.endless.offline": {
+    "slot": "setting_description",
+    "max_chars": 96,
+    "context": "Queue continuation preferences and sync"
+  },
+  "settings.endless.failed": {
+    "slot": "setting_description",
+    "max_chars": 120,
+    "context": "Queue continuation preferences and sync"
+  },
+  "settings.endless.conflict": {
+    "slot": "setting_description",
+    "max_chars": 120,
+    "context": "Queue continuation preferences and sync"
+  },
+  "settings.endless.unavailable": {
+    "slot": "setting_label",
+    "max_chars": 64,
+    "context": "Queue continuation preferences and sync"
+  },
+  "settings.endless.keep_local": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Queue continuation preferences and sync"
+  },
+  "settings.endless.use_server": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Queue continuation preferences and sync"
+  },
+  "settings.save.conflict": {
+    "slot": "setting_description",
+    "max_chars": 96,
+    "context": "Personal settings"
+  },
+  "settings.volume.consistent": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Personal settings"
+  },
+  "settings.load_failed": {
+    "slot": "setting_label",
+    "max_chars": 64,
+    "context": "Personal settings"
+  },
+  "settings.history.sharing": {
+    "slot": "setting_description",
+    "max_chars": 144,
+    "context": "Listening history for pending Discovery picks"
+  },
+  "settings.history.stop": {
+    "slot": "setting_description",
+    "max_chars": 112,
+    "context": "Listening history for pending Discovery picks"
+  },
+  "settings.history.retry": {
+    "slot": "setting_description",
+    "max_chars": 120,
+    "context": "Listening history for pending Discovery picks"
+  },
+  "settings.history.summary": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Listening history for pending Discovery picks"
+  },
+  "settings.advanced.empty": {
+    "slot": "setting_label",
+    "max_chars": 64,
+    "context": "Advanced preferences"
+  },
+  "settings.advanced.mix_details": {
+    "slot": "setting_label",
+    "max_chars": 64,
+    "context": "Advanced preferences"
+  },
+  "settings.appearance.theme": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Personal settings"
+  },
+  "settings.quality.quick_play": {
+    "slot": "setting_description",
+    "max_chars": 104,
+    "context": "Personal settings"
+  },
+  "settings.sharing.change_rule": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Library sharing and ratings"
+  },
+  "settings.sharing.rule_all": {
+    "slot": "setting_label",
+    "max_chars": 192,
+    "context": "Library sharing and ratings"
+  },
+  "settings.sharing.rule_keep": {
+    "slot": "setting_label",
+    "max_chars": 160,
+    "context": "Library sharing and ratings"
+  },
+  "settings.discovery.last_mix": {
+    "slot": "setting_description",
+    "max_chars": 96,
+    "context": "Editing Discovery mix settings"
+  },
+  "settings.discovery.remove_warning": {
+    "slot": "setting_description",
+    "max_chars": 184,
+    "context": "Editing Discovery mix settings"
+  },
+  "settings.discovery.edit_mixes": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Editing Discovery mix settings"
+  },
+  "settings.discovery.choose_mix": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Editing Discovery mix settings"
+  },
+  "settings.discovery.shorten": {
+    "slot": "setting_description",
+    "max_chars": 184,
+    "context": "Editing Discovery mix settings"
+  },
+  "settings.discovery.invalid_name": {
+    "slot": "setting_description",
+    "max_chars": 64,
+    "context": "Editing Discovery mix settings"
+  },
+  "settings.discovery.playlist_failed": {
+    "slot": "setting_description",
+    "max_chars": 96,
+    "context": "Editing Discovery mix settings"
+  },
+  "settings.discovery.history_on": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Listening history for pending Discovery picks"
   }
 }

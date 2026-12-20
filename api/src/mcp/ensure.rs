@@ -1372,7 +1372,7 @@ mod tests {
         );
         assert_eq!(
             error["user_action"],
-            json!({"code": "add_folder", "what": "Set your library folder", "where": "Settings > Library"})
+            json!({"code": "add_folder", "what": "Set your library folder", "where": "Settings > My Library"})
         );
         assert_eq!(error["next"], json!([]));
     }

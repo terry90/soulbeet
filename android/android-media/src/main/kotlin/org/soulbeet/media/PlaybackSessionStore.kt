@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import org.soulbeet.core.FfiActiveDiscoveryPlay
 import org.soulbeet.core.FfiPersistedPlaybackSession
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.corebindings.CoreClient
@@ -19,6 +20,7 @@ data class RestoredPlaybackSession(
     val startPositionMs: Long,
     val sourceLabel: String?,
     val shuffleOrder: List<Int> = emptyList(),
+    val continuation: PlaybackContinuation? = null,
 )
 
 /** Captured on the player thread. All indices refer to occurrences in the raw queue. */
@@ -30,6 +32,7 @@ internal data class SessionSnapshot(
     val sourceLabel: String?,
     val shuffleOrder: List<Int> = emptyList(),
     val endlessIndices: List<Int> = emptyList(),
+    val activePlay: FfiActiveDiscoveryPlay? = null,
 ) {
     companion object {
         val CLEARED = SessionSnapshot(emptyList(), 0, 0L, false, null)
@@ -59,6 +62,7 @@ object PlaybackSessionStore {
                     nowUnixSec = now,
                     shuffleOrder = snapshot.shuffleOrder,
                     endlessIndices = snapshot.endlessIndices,
+                    activePlay = snapshot.activePlay,
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -86,6 +90,7 @@ object PlaybackSessionStore {
         nowUnixSec: Long = System.currentTimeMillis() / 1_000L,
         shuffleOrder: List<Int> = emptyList(),
         endlessIndices: List<Int> = emptyList(),
+        activePlay: FfiActiveDiscoveryPlay? = null,
     ) {
         core.savePlaybackSession(
             FfiPersistedPlaybackSession(
@@ -97,6 +102,7 @@ object PlaybackSessionStore {
                 updatedAt = nowUnixSec,
                 shuffleOrder = shuffleOrder.map { it.toUInt() },
                 endlessIndices = endlessIndices.map { it.toUInt() },
+                activePlay = activePlay,
             ),
         )
     }
@@ -179,6 +185,7 @@ object PlaybackSessionStore {
             items = items,
             startIndex = remapped[targetRaw],
             startPositionMs = position,
+            continuation = if (targetRaw == savedIndex) PlaybackContinuation(saved.activePlay) else null,
             sourceLabel = saved.sourceLabel,
             shuffleOrder = shuffle?.map { remapped[it] }?.filter { it >= 0 }.orEmpty(),
         )

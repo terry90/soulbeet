@@ -31,6 +31,17 @@ For changes to stored data, add a test that writes the old format and reads it t
 
 On Android, install the new APK over a populated earlier build on an emulator without clearing storage. Check Library, playback state and refresh after restart.
 
+### Verifying listener settings
+
+Use authenticated `GET /api/settings` to read account choices. Send only changed fields in the `update` object of `POST /api/settings`. A change to `scrobble_discovery_previews` needs both `expected_user_id` and `expected_scrobble_discovery_generation` from the last confirmed state. Reload stale values before asking the listener to decide again. Missing consent fields on older servers grant no permission.
+
+The player sends qualifying previews to Soulbeet even with direct streaming. The server claims each account and play ID before sending to Navidrome. It does not retry an uncertain submission after the claim. A raw Subsonic client using the proxy has no play ID or consent version. The proxy checks current permission for permanent reports and suppresses live preview announcements.
+
+- Compare a fresh account with an upgraded one that has no settings row and one with custom mixes and one-star deletion enabled. Check the [expected defaults](configuration.md#settings-in-the-web-ui). Opening a section or following a link should cause no preference writes. Change music variety on one device and queue timing on another, then reload both.
+- For [preview history](clients.md#discovery-previews-in-listening-history), use a disposable library. Compare direct and proxied streaming. Count requests to `POST /api/client/discovery-play`, upstream submissions and actual Navidrome play counts. A successful response alone does not establish that the listen was recorded. Check short skips, Keep during playback, Drop before sync, handoff and a genuine replay. Expect no preview Now Playing submissions.
+- With a preview queued offline, turn history off and on from another device. Reconnect twice. The old play must stay unsent and a simultaneous favorite or rating must sync. Check `pending_discovery_plays` separately from `mutation_outbox`. Repeat with a different login and an older server.
+- On Android, try metered Wi-Fi and a full audio cache. Attempt to lower the limit below the size of manual downloads. Verify the app rejects the reduction and leaves the previous limit in place. Upgrade a device already over budget and check that downloads pause while saved songs remain playable. Include a shared folder containing an unrelated file.
+
 ## Running the server and web UI from source
 
 1. Install Rust, the Dioxus CLI (`dioxus-cli`), Node.js and npm.

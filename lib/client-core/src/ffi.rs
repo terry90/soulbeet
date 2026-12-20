@@ -10,7 +10,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::connect::ConnectState;
-use crate::endless::EndlessSettings;
+use crate::endless::{EndlessSettings, FfiEndlessSync};
 use crate::error::CoreError;
 use crate::models::{
     AudioQualityProfile, AutoBrowseGroupKind, AutoBrowseKind, AutoBrowseNode, CachePolicy,
@@ -31,7 +31,7 @@ use crate::share::{
 use crate::transfers::{
     TransferEvent, TransferGroup, TransferItem, TransferSnapshot, TransferState,
 };
-use crate::SoulbeetCore;
+use crate::{ActiveDiscoveryPlay, SoulbeetCore};
 use shared::download::{
     AcquireAndPlayEvent, AcquireAndPlayStage, AsIsTagOverrides, AutoDownloadEvent,
     DownloadableGroup, ImportChoice, ManualReason, MatchCandidate, MatchChoices, MatchKind,
@@ -71,6 +71,8 @@ pub enum FfiError {
     InvalidInput { detail: String },
     #[error("internal runtime error: {detail}")]
     Internal { detail: String },
+    #[error("audio storage limit reached")]
+    AudioStorageFull,
 }
 
 impl From<CoreError> for FfiError {
@@ -91,6 +93,7 @@ impl From<CoreError> for FfiError {
             CoreError::Io(e) => Self::Io {
                 detail: e.to_string(),
             },
+            CoreError::AudioStorageFull => Self::AudioStorageFull,
             CoreError::Url(e) => Self::Url {
                 detail: e.to_string(),
             },
@@ -304,6 +307,8 @@ pub struct FfiClientBootstrap {
     pub auto_delete_enabled: bool,
     pub discovery_enabled: bool,
     pub locale: Option<String>,
+    pub scrobble_discovery_previews: Option<bool>,
+    pub scrobble_discovery_generation: Option<i64>,
 }
 
 impl From<ClientBootstrapDto> for FfiClientBootstrap {
@@ -317,8 +322,19 @@ impl From<ClientBootstrapDto> for FfiClientBootstrap {
             auto_delete_enabled: v.auto_delete_enabled,
             discovery_enabled: v.discovery_enabled,
             locale: v.locale,
+            scrobble_discovery_previews: v.scrobble_discovery_previews,
+            scrobble_discovery_generation: v.scrobble_discovery_generation,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Record)]
+pub struct FfiDiscoveryHistory {
+    pub server: String,
+    pub user_id: String,
+    pub session_id: String,
+    pub enabled: bool,
+    pub generation: i64,
 }
 
 // ============================================================================
@@ -849,6 +865,18 @@ impl From<TrackPage> for FfiTrackPage {
 // Outbox & Curation DTOs
 // ============================================================================
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record, sqlx::FromRow)]
+pub struct FfiDiscoveryPlay {
+    pub play_id: String,
+    pub song_id: String,
+    pub discovery_track_id: Option<String>,
+    pub started_at_ms: i64,
+    pub generation: i64,
+    pub expected_user_id: String,
+    pub expected_server: String,
+    pub expected_session_id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiOutboxMutation {
     Scrobble {
@@ -1360,6 +1388,54 @@ impl From<VoiceMatchResult> for FfiVoiceMatchResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiActiveDiscoveryPlay {
+    pub play_id: String,
+    pub song_id: String,
+    pub discovery_track_id: Option<String>,
+    pub started_at_ms: i64,
+    pub expected_server: String,
+    pub expected_user_id: String,
+    pub generation: Option<i64>,
+    pub is_preview: Option<bool>,
+    pub listened_ms: u64,
+    pub submitted: bool,
+}
+
+impl From<FfiActiveDiscoveryPlay> for ActiveDiscoveryPlay {
+    fn from(v: FfiActiveDiscoveryPlay) -> Self {
+        Self {
+            play_id: v.play_id,
+            song_id: v.song_id,
+            discovery_track_id: v.discovery_track_id,
+            started_at_ms: v.started_at_ms,
+            expected_server: v.expected_server,
+            expected_user_id: v.expected_user_id,
+            generation: v.generation,
+            is_preview: v.is_preview,
+            listened_ms: v.listened_ms,
+            submitted: v.submitted,
+        }
+    }
+}
+
+impl From<ActiveDiscoveryPlay> for FfiActiveDiscoveryPlay {
+    fn from(v: ActiveDiscoveryPlay) -> Self {
+        Self {
+            play_id: v.play_id,
+            song_id: v.song_id,
+            discovery_track_id: v.discovery_track_id,
+            started_at_ms: v.started_at_ms,
+            expected_server: v.expected_server,
+            expected_user_id: v.expected_user_id,
+            generation: v.generation,
+            is_preview: v.is_preview,
+            listened_ms: v.listened_ms,
+            submitted: v.submitted,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiPersistedPlaybackSession {
     pub queue_track_ids: Vec<String>,
     pub current_index: u32,
@@ -1371,6 +1447,8 @@ pub struct FfiPersistedPlaybackSession {
     pub shuffle_order: Vec<u32>,
     #[uniffi(default = [])]
     pub endless_indices: Vec<u32>,
+    #[uniffi(default = None)]
+    pub active_play: Option<FfiActiveDiscoveryPlay>,
 }
 
 impl From<FfiPersistedPlaybackSession> for PersistedPlaybackSession {
@@ -1384,6 +1462,7 @@ impl From<FfiPersistedPlaybackSession> for PersistedPlaybackSession {
             updated_at: v.updated_at,
             shuffle_order: v.shuffle_order,
             endless_indices: v.endless_indices,
+            active_play: v.active_play.map(Into::into),
         }
     }
 }
@@ -1399,6 +1478,7 @@ impl From<PersistedPlaybackSession> for FfiPersistedPlaybackSession {
             updated_at: v.updated_at,
             shuffle_order: v.shuffle_order,
             endless_indices: v.endless_indices,
+            active_play: v.active_play.map(Into::into),
         }
     }
 }
@@ -1497,6 +1577,8 @@ pub struct FfiPlaybackSnapshot {
     pub queue_tracks: Vec<FfiConnectQueueItem>,
     pub queue_tracks_offset: u32,
     pub endless: bool,
+    #[uniffi(default = None)]
+    pub active_play: Option<FfiActiveDiscoveryPlay>,
 }
 
 fn validate_volume(volume: f32) -> Result<f32, FfiError> {
@@ -1536,6 +1618,7 @@ impl TryFrom<FfiPlaybackSnapshot> for PlaybackSnapshotDto {
             queue_tracks: v.queue_tracks.into_iter().map(Into::into).collect(),
             queue_tracks_offset: v.queue_tracks_offset as usize,
             endless: v.endless,
+            active_play: v.active_play.map(Into::into),
             suffix: None,
             content_type: None,
         })
@@ -1567,6 +1650,7 @@ impl From<PlaybackSnapshotDto> for FfiPlaybackSnapshot {
             queue_tracks: v.queue_tracks.into_iter().map(Into::into).collect(),
             queue_tracks_offset: u32::try_from(v.queue_tracks_offset).unwrap_or(u32::MAX),
             endless: v.endless,
+            active_play: v.active_play.map(Into::into),
         }
     }
 }
@@ -1886,6 +1970,12 @@ pub struct FfiEndlessSettings {
     pub batch_size: u32,
     pub trigger_remaining: u32,
     pub include_discovery: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiEndlessState {
+    pub settings: FfiEndlessSettings,
+    pub sync: FfiEndlessSync,
 }
 
 impl From<EndlessSettings> for FfiEndlessSettings {
@@ -3678,8 +3768,7 @@ impl SoulbeetCoreHandle {
         let core = self.core.clone();
         let native_auth: Option<SoulbeetAuth> = auth.into();
         self.run_async_uninterruptible(async move {
-            core.set_soulbeet_auth(native_auth).await;
-            Ok(())
+            core.replace_auth(native_auth).await.map_err(FfiError::from)
         })
         .await
     }
@@ -3711,6 +3800,36 @@ impl SoulbeetCoreHandle {
         self.run_async(async move {
             let dto = core.fetch_bootstrap().await.map_err(FfiError::from)?;
             Ok(dto.map(Into::into))
+        })
+        .await
+    }
+
+    pub fn discovery_history_sync(&self) -> Option<FfiDiscoveryHistory> {
+        self.core.discovery_history_sync()
+    }
+
+    pub async fn discovery_history(&self) -> Result<Option<FfiDiscoveryHistory>, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move { core.discovery_history().await.map_err(FfiError::from) })
+            .await
+    }
+
+    pub async fn refresh_discovery_history(&self) -> Result<Option<FfiDiscoveryHistory>, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move { core.refresh_discovery_history().await.map_err(FfiError::from) })
+            .await
+    }
+
+    pub async fn set_discovery_history(
+        &self,
+        expected: FfiDiscoveryHistory,
+        enabled: bool,
+    ) -> Result<FfiDiscoveryHistory, FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            core.set_discovery_history(expected, enabled)
+                .await
+                .map_err(FfiError::from)
         })
         .await
     }
@@ -4081,6 +4200,7 @@ impl SoulbeetCoreHandle {
         let native_profile: AudioQualityProfile = profile.into();
         let (downloaded, maybe_stats) = self
             .run_async_cooperative(|cancel| async move {
+                let evictions = core.cache().audio_evictions();
                 let ids = core
                     .prefetch_queue_cancellable(
                         &queue_track_ids,
@@ -4091,7 +4211,7 @@ impl SoulbeetCoreHandle {
                     )
                     .await
                     .map_err(FfiError::from)?;
-                let stats = if ids.is_empty() {
+                let stats = if ids.is_empty() && core.cache().audio_evictions() == evictions {
                     None
                 } else {
                     Some(FfiCacheStats::from(
@@ -4116,11 +4236,12 @@ impl SoulbeetCoreHandle {
         let native_profile: AudioQualityProfile = profile.into();
         let (completed, maybe_stats) = self
             .run_async_cooperative(|cancel| async move {
+                let evictions = core.cache().audio_evictions();
                 let ids = core
                     .run_auto_cache_rules_cancellable(&native_profile, is_wifi, &cancel)
                     .await
                     .map_err(FfiError::from)?;
-                let stats = if ids.is_empty() {
+                let stats = if ids.is_empty() && core.cache().audio_evictions() == evictions {
                     None
                 } else {
                     Some(FfiCacheStats::from(
@@ -4238,6 +4359,21 @@ impl SoulbeetCoreHandle {
         Ok(evicted)
     }
 
+    pub async fn clear_unpinned_cache(&self) -> Result<u64, FfiError> {
+        let core = self.core.clone();
+        let (evicted, stats) = self
+            .run_async_uninterruptible(async move {
+                let evicted = core.cache().clear_unpinned_cache().await.map_err(FfiError::from)?;
+                let stats = core.cache_stats().await.map_err(FfiError::from)?;
+                Ok((evicted as u64, FfiCacheStats::from(stats)))
+            })
+            .await?;
+        if evicted > 0 {
+            self.emit_cache_changed(stats);
+        }
+        Ok(evicted)
+    }
+
     pub async fn cache_stats(&self) -> Result<FfiCacheStats, FfiError> {
         let core = self.core.clone();
         self.run_async(async move {
@@ -4319,6 +4455,36 @@ impl SoulbeetCoreHandle {
     }
 
     // --- Outbox & Curation ---
+
+    pub async fn classify_discovery(&self, track_id: String) -> Result<Option<bool>, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move {
+            core.classify_discovery(&track_id)
+                .await
+                .map_err(FfiError::from)
+        })
+        .await
+    }
+
+    pub async fn enqueue_discovery_play(&self, play: FfiDiscoveryPlay) -> Result<bool, FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            core.enqueue_discovery_play(play)
+                .await
+                .map_err(FfiError::from)
+        })
+        .await
+    }
+
+    pub async fn drain_discovery_plays(&self) -> Result<Option<i64>, FfiError> {
+        let core = self.core.clone();
+        self.run_async_cooperative(|cancel| async move {
+            core.drain_discovery_plays_cancellable(&cancel)
+                .await
+                .map_err(FfiError::from)
+        })
+        .await
+    }
 
     pub async fn enqueue_mutation(&self, mutation: FfiOutboxMutation) -> Result<i64, FfiError> {
         let core = self.core.clone();
@@ -4942,28 +5108,23 @@ impl SoulbeetCoreHandle {
         .await
     }
 
-    pub async fn get_endless_settings(&self) -> Result<FfiEndlessSettings, FfiError> {
-        let core = self.core.clone();
-        self.run_async(async move {
-            core.get_endless_settings()
-                .await
-                .map(Into::into)
-                .map_err(FfiError::from)
-        })
-        .await
-    }
-
-    pub async fn update_endless_settings(
+    pub async fn sync_endless_settings(
         &self,
-        settings: FfiEndlessSettings,
-    ) -> Result<FfiEndlessSettings, FfiError> {
+        previous: FfiEndlessSettings,
+        edit: Option<FfiEndlessSettings>,
+        replay: bool,
+        use_local: Option<bool>,
+    ) -> Result<FfiEndlessState, FfiError> {
         let core = self.core.clone();
-        let native_settings: EndlessSettings = settings.into();
         self.run_async_uninterruptible(async move {
-            core.update_endless_settings(native_settings)
+            let state = core
+                .sync_endless_settings(previous.into(), edit.map(Into::into), replay, use_local)
                 .await
-                .map(Into::into)
-                .map_err(FfiError::from)
+                .map_err(FfiError::from)?;
+            Ok(FfiEndlessState {
+                settings: state.settings.into(),
+                sync: state.sync,
+            })
         })
         .await
     }

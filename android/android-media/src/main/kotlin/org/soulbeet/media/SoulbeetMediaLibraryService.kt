@@ -86,6 +86,7 @@ internal data class HydratedQueueResult(
     val startPositionMs: Long,
     val shuffleOrder: List<Int> = emptyList(),
     val isResumption: Boolean = false,
+    val continuation: PlaybackContinuation? = null,
 )
 
 internal data class PendingPinnedShuffle(
@@ -1160,7 +1161,7 @@ internal object MediaLibraryResolver {
         baseContext: TrackActionContext,
         freshTrack: FfiTrack,
     ): TrackActionContext {
-        val discoveryTracks = if (baseContext.isPendingDiscovery && !freshTrack.isDiscovery && !freshTrack.starred) {
+        val discoveryTracks = if (freshTrack.isDiscovery || (baseContext.isPendingDiscovery && !freshTrack.starred)) {
             runCatching { core.listDiscoveryTriage(pendingOnly = false) }.getOrDefault(emptyList())
         } else {
             emptyList()
@@ -1333,6 +1334,7 @@ internal object MediaLibraryResolver {
             startPositionMs = restored.startPositionMs,
             shuffleOrder = restored.shuffleOrder,
             isResumption = true,
+            continuation = restored.continuation,
         )
     }
 
@@ -1402,7 +1404,10 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val repository: SoulbeetMediaRepository = SoulbeetMediaRepository.shared
-    private val scrobbleTracker = ScrobbleTracker()
+    private val scrobbleTracker = ScrobbleTracker(
+        history = { runCatching { coreOrNull()?.discoveryHistorySync() }.getOrNull() },
+    )
+    private var continuation: PlaybackContinuation? = null
     private val searchResultCache = BoundedSearchCache()
     private val offlineBrowsers = java.util.concurrent.ConcurrentHashMap.newKeySet<MediaSession.ControllerInfo>()
     private val replayGainAudioProcessor = ReplayGainAudioProcessor()
@@ -1498,6 +1503,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
     override fun onCreate() {
         super.onCreate()
+        repository.transferClock = scrobbleTracker::freezeTransfer
         setMediaNotificationProvider(SoulbeetMediaNotificationProvider(this))
 
         val monitor = NetworkQualityMonitor(this) { isUnmetered ->
@@ -1709,21 +1715,22 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         serviceScope.launch {
             repository.playbackState
                 .map {
-                    Triple(
-                        it.endlessBatchSize,
-                        it.endlessTriggerRemaining,
+                    FfiEndlessSettings(
+                        it.endlessEnabled,
+                        parseEndlessFeel(it.endlessFeel),
+                        it.endlessBatchSize.toUInt(),
+                        it.endlessTriggerRemaining.toUInt(),
                         it.endlessIncludeDiscovery,
                     )
                 }
                 .distinctUntilChanged()
                 .drop(1)
-                .collect { (batchSize, triggerRemaining, includeDiscovery) ->
-                    endlessBatchSize = batchSize.coerceIn(MIN_ENDLESS_BATCH_SIZE, MAX_ENDLESS_BATCH_SIZE)
-                    endlessTriggerRemaining = triggerRemaining.coerceIn(
-                        MIN_ENDLESS_TRIGGER_REMAINING,
-                        MAX_ENDLESS_TRIGGER_REMAINING,
-                    )
-                    endlessIncludeDiscovery = includeDiscovery
+                .collect { settings ->
+                    endlessEnabled = settings.enabled
+                    endlessFeel = settings.feel
+                    endlessBatchSize = settings.batchSize.toInt()
+                    endlessTriggerRemaining = settings.triggerRemaining.toInt()
+                    endlessIncludeDiscovery = settings.includeDiscovery
                 }
         }
 
@@ -1826,6 +1833,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        repository.transferClock = null
         sleepTimerController?.onDestroy()
         sleepTimerController = null
         networkQualityMonitor?.stop()
@@ -2091,6 +2099,11 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 lastEndlessFailureMs = 0L
                 lastShuffleOrder = null
                 val wantPinnedShuffle = player?.shuffleModeEnabled == true || preparedPin != null
+                continuation = when {
+                    resolved.isResumption -> resolved.continuation
+                    controller.packageName == packageName -> PlaybackContinuation.from(mediaItems.getOrNull(startIndex))
+                    else -> null
+                }
                 if (resolved.isResumption) {
                     prepareRestoredShuffle(resolved.items, resolved.shuffleOrder)
                 } else if (wantPinnedShuffle && resolved.items.isNotEmpty()) {
@@ -2180,6 +2193,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 if (!transportIntent.isCurrent(request)) {
                     throw UnsupportedOperationException("Playback resumption superseded")
                 }
+                continuation = restored.continuation
                 prepareRestoredShuffle(restored.items, restored.shuffleOrder)
                 MediaSession.MediaItemsWithStartPosition(
                     restored.items,
@@ -2271,6 +2285,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
         if (!canRestore()) return SessionResult(SessionError.INFO_CANCELLED)
         if (restored != null) {
+            continuation = restored.continuation
             prepareRestoredShuffle(restored.items, restored.shuffleOrder)
             installingPhoneQueue = true
             try {
@@ -2346,6 +2361,10 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             contextProvider = { localizedContext() },
             onUpdateTrackContext = { updated ->
                 trackContextGeneration++
+                if (updated != null && currentTrackContext?.isPendingDiscovery == true) {
+                    confirmPreview(updated.trackId, updated.discoveryTrackId)
+                    repository.updatePlay(scrobbleTracker.snapshot())
+                }
                 currentTrackContext = updated
                 if (updated != null) {
                     repository.updateTrackContext(updated)
@@ -2597,9 +2616,8 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 playWhenReady = currentPlayer.playWhenReady,
             )
 
-            scrobbleTracker.onPlayingStateChanged(isPlaying, durMs)?.let { event ->
-                dispatchScrobbleEvent(event)
-            }
+            scrobbleTracker.onPlayingStateChanged(isPlaying, durMs)?.let(::dispatchScrobbleEvent)
+            repository.updatePlay(scrobbleTracker.snapshot())
 
             if (isPlaying) {
                 if (untouchedPhoneQueue != null) maybeTriggerEndlessRefill(currentPlayer, autoResumeIfEnded = false)
@@ -2735,6 +2753,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         mediaItem: MediaItem?,
         reason: Int = Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
     ) {
+        scrobbleTracker.onPlayingStateChanged(false)?.let(::dispatchScrobbleEvent)
+        val resume = continuation
+        continuation = null
         val prevTrackId = pendingTransitionPrevTrackId ?: lastActiveTrackId
         val prevPositionMs = pendingTransitionPrevPositionMs ?: lastActivePositionMs
         val prevDurationMs = pendingTransitionPrevDurationMs ?: lastActiveTrackDurationMs
@@ -2804,7 +2825,11 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             trackId = baseContext.trackId,
             durationMs = durationMs,
             isPlaying = currentPlayer.isPlaying,
-            isPendingDiscovery = baseContext.isPendingDiscovery,
+            // A queued preview may have been kept during an earlier occurrence.
+            isPendingDiscovery = true.takeIf { resume?.wasPreview == true },
+            discoveryTrackId = baseContext.discoveryTrackId,
+            resumed = resume != null,
+            activePlay = resume?.activePlay,
         )
 
         val resolvedOfflineCached = dataSourceFactory?.isPinnedLocalFile(baseContext.trackId)
@@ -2812,6 +2837,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
         repository.updateActiveTrack(
             trackId = baseContext.trackId,
+            activePlay = scrobbleTracker.snapshot(),
             title = mediaItem.mediaMetadata.title?.toString().orEmpty(),
             artist = mediaItem.mediaMetadata.artist?.toString().orEmpty(),
             album = extras?.getString(AutoBrowseTree.EXTRA_RAW_ALBUM_NAME)
@@ -2868,6 +2894,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
         val deferPrefetch = installingPhoneQueue
         trackRefreshJob = serviceScope.launch(Dispatchers.IO) {
+            val initialSync = repository.mixesSyncVersion.value
             val freshTrack = runCatching { core.getTrack(baseContext.trackId) }.getOrNull()
             if (freshTrack != null) {
                 val refreshedContext = MediaLibraryResolver.refreshTrackActionContext(
@@ -2882,7 +2909,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     albumPeak = freshTrack.rgAlbumPeak,
                 ).takeUnless { it.isEmpty() }
                 withContext(Dispatchers.Main.immediate) {
-                    if (trackContextGeneration == expectedGeneration &&
+                    if (trackContextGeneration == expectedGeneration && coreOrNull() === core &&
                         currentTrackContext?.trackId == refreshedContext.trackId
                     ) {
                         currentTrackContext = refreshedContext
@@ -2891,8 +2918,13 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                             updateReplayGainTarget(player)
                         }
                         if (refreshedContext.isPendingDiscovery) {
-                            scrobbleTracker.markPendingDiscovery(refreshedContext.trackId)
+                            confirmPreview(
+                                refreshedContext.trackId,
+                                refreshedContext.discoveryTrackId,
+                            )
                         }
+                        scrobbleTracker.onTick()?.let(::dispatchScrobbleEvent)
+                        repository.updatePlay(scrobbleTracker.snapshot())
                         repository.updateTrackContext(refreshedContext)
                         refreshActiveMetadata(refreshedContext)
                         publishControllerCustomLayouts(
@@ -2903,28 +2935,75 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 }
             }
 
+            if (freshTrack == null && baseContext.isPendingDiscovery) {
+                withContext(Dispatchers.Main.immediate) {
+                    if (trackContextGeneration == expectedGeneration && coreOrNull() === core) {
+                        confirmPreview(baseContext.trackId, baseContext.discoveryTrackId)
+                        repository.updatePlay(scrobbleTracker.snapshot())
+                    }
+                }
+            } else if (freshTrack?.isDiscovery != true) {
+                launch { resolvePlayOrigin(core, baseContext.trackId, expectedGeneration, initialSync) }
+            }
             if (deferPrefetch) repository.playbackState.first { it.isPlaying }
             if (!core.isOfflineOnly() && extras?.getBoolean(AutoBrowseTree.EXTRA_OFFLINE_ONLY) != true) {
                 if (upcomingCoverArtIds.isNotEmpty()) {
                     prefetchCoverArtAsync(core, upcomingCoverArtIds)
                 }
                 if (prefetchQueueIds.isNotEmpty()) {
-                    val isWifi = networkQualityMonitor?.isUnmetered?.value
-                        ?: OfflineSyncWorker.isUnmeteredConnection(applicationContext)
-                    val effectiveQuality = resolveEffectiveAudioQuality(
-                        profileKey = repository.playbackState.value.qualityProfileKey,
-                        isUnmetered = isWifi,
-                    )
                     runCatching {
-                        core.prefetchQueue(
-                            queueTrackIds = prefetchQueueIds,
-                            currentIndex = prefetchCursorIdx.toUInt(),
-                            profile = effectiveQuality,
-                            isWifi = isWifi,
-                        )
+                        networkQualityMonitor?.prefetch { unmetered ->
+                            val effectiveQuality = resolveEffectiveAudioQuality(
+                                profileKey = repository.playbackState.value.qualityProfileKey,
+                                isUnmetered = unmetered,
+                            )
+                            core.prefetchQueue(
+                                queueTrackIds = prefetchQueueIds,
+                                currentIndex = prefetchCursorIdx.toUInt(),
+                                profile = effectiveQuality,
+                                isWifi = unmetered,
+                            )
+                        }
                     }
                 }
             }
+        }
+    }
+
+    private fun confirmPreview(trackId: String, discoveryTrackId: String? = null) {
+        val firstConfirmation = !scrobbleTracker.isCurrentTrackDiscovery()
+        scrobbleTracker.markPendingDiscovery(trackId, discoveryTrackId)
+        if (firstConfirmation && scrobbleTracker.snapshot() != null) {
+            persistSessionDetached(coreOrNull(), captureSessionSnapshot(player))
+        }
+    }
+
+    private suspend fun resolvePlayOrigin(core: CoreClient, trackId: String, generation: Long, initialSync: Long) {
+        var sync = initialSync
+        while (true) {
+            val preview = runCatching { core.classifyDiscovery(trackId) }.getOrNull()
+            val retry = withContext(Dispatchers.Main.immediate) {
+                val context = currentTrackContext
+                if (trackContextGeneration != generation || context?.trackId != trackId ||
+                    coreOrNull() !== core || !scrobbleTracker.awaitingClassification()
+                ) return@withContext false
+                if (preview == null) return@withContext true
+                if (preview) {
+                    confirmPreview(trackId)
+                    val updated = context.copy(isPendingDiscovery = true)
+                    currentTrackContext = updated
+                    repository.updateTrackContext(updated)
+                    refreshActiveMetadata(updated)
+                    publishControllerCustomLayouts(updated, repository.playbackState.value.librarySecondaryAction)
+                } else {
+                    scrobbleTracker.markLibraryTrack(trackId)
+                }
+                scrobbleTracker.onTick()?.let(::dispatchScrobbleEvent)
+                repository.updatePlay(scrobbleTracker.snapshot())
+                false
+            }
+            if (!retry) return
+            sync = repository.mixesSyncVersion.first { it != sync }
         }
     }
 
@@ -2945,7 +3024,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 } else {
                     posMs
                 }
+                val event = scrobbleTracker.onTick(currentPlayer.isPlaying, durMs)
                 repository.updatePlaybackStatus(
+                    activePlay = scrobbleTracker.snapshot(),
                     isPlaying = currentPlayer.isPlaying,
                     isBuffering = currentPlayer.playbackState == Player.STATE_BUFFERING,
                     positionMs = reportedPosMs,
@@ -2955,12 +3036,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     playWhenReady = currentPlayer.playWhenReady,
                 )
 
-                scrobbleTracker.onTick(
-                    isPlaying = currentPlayer.isPlaying,
-                    durationMs = durMs,
-                )?.let { event ->
-                    dispatchScrobbleEvent(event)
-                }
+                event?.let(::dispatchScrobbleEvent)
 
                 delay(PROGRESS_POLL_INTERVAL_MS)
             }
@@ -3126,12 +3202,21 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
     private fun dispatchScrobbleEvent(event: ScrobbleEvent) {
         val activeCtx = currentTrackContext
-        if (activeCtx?.trackId == event.songId && activeCtx.isPendingDiscovery) return
         val core = coreOrNull() ?: return
+        val preview = event.preview
+        if (preview == null && activeCtx?.trackId == event.songId && activeCtx.isPendingDiscovery) return
+        val checkpoint = captureSessionSnapshot(player)?.takeIf {
+            it.activePlay?.songId == it.queueTrackIds.getOrNull(it.currentIndex)
+        }?.let { PlaybackSessionStore.enqueueSave(core, it) }
         serviceScope.launch(Dispatchers.IO) {
+            checkpoint?.join()
             runCatching {
-                core.enqueueMutation(event.toOutboxMutation())
-                SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(applicationContext)
+                if (preview != null) {
+                    if (core.enqueueDiscoveryPlay(preview)) DiscoveryPlayWorker.schedule(applicationContext)
+                } else {
+                    core.enqueueMutation(event.toOutboxMutation())
+                    SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(applicationContext)
+                }
             }
         }
     }
@@ -3700,26 +3785,14 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     }
 
     private suspend fun loadEndlessSettingsFromCore(core: CoreClient) {
-        val settings = withContext(Dispatchers.IO) {
-            runCatching { core.getEndlessSettings() }.getOrNull()
-        }
-        if (settings != null && !endlessSettingsLoaded) {
-            endlessEnabled = settings.enabled
-            endlessFeel = settings.feel
-            endlessBatchSize = settings.batchSize.toInt().coerceIn(MIN_ENDLESS_BATCH_SIZE, MAX_ENDLESS_BATCH_SIZE)
-            endlessTriggerRemaining = settings.triggerRemaining.toInt().coerceIn(
-                MIN_ENDLESS_TRIGGER_REMAINING,
-                MAX_ENDLESS_TRIGGER_REMAINING,
-            )
-            endlessIncludeDiscovery = settings.includeDiscovery
-            repository.updateEndlessSettings(
-                enabled = endlessEnabled,
-                feel = endlessFeelToKey(endlessFeel),
-                batchSize = endlessBatchSize,
-                triggerRemaining = endlessTriggerRemaining,
-                includeDiscovery = endlessIncludeDiscovery,
-            )
-        }
+        repository.syncEndlessSettings(core, { coreOrNull() === core }, replay = true)
+        if (coreOrNull() !== core) return
+        val settings = repository.playbackState.value
+        endlessEnabled = settings.endlessEnabled
+        endlessFeel = parseEndlessFeel(settings.endlessFeel)
+        endlessBatchSize = settings.endlessBatchSize
+        endlessTriggerRemaining = settings.endlessTriggerRemaining
+        endlessIncludeDiscovery = settings.endlessIncludeDiscovery
         endlessSettingsLoaded = true
         val activePlayer = player
         if (activePlayer != null && activePlayer.mediaItemCount > 0) {
@@ -3730,20 +3803,12 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
     }
 
-    private fun persistEndlessSettingsAsync(core: CoreClient?) {
-        if (core == null) return
-        val snapshot = FfiEndlessSettings(
-            enabled = endlessEnabled,
-            feel = endlessFeel,
-            batchSize = endlessBatchSize.coerceIn(MIN_ENDLESS_BATCH_SIZE, MAX_ENDLESS_BATCH_SIZE).toUInt(),
-            triggerRemaining = endlessTriggerRemaining.coerceIn(
-                MIN_ENDLESS_TRIGGER_REMAINING,
-                MAX_ENDLESS_TRIGGER_REMAINING,
-            ).toUInt(),
-            includeDiscovery = endlessIncludeDiscovery,
-        )
-        serviceScope.launch(Dispatchers.IO) {
-            runCatching { core.updateEndlessSettings(snapshot) }
+    private fun persistEndlessSettingsAsync(
+        core: CoreClient,
+        edit: (FfiEndlessSettings) -> FfiEndlessSettings,
+    ) {
+        serviceScope.launch {
+            repository.syncEndlessSettings(core, { coreOrNull() === core }, edit = edit)
         }
     }
 
@@ -3787,8 +3852,11 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 }
                 endlessEnabled = enabled
                 endlessSettingsLoaded = true
-                repository.updateEndlessEnabled(enabled)
-                persistEndlessSettingsAsync(core)
+                if (core == null || args.getBoolean(AutoCustomActions.EXTRA_PLAYBACK_ONLY)) {
+                    repository.updateEndlessEnabled(enabled)
+                } else {
+                    persistEndlessSettingsAsync(core) { it.copy(enabled = enabled) }
+                }
 
                 if (!enabled) {
                     queueGeneration.incrementAndGet()
@@ -3817,8 +3885,11 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 val parsedFeel = parseEndlessFeel(rawFeel)
                 endlessFeel = parsedFeel
                 endlessSettingsLoaded = true
-                repository.updateEndlessFeel(endlessFeelToKey(parsedFeel))
-                persistEndlessSettingsAsync(core)
+                if (core == null || args.getBoolean(AutoCustomActions.EXTRA_PLAYBACK_ONLY)) {
+                    repository.updateEndlessFeel(endlessFeelToKey(parsedFeel))
+                } else {
+                    persistEndlessSettingsAsync(core) { it.copy(feel = parsedFeel) }
+                }
 
                 if (endlessEnabled && currentPlayer != null) {
                     queueGeneration.incrementAndGet()
@@ -4149,6 +4220,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 emptyList()
             },
             endlessIndices = collectEndlessRawIndices(currentPlayer).toList(),
+            activePlay = scrobbleTracker.snapshot(),
         )
         // Viewing a downloads-only subset must not replace the full saved queue.
         if (snapshot == untouchedPhoneQueue) return null

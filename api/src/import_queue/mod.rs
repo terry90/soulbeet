@@ -2504,7 +2504,7 @@ pub async fn import_to_library(
     src: &Path,
     target: &Path,
     duplicates: Duplicates,
-) -> Result<(), Failure> {
+) -> Result<Option<PathBuf>, Failure> {
     let outcome = IMPORT_QUEUE
         .submit(ImportJob {
             stamps: None,
@@ -2528,7 +2528,7 @@ pub async fn import_to_library(
     if let Some(failure) = import_failure(&outcome.result) {
         return Err(failure);
     }
-    if let ImportOutcome::Imported { warnings, .. } = &outcome.result.outcome {
+    if let ImportOutcome::Imported { warnings, items, .. } = &outcome.result.outcome {
         for note in warnings {
             warn!(
                 "Promote of {} into {}: {note}",
@@ -2536,8 +2536,11 @@ pub async fn import_to_library(
                 target.display()
             );
         }
+        if let [item] = items.as_slice() {
+            return Ok(Some(target.join(&item.path)));
+        }
     }
-    Ok(())
+    Ok(None)
 }
 
 struct LiveDeps;
@@ -3953,6 +3956,8 @@ mod tests {
             "changed",
             "different_recording",
             "different_song",
+            "registered",
+            "manual",
             "allowed",
         ] {
             let lib = Library::new().await;
@@ -3964,7 +3969,9 @@ mod tests {
             ));
 
             // Same recording, same track position and duration, on two distinct releases.
-            let bytes: &[u8] = if case == "allowed" { &audio } else { b"lossy" };
+            let replace = matches!(case, "allowed" | "manual");
+            let valid_audio = replace || case == "registered";
+            let bytes: &[u8] = if valid_audio { &audio } else { b"lossy" };
             for album in ["Original", "Anthology"] {
                 lib.song(album, &format!("alice/{album}/01.mp3"), bytes);
                 let mut song = lib.record(album);
@@ -3996,6 +4003,39 @@ mod tests {
             let rebuilt = ImportJob::from_stored(serde_json::from_str(&json).unwrap(), lib.alice());
             assert_eq!(rebuilt.stored().unwrap().duplicates, rule);
 
+            if matches!(case, "registered" | "manual") {
+                let path = target.join("Original/01.mp3").canonicalize().unwrap();
+                sqlx::query(
+                    "INSERT INTO library_import_batches \
+                     (id, user_id, target_folder_id, target_path, source_path, mode, status, origin) \
+                     VALUES ('b', 'alice', 'alice-music', ?, ?, 'register_as_is', 'completed', 'ui')",
+                )
+                .bind(target.to_str())
+                .bind(target.to_str())
+                .execute(&lib.db)
+                .await
+                .unwrap();
+                sqlx::query(
+                    "INSERT INTO library_import_items \
+                     (id, batch_id, seq, source_path, display_name, status) \
+                     VALUES ('i', 'b', 0, ?, '01.mp3', 'imported')",
+                )
+                .bind(path.to_str())
+                .execute(&lib.db)
+                .await
+                .unwrap();
+                sqlx::query(
+                    "INSERT INTO archival_upgrade_jobs \
+                     (id, user_id, folder_id, navidrome_song_id, artist, title, original_codec, \
+                      original_backend, job_id, trigger_reason) \
+                     VALUES ('up', 'alice', 'alice-music', 'Original', 'A', 'T', 'mp3', 'fast', 'j1', ?)",
+                )
+                .bind(if case == "manual" { "manual" } else { "auto_upgrade" })
+                .execute(&lib.db)
+                .await
+                .unwrap();
+            }
+
             let stub = Arc::new(StubImporter::new());
             let deps = RecordingDeps::with_guard(stub.clone(), lib.db.clone(), lib.fake.clone());
             let queue = ImportQueue::new(deps);
@@ -4009,7 +4049,7 @@ mod tests {
             let ImportOutcome::Imported { items, .. } = &mut result.outcome else {
                 unreachable!()
             };
-            if case == "allowed" {
+            if valid_audio {
                 let path = target.join(&items[0].path);
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(&path, bytes).unwrap();
@@ -4034,14 +4074,14 @@ mod tests {
             assert!(std::fs::read(target.join("Anthology/01.mp3")).unwrap() == bytes);
             assert_eq!(
                 target.join("Original/01.mp3").exists(),
-                case != "allowed",
+                !replace,
                 "{case}"
             );
             assert_eq!(outcome.replaced.len(), 1);
             assert_eq!(outcome.replaced[0].existing, vec![existing("Original")]);
             assert_eq!(
                 matches!(outcome.replaced[0].outcome, ReplacementOutcome::Replaced),
-                case == "allowed",
+                replace,
                 "{case}"
             );
         }

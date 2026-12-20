@@ -515,5 +515,10 @@
   "library.empty_cta_search": {
     "slot": "button",
     "context": "CTA button to search and acquire tracks from empty library state"
+  },
+  "care.readiness_failed": {
+    "slot": "status",
+    "max_chars": 64,
+    "context": "Account service status"
   }
 }

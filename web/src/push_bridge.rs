@@ -4,7 +4,7 @@
 //! non-hijacking `OPEN_SHARED_BATCH` messages from notification clicks.
 
 /// Capability and subscription snapshot returned by `window.SoulbeetPush.getStatus()`.
-#[cfg(feature = "web")]
+#[cfg(any(feature = "web", test))]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PushBrowserStatus {
     pub supported: bool,
@@ -15,6 +15,69 @@ pub struct PushBrowserStatus {
     pub subscribed: bool,
     pub key_mismatch: bool,
     pub endpoint: Option<String>,
+}
+
+#[cfg_attr(not(any(feature = "web", test)), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlertState {
+    Checking,
+    Unverified,
+    Insecure,
+    Install,
+    Unsupported,
+    Blocked,
+    KeyChanged,
+    AwaitingPermission,
+    Off,
+    Active,
+}
+
+impl AlertState {
+    pub fn requested(self) -> bool {
+        matches!(self, Self::Active | Self::AwaitingPermission)
+    }
+
+    pub fn editable(self) -> bool {
+        matches!(
+            self,
+            Self::Active | Self::AwaitingPermission | Self::Off | Self::KeyChanged
+        )
+    }
+}
+
+#[cfg(any(feature = "web", test))]
+impl PushBrowserStatus {
+    pub fn alert_state(&self, owned: Option<bool>, opted_out: bool) -> AlertState {
+        if !self.secure_context {
+            return AlertState::Insecure;
+        }
+        if self.ios_needs_home_screen {
+            return AlertState::Install;
+        }
+        if !self.supported || self.permission == "unsupported" {
+            return AlertState::Unsupported;
+        }
+        if self.permission == "denied" {
+            return AlertState::Blocked;
+        }
+        if self.key_mismatch {
+            return AlertState::KeyChanged;
+        }
+        if self.subscribed {
+            return match (self.permission.as_str(), owned) {
+                ("granted", Some(true)) if self.endpoint.is_some() => AlertState::Active,
+                ("default", Some(true)) if !opted_out => AlertState::AwaitingPermission,
+                (_, Some(false)) => AlertState::Off,
+                _ => AlertState::Unverified,
+            };
+        }
+        // Older opt-outs leave the site permission granted without a subscription.
+        if self.permission == "default" && !opted_out {
+            AlertState::AwaitingPermission
+        } else {
+            AlertState::Off
+        }
+    }
 }
 
 /// Result of `window.SoulbeetPush.subscribe(vapidPublicKey)`.
@@ -30,14 +93,6 @@ pub enum PushSubscribeResult {
     /// One of `"insecure_context"`, `"ios_install_required"`, `"unsupported"`,
     /// `"denied"`, or `"aborted"`.
     Failed(String),
-}
-
-/// Result of `window.SoulbeetPush.unsubscribe()`.
-#[cfg(feature = "web")]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct PushUnsubscribeResult {
-    pub unsubscribed: bool,
-    pub endpoint: Option<String>,
 }
 
 /// Payload delivered by `sw.js` `notificationclick` via `postMessage` or the
@@ -119,43 +174,45 @@ mod imp {
         JsFuture::from(promise).await.ok()
     }
 
-    pub async fn get_status(expected_vapid_key: Option<&str>) -> PushBrowserStatus {
-        let Some(api) = push_api() else {
-            return PushBrowserStatus {
-                supported: false,
-                secure_context: web_sys::window().is_some_and(|w| w.is_secure_context()),
-                ios_needs_home_screen: false,
-                permission: "unsupported".to_string(),
-                subscribed: false,
-                key_mismatch: false,
-                endpoint: None,
-            };
+    fn alert_preference_key(user_id: &str) -> String {
+        format!("soulbeet.shared_alerts.off.{user_id}")
+    }
+
+    pub fn alerts_opted_out(user_id: &str) -> bool {
+        web_sys::window()
+            .and_then(|window| window.local_storage().ok().flatten())
+            .and_then(|storage| storage.get_item(&alert_preference_key(user_id)).ok())
+            .is_none_or(|value| value.is_some())
+    }
+
+    pub fn save_alert_opt_out(user_id: &str, off: bool) -> bool {
+        let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) else {
+            return false;
         };
-        let arg = expected_vapid_key
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(JsValue::from_str);
-        let Some(val) = call_async(&api, "getStatus", arg.as_ref()).await else {
-            return PushBrowserStatus {
-                supported: false,
-                secure_context: web_sys::window().is_some_and(|w| w.is_secure_context()),
-                ios_needs_home_screen: false,
-                permission: "unsupported".to_string(),
-                subscribed: false,
-                key_mismatch: false,
-                endpoint: None,
-            };
-        };
-        PushBrowserStatus {
+        let key = alert_preference_key(user_id);
+        if off {
+            storage.set_item(&key, "1").is_ok()
+        } else {
+            storage.remove_item(&key).is_ok()
+        }
+    }
+
+    pub async fn get_status(expected_vapid_key: Option<&str>) -> Option<PushBrowserStatus> {
+        let api = push_api()?;
+        let arg = expected_vapid_key.map(JsValue::from_str);
+        let val = call_async(&api, "getStatus", arg.as_ref()).await?;
+        if get_bool(&val, "lookupFailed") {
+            return None;
+        }
+        Some(PushBrowserStatus {
             supported: get_bool(&val, "supported"),
             secure_context: get_bool(&val, "secureContext"),
             ios_needs_home_screen: get_bool(&val, "iosNeedsHomeScreen"),
-            permission: get_opt_string(&val, "permission")
-                .unwrap_or_else(|| "default".to_string()),
+            permission: get_opt_string(&val, "permission").unwrap_or_else(|| "default".to_string()),
             subscribed: get_bool(&val, "subscribed"),
             key_mismatch: get_bool(&val, "keyMismatch"),
             endpoint: get_opt_string(&val, "endpoint"),
-        }
+        })
     }
 
     pub async fn register_service_worker() -> bool {
@@ -181,9 +238,7 @@ mod imp {
                 .and_then(|v| v.dyn_into::<Function>().ok())
                 .ok_or_else(|| "unsupported".to_string())?;
             let arg = JsValue::from_str(vapid_public_key);
-            let ret = func
-                .call1(&api, &arg)
-                .map_err(|_| "aborted".to_string())?;
+            let ret = func.call1(&api, &arg).map_err(|_| "aborted".to_string())?;
             ret.dyn_into::<Promise>().map_err(|_| "aborted".to_string())
         })();
 
@@ -224,17 +279,14 @@ mod imp {
             .filter(|s| !s.is_empty())
     }
 
-    pub async fn unsubscribe() -> PushUnsubscribeResult {
+    pub async fn unsubscribe(endpoint: Option<&str>) -> bool {
         let Some(api) = push_api() else {
-            return PushUnsubscribeResult::default();
+            return false;
         };
-        let Some(val) = call_async(&api, "unsubscribe", None).await else {
-            return PushUnsubscribeResult::default();
-        };
-        PushUnsubscribeResult {
-            unsubscribed: get_bool(&val, "unsubscribed"),
-            endpoint: get_opt_string(&val, "endpoint"),
-        }
+        let arg = endpoint.map(JsValue::from_str);
+        call_async(&api, "unsubscribe", arg.as_ref())
+            .await
+            .is_some_and(|result| get_bool(&result, "unsubscribed"))
     }
 
     pub fn take_pending_shared_batch() -> Option<SharedBatchMessage> {
@@ -278,7 +330,7 @@ mod imp {
 
         let work = async {
             if let Some(endpoint) = get_current_endpoint().await {
-                let _ = api::unsubscribe_push(endpoint).await;
+                let _ = api::unsubscribe_push(endpoint, None).await;
             }
         };
         let timer = gloo_timers::future::TimeoutFuture::new(timeout_ms);
@@ -292,7 +344,7 @@ mod imp {
     /// for a previous account never leak to another user on the same browser.
     pub fn unsubscribe_local_best_effort() {
         wasm_bindgen_futures::spawn_local(async {
-            let _ = unsubscribe().await;
+            let _ = unsubscribe(None).await;
         });
     }
 }
@@ -307,3 +359,50 @@ pub async fn best_effort_unregister_push_on_server(_timeout_ms: u32) {}
 #[cfg(not(feature = "web"))]
 #[allow(dead_code)]
 pub fn unsubscribe_local_best_effort() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn browser(permission: &str) -> PushBrowserStatus {
+        PushBrowserStatus {
+            supported: true,
+            secure_context: true,
+            permission: permission.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn new_alerts_wait_for_permission_and_legacy_opt_outs_stay_off() {
+        let fresh = browser("default").alert_state(None, false);
+        assert!(fresh.requested() && fresh.editable());
+        assert_eq!(fresh, AlertState::AwaitingPermission);
+        assert_eq!(browser("default").alert_state(None, true), AlertState::Off);
+        assert_eq!(browser("granted").alert_state(None, false), AlertState::Off);
+        let denied = browser("denied").alert_state(None, false);
+        assert!(!denied.requested() && !denied.editable());
+    }
+
+    #[test]
+    fn active_requires_verified_ownership_permission_and_the_current_key() {
+        let mut status = browser("granted");
+        status.subscribed = true;
+        status.endpoint = Some("https://push.example/current".into());
+        assert_eq!(status.alert_state(None, false), AlertState::Unverified);
+        assert_eq!(status.alert_state(Some(false), false), AlertState::Off);
+        assert_eq!(status.alert_state(Some(true), false), AlertState::Active);
+        status.permission = "default".into();
+        assert_eq!(
+            status.alert_state(Some(true), false),
+            AlertState::AwaitingPermission
+        );
+        status.key_mismatch = true;
+        assert_eq!(
+            status.alert_state(Some(true), false),
+            AlertState::KeyChanged
+        );
+        status.permission = "denied".into();
+        assert_eq!(status.alert_state(Some(true), false), AlertState::Blocked);
+    }
+}

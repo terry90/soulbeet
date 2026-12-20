@@ -40,6 +40,7 @@ use crate::audio_mpv::ensure_c_numeric_locale;
 use crate::desktop_state::{
     fail_closed_guard_preview, use_desktop_studio, DesktopConfig, DesktopStudioProvider,
 };
+use crate::views::settings::{settings_commands, SettingsTarget};
 use crate::views::{
     ActivityView, DiscoverView, HomeView, LibraryView, SearchView, SettingsView, SetupView,
 };
@@ -170,6 +171,7 @@ fn DesktopShell() -> Element {
     let sound_profile_offline = (studio.inspector_sound_profile_offline)();
     let mut save_queue_ids = use_signal(|| None::<Vec<String>>);
     let mut shortcuts_open = use_signal(|| false);
+    let mut settings_target = use_signal(|| None::<SettingsTarget>);
     let mut status_toast_gen = use_signal(|| 0u64);
     use_effect(move || {
         if studio.status_toast.read().is_some() {
@@ -209,7 +211,7 @@ fn DesktopShell() -> Element {
         }
     });
 
-    let palette_commands = build_palette_commands_localized(
+    let mut palette_commands = build_palette_commands_localized(
         offline_only,
         mini_open,
         cfg.replaygain,
@@ -218,6 +220,13 @@ fn DesktopShell() -> Element {
         controlled_device_id.as_deref(),
         t,
     );
+
+    let has_server = studio.has_soulbeet_server();
+    palette_commands.extend(settings_commands(
+        t,
+        has_server,
+        has_server && studio.discovery_history.read().is_some(),
+    ));
 
     // Clean up window keyboard listener when DesktopShell unmounts (e.g. on Disconnect).
     use_drop(move || {
@@ -448,7 +457,12 @@ fn DesktopShell() -> Element {
                 // Left 240px Sidebar Rail
                 StudioSidebar {
                     active: active_section,
-                    on_navigate: move |sec| studio.active_section.set(sec),
+                    on_navigate: move |sec| {
+                        if sec == StudioNavSection::Settings {
+                            settings_target.set(None);
+                        }
+                        studio.active_section.set(sec);
+                    },
                     offline_only,
                     on_toggle_offline: move |next| player.set_offline_only(next),
                     show_offline_toggle: true,
@@ -473,6 +487,7 @@ fn DesktopShell() -> Element {
                         on_open_palette: move |_| studio.cmdk_open.set(true),
                         on_open_downloads: move |_| studio.active_section.set(StudioNavSection::Activity),
                         on_open_settings: Some(EventHandler::new(move |_| {
+                            settings_target.set(None);
                             studio.active_section.set(StudioNavSection::Settings);
                         })),
                         on_logout: Some(EventHandler::new(move |_| studio.disconnect_server(player))),
@@ -483,6 +498,7 @@ fn DesktopShell() -> Element {
                         )),
                         culture_tooltip: Some(t.library_desktop_volume_tooltip().to_string()),
                         on_open_culture: Some(EventHandler::new(move |_| {
+                            settings_target.set(Some(SettingsTarget::Volume));
                             studio.active_section.set(StudioNavSection::Settings);
                         })),
                     }
@@ -494,7 +510,7 @@ fn DesktopShell() -> Element {
                             StudioNavSection::Search => rsx! { SearchView {} },
                             StudioNavSection::Library => rsx! { LibraryView {} },
                             StudioNavSection::Activity => rsx! { ActivityView {} },
-                            StudioNavSection::Settings => rsx! { SettingsView {} },
+                            StudioNavSection::Settings => rsx! { SettingsView { target: settings_target } },
                         }
                     }
                 }
@@ -604,6 +620,7 @@ fn DesktopShell() -> Element {
 
             // Persistent 84px Studio Bottom Player Bar (+ Desktop Mini-Player Pop-Out)
             StudioPlayerBar {
+                preview_can_count: (studio.preview_can_count)(),
                 active_drawer_tab: active_drawer,
                 on_toggle_drawer: move |tab| studio.toggle_drawer(tab),
                 on_inspect_current: Some(EventHandler::new(move |_| {
@@ -660,7 +677,12 @@ fn DesktopShell() -> Element {
             // Compact Mobile Navigation on narrow windows (< 1024px, below Player Bar)
             StudioMobileNav {
                 active: active_section,
-                on_navigate: move |sec| studio.active_section.set(sec),
+                on_navigate: move |sec| {
+                    if sec == StudioNavSection::Settings {
+                        settings_target.set(None);
+                    }
+                    studio.active_section.set(sec);
+                },
             }
 
             // Floating 5-second Undo Snackbar for Pending Discovery Drops (or brief status toast)
@@ -785,7 +807,10 @@ fn DesktopShell() -> Element {
                         "nav.search" => studio.active_section.set(StudioNavSection::Search),
                         "nav.library" => studio.active_section.set(StudioNavSection::Library),
                         "nav.activity" => studio.active_section.set(StudioNavSection::Activity),
-                        "nav.settings" => studio.active_section.set(StudioNavSection::Settings),
+                        "nav.settings" => {
+                            settings_target.set(None);
+                            studio.active_section.set(StudioNavSection::Settings);
+                        }
                         "ui.shortcuts" => shortcuts_open.set(true),
                         "play.toggle" => player.toggle_play_pause(),
                         "play.next" => player.next(),
@@ -804,7 +829,10 @@ fn DesktopShell() -> Element {
                         "connect.claim" => studio.claim_connect_active(player),
                         "connect.local" => studio.set_controlled_device(player, None),
                         other => {
-                            if let Some(dev_id) = other.strip_prefix("connect.control:") {
+                            if let Some(target) = SettingsTarget::command(other) {
+                                settings_target.set(Some(target));
+                                studio.active_section.set(StudioNavSection::Settings);
+                            } else if let Some(dev_id) = other.strip_prefix("connect.control:") {
                                 studio.set_controlled_device(player, Some(dev_id.to_string()));
                             } else if let Some(dev_id) = other.strip_prefix("connect.transfer:") {
                                 studio.transfer_playback_to(player, dev_id.to_string());

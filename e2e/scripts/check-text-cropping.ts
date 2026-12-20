@@ -1,5 +1,5 @@
 // Standalone UX guard runner: audits all major routes across desktop (1280x800),
-// tablet (768x1024), and mobile (390x844, 360x640; plus 375x812 with --all-viewports)
+// tablet (768x1024), and mobile (390x844, 360x640, plus 320x640 and 375x812 with --all-viewports)
 // viewports for excessively cropped, overflowing, or overlapping text.
 // Uses SPA client-side link navigation after initial hydration so the full
 // multi-viewport sweep finishes in seconds.
@@ -70,6 +70,7 @@ const DEFAULT_VIEWPORTS: ViewportPreset[] = [
 ];
 
 const EXTRA_VIEWPORTS: ViewportPreset[] = [
+  { name: 'mobile-320', width: 320, height: 640, layout: 'mobile', isMobile: true, hasTouch: true },
   { name: 'mobile-375', width: 375, height: 812, layout: 'mobile', isMobile: true, hasTouch: true },
 ];
 
@@ -239,28 +240,28 @@ async function scanWithScroll(
   return baseReport;
 }
 
-const EXTRA_SETTINGS_TABS = [
-  ['library', '#settings-tab-library'],
-  ['discovery', '#settings-tab-discovery'],
-] as const;
-
 async function auditAdditionalSettingsTabs(
   page: Page,
   vpName: string,
   reports: TextCropReport[],
 ): Promise<void> {
-  for (const [tabName, selector] of EXTRA_SETTINGS_TABS) {
-    const tab = page.locator(`${selector}:visible`).first();
-    if ((await tab.count()) > 0) {
-      const clicked = await tab
-        .click({ timeout: 4000 })
-        .then(() => true)
-        .catch(() => false);
-      if (clicked) {
-        await page.waitForTimeout(500);
-        reports.push(await scanWithScroll(page, `${vpName}-settings-${tabName}`, SCAN_OPTIONS));
-      }
+  const picker = page.locator('#settings-section-picker');
+  await page.locator('#settings-panel-general').waitFor();
+  // The seeded stack signs in as admin, so every section must be reachable.
+  for (const name of ['library', 'discovery', 'account', 'users', 'connections', 'system', 'advanced']) {
+    if (await picker.isVisible()) {
+      await picker.selectOption(name);
+    } else {
+      await page.locator(`#settings-tab-${name}`).click();
     }
+    await page.locator(`#settings-panel-${name}`).waitFor();
+    await page.waitForTimeout(500);
+    reports.push(await scanWithScroll(page, `${vpName}-settings-${name}`, SCAN_OPTIONS));
+  }
+  for (const name of ['history', 'volume', 'queue', 'mixes', 'ratings']) {
+    await page.locator(`#settings-focus-${name}`).click();
+    await page.locator(`#settings-editor-${name}`).waitFor();
+    reports.push(await scanWithScroll(page, `${vpName}-settings-advanced-${name}`, SCAN_OPTIONS));
   }
 }
 

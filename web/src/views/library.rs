@@ -1552,6 +1552,10 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                             let matched_mix = overlaid_mixes
                                                                 .iter()
                                                                 .find(|m| m.navidrome_playlist_id.as_deref() == Some(pl.id.as_str()));
+                                                            let mut playlist = (*pl).clone();
+                                                            if let Some(mix) = matched_mix {
+                                                                playlist.name = ui::format_mix_title(mix);
+                                                            }
                                                             let matched_slug = matched_mix.map(|m| m.slug.as_str());
                                                             let preparing_label = matched_mix
                                                                 .and_then(|m| ui::studio::i18n::format_mix_prep_status_localized(m, t));
@@ -1573,7 +1577,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                             rsx! {
                                                                 PlaylistGridCard {
                                                                     key: "lib-mix-{pl.id}",
-                                                                    playlist: (*pl).clone(),
+                                                                    playlist,
                                                                     mix_slug,
                                                                     is_active: pl_is_active,
                                                                     preparing_label,

@@ -35,11 +35,15 @@ import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDownloadOutcome
+import org.soulbeet.core.FfiDiscoveryHistory
+import org.soulbeet.core.FfiDiscoveryPlay
 import org.soulbeet.core.FfiDrainReport
 import org.soulbeet.core.FfiEndlessFeel
 import org.soulbeet.core.FfiEndlessRequest
 import org.soulbeet.core.FfiEndlessResponse
 import org.soulbeet.core.FfiEndlessSettings
+import org.soulbeet.core.FfiEndlessState
+import org.soulbeet.core.FfiEndlessSync
 import org.soulbeet.core.FfiEndlessTrack
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiHttpHeader
@@ -891,6 +895,7 @@ class ShareViewModelTest {
         override suspend fun autoChildrenWithOffline(parentId: String, offlineOnly: Boolean): List<FfiAutoBrowseNode> = emptyList()
         override suspend fun cachePolicy(): FfiCachePolicy = throw UnsupportedOperationException()
         override suspend fun cacheStats(): FfiCacheStats = throw UnsupportedOperationException()
+        override suspend fun clearUnpinnedCache(): ULong = 0uL
         override suspend fun cancelDownload(id: String, source: String, backend: String?) = Unit
         override suspend fun changePassword(currentPassword: String, newPassword: String): String? = null
         override fun clearEventListener() = Unit
@@ -915,6 +920,14 @@ class ShareViewModelTest {
         override suspend fun disconnectWs() = Unit
         override suspend fun downloadRemoteAlbum(album: FfiOnlineAlbumMatch): String = throw UnsupportedOperationException()
         override suspend fun downloadTrack(trackId: String, profile: FfiAudioQualityProfile, pinned: Boolean, pinSource: String?): FfiDownloadOutcome = throw UnsupportedOperationException()
+        override suspend fun classifyDiscovery(trackId: String): Boolean? = getTrack(trackId)?.isDiscovery
+        override fun discoveryHistorySync(): FfiDiscoveryHistory? = null
+        override suspend fun discoveryHistory(): FfiDiscoveryHistory? = discoveryHistorySync()
+        override suspend fun refreshDiscoveryHistory(): FfiDiscoveryHistory? = discoveryHistory()
+        override suspend fun setDiscoveryHistory(expected: FfiDiscoveryHistory, enabled: Boolean) =
+            expected.copy(enabled = enabled, generation = expected.generation + 1)
+        override suspend fun enqueueDiscoveryPlay(play: FfiDiscoveryPlay): Boolean = false
+        override suspend fun drainDiscoveryPlays(): Long? = null
         override suspend fun drainOutbox(): FfiDrainReport = FfiDrainReport(0uL, 0uL, 0uL, null)
         override suspend fun enforceCacheBudget(): ULong = 0uL
         override suspend fun enqueueMutation(mutation: FfiOutboxMutation): Long = 0L
@@ -992,9 +1005,12 @@ class ShareViewModelTest {
         override suspend fun endlessNext(req: FfiEndlessRequest): FfiEndlessResponse =
             FfiEndlessResponse(tracks = emptyList(), feel = req.feel ?: FfiEndlessFeel.BALANCED, usedSonic = false)
         override suspend fun startRadio(seedSongId: String?, seedArtist: String?, limit: UInt): List<FfiEndlessTrack> = emptyList()
-        override suspend fun getEndlessSettings(): FfiEndlessSettings =
-            FfiEndlessSettings(enabled = true, feel = FfiEndlessFeel.BALANCED, batchSize = 5u, triggerRemaining = 2u, includeDiscovery = false)
-        override suspend fun updateEndlessSettings(settings: FfiEndlessSettings): FfiEndlessSettings = settings
+        override suspend fun syncEndlessSettings(
+            previous: FfiEndlessSettings,
+            edit: FfiEndlessSettings?,
+            replay: Boolean,
+            useLocal: Boolean?,
+        ): FfiEndlessState = FfiEndlessState(edit ?: previous, FfiEndlessSync.CURRENT)
         override suspend fun isSonicAvailable(): Boolean = false
         override suspend fun listNotifications(limit: UInt?, offset: UInt?, unreadOnly: Boolean?): FfiNotificationListPage =
             FfiNotificationListPage(items = emptyList(), unreadCount = 0uL, nextCursor = null)

@@ -785,7 +785,7 @@ const NAVIDROME_ADMIN_USER_FIELD: &str = "navidrome_admin_username";
 const NAVIDROME_ADMIN_PASS_FIELD: &str = "navidrome_admin_password";
 
 /// Standalone admin section for the dedicated Navidrome Admin Service Account,
-/// mounted under Settings > Connections & Backends.
+/// mounted under Settings > Connections.
 #[component]
 pub fn NavidromeAdminServicePanel() -> Element {
     rsx! {

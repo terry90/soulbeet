@@ -15,6 +15,7 @@ import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.data.DiscoveryProgressUi
 import org.soulbeet.app.data.ProfileProgressUi
 import org.soulbeet.app.data.SoulbeetApiClient
+import org.soulbeet.app.data.rollingMixFor
 import org.soulbeet.app.ui.components.formatMixSleeveMeta
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiPlaylist
@@ -123,7 +124,7 @@ class DiscoverPreparingAndTriageTest {
               "slug": "balanced",
               "kind": "rolling",
               "i18n_key": "mix.rolling.balanced",
-              "custom_name": "Fresh Picks",
+              "custom_name": "Travel songs",
               "custom_description": "Rolling discovery mix",
               "owned_pct": 0,
               "offline_priority": false,
@@ -138,6 +139,9 @@ class DiscoverPreparingAndTriageTest {
             """.trimIndent(),
         )
         val parsed = apiClient.parseContextualMix(preparingJson)
+        assertEquals("Travel songs", parsed.title)
+        assertEquals("Travel songs", listOf(parsed).rollingMixFor("Balanced", null)?.title)
+        assertNull(listOf(parsed).rollingMixFor("Conservative", null))
         assertTrue(parsed.isPreparing)
         assertEquals("preparing", parsed.preparationState)
         assertEquals("Downloading", parsed.preparationPhase)
@@ -304,7 +308,7 @@ class DiscoverPreparingAndTriageTest {
         assertFalse(idlePending.isActivelyPreparing)
         assertFalse(idlePending.isQueued)
         assertEquals("Pending", idlePending.compactPreparationPillLabel())
-        assertEquals("Awaiting fill", formatMixSleeveMeta(idlePending, compact = true))
+        assertEquals("Waiting for picks", formatMixSleeveMeta(idlePending, compact = true))
 
         val doneState = baseMix(
             preparationState = "preparing",

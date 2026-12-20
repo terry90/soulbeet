@@ -25,6 +25,7 @@ import org.soulbeet.media.LocalizedContext
 import org.soulbeet.media.ReplayGainMode
 import org.soulbeet.media.SoulbeetMediaRepository
 import org.soulbeet.media.ManualPinDownloads
+import org.soulbeet.media.DiscoveryPlayWorker
 import org.soulbeet.media.SoulbeetWorkScheduler
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
@@ -155,6 +156,12 @@ class SoulbeetApplication : Application() {
             ReplayGainMode.fromStorageKey(snapshot.replayGainMode),
         )
         SoulbeetMediaRepository.shared.setReplayGainPreampDb(snapshot.replayGainPreampDb)
+        if (!snapshot.isConfigured) {
+            SoulbeetMediaRepository.shared.clearEndlessSettings()
+            SoulbeetCoreProvider.markUnconfigured()
+            return@runCatching null
+        }
+
         SoulbeetMediaRepository.shared.updateEndlessSettings(
             enabled = snapshot.endlessEnabled,
             feel = snapshot.endlessFeel,
@@ -162,11 +169,6 @@ class SoulbeetApplication : Application() {
             triggerRemaining = snapshot.endlessTriggerRemaining,
             includeDiscovery = snapshot.endlessIncludeDiscovery,
         )
-
-        if (!snapshot.isConfigured) {
-            SoulbeetCoreProvider.markUnconfigured()
-            return@runCatching null
-        }
 
         val config = snapshot.toFfiClientConfig(this)
         val client = SoulbeetCoreProvider.open(config, preferencesStore.audioStorage)
@@ -181,10 +183,11 @@ class SoulbeetApplication : Application() {
         }
         val notificationsEnabled = runCatching {
             shareNotificationStateStore.isNotificationsEnabled()
-        }.getOrDefault(true)
+        }.getOrDefault(false)
 
         connectController.attachCore(client)
         if (!snapshot.offlineOnly) {
+            DiscoveryPlayWorker.recover(this, client)
             if (isAppInForeground.value || SoulbeetMediaRepository.shared.playbackState.value.isPlaying) {
                 connectController.connectWsIfOnline(client, snapshot)
             }
@@ -207,7 +210,6 @@ class SoulbeetApplication : Application() {
             SoulbeetWorkScheduler.schedulePeriodicSync(
                 context = this,
                 wifiOnlyAutoCache = snapshot.wifiOnlyAutoCache,
-                qualityProfile = snapshot.qualityProfileKey,
             )
         }
         client

@@ -51,7 +51,14 @@ fn sanitize_volume(volume: f32) -> f32 {
     }
 }
 
-fn sanitize_snapshot(mut snapshot: PlaybackSnapshot) -> PlaybackSnapshot {
+fn sanitize_snapshot(mut snapshot: PlaybackSnapshot, user: &UserId) -> PlaybackSnapshot {
+    snapshot.active_play = snapshot.active_play.filter(|play| {
+        play.matches_song(snapshot.song_id.as_deref())
+            && (snapshot.queue_song_ids.is_empty()
+                || snapshot.queue_song_ids.get(snapshot.queue_index) == Some(&play.song_id))
+            && (play.expected_user_id == user.as_str()
+                || (play.expected_user_id.is_empty() && play.generation.is_none()))
+    });
     snapshot.volume = sanitize_volume(snapshot.volume);
     snapshot.suffix = snapshot
         .suffix
@@ -570,7 +577,7 @@ impl ConnectHub {
         device_id: &str,
         snapshot: PlaybackSnapshot,
     ) -> bool {
-        let snapshot = sanitize_snapshot(snapshot);
+        let snapshot = sanitize_snapshot(snapshot, user);
         let mut rooms = self.rooms.write().await;
         let Some(room) = rooms.get_mut(user) else {
             return false;
@@ -589,7 +596,7 @@ impl ConnectHub {
         platform: DevicePlatform,
         snapshot: PlaybackSnapshot,
     ) -> ConnStatus {
-        let snapshot = sanitize_snapshot(snapshot);
+        let snapshot = sanitize_snapshot(snapshot, user);
         let now = Self::now_unix();
         let now_ms = Self::now_ms();
         let mut rooms = self.rooms.write().await;
@@ -860,6 +867,7 @@ impl ConnectHub {
         }
         Self::apply_transfer_to(
             room,
+            user_id,
             from_device_id,
             target_device_id,
             snapshot,
@@ -871,6 +879,7 @@ impl ConnectHub {
 
     fn apply_transfer_to(
         room: &mut UserConnectRoom,
+        user: &UserId,
         from_device_id: &str,
         target_device_id: &str,
         snapshot: PlaybackSnapshot,
@@ -880,7 +889,7 @@ impl ConnectHub {
         if from_device_id == target_device_id || !room.devices.contains_key(target_device_id) {
             return false;
         }
-        let sanitized_snapshot = sanitize_snapshot(snapshot);
+        let sanitized_snapshot = sanitize_snapshot(snapshot, user);
         let other_active = room
             .active_device_id
             .clone()
@@ -988,6 +997,7 @@ impl ConnectHub {
         if let ConnectCommand::TransferPlayback { snapshot, .. } = command {
             return Self::apply_transfer_to(
                 room,
+                user,
                 from_device_id,
                 target_device_id,
                 snapshot,
@@ -1036,6 +1046,7 @@ impl ConnectHub {
         if let ConnectCommand::TransferPlayback { snapshot, .. } = command {
             let applied = Self::apply_transfer_to(
                 room,
+                user,
                 from_device_id,
                 target_device_id,
                 snapshot,
@@ -1090,9 +1101,6 @@ impl ConnectHub {
                 if song_ids.len() > MAX_QUEUE_SONG_IDS {
                     song_ids.truncate(MAX_QUEUE_SONG_IDS);
                 }
-            }
-            ConnectCommand::TransferPlayback { snapshot, .. } => {
-                *snapshot = sanitize_snapshot(snapshot.clone());
             }
             _ => {}
         }
@@ -1169,6 +1177,7 @@ mod tests {
             queue_window_start: 0,
             volume: 0.85,
             is_pending_discovery: false,
+            active_play: None,
             updated_at_unix: 1_732_560_000,
             updated_at_ms: 1_732_560_000_250,
             shuffle: false,
@@ -1179,6 +1188,21 @@ mod tests {
             endless: false,
             suffix: None,
             content_type: None,
+        }
+    }
+
+    fn preview_play(song_id: &str) -> shared::client::ActiveDiscoveryPlay {
+        shared::client::ActiveDiscoveryPlay {
+            play_id: "play-1".into(),
+            song_id: song_id.into(),
+            discovery_track_id: Some("mix-1".into()),
+            started_at_ms: 1_732_559_940_250,
+            expected_server: "https://music.example".into(),
+            expected_user_id: "alice".into(),
+            generation: Some(3),
+            is_preview: Some(true),
+            listened_ms: 60_000,
+            submitted: false,
         }
     }
 
@@ -1244,7 +1268,8 @@ mod tests {
         let _ = recv_for(&mut desktop_rx, "desk-1");
 
         // Desktop updates playback state
-        let snap = sample_snapshot("song-air-1", true);
+        let mut snap = sample_snapshot("song-air-1", true);
+        snap.active_play = Some(preview_play("song-air-1"));
         hub.update_state(&alice, "desk-1", snap.clone()).await;
 
         let phone_events = recv_for(&mut phone_rx, "phone-1");
@@ -1281,6 +1306,7 @@ mod tests {
                 from_device_id,
                 command: ConnectCommand::TransferPlayback { snapshot, .. }
             } if from_device_id == "desk-1" && snapshot.position_ms == 42_000
+                && snapshot.active_play == snap.active_play
         )));
 
         // Targeted remote command from phone -> desktop only
@@ -2013,7 +2039,7 @@ mod tests {
             })
             .collect();
 
-        let sanitized = sanitize_snapshot(snap);
+        let sanitized = sanitize_snapshot(snap, &UserId::new("alice"));
         assert_eq!(sanitized.volume, 1.0);
         assert_eq!(
             sanitized.suffix.as_ref().unwrap().chars().count(),
@@ -2044,11 +2070,11 @@ mod tests {
 
         let mut high = sample_snapshot("s1", false);
         high.volume = 2.5;
-        assert_eq!(sanitize_snapshot(high).volume, 1.0);
+        assert_eq!(sanitize_snapshot(high, &UserId::new("alice")).volume, 1.0);
 
         let mut low = sample_snapshot("s1", false);
         low.volume = -0.3;
-        assert_eq!(sanitize_snapshot(low).volume, 0.0);
+        assert_eq!(sanitize_snapshot(low, &UserId::new("alice")).volume, 0.0);
     }
 
     #[test]
@@ -2384,7 +2410,9 @@ mod tests {
 
     #[test]
     fn sanitize_snapshot_windows_large_queue_preserving_true_index_and_offsets() {
+        let alice = UserId::new("alice");
         let mut snap = sample_snapshot("s550", true);
+        snap.active_play = Some(preview_play("s550"));
         snap.queue_song_ids = (0..600).map(|i| format!("s{i}")).collect();
         snap.queue_endless = (0..600).map(|i| i == 550).collect();
         snap.queue_index = 550;
@@ -2403,7 +2431,14 @@ mod tests {
             .collect();
         snap.queue_tracks_offset = 500;
 
-        let sanitized = sanitize_snapshot(snap);
+        let sanitized = sanitize_snapshot(snap, &alice);
+        assert_eq!(sanitized.active_play, Some(preview_play("s550")));
+        assert!(sanitize_snapshot(sanitized.clone(), &UserId::new("bob"))
+            .active_play
+            .is_none());
+        let mut stale = sanitized.clone();
+        stale.queue_index += 1;
+        assert!(sanitize_snapshot(stale, &alice).active_play.is_none());
         assert_eq!(sanitized.queue_song_ids.len(), MAX_QUEUE_SONG_IDS);
         assert_eq!(sanitized.queue_window_start, 100);
         assert_eq!(sanitized.queue_index, 450);
@@ -2412,7 +2447,7 @@ mod tests {
         assert!(sanitized.queue_endless[sanitized.queue_index]);
         let mut malformed = sanitized.clone();
         malformed.queue_endless.pop();
-        assert!(sanitize_snapshot(malformed).queue_endless.is_empty());
+        assert!(sanitize_snapshot(malformed, &alice).queue_endless.is_empty());
         assert_eq!(sanitized.true_queue_index(), 550);
         assert_eq!(sanitized.queue_tracks.len(), 100);
         assert_eq!(sanitized.queue_tracks_offset, 500);
@@ -2421,7 +2456,7 @@ mod tests {
         assert_eq!(sanitized.remote_index_for_track_row(51), 551);
 
         // Re-sanitizing an already-windowed snapshot must be idempotent.
-        let re_sanitized = sanitize_snapshot(sanitized.clone());
+        let re_sanitized = sanitize_snapshot(sanitized.clone(), &alice);
         assert_eq!(re_sanitized, sanitized);
 
         // Unwindowed >100 queue_tracks are also windowed around the active track.
@@ -2442,7 +2477,7 @@ mod tests {
             .collect();
         big_tracks.queue_tracks_offset = 0;
 
-        let win = sanitize_snapshot(big_tracks);
+        let win = sanitize_snapshot(big_tracks, &alice);
         assert_eq!(win.true_queue_index(), 550);
         assert_eq!(win.queue_tracks.len(), MAX_QUEUE_TRACKS);
         assert_eq!(win.queue_tracks_offset, 500);
@@ -2547,7 +2582,7 @@ mod tests {
     async fn sanitize_snapshot_preserves_endless_and_forwards_set_endless_command() {
         let mut snap = sample_snapshot("song-1", true);
         snap.endless = true;
-        let sanitized = sanitize_snapshot(snap);
+        let sanitized = sanitize_snapshot(snap, &UserId::new("alice"));
         assert!(sanitized.endless);
 
         let hub = ConnectHub::new();

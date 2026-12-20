@@ -1,10 +1,10 @@
-# Health Check, System Readiness & Library Care
+# Health Check, Service status & Library Care
 
-This page covers container health probes (`/healthz`), Soulbeet's plain-English **System Readiness** checklist, **Library Care Studio**, and `:full` local audio analysis diagnostics.
+This page covers container health probes (`/healthz`), Soulbeet's plain-English **Service status** checklist, **Library Care Studio**, and `:full` local audio analysis diagnostics.
 
 ## Container probe (`/healthz`)
 
-`GET /healthz` answers `200 ok` while Soulbeet serves requests and its database answers a query within 2 seconds, and `503 unavailable` otherwise. It needs no sign-in and checks neither slskd nor Navidrome (for authenticated diagnostics, see **System Readiness** below or `GET /api/system/health`). Use the port you set in `PORT` if it is not `9765`.
+`GET /healthz` answers `200 ok` while Soulbeet serves requests and its database answers a query within 2 seconds, and `503 unavailable` otherwise. It needs no sign-in and checks neither slskd nor Navidrome (for authenticated diagnostics, see **Service status** below or `GET /api/system/health`). Use the port you set in `PORT` if it is not `9765`.
 
 ### Docker Compose
 
@@ -45,15 +45,15 @@ readinessProbe:
   timeoutSeconds: 5
 ```
 
-## Plain-English System Readiness
+## Service status
 
-Open **Settings > System & Health** (backed by `GET /api/system/readiness`) for a calm, plain-English checklist of everything Soulbeet needs to stream, acquire, import, and maintain your library:
+Open **Settings > Account > Service status** to check why playback, downloads or imports are unavailable. The web app reads `GET /api/system/readiness`.
 
 - **Clear severities (`Ready`, `Optional`, `Attention`, `ActionNeeded`):** Optional capabilities (such as optional download sources or `:full` audio analysis on lean tiers) never falsely degrade your overall health status.
 - **Actionable guidance:** Each item explains what works, what is affected, and how to fix it, with direct links to the relevant Settings tab. Admin-only technical details are surfaced strictly to admin accounts.
 - **No `ReportRealPath` needed:** Soulbeet resolves track files directly from Navidrome's native API and library folder roots (learned automatically from imports or configured via `NAVIDROME_MUSIC_PATH`), so you never need to toggle `ReportRealPath` in Navidrome.
 
-Admins also see **Connection Status**, **Storage Health**, **Security Checks**, and **Remote Access (MCP)** in **Settings > System & Health**.
+Admins also see **Connection Status**, **Storage Health**, **Security Checks**, and **Remote Access (MCP)** in **Settings > System**.
 
 ## Library Care Studio
 
@@ -71,4 +71,4 @@ At startup, Soulbeet probes `/opt/sonic` (or the directory set in `SOULBEET_SONI
 - **Client capability flag (`ServerCapabilities.sonic_analysis`):** Returned in `GET /api/client/bootstrap` (`capabilities.sonic_analysis: true` on `:full` builds when the runtime probe succeeds, `false` on `:light` / `:medium`).
 - **Live indexer status (`GET /api/system/sonic`):** Authenticated endpoint returning `SonicIndexStatus` (`available`, `state` in `unavailable` / `idle` / `indexing` / `yielding` / `paused`, `analyzed_tracks`, `total_tracks`, `pending_tracks`, `failed_tracks`, `workers`, `paused`, `yield_reason`, `model_name`, `last_error`).
 - **Admin control (`POST /api/system/sonic/control`):** Admin-only endpoint accepting Dioxus 0.7's parameter-wrapped JSON body (the outer `"action"` key is the server function parameter name): `{"action": {"action": "pause"}}`, `{"action": {"action": "resume"}}`, `{"action": {"action": "rescan"}}`, or `{"action": {"action": "set_workers", "workers": 2}}` (`workers` from `1` to `4`).
-- **Web UI panel:** Users can monitor analysis progress and admins can pause, resume, rescan, or adjust worker concurrency under **Settings > System & Health > Audio Analysis**. See [endless.md](endless.md) for architecture details.
+- Listeners can monitor analysis progress in **Settings > Account**. Administrators can monitor, pause, resume, rescan or adjust the worker count in **Settings > System > Audio Analysis**. See [Endless](endless.md) for details.

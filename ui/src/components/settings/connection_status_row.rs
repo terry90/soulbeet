@@ -28,7 +28,7 @@ pub(crate) fn should_auto_expand(dot_class: &str) -> bool {
     dot_class.contains("bg-beet-gold")
 }
 
-/// One service under Settings > Config > Connections: status dot, summary, note and details.
+/// One service under Settings > System, with status, summary and details.
 /// Details auto-expand whenever the service is in a Degraded warning state.
 #[component]
 pub(crate) fn ConnectionStatusRow(props: ConnectionStatusRowProps) -> Element {

@@ -23,6 +23,7 @@ use soulbeet::knowledge::{KnowledgeError, KnowledgeHosts};
 use soulbeet::listenbrainz::client::ListenBrainzClient;
 use soulbeet::listenbrainz::labs::LabsClient;
 use soulbeet::musicbrainz::MusicBrainzProvider;
+use soulbeet::navidrome::models::SubsonicSong;
 use soulbeet::polite::{Pace, RemoteError};
 use soulbeet::traits::MusicBrainzLookup;
 use soulbeet::{CandidateGenerator, KnowledgeCache, ListeningHistory};
@@ -213,27 +214,32 @@ impl CoreTasteExclusions {
 
     /// True when `song` should be excluded from core taste profile building and insights.
     pub(crate) fn matches_song(&self, song: &soulbeet::navidrome::models::NativeSong) -> bool {
-        if is_discovery_path(&song.path) {
-            return true;
-        }
-        if self.song_ids.contains(&song.id) {
-            return true;
-        }
-        if !self.paths.is_empty() && self.matches_song_path(&song.library_path, &song.path) {
-            return true;
-        }
-        // `(artist, title)` fallback outside `Discovery/` applies ONLY against active staged rows
-        // (`Pending`/`Promoting`/`Removing`) to cover `ReportRealPath=false` before `song_id`
-        // reconciliation. Historical `Removed`/`Expired` rows must never exclude an owned track.
-        if self.matches_active_track(&song.artist, &song.title) {
-            return true;
-        }
-        if let Some(main) = song.participants.artist.first() {
-            if self.matches_active_track(&main.name, &song.title) {
-                return true;
-            }
-        }
-        false
+        self.matches_recording(
+            &song.id,
+            &song.library_path,
+            &song.path,
+            &song.artist,
+            &song.title,
+        ) || song
+            .participants
+            .artist
+            .first()
+            .is_some_and(|main| self.matches_active_track(&main.name, &song.title))
+    }
+
+    fn matches_recording(
+        &self,
+        id: &str,
+        library: &str,
+        path: &str,
+        artist: &str,
+        title: &str,
+    ) -> bool {
+        is_discovery_path(path)
+            || self.song_ids.contains(id)
+            || (!self.paths.is_empty() && self.matches_song_path(library, path))
+            // Only active previews match by title. An expired pick may have since been acquired.
+            || self.matches_active_track(artist, title)
     }
 
     fn matches_active_track(&self, artist: &str, title: &str) -> bool {
@@ -292,6 +298,133 @@ impl CoreTasteExclusions {
             }
         }
         false
+    }
+}
+
+/// Automatic downloads need a listening signal. A manual run can also start from owned music.
+pub(crate) enum DiscoveryStart {
+    Manual,
+    Automatic,
+    AfterRatingSync(bool),
+}
+
+pub(crate) async fn local_discovery_seed_in(
+    db: &SqlitePool,
+    user_id: &str,
+    songs: &[SubsonicSong],
+    manual: bool,
+) -> Result<bool, String> {
+    fn eligible(song: &SubsonicSong, manual: bool) -> bool {
+        !matches!(song.user_rating, Some(1 | 2))
+            && (manual
+                || song.play_count.unwrap_or(0) > 0
+                || song.starred.is_some()
+                || song.user_rating.unwrap_or(0) >= 4)
+            && song.artist.as_deref().is_some_and(|s| !s.trim().is_empty())
+    }
+
+    let Some(first) = songs.iter().position(|song| eligible(song, manual)) else {
+        return Ok(false);
+    };
+    let excluded = CoreTasteExclusions::load_in(db, user_id).await?;
+    Ok(songs[first..].iter().any(|song| {
+        eligible(song, manual)
+            && !excluded.matches_recording(
+                &song.id,
+                song.native_library
+                    .as_ref()
+                    .map_or("", |library| library.path.as_ref()),
+                song.path.as_deref().unwrap_or_default(),
+                song.artist.as_deref().unwrap_or_default(),
+                &song.title,
+            )
+    }))
+}
+
+/// Check before claiming progress, creating folders, contacting recommendation sources or
+/// consuming an old candidate pool. The rating sync already read this user's library.
+pub(crate) async fn ready_in(
+    db: &SqlitePool,
+    navidrome: &dyn NavidromeOf,
+    services: &DiscoveryServices,
+    user_id: &str,
+    start: DiscoveryStart,
+) -> Result<bool, Failure> {
+    let stored = |e| database_failure(Stage::Input, e);
+    let settings = UserSettings::get_in(db, user_id).await.map_err(stored)?;
+    if !settings.discovery_enabled
+        || crate::models::folder::Folder::get_for_user_in(db, user_id)
+            .await
+            .map_err(stored)?
+            .is_none()
+    {
+        return Ok(false);
+    }
+    let local = match start {
+        DiscoveryStart::AfterRatingSync(ready) => ready,
+        DiscoveryStart::Automatic | DiscoveryStart::Manual => {
+            let navi = navidrome
+                .navidrome_of(&UserId::new(user_id))
+                .await
+                .map_err(|e| e.failure(Stage::Input, e.to_string()))?;
+            let catalog = crate::core::catalog::fetch_user_catalog_cached(user_id, &navi)
+                .await
+                .map_err(|e| crate::core::library::navidrome_failure(Stage::Input, &e))?;
+            local_discovery_seed_in(
+                db,
+                user_id,
+                &catalog.subsonic,
+                matches!(start, DiscoveryStart::Manual),
+            )
+            .await
+            .map_err(stored)?
+        }
+    };
+    if local {
+        return Ok(true);
+    }
+    let plan = plan_for(&settings);
+    let Some(username) = plan.listenbrainz_user else {
+        return Ok(false);
+    };
+    let (client, _) = listenbrainz_for(services, plan.listenbrainz_token)
+        .await
+        .map_err(|e| client_failure(e).1)?;
+    let excluded = CoreTasteExclusions::load_in(db, user_id)
+        .await
+        .map_err(stored)?;
+    let history =
+        ListenBrainzHistory::new(client, username).with_excluded_track_keys(excluded.track_keys);
+    let unavailable = |e: HistoryError| {
+        let mut errors = SourceErrors::default();
+        errors.record(e.service(), e.to_string());
+        no_seeds(errors.into_vec())
+    };
+    let tracks = history
+        .top_tracks(shared::recommendation::TimePeriod::AllTime, 200)
+        .await
+        .map_err(unavailable)?;
+    Ok(!tracks.is_empty() || !history.favourites().await.map_err(unavailable)?.is_empty())
+}
+
+pub(crate) async fn automatic_discovery_ready(user_id: &str, start: DiscoveryStart) -> bool {
+    match ready_in(
+        &DB,
+        &crate::core::index::ServerNavidrome,
+        &DiscoveryServices::live(),
+        user_id,
+        start,
+    )
+    .await
+    {
+        Ok(ready) => ready,
+        Err(f) => {
+            warn!(
+                "Discovery check failed for {user_id}: {}",
+                crate::core::logged(&f)
+            );
+            false
+        }
     }
 }
 
@@ -771,7 +904,7 @@ pub(crate) fn last_run_of(rows: Vec<EngineReportRow>) -> Option<LastRun> {
 }
 
 /// The Navidrome library could not be read in full, with the source that failed.
-fn library_failure(e: HistoryError) -> (&'static str, Failure) {
+pub(crate) fn library_failure(e: HistoryError) -> (&'static str, Failure) {
     let failure = match &e {
         HistoryError::Navidrome(n) => n.failure(
             Stage::Input,
@@ -880,6 +1013,18 @@ mod tests {
         store_run_in(&db, "alice", "Balanced", &candidates, &normal)
             .await
             .unwrap();
+        assert!(pool().await.is_empty());
+        assert!(other_profiles().await.is_empty());
+        UserSettings::upsert_in(
+            &db,
+            "alice",
+            UpdateUserSettings {
+                discovery_skip_live_recordings: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(pool().await.len(), 1);
         assert_eq!(other_profiles().await.len(), 1);
 
@@ -956,7 +1101,10 @@ mod tests {
             "alice",
             "Balanced",
             &[fifth, other],
-            &EngineReport::default(),
+            &EngineReport {
+                skip_live_recordings: true,
+                ..Default::default()
+            },
             &profile.known,
         )
         .await
@@ -1024,8 +1172,12 @@ mod tests {
                     .unwrap(),
             )
         };
-        let answered = EngineReport::default();
+        let answered = EngineReport {
+            skip_live_recordings: true,
+            ..Default::default()
+        };
         let failed = EngineReport {
+            skip_live_recordings: true,
             source_errors: vec![SourceError {
                 source: "ListenBrainz Labs".into(),
                 message: "down".into(),
@@ -1255,7 +1407,10 @@ mod tests {
             "alice",
             "Balanced",
             &[cand("A", "a1")],
-            &EngineReport::default(),
+            &EngineReport {
+                skip_live_recordings: true,
+                ..Default::default()
+            },
         )
         .await
         .unwrap();
@@ -1441,6 +1596,124 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["ListenBrainz"]
         );
+    }
+
+    #[tokio::test]
+    async fn pending_discovery_rechecks_after_a_play_and_reuses_the_library_read() {
+        use crate::test_navidrome::{native_song, song_requests};
+
+        let db = test_db::migrated().await;
+        let user = "pending-discovery";
+        crate::core::folder_of(&db, user).await;
+        let navi = NavidromeStub::start();
+        let of = NavidromeFor(Ok(navi.client()));
+        let services = services_at(&db, UNREACHED);
+        let check = |start| ready_in(&db, &of, &services, user, start);
+        let mut song: serde_json::Value =
+            serde_json::from_str(&native_song("s", "Artist", "Song", 180., None)).unwrap();
+        song["starred"] = false.into();
+        song["rating"] = 0.into();
+        song["playCount"] = 0.into();
+        let unplayed = format!("[{song}]");
+        song["playCount"] = 1.into();
+        navi.answer("/api/song", &[&unplayed, &format!("[{song}]")]);
+        navi.header("/api/song", "X-Total-Count", "1");
+
+        assert!(!check(DiscoveryStart::AfterRatingSync(false)).await.unwrap());
+        assert!(navi.asked().is_empty());
+        for _ in 0..2 {
+            assert!(!check(DiscoveryStart::Automatic).await.unwrap());
+        }
+        assert!(check(DiscoveryStart::Manual).await.unwrap());
+        assert_eq!(song_requests(&navi).len(), 1);
+        assert!(EngineReportRow::latest_per_profile_in(&db, user)
+            .await
+            .unwrap()
+            .is_empty());
+        crate::core::catalog::invalidate_user_catalog_cache(user);
+        assert!(check(DiscoveryStart::Automatic).await.unwrap());
+        assert_eq!(song_requests(&navi).len(), 2);
+        UserSettings::upsert_in(&db, user, discovery(false))
+            .await
+            .unwrap();
+        assert!(!check(DiscoveryStart::AfterRatingSync(true)).await.unwrap());
+        assert_eq!(song_requests(&navi).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn only_owned_positive_signals_start_automatic_discovery() {
+        let db = test_db::migrated().await;
+        let folder = crate::core::folder_of(&db, "alice").await;
+        let mut song: SubsonicSong =
+            serde_json::from_str(r#"{"id":"s","title":"Song","artist":"Artist","userRating":3}"#)
+                .unwrap();
+        let eligible = |song| {
+            let db = &db;
+            async move {
+                local_discovery_seed_in(db, "alice", &[song], false)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert!(!eligible(song.clone()).await);
+        song.user_rating = Some(4);
+        assert!(eligible(song.clone()).await);
+        song.user_rating = None;
+        song.starred = Some("2026-11-18T10:00:00Z".into());
+        assert!(eligible(song.clone()).await);
+        song.user_rating = Some(2);
+        song.play_count = Some(10);
+        assert!(!eligible(song.clone()).await);
+        song.user_rating = None;
+        song.path = Some("alice/Discovery/Balanced/song.flac".into());
+        assert!(!eligible(song.clone()).await);
+        song.path = None;
+        sqlx::query(
+            "INSERT INTO discovery_tracks (id, song_id, title, artist, album, path, folder_id, profile)
+             VALUES ('preview', 's', 'Song', 'Artist', 'Album', 'preview.flac', ?, 'Balanced')",
+        )
+        .bind(folder)
+        .execute(&db)
+        .await
+        .unwrap();
+        assert!(!eligible(song.clone()).await);
+        assert!(!local_discovery_seed_in(&db, "alice", &[song], true)
+            .await
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn linked_history_can_start_discovery_without_a_local_play() {
+        let db = test_db::migrated().await;
+        crate::core::folder_of(&db, "alice").await;
+        UserSettings::upsert_in(
+            &db,
+            "alice",
+            UpdateUserSettings {
+                listenbrainz_username: Some("rob".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let listenbrainz = NavidromeStub::start();
+        listenbrainz.answer(
+            "/1/stats/user/rob/recordings",
+            &[r#"{"payload":{"recordings":[{"track_name":"Song","artist_name":"Artist","artist_mbids":[],"listen_count":3}]}}"#],
+        );
+        let navi = NavidromeStub::start();
+        let ready = ready_in(
+            &db,
+            &NavidromeFor(Ok(navi.client())),
+            &services_at(&db, &listenbrainz.url),
+            "alice",
+            DiscoveryStart::AfterRatingSync(false),
+        )
+        .await
+        .unwrap();
+        assert!(ready);
+        assert!(navi.asked().is_empty());
+        assert_eq!(listenbrainz.asked(), ["/1/stats/user/rob/recordings"]);
     }
 
     #[tokio::test]

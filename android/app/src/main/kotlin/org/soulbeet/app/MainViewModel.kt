@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -19,6 +20,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -48,7 +50,6 @@ import org.soulbeet.app.data.DiscoverStudioMode
 import org.soulbeet.app.data.DiscoveryCacheStore
 import org.soulbeet.app.data.DiscoveryProgressUi
 import org.soulbeet.app.data.FavoriteEraPortraitUi
-import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.HourWindowUi
 import org.soulbeet.app.data.IncomingRoute
 import org.soulbeet.app.data.LivingMixFilterTab
@@ -107,6 +108,7 @@ import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDomainRevisions
 import org.soulbeet.core.FfiEndlessSettings
+import org.soulbeet.core.FfiEndlessSync
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiManualReason
@@ -118,6 +120,7 @@ import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiOutboxSummary
 import org.soulbeet.core.FfiPinState
 import org.soulbeet.core.FfiPinTarget
+import org.soulbeet.core.FfiDiscoveryHistory
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.FfiPlaylist
 import org.soulbeet.core.FfiRemoteAlbumDetail
@@ -144,6 +147,8 @@ import org.soulbeet.media.CoverArtContentProvider
 import org.soulbeet.app.ui.LocaleManager
 import org.soulbeet.media.LibrarySecondaryAction
 import org.soulbeet.media.LocalizedContext
+import org.soulbeet.media.DEFAULT_ENDLESS_BATCH_SIZE
+import org.soulbeet.media.DEFAULT_ENDLESS_TRIGGER_REMAINING
 import org.soulbeet.media.MAX_ENDLESS_BATCH_SIZE
 import org.soulbeet.media.MAX_ENDLESS_TRIGGER_REMAINING
 import org.soulbeet.media.MIN_ENDLESS_BATCH_SIZE
@@ -154,6 +159,7 @@ import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.ManualPinDownloads
 import org.soulbeet.media.PinDownloadPhase
 import org.soulbeet.media.SoulbeetMediaRepository
+import org.soulbeet.media.DiscoveryPlayWorker
 import org.soulbeet.media.SoulbeetWorkScheduler
 import org.soulbeet.media.endlessFeelToKey
 import org.soulbeet.media.isPlayableOffline
@@ -667,6 +673,7 @@ data class AppUiState(
     val pinningTargets: Map<FfiPinTarget, PinDownloadProgress> = emptyMap(),
     val unpinningTargets: Set<FfiPinTarget> = emptySet(),
     val cacheStats: FfiCacheStats? = null,
+    val downloadSettingsError: String? = null,
     val outboxSummary: FfiOutboxSummary? = null,
     val isSyncing: Boolean = false,
     // Overlays & Sheets
@@ -722,6 +729,7 @@ data class AppUiState(
     val sharedBatch: SharedBatchUiState = SharedBatchUiState(),
     val foregroundShareBanner: ForegroundShareBannerUi? = null,
     val shareNotificationsEnabled: Boolean = true,
+    val shareNotificationPreferenceLoaded: Boolean = false,
     val notice: UiNotice? = null,
 ) {
     val snackbarMessage: String? get() = notice?.message
@@ -790,6 +798,7 @@ data class AppUiState(
                 queueTrackIds = queueIds,
                 currentIndex = activeRow,
                 isPendingDiscovery = snap?.isPendingDiscovery ?: (discInfo != null),
+                activePlay = snap?.activePlay?.takeIf { it.songId == snap.songId },
                 isStarred = details?.starred ?: false,
                 userRating = details?.userRating?.toInt() ?: 0,
                 isOfflineCached = false,
@@ -1074,6 +1083,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ),
     )
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
+    private val _discoveryHistory = MutableStateFlow(DiscoveryHistoryState())
+    val discoveryHistory: StateFlow<DiscoveryHistoryState> = _discoveryHistory.asStateFlow()
+    private var historyJob: Job? = null
+    private var historyRefreshPending = false
 
     private val _controlledDeviceId = MutableStateFlow<String?>(null)
     val controlledDeviceId: StateFlow<String?> = _controlledDeviceId.asStateFlow()
@@ -1441,6 +1454,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     state.copy(pinningTargets = launching + active)
                 }
                 val finished = previous.keys - progress.keys
+                val paused = progress.filter { (target, status) ->
+                    status.storageLimitReached && previous[target]?.storageLimitReached != true
+                }
+                if (paused.keys.any { it in pinLabels }) {
+                    showNotice(
+                        LocalizedContext.wrapSaved(appContext).getString(R.string.android_settings_storage_full),
+                        isError = true,
+                    )
+                }
                 for (target in finished) {
                     val label = pinLabels.remove(target) ?: continue
                     if (isPinned(target)) showNotice("$label is ready offline")
@@ -1449,7 +1471,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     status.phase == PinDownloadPhase.DOWNLOADING &&
                         progress[target]?.phase != PinDownloadPhase.DOWNLOADING
                 }
-                if (finished.isNotEmpty() || stopped) refreshLibrarySnapshot()
+                if (finished.isNotEmpty() || stopped || paused.isNotEmpty()) refreshLibrarySnapshot()
                 previous = progress
             }
         }
@@ -1465,9 +1487,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         lastObservedDomainRefreshEpoch = connectController.pendingDomainRefreshEpoch.value
         lastObservedNotificationsRefreshEpoch = connectController.pendingNotificationsRefreshEpoch.value
         viewModelScope.launch {
-            shareNotificationStateStore.notificationsEnabledFlow.collect { enabled ->
-                _uiState.update { it.copy(shareNotificationsEnabled = enabled) }
-            }
+            shareNotificationStateStore.notificationsEnabledFlow
+                .catch {
+                    _uiState.update { it.copy(shareNotificationPreferenceLoaded = false) }
+                }
+                .collect { enabled ->
+                    _uiState.update { it.copy(shareNotificationsEnabled = enabled, shareNotificationPreferenceLoaded = true) }
+                }
         }
         viewModelScope.launch {
             connectController.pendingNotificationsRefreshEpoch.collect { epoch ->
@@ -1488,10 +1514,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             connectController.events.collect { event ->
                 when (event) {
-                    is ConnectControllerEvent.SyncCompleted -> {
-                        refreshLibrarySnapshot()
-                        mediaRepository.notifyMixesSynced()
-                    }
+                    is ConnectControllerEvent.SyncCompleted -> refreshLibrarySnapshot()
                     is ConnectControllerEvent.OutboxDrained -> refreshOutboxAndCacheStats()
                     is ConnectControllerEvent.TransferImported -> onTransferImportedDebounced(event.title)
                     is ConnectControllerEvent.RevisionsSync -> onRevisionsSync(event.serverEpoch, event.revisions)
@@ -1504,6 +1527,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             domain = event.domain,
                             rev = event.rev,
                             curationPatch = event.curationPatch,
+                            resourceId = event.resourceId,
                         )
                     }
                     is ConnectControllerEvent.AcquireAndPlay -> onAcquireAndPlayEvent(event.event)
@@ -1610,7 +1634,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     syncActiveLocaleToCore(core, snapshotCfg.localePreference)
                     attachCoreListener(core)
                     pushWeatherCoordinatesToCore(core, snapshotCfg)
-                    refreshEndlessSettingsFromCore(core)
+                    refreshEndlessSettingsFromCore(core, replay = true)
                     refreshLibrarySnapshot()
                     val activePb = _uiState.value.playback
                     if (!activePb.currentTrackId.isNullOrBlank() &&
@@ -1652,7 +1676,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         runCatching { ShareNotificationManager.cancelAllShareNotifications(appContext) }
                     }
                     shareNotifsEnabled = withContext(ioDispatcher) {
-                        runCatching { shareNotificationStateStore.isNotificationsEnabled() }.getOrDefault(true)
+                        runCatching { shareNotificationStateStore.isNotificationsEnabled() }.getOrDefault(false)
                     }
                 }
                 if (snapshotCfg.isConfigured && !snapshotCfg.offlineOnly) {
@@ -1829,6 +1853,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val resolvedUser = resolvedUserFromBoot.ifBlank { username }
             val resolvedRole = resolvedRoleFromBoot.ifBlank { "user" }
             sessionGen.incrementAndGet()
+            resetDiscoveryHistory()
             stopDiscoveryProgressPolling()
             lastHandledTerminalProgressKey = null
             _uiState.update { it.copy(isCompletingInitialSync = true) }
@@ -1857,7 +1882,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     SoulbeetWorkScheduler.schedulePeriodicSync(
                         context = appContext,
                         wifiOnlyAutoCache = baseSnapshot.wifiOnlyAutoCache,
-                        qualityProfile = baseSnapshot.qualityProfileKey,
                     )
                 }.onFailure { err ->
                     android.util.Log.w("SoulbeetSync", "Failed to schedule periodic sync", err)
@@ -1899,7 +1923,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     runCatching { ShareNotificationManager.cancelAllShareNotifications(appContext) }
                 }
                 val shareNotifsEnabled = withContext(ioDispatcher) {
-                    runCatching { shareNotificationStateStore.isNotificationsEnabled() }.getOrDefault(true)
+                    runCatching { shareNotificationStateStore.isNotificationsEnabled() }.getOrDefault(false)
                 }
                 if (!savedConfig.offlineOnly) {
                     if (shareNotifsEnabled) {
@@ -1911,6 +1935,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     runCatching { cancelShareNotificationWorkAction() }
                 }
+                refreshEndlessSettingsFromCore(core, replay = true)
                 connectWsIfOnline(core, savedConfig)
                 showNotice("Connected to Soulbeet")
                 shareCaptureController.consumePendingAfterSignIn(savedConfig)
@@ -1944,6 +1969,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun disconnectSession() {
         val currentConfig = _uiState.value.config
         sessionGen.incrementAndGet()
+        resetDiscoveryHistory()
         manualSyncJob?.cancel()
         localePreferenceJob?.cancel()
         localePreferenceJob = null
@@ -2097,6 +2123,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     connectController.detachAndDisconnect(core)
                     runCatching { core.disconnectWs() }
                     runCatching { core.disconnectTransfersWs() }
+                    runCatching { core.setSoulbeetAuth(org.soulbeet.core.FfiSoulbeetAuth.None) }
                     runCatching { core.shutdown() }
                 }
                 SoulbeetCoreProvider.clear(closeExisting = true, markUnconfigured = true)
@@ -2108,6 +2135,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     wm.cancelUniqueWork(SoulbeetWorkScheduler.WORK_PERIODIC_AUTO_CACHE)
                     wm.cancelUniqueWork(SoulbeetWorkScheduler.WORK_IMMEDIATE_OUTBOX_DRAIN)
                     wm.cancelAllWorkByTag(SoulbeetWorkScheduler.TAG_OUTBOX_RETRY)
+                    wm.cancelAllWorkByTag(DiscoveryPlayWorker.TAG)
                     wm.cancelUniqueWork(SoulbeetWorkScheduler.WORK_MANUAL_PINS)
                 }
                 runCatching { cancelShareNotificationWorkAction() }
@@ -2130,6 +2158,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 // 5. Clear stored session credentials and per-user locale override
                 prefsStore.clearSession()
+                SoulbeetMediaRepository.shared.clearEndlessSettings()
 
                 // 6. Reset app locale to Auto/System before updating signed-out widget
                 LocaleManager.applyAppLocale(
@@ -2166,9 +2195,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         username = "",
                         navidrome = null,
                         localePreference = null,
+                        endlessEnabled = true,
+                        endlessFeel = org.soulbeet.media.ENDLESS_FEEL_BALANCED,
+                        endlessBatchSize = DEFAULT_ENDLESS_BATCH_SIZE,
+                        endlessTriggerRemaining = DEFAULT_ENDLESS_TRIGGER_REMAINING,
+                        endlessIncludeDiscovery = false,
                     ),
                     liveWeatherLocationEnabled = it.config.liveWeatherLocationEnabled,
                     shareNotificationsEnabled = it.shareNotificationsEnabled,
+                    shareNotificationPreferenceLoaded = it.shareNotificationPreferenceLoaded,
                 )
             }
         }
@@ -2308,7 +2343,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } else {
                 val notificationsEnabled = withContext(ioDispatcher) {
-                    runCatching { shareNotificationStateStore.isNotificationsEnabled() }.getOrDefault(true)
+                    runCatching { shareNotificationStateStore.isNotificationsEnabled() }.getOrDefault(false)
                 }
                 if (notificationsEnabled && _uiState.value.config.isConfigured) {
                     runCatching { scheduleShareNotificationWorkAction() }
@@ -2316,7 +2351,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     runCatching { cancelShareNotificationWorkAction() }
                 }
                 if (core != null) {
+                    refreshEndlessSettingsFromCore(core, replay = true)
                     connectWsIfOnline(core)
+                    DiscoveryPlayWorker.recover(appContext, core)
                     runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext) }
                     runCatching { SoulbeetWorkScheduler.enqueueManualPins(appContext) }
                     scheduleCoreDomainSync(delayMs = 500L)
@@ -2325,6 +2362,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            if (_uiState.value.showSettingsSheet) refreshDiscoveryHistory()
             val shouldReloadTracks = _uiState.value.libraryCategory == LibraryCategory.TRACKS ||
                 _uiState.value.libraryTracks.isNotEmpty()
             refreshLibrarySnapshot(refreshTracks = !shouldReloadTracks)
@@ -2442,69 +2480,89 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setAudioQualityProfile(profileKey: String) {
-        viewModelScope.launch {
+        saveDownloadSetting {
+            val repository = SoulbeetMediaRepository.shared
+            if (repository.playbackState.value.qualityProfileKey == profileKey) return@saveDownloadSetting
             prefsStore.setQualityProfile(profileKey)
-            SoulbeetMediaRepository.shared.setQualityProfileKey(profileKey)
-            runCatching {
-                SoulbeetWorkScheduler.schedulePeriodicSync(
-                    context = appContext,
-                    wifiOnlyAutoCache = _uiState.value.config.wifiOnlyAutoCache,
-                    qualityProfile = profileKey,
+            repository.setQualityProfileKey(profileKey)
+        }
+    }
+
+    fun setAutoPinDriveMix(enabled: Boolean) = updateCachePolicy(
+        persist = { prefsStore.setAutoPinDriveMix(enabled) },
+        mutate = { it.copy(autoPinDriveMix = enabled) },
+    )
+
+    fun setAutoPinStarred(enabled: Boolean) = updateCachePolicy(
+        persist = { prefsStore.setAutoPinStarred(enabled) },
+        mutate = { it.copy(autoPinStarred = enabled) },
+    )
+
+    fun setAutoPinWeeklyRadar(enabled: Boolean) = updateCachePolicy(
+        persist = { prefsStore.setAutoPinWeeklyRadar(enabled) },
+        mutate = { it.copy(autoPinWeeklyRadar = enabled) },
+    )
+
+    fun setAutoPinActiveSeasonal(enabled: Boolean) = updateCachePolicy(
+        persist = { prefsStore.setAutoPinActiveSeasonal(enabled) },
+        mutate = { it.copy(autoPinActiveSeasonal = enabled) },
+    )
+
+    fun setWifiOnlyAutoCache(enabled: Boolean) = updateCachePolicy(
+        persist = { prefsStore.setWifiOnlyAutoCache(enabled) },
+        mutate = { it.copy(wifiOnlyAutoCache = enabled) },
+    )
+
+    private fun saveDownloadSetting(save: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                cachePolicyMutex.withLock {
+                    _uiState.update { it.copy(downloadSettingsError = null) }
+                    save()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: FfiException.AudioStorageFull) {
+                val message = LocalizedContext.wrapSaved(appContext).getString(R.string.android_settings_limit_too_low)
+                _uiState.update { it.copy(downloadSettingsError = message) }
+            } catch (_: Exception) {
+                showNotice(
+                    LocalizedContext.wrapSaved(appContext).getString(R.string.android_settings_download_save_failed),
+                    isError = true,
                 )
             }
         }
     }
 
-    fun setAutoPinDriveMix(enabled: Boolean) = updateCachePolicyFlag(
-        persist = { prefsStore.setAutoPinDriveMix(enabled) },
-        mutate = { it.copy(autoPinDriveMix = enabled) },
-    )
-
-    fun setAutoPinStarred(enabled: Boolean) = updateCachePolicyFlag(
-        persist = { prefsStore.setAutoPinStarred(enabled) },
-        mutate = { it.copy(autoPinStarred = enabled) },
-    )
-
-    fun setAutoPinWeeklyRadar(enabled: Boolean) = updateCachePolicyFlag(
-        persist = { prefsStore.setAutoPinWeeklyRadar(enabled) },
-        mutate = { it.copy(autoPinWeeklyRadar = enabled) },
-    )
-
-    fun setAutoPinActiveSeasonal(enabled: Boolean) = updateCachePolicyFlag(
-        persist = { prefsStore.setAutoPinActiveSeasonal(enabled) },
-        mutate = { it.copy(autoPinActiveSeasonal = enabled) },
-    )
-
-    fun setWifiOnlyAutoCache(enabled: Boolean) {
-        updateCachePolicyFlag(
-            persist = { prefsStore.setWifiOnlyAutoCache(enabled) },
-            mutate = { it.copy(wifiOnlyAutoCache = enabled) },
-            onAfterPersist = {
-                runCatching {
-                    SoulbeetWorkScheduler.schedulePeriodicSync(
-                        context = appContext,
-                        wifiOnlyAutoCache = enabled,
-                        qualityProfile = _uiState.value.config.qualityProfileKey,
-                    )
-                }
-            },
-        )
-    }
-
-    private fun updateCachePolicyFlag(
+    private fun updateCachePolicy(
         persist: suspend () -> Unit,
         mutate: (FfiCachePolicy) -> FfiCachePolicy,
-        onAfterPersist: () -> Unit = {},
-    ) {
-        viewModelScope.launch {
-            persist()
-            onAfterPersist()
-            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
-            withContext(Dispatchers.IO) {
-                cachePolicyMutex.withLock {
-                    val currentPolicy = runCatching { core.cachePolicy() }.getOrNull() ?: return@withLock
-                    runCatching { core.setCachePolicy(mutate(currentPolicy)) }
-                }
+    ) = saveDownloadSetting {
+        val core = checkNotNull(coreClientProvider())
+        val previous = core.cachePolicy()
+        val next = mutate(previous)
+        if (previous == next) return@saveDownloadSetting
+        // A reduction can be refused if manual downloads or inaccessible folders cannot fit.
+        withContext(NonCancellable) {
+            core.setCachePolicy(next)
+            try {
+                persist()
+            } catch (error: Exception) {
+                core.setCachePolicy(previous)
+                throw error
+            }
+        }
+        if (previous.wifiOnlyAutoCache != next.wifiOnlyAutoCache) {
+            SoulbeetWorkScheduler.schedulePeriodicSync(appContext, wifiOnlyAutoCache = next.wifiOnlyAutoCache)
+        }
+        val removedRule = (previous.autoPinDriveMix && !next.autoPinDriveMix) ||
+            (previous.autoPinStarred && !next.autoPinStarred) ||
+            (previous.autoPinWeeklyRadar && !next.autoPinWeeklyRadar) ||
+            (previous.autoPinActiveSeasonal && !next.autoPinActiveSeasonal)
+        if (removedRule || next.maxBytes != previous.maxBytes) {
+            refreshLibrarySnapshot(refreshTracks = false)
+            if (next.maxBytes > previous.maxBytes && ManualPinDownloads.pausedForStorage) {
+                resumePausedDownloads(core)
             }
         }
     }
@@ -2525,50 +2583,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun refreshEndlessSettingsFromCore(core: CoreClient) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val settings = runCatching { core.getEndlessSettings() }.getOrNull() ?: return@launch
-            val feelKey = endlessFeelToKey(settings.feel)
-            val batchSize = settings.batchSize.toInt().coerceIn(MIN_ENDLESS_BATCH_SIZE, MAX_ENDLESS_BATCH_SIZE)
-            val triggerRemaining = settings.triggerRemaining.toInt().coerceIn(
-                MIN_ENDLESS_TRIGGER_REMAINING,
-                MAX_ENDLESS_TRIGGER_REMAINING,
-            )
-            SoulbeetMediaRepository.shared.updateEndlessSettings(
-                enabled = settings.enabled,
-                feel = feelKey,
-                batchSize = batchSize,
-                triggerRemaining = triggerRemaining,
-                includeDiscovery = settings.includeDiscovery,
-            )
+    private fun refreshEndlessSettingsFromCore(
+        core: CoreClient,
+        replay: Boolean = false,
+        useLocal: Boolean? = null,
+        edit: ((FfiEndlessSettings) -> FfiEndlessSettings)? = null,
+    ) {
+        viewModelScope.launch {
+            val settings = SoulbeetMediaRepository.shared.syncEndlessSettings(
+                core = core,
+                isCurrent = { coreClientProvider() === core },
+                replay = replay,
+                useLocal = useLocal,
+                edit = edit,
+            ) ?: return@launch
             runCatching {
                 prefsStore.saveEndlessSettings(
+                    isCurrent = { coreClientProvider() === core },
                     enabled = settings.enabled,
-                    feel = feelKey,
-                    batchSize = batchSize,
-                    triggerRemaining = triggerRemaining,
+                    feel = endlessFeelToKey(settings.feel),
+                    batchSize = settings.batchSize.toInt(),
+                    triggerRemaining = settings.triggerRemaining.toInt(),
                     includeDiscovery = settings.includeDiscovery,
                 )
             }
         }
     }
 
-    private fun persistCurrentEndlessSettingsToCore() {
-        val st = SoulbeetMediaRepository.shared.playbackState.value
-        val snapshot = FfiEndlessSettings(
-            enabled = st.endlessEnabled,
-            feel = parseEndlessFeel(st.endlessFeel),
-            batchSize = st.endlessBatchSize.coerceIn(MIN_ENDLESS_BATCH_SIZE, MAX_ENDLESS_BATCH_SIZE).toUInt(),
-            triggerRemaining = st.endlessTriggerRemaining.coerceIn(
-                MIN_ENDLESS_TRIGGER_REMAINING,
-                MAX_ENDLESS_TRIGGER_REMAINING,
-            ).toUInt(),
-            includeDiscovery = st.endlessIncludeDiscovery,
-        )
-        viewModelScope.launch(Dispatchers.IO) {
-            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
-            runCatching { core.updateEndlessSettings(snapshot) }
-        }
+    private fun editEndless(edit: (FfiEndlessSettings) -> FfiEndlessSettings) {
+        val core = coreClientProvider() ?: return
+        refreshEndlessSettingsFromCore(core, edit = edit)
+    }
+
+    fun retryEndlessSettings() {
+        coreClientProvider()?.let { refreshEndlessSettingsFromCore(it, replay = true) }
+    }
+
+    fun resolveEndlessSettings(useLocal: Boolean) {
+        coreClientProvider()?.let { refreshEndlessSettingsFromCore(it, useLocal = useLocal) }
     }
 
     fun setEndlessEnabled(enabled: Boolean) {
@@ -2577,37 +2629,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             sendRemoteCommand(FfiConnectCommand.SetEndless(enabled = enabled))
             return
         }
-        SoulbeetMediaRepository.shared.updateEndlessEnabled(enabled)
-        mediaBridge.setEndlessEnabled(enabled)
-        viewModelScope.launch {
-            prefsStore.setEndlessEnabled(enabled)
-        }
-        if (!mediaBridge.isConnected.value) {
-            persistCurrentEndlessSettingsToCore()
-        }
+        setEndlessEnabledInSettings(enabled)
     }
 
     fun setEndlessEnabledInSettings(enabled: Boolean) {
-        SoulbeetMediaRepository.shared.updateEndlessEnabled(enabled)
+        if (SoulbeetMediaRepository.shared.playbackState.value.endlessEnabled == enabled) return
+        editEndless { it.copy(enabled = enabled) }
         mediaBridge.setEndlessEnabled(enabled)
-        viewModelScope.launch {
-            prefsStore.setEndlessEnabled(enabled)
-        }
-        if (!mediaBridge.isConnected.value) {
-            persistCurrentEndlessSettingsToCore()
-        }
     }
 
     fun setEndlessFeel(feelKey: String) {
         val normalized = normalizeEndlessFeelKey(feelKey)
-        SoulbeetMediaRepository.shared.updateEndlessFeel(normalized)
+        if (SoulbeetMediaRepository.shared.playbackState.value.endlessFeel == normalized) return
+        editEndless { it.copy(feel = parseEndlessFeel(normalized)) }
         mediaBridge.setEndlessFeel(normalized)
-        viewModelScope.launch {
-            prefsStore.setEndlessFeel(normalized)
-        }
-        if (!mediaBridge.isConnected.value) {
-            persistCurrentEndlessSettingsToCore()
-        }
     }
 
     fun refreshEndlessQueue() {
@@ -2622,49 +2657,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setEndlessBatchSize(batchSize: Int) {
         val clamped = batchSize.coerceIn(MIN_ENDLESS_BATCH_SIZE, MAX_ENDLESS_BATCH_SIZE)
-        val cur = SoulbeetMediaRepository.shared.playbackState.value
-        SoulbeetMediaRepository.shared.updateEndlessSettings(
-            enabled = cur.endlessEnabled,
-            feel = cur.endlessFeel,
-            batchSize = clamped,
-            triggerRemaining = cur.endlessTriggerRemaining,
-            includeDiscovery = cur.endlessIncludeDiscovery,
-        )
-        viewModelScope.launch {
-            prefsStore.setEndlessBatchSize(clamped)
-        }
-        persistCurrentEndlessSettingsToCore()
+        editEndless { it.copy(batchSize = clamped.toUInt()) }
     }
 
     fun setEndlessTriggerRemaining(triggerRemaining: Int) {
         val clamped = triggerRemaining.coerceIn(MIN_ENDLESS_TRIGGER_REMAINING, MAX_ENDLESS_TRIGGER_REMAINING)
-        val cur = SoulbeetMediaRepository.shared.playbackState.value
-        SoulbeetMediaRepository.shared.updateEndlessSettings(
-            enabled = cur.endlessEnabled,
-            feel = cur.endlessFeel,
-            batchSize = cur.endlessBatchSize,
-            triggerRemaining = clamped,
-            includeDiscovery = cur.endlessIncludeDiscovery,
-        )
-        viewModelScope.launch {
-            prefsStore.setEndlessTriggerRemaining(clamped)
+        editEndless { it.copy(triggerRemaining = clamped.toUInt()) }
+    }
+
+    fun resetEndlessTiming() {
+        editEndless {
+            it.copy(
+                batchSize = DEFAULT_ENDLESS_BATCH_SIZE.toUInt(),
+                triggerRemaining = DEFAULT_ENDLESS_TRIGGER_REMAINING.toUInt(),
+            )
         }
-        persistCurrentEndlessSettingsToCore()
     }
 
     fun setEndlessIncludeDiscovery(includeDiscovery: Boolean) {
-        val cur = SoulbeetMediaRepository.shared.playbackState.value
-        SoulbeetMediaRepository.shared.updateEndlessSettings(
-            enabled = cur.endlessEnabled,
-            feel = cur.endlessFeel,
-            batchSize = cur.endlessBatchSize,
-            triggerRemaining = cur.endlessTriggerRemaining,
-            includeDiscovery = includeDiscovery,
-        )
-        viewModelScope.launch {
-            prefsStore.setEndlessIncludeDiscovery(includeDiscovery)
-        }
-        persistCurrentEndlessSettingsToCore()
+        editEndless { it.copy(includeDiscovery = includeDiscovery) }
     }
 
     private suspend fun warnIfDownloadFolderUnavailable(): Boolean {
@@ -2690,71 +2701,113 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showNotice(if (tree == null) "New downloads will stay in Soulbeet" else "Download folder saved")
             // Re-selecting a folder restores access even when the preference itself didn't change.
             refreshLibrarySnapshot()
-            val core = coreClientProvider() ?: return@launch
-            try {
-                if (ManualPinDownloads.restore(core) && !core.isOfflineOnly()) {
-                    SoulbeetWorkScheduler.enqueueManualPins(appContext)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                showNotice("Couldn’t resume downloads. Try saving the music again.", isError = true)
+            coreClientProvider()?.let { resumePausedDownloads(it) }
+        }
+    }
+
+    private suspend fun resumePausedDownloads(core: CoreClient) {
+        try {
+            if (ManualPinDownloads.restore(core) && !core.isOfflineOnly()) {
+                SoulbeetWorkScheduler.enqueueManualPins(appContext)
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            showNotice(
+                LocalizedContext.wrapSaved(appContext).getString(R.string.android_settings_download_resume_failed),
+                isError = true,
+            )
         }
     }
 
     fun setCacheMaxAudioBytes(maxBytes: Long) {
         if (maxBytes <= 0L) return
-        viewModelScope.launch {
-            prefsStore.setCacheMaxAudioBytes(maxBytes)
-            val core = SoulbeetCoreProvider.getOrNull()
-            if (core != null) {
-                withContext(Dispatchers.IO) {
-                    cachePolicyMutex.withLock {
-                        val currentPolicy = runCatching { core.cachePolicy() }.getOrNull()
-                            ?: return@withLock
-                        runCatching {
-                            core.setCachePolicy(currentPolicy.copy(maxBytes = maxBytes.toULong()))
-                        }
-                    }
-                }
-                refreshLibrarySnapshot(refreshTracks = false)
-            }
-            showNotice("Storage limit for offline music set to ${FormattingUtils.formatBytes(maxBytes)}")
-        }
+        updateCachePolicy(
+            persist = { prefsStore.setCacheMaxAudioBytes(maxBytes) },
+            mutate = { it.copy(maxBytes = maxBytes.toULong()) },
+        )
     }
 
     fun clearUnpinnedCache() {
         viewModelScope.launch {
-            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
-            var clearFailed = false
-            val clearedBytes = withContext(Dispatchers.IO) {
-                cachePolicyMutex.withLock {
-                    val before = runCatching { core.cacheStats().unpinnedAudioBytes.toLong() }
-                        .getOrDefault(0L)
-                    if (before <= 0L) return@withLock 0L
-                    val prevPolicy = runCatching { core.cachePolicy() }.getOrNull()
-                        ?: return@withLock 0L
-                    val purgeResult = try {
-                        runCatching { core.setCachePolicy(prevPolicy.copy(maxBytes = 0uL)) }
-                    } finally {
-                        runCatching { core.setCachePolicy(prevPolicy) }
+            val context = LocalizedContext.wrapSaved(appContext)
+            try {
+                val core = checkNotNull(coreClientProvider())
+                val removed = cachePolicyMutex.withLock {
+                    val count = core.clearUnpinnedCache()
+                    check(core.cacheStats().unpinnedAudioBytes == 0uL)
+                    count
+                }
+                refreshLibrarySnapshot(refreshTracks = false)
+                val message = if (removed > 0uL) {
+                    R.string.android_settings_temporary_music_cleared
+                } else {
+                    R.string.android_settings_temporary_music_empty
+                }
+                showNotice(context.getString(message))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showNotice(context.getString(R.string.android_settings_temporary_music_failed), isError = true)
+            }
+        }
+    }
+
+    private fun resetDiscoveryHistory() {
+        historyJob?.cancel()
+        historyRefreshPending = false
+        _discoveryHistory.value = DiscoveryHistoryState()
+    }
+
+    fun refreshDiscoveryHistory() = requestDiscoveryHistory(null)
+
+    fun setDiscoveryHistory(enabled: Boolean) = requestDiscoveryHistory(enabled)
+
+    private fun requestDiscoveryHistory(enabled: Boolean?) {
+        val current = _discoveryHistory.value
+        if (current.saving) {
+            if (enabled == null) historyRefreshPending = true
+            return
+        }
+        val cfg = _uiState.value.config
+        val core = coreClientProvider()
+        if (core == null || !cfg.isConfigured) {
+            _discoveryHistory.value = DiscoveryHistoryState(loading = false, failed = true)
+            return
+        }
+        val offline = cfg.offlineOnly || core.isOfflineOnly()
+        val expected = current.policy
+        if (enabled != null && (offline || current.loading || expected == null || enabled == expected.enabled)) return
+        val session = sessionGen.get()
+        historyJob?.cancel()
+        _discoveryHistory.value = current.copy(loading = enabled == null, saving = enabled != null, failed = false)
+        historyJob = viewModelScope.launch {
+            val result = withContext(ioDispatcher) {
+                try {
+                    val policy = when {
+                        offline -> core.discoveryHistory()
+                        enabled == null -> core.refreshDiscoveryHistory()
+                        else -> core.setDiscoveryHistory(requireNotNull(expected), enabled)
                     }
-                    if (purgeResult.isFailure) {
-                        clearFailed = true
-                        return@withLock 0L
-                    }
-                    val after = runCatching { core.cacheStats().unpinnedAudioBytes.toLong() }
-                        .getOrDefault(0L)
-                    (before - after).coerceAtLeast(0L)
+                    DiscoveryHistoryState(policy, loading = false)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // A lost save response may have applied. Read the effective value without repeating the write.
+                    val confirmed = if (enabled != null) {
+                        runCatching { core.refreshDiscoveryHistory() }.getOrNull()
+                    } else null
+                    val cached = confirmed ?: runCatching { core.discoveryHistory() }.getOrNull()
+                    DiscoveryHistoryState(cached, loading = false, failed = true)
                 }
             }
-            refreshLibrarySnapshot(refreshTracks = false)
-            when {
-                clearFailed -> showNotice("Failed to clear unpinned cache")
-                clearedBytes > 0L ->
-                    showNotice("Cleared ${FormattingUtils.formatBytes(clearedBytes)} of unpinned cache")
-                else -> showNotice("There’s no extra music to clear.")
+            if (sessionGen.get() != session || coreClientProvider() !== core) return@launch
+            _discoveryHistory.value = result
+            mediaRepository.onDiscoveryHistoryChanged(result.policy)
+            if (historyRefreshPending) {
+                historyRefreshPending = false
+                historyJob = null
+                refreshDiscoveryHistory()
             }
         }
     }
@@ -2770,6 +2823,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 !core.isOfflineOnly()
             state.copy(
                 showSettingsSheet = show,
+                downloadSettingsError = null,
                 showChangePasswordDialog = if (show) state.showChangePasswordDialog else false,
                 passwordChangeError = if (show) state.passwordChangeError else null,
                 acceptSharesLoading = if (willLoadAcceptShares) true else state.acceptSharesLoading,
@@ -2777,6 +2831,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         if (show) {
+            refreshDiscoveryHistory()
             viewModelScope.launch { refreshOutboxAndCacheStats() }
             if (core != null) {
                 refreshEndlessSettingsFromCore(core)
@@ -3435,7 +3490,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 notificationsInbox = state.notificationsInbox.copy(items = updatedItems),
             )
         }
-        if (!_uiState.value.shareNotificationsEnabled) return
+        if (!_uiState.value.shareNotificationPreferenceLoaded || !_uiState.value.shareNotificationsEnabled) return
         val batchId = notification.sharePayload?.batchId?.trim().orEmpty()
         if (batchId.isEmpty()) return
         if (!isNewItem && _uiState.value.foregroundShareBanner?.notificationId == notification.id) return
@@ -4461,7 +4516,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
             val report = withContext(Dispatchers.IO) {
                 runCatching {
-                    core.retryDeadLetters()
                     SoulbeetWorkScheduler.drainOutbox(appContext, core)
                 }.getOrNull()
             }
@@ -8755,6 +8809,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     unpinResult.onSuccess {
                         ManualPinDownloads.forget(target)
                         showNotice("Removed offline download for $label")
+                        if (ManualPinDownloads.pausedForStorage) {
+                            resumePausedDownloads(core)
+                        }
                     }.onFailure {
                         showNotice("Couldn’t remove the offline download for $label", isError = true)
                     }
@@ -9564,19 +9621,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         viewModelScope.launch(Dispatchers.IO) {
             val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
-            executeConnectTransfer(
-                core = core,
-                targetDeviceId = targetDeviceId,
-                source = source,
-                pauseLocalPlayback = {
-                    withContext(Dispatchers.Main) {
-                        mediaBridge.pause()
-                    }
-                },
-                onConnectStateRefreshed = { st ->
-                    connectController.updateCachedConnectState(st)
-                },
-            ).onSuccess {
+            val transferring = source.snapshot.activePlay?.playId?.takeIf { source.fromLocalPlayback }
+            val transfer = try {
+                val frozen = transferring?.let {
+                    withContext(Dispatchers.Main) { mediaRepository.freezeTransfer(it, true) }
+                }
+                executeConnectTransfer(
+                    core = core,
+                    targetDeviceId = targetDeviceId,
+                    source = if (frozen == null) source else source.copy(
+                        snapshot = source.snapshot.copy(activePlay = frozen),
+                    ),
+                    pauseLocalPlayback = {
+                        withContext(Dispatchers.Main) {
+                            mediaBridge.pause()
+                        }
+                    },
+                    onConnectStateRefreshed = { st ->
+                        connectController.updateCachedConnectState(st)
+                    },
+                )
+            } finally {
+                if (transferring != null) withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
+                    mediaRepository.freezeTransfer(transferring, false)
+                }
+            }
+            transfer.onSuccess {
                 withContext(Dispatchers.Main) {
                     setControlledDeviceInternal(targetDeviceId, clearDismissed = true)
                     _uiState.update { it.copy(showConnectSheet = false) }
@@ -9686,6 +9756,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     internal fun onConnectStateUpdated(state: FfiConnectState?) {
         val config = _uiState.value.config
+        if (!config.offlineOnly && state?.connected == true && _uiState.value.connectState?.connected != true) {
+            when (_uiState.value.playback.endlessSync) {
+                FfiEndlessSync.FAILED, FfiEndlessSync.UNAVAILABLE -> retryEndlessSettings()
+                else -> Unit
+            }
+        }
         val selfId = config.deviceId
         if (state?.activeDeviceId == selfId) {
             userDismissedRemoteAutoForDeviceId = null
@@ -9943,6 +10019,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (needsCoreSync) {
             scheduleCoreDomainSync()
         }
+        if (settingsAdvanced && _uiState.value.showSettingsSheet) refreshDiscoveryHistory()
         if (mixesAdvanced || settingsAdvanced) {
             scheduleMixesDomainRefresh(alsoSyncCore = !needsCoreSync)
         }
@@ -10005,6 +10082,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         domain: String,
         rev: ULong,
         curationPatch: FfiCurationPatch?,
+        resourceId: String? = null,
     ) {
         val cfg = _uiState.value.config
         if (!cfg.isConfigured || cfg.offlineOnly) return
@@ -10048,6 +10126,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         when (domain) {
             "library", "playlists", "curation" -> scheduleCoreDomainSync()
             "settings" -> {
+                if (resourceId == "scrobble_discovery_previews" && currentRev != null && rev == currentRev + 1uL) {
+                    refreshDiscoveryHistory()
+                    return
+                }
+                coreClientProvider()?.let { refreshEndlessSettingsFromCore(it) }
+                if (_uiState.value.showSettingsSheet) refreshDiscoveryHistory()
                 scheduleCoreDomainSync()
                 refreshRemoteDiscoveryData(cfg)
             }
@@ -12565,4 +12649,15 @@ internal fun patchTrackAcrossUiState(
         ownedRemoteTrackIds = updatedOwnedRemoteTrackIds,
         trackAcquireStates = updatedTrackAcquireStates,
     )
+}
+
+
+data class DiscoveryHistoryState(
+    internal val policy: FfiDiscoveryHistory? = null,
+    val loading: Boolean = true,
+    val saving: Boolean = false,
+    val failed: Boolean = false,
+) {
+    val enabled: Boolean get() = policy?.enabled == true
+    val supported: Boolean get() = policy != null
 }

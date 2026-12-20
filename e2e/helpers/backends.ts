@@ -1,4 +1,4 @@
-// Turns a download backend on or off through Settings > Config > Connections, as an admin
+// Turns a download backend on or off through Settings > Connections, as an admin
 // does. The page must be signed in as an admin.
 
 import type { Browser, BrowserContext, Locator, Page } from '@playwright/test';
@@ -70,7 +70,7 @@ async function saved(page: Page, name: string, click: () => Promise<void>): Prom
   expect(response.ok(), `save the ${name} switch: ${response.status()}`).toBeTruthy();
 }
 
-/** Reloads Settings > Config, which reads the switches from the server, and checks `name`'s. */
+/** Reloads Settings > Connections, which reads the switches from the server, and checks `name`'s. */
 async function storedAs(page: Page, name: string, on: boolean): Promise<void> {
   await page.reload();
   await openConfigTab(page);

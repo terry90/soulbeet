@@ -46,7 +46,7 @@ test.describe.configure({ mode: 'serial', timeout: 240_000 });
 
 const DC = 'Direct Connect';
 
-/** Gives the sidecar's address and login in Settings > Config, saves them and checks them. */
+/** Gives the sidecar's address and login in Settings > Connections, saves them and checks them. */
 async function setUpSidecar(page: Page): Promise<void> {
   await openSettings(page);
   await openConfigTab(page);

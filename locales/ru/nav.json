@@ -121,7 +121,7 @@
   "setup.default_password_error": "В этом аккаунте всё ещё используется пароль по умолчанию. Сначала смените его в веб-версии Soulbeet, а затем войдите здесь.",
   "setup.default_password_pair_error": "В этом аккаунте всё ещё используется пароль по умолчанию. Сначала смените его в веб-версии Soulbeet, а затем повторите привязку.",
   "setup.pairing_instructions_prefix": "Откройте веб-версию Soulbeet на любом авторизованном устройстве и перейдите в раздел ",
-  "setup.pairing_instructions_path": "Настройки > Аккаунт и приложения > Привязать устройство",
+  "setup.pairing_instructions_path": "Настройки > Аккаунт > Привязать устройство",
   "setup.pairing_input_aria": "8-значный код или ссылка привязки",
   "setup.pairing_submit": "Привязать этот компьютер",
   "setup.pairing_submitting": "Привязка компьютера...",

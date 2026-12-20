@@ -6,7 +6,7 @@ test('unauthenticated visitors are redirected to login', async ({ page }) => {
   await expect(page).toHaveURL(/\/login$/);
   await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
 
-  await page.goto('/settings');
+  await page.goto('/settings?tab=advanced&focus=history');
   await expect(page).toHaveURL(/\/login$/);
 });
 
@@ -43,6 +43,13 @@ test('a page opened by its address stays open for a signed-in user', async ({ pa
   await page.goto('/settings');
   await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
   await expect(page).toHaveURL(/\/settings$/);
+  await expect(page.getByRole('tab', { name: 'General', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await page.goto('/settings?tab=advanced&focus=history');
+  await expect(page.locator('#settings-focus-history')).toBeFocused();
+  await page.goBack();
+  await expect(page.getByRole('tab', { name: 'General', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await page.goForward();
+  await expect(page.locator('#settings-focus-history')).toHaveAttribute('aria-expanded', 'true');
 });
 
 test('submits the login form with the Enter key', async ({ page }) => {

@@ -114,6 +114,7 @@ fn MiniPlayerBody(props: MiniPlayerProps) -> Element {
 
     let snap = snapshot();
     let current = snap.current_track.clone();
+    let preview_hint = ui::i18n::discovery_preview_badge_tooltip(t, snap.preview_can_count);
     let is_playing = snap.status.is_playing();
     let is_busy = snap.status.is_busy();
     let pct = if snap.duration_secs.is_finite() && snap.duration_secs > 0.0 {
@@ -183,7 +184,9 @@ fn MiniPlayerBody(props: MiniPlayerProps) -> Element {
                                     }
                                     if track.is_discovery {
                                         span {
-                                            title: "{t.player_preview_mini_tooltip()}",
+                                            role: "img",
+                                            title: "{preview_hint}",
+                                            aria_label: "{preview_hint}",
                                             class: "inline-flex items-center gap-0.5 max-w-[96px] px-1.5 py-0.5 rounded-full bg-beet-accent-surface text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0",
                                             IconDiscover { size: 10 }
                                             span { class: "truncate", "{t.player_preview_badge()}" }

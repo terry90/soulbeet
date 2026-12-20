@@ -1,9 +1,12 @@
 use dioxus::prelude::*;
 use shared::client::{
     AlbumCurationResult, AlbumDeleteGuardPreview, ClientBootstrap, CurationResult,
-    DeleteGuardPreview, DropAlbumRequest, DropTrackRequest, KeepTrackRequest, RateTrackRequest,
-    StarTrackRequest, TrackLyrics,
+    DeleteGuardPreview, DiscoveryPlayOutcome, DiscoveryPlayRequest, DropAlbumRequest,
+    DropTrackRequest, KeepTrackRequest, RateTrackRequest, StarTrackRequest, TrackLyrics,
 };
+
+#[cfg(feature = "server")]
+pub(crate) mod discovery_play;
 
 #[cfg(feature = "server")]
 use std::collections::HashMap;
@@ -37,15 +40,6 @@ type AlbumCurationIdempotencyMap =
 #[cfg(feature = "server")]
 static ALBUM_CURATION_IDEMPOTENCY: LazyLock<Mutex<AlbumCurationIdempotencyMap>> =
     LazyLock::new(Default::default);
-
-#[cfg(feature = "server")]
-fn is_cross_site_fetch(headers: &axum::http::HeaderMap) -> bool {
-    headers
-        .get("sec-fetch-site")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .is_some_and(|v| v.eq_ignore_ascii_case("cross-site"))
-}
 
 #[cfg(feature = "server")]
 fn extract_idempotency_key(headers: &axum::http::HeaderMap) -> Option<String> {
@@ -206,7 +200,7 @@ use shared::failure::Stage;
 use soulbeet::navidrome::{SUBSONIC_API_VERSION, SUBSONIC_CLIENT_NAME};
 
 #[cfg(feature = "server")]
-use super::{failure_error, server_error};
+use super::{failure_error, forbidden_error, is_cross_site_fetch, server_error};
 #[cfg(feature = "server")]
 use crate::core::curation::{
     album_guard_preview_in, drop_album_with_outcome_in, drop_track_with_outcome_in,
@@ -357,6 +351,8 @@ pub(crate) async fn build_client_bootstrap_for_user(
         promote_threshold: settings.discovery_promote_threshold,
         auto_delete_enabled: settings.auto_delete_enabled,
         discovery_enabled: settings.discovery_enabled,
+        scrobble_discovery_previews: Some(settings.scrobble_discovery_previews),
+        scrobble_discovery_generation: Some(settings.scrobble_discovery_generation),
         active_culture_profile,
         active_seasonal_packs,
         locale: settings.locale,
@@ -371,6 +367,48 @@ pub(crate) async fn build_client_bootstrap_for_user(
 #[get("/api/client/bootstrap", auth: AuthSession)]
 pub async fn get_client_bootstrap() -> Result<ClientBootstrap, ServerFnError> {
     build_client_bootstrap_for_user(&auth.0).await
+}
+
+/// Resolves an unknown song while Discovery IDs are missing during a scan.
+#[get("/api/client/discovery-classification?song_id&expected_user_id", auth: AuthSession, headers: axum::http::HeaderMap)]
+pub async fn classify_discovery_song(
+    song_id: String,
+    expected_user_id: String,
+) -> Result<Option<bool>, ServerFnError> {
+    if is_cross_site_fetch(&headers) {
+        return Err(forbidden_error("Cross-site requests are not allowed."));
+    }
+    Ok(discovery_play::classify(
+        &crate::db::DB,
+        &ServerNavidrome,
+        crate::config::CONFIG.navidrome_music_path(),
+        &auth.0,
+        song_id,
+        &expected_user_id,
+    )
+    .await)
+}
+
+/// Submits a qualifying preview without announcing live playback.
+#[post("/api/client/discovery-play", auth: AuthSession, headers: axum::http::HeaderMap)]
+pub async fn submit_discovery_play(
+    req: DiscoveryPlayRequest,
+) -> Result<DiscoveryPlayOutcome, ServerFnError> {
+    if is_cross_site_fetch(&headers) {
+        return Err(forbidden_error("Cross-site requests are not allowed."));
+    }
+    let result = discovery_play::submit(
+        &crate::db::DB,
+        &ServerNavidrome,
+        crate::config::CONFIG.navidrome_music_path(),
+        &auth.0,
+        &req,
+    )
+    .await;
+    Ok(match result {
+        Ok(()) => DiscoveryPlayOutcome::Forwarded,
+        Err(outcome) => outcome,
+    })
 }
 
 /// Fetches structured (synced) lyrics for `song_id` via OpenSubsonic `getLyricsBySongId`

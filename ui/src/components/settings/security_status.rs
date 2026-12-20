@@ -155,7 +155,7 @@ mod tests {
         let html = render(status(
             vec![GateReason {
                 code: GateCode::DefaultAdminPassword,
-                message: "The seeded admin account still has the password 'admin'. Change it in Settings > Users.".into(),
+                message: "The seeded admin account still has the password 'admin'. Change it in Settings > Account.".into(),
             }],
             None,
         ));

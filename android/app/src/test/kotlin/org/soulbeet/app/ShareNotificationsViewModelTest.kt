@@ -284,6 +284,23 @@ class ShareNotificationsViewModelTest {
     }
 
     @Test
+    fun notificationPromptWaitsForStoredOptOut() = runTest(testDispatcher) {
+        val data = PreferenceDataStoreFactory.create(
+            scope = backgroundScope,
+            produceFile = { File(tempFolder.root, "opt_out.preferences_pb") },
+        )
+        val store = ShareNotificationStateStore(data)
+        store.setNotificationsEnabled(false)
+        val vm = MainViewModel(ApplicationProvider.getApplicationContext<Application>())
+        vm.shareNotificationStateStore = store
+        assertFalse(vm.uiState.value.shareNotificationPreferenceLoaded)
+        val loaded = vm.uiState.first { it.shareNotificationPreferenceLoaded }
+        assertFalse(loaded.shareNotificationsEnabled)
+        vm.uiState.first { !it.isBooting }
+        assertFalse(vm.uiState.value.shareNotificationsEnabled)
+    }
+
+    @Test
     fun foregroundNotificationCoalescesBurstsAndUpdatesUnreadCount() = runTest(testDispatcher) {
         val (vm, _) = newViewModel(storeFileName = "banner.preferences_pb")
         vm.updateUiStateForTest {
@@ -291,6 +308,7 @@ class ShareNotificationsViewModelTest {
                 isBooting = false,
                 config = configuredCfg(),
                 shareNotificationsEnabled = true,
+                shareNotificationPreferenceLoaded = true,
             )
         }
 

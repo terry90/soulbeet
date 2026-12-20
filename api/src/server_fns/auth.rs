@@ -235,9 +235,9 @@ pub(crate) async fn start_session(
 pub(crate) fn registration_refusal(mode: RegistrationMode) -> Option<&'static str> {
     match mode {
         RegistrationMode::Open => None,
-        RegistrationMode::Admin => {
-            Some("Registration is closed. An admin creates accounts in Settings > Users.")
-        }
+        RegistrationMode::Admin => Some(
+            "Registration is closed. An admin creates accounts in Settings > Users & Libraries.",
+        ),
         RegistrationMode::Navidrome => {
             Some("Accounts are created by signing in with your Navidrome account.")
         }
@@ -615,14 +615,14 @@ pub(crate) async fn apply_navidrome_login(
             return Ok(LoginOutcome::Refused(format!(
                 "A Soulbeet account named '{username}' exists but is not linked to Navidrome. \
                  If it is yours, sign in to it with its Soulbeet password or single sign-on, \
-                 then use Connect Navidrome in Settings > Users. If it is not, or you cannot \
+                 then use Connect Navidrome in Settings > Account. If it is not, or you cannot \
                  sign in to it, ask an admin."
             )));
         }
         LoginPlan::RefuseNoAccount => {
             return Ok(LoginOutcome::Refused(format!(
                 "There is no Soulbeet account named '{username}'. An admin creates accounts in \
-                 Settings > Users."
+                 Settings > Users & Libraries."
             )));
         }
         LoginPlan::Create => {
@@ -1270,7 +1270,7 @@ pub(crate) async fn apply_proxy_auth_login(
             };
             if !can_provision {
                 return Ok(LoginOutcome::Refused(format!(
-                    "There is no Soulbeet account named '{username}'. An admin creates accounts in Settings > Users."
+                    "There is no Soulbeet account named '{username}'. An admin creates accounts in Settings > Users & Libraries."
                 )));
             }
             insert_or_fetch_proxy_user_in(
@@ -2500,7 +2500,7 @@ mod tests {
                 // The way in that works, for an account with or without a
                 // password of its own.
                 assert!(
-                    msg.contains("Connect Navidrome in Settings > Users"),
+                    msg.contains("Connect Navidrome in Settings > Account"),
                     "{msg}"
                 );
             }

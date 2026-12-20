@@ -42,7 +42,7 @@ test('a broken config is visible and refuses downloads', async ({ context, page 
   await expect(page.getByText('IMPORTER BROKEN', { exact: true })).toBeVisible({
     timeout: HEALTH_CHANGE_MS,
   });
-  const banner = page.getByRole('link', { name: 'Fix in System' }).locator('..');
+  const banner = page.getByRole('link', { name: 'Check service status' }).locator('..');
   await expect(banner.getByText(BROKEN, { exact: true })).toBeVisible();
 
   // One tap: the download icon fails with the reason as its tooltip.
@@ -58,8 +58,9 @@ test('a broken config is visible and refuses downloads', async ({ context, page 
   await page.getByRole('button', { name: 'Start download' }).click();
   await expect(page.locator('p').filter({ hasText: BROKEN })).toBeVisible();
 
-  await banner.getByRole('link', { name: 'Fix in System' }).click();
-  await expect(page).toHaveURL(/\/settings(?:\?tab=system)?$/);
+  await banner.getByRole('link', { name: 'Check service status' }).click();
+  await expect(page.getByRole('tab', { name: 'Account', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('heading', { name: 'Service status', exact: true })).toBeVisible();
   await expect(page.getByText('Library Tagging & Import', { exact: true })).toBeVisible();
   await expect(page.getByText('Action needed', { exact: true }).first()).toBeVisible();
 });
@@ -72,5 +73,5 @@ test('fixing the config at runtime turns health ready', async ({ context, page }
   await expect(page.getByText('IMPORTER READY', { exact: true })).toBeVisible({
     timeout: HEALTH_CHANGE_MS,
   });
-  await expect(page.getByRole('link', { name: 'Fix in System' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Check service status' })).toHaveCount(0);
 });

@@ -218,7 +218,7 @@ pub(crate) async fn folder_for(
     .with_user_action(UserAction::new(
         UserActionCode::AddFolder,
         "Set your library folder",
-        "Settings > Library",
+        "Settings > My Library",
     ));
     Err(failure.into())
 }

@@ -1,5 +1,6 @@
 package org.soulbeet.app.data
 
+import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.normalizeMixSlug
 import java.util.Locale
 
@@ -85,6 +86,12 @@ internal fun rollingMixSortOrder(slug: String): Int = when (normalizeMixSlug(slu
     "adventurous", "deep_cuts" -> 2
     else -> 3
 }
+
+internal fun List<ContextualMixUi>.rollingMixFor(profile: String?, slug: String?): ContextualMixUi? =
+    firstOrNull { mix ->
+        mix.kind.equals("rolling", ignoreCase = true) &&
+            (isActiveMixSlug(mix.slug, profile) || isActiveMixSlug(mix.slug, slug))
+    }
 
 internal fun friendlyDiscoveryProfileLabel(rawProfile: String?, mixSlug: String? = null): String {
     val candidates = listOfNotNull(rawProfile, mixSlug)

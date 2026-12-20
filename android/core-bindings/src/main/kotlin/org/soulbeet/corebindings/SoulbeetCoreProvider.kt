@@ -159,7 +159,14 @@ object SoulbeetCoreProvider {
     suspend fun open(config: FfiClientConfig, storage: SharedAudioStorage? = null): CoreClient {
         instance?.let { return it }
         val opened = UniFFiCoreClient(SoulbeetCoreHandle.open(config))
-        storage?.let(opened::setSharedAudioStorage)
+        try {
+            storage?.let(opened::setSharedAudioStorage)
+            // Older versions allowed automatic downloads over budget. Shared folders are now available.
+            opened.enforceCacheBudget()
+        } catch (error: Exception) {
+            opened.close()
+            throw error
+        }
         var discardNew = false
         val (winner, deferred) = synchronized(lock) {
             val existing = instance

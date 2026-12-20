@@ -138,7 +138,7 @@ pub async fn get_vapid_public_key() -> Result<VapidPublicKeyResponse, ServerFnEr
 }
 
 /// Registers or refreshes a Web Push / UnifiedPush subscription for the signed-in user.
-/// Flat wire payload: `{"platform": "web", "endpoint": "...", "p256dh": "...", "auth_key": "...", "user_agent": ...}`.
+/// Flat wire payload: `{"platform": "web", "endpoint": "...", "p256dh": "...", "auth_key": "...", "user_agent": ..., "expected_user_id": ...}`.
 #[post("/api/notifications/push/subscribe", auth: AuthSession, headers: HeaderMap)]
 pub async fn subscribe_push(
     platform: String,
@@ -146,7 +146,9 @@ pub async fn subscribe_push(
     p256dh: String,
     auth_key: String,
     user_agent: Option<String>,
+    expected_user_id: Option<String>,
 ) -> Result<(), ServerFnError> {
+    super::check_account(&auth.0.user_id, expected_user_id.as_deref())?;
     if is_cross_site_fetch(&headers) {
         return Err(forbidden_error("Cross-site requests are not allowed."));
     }
@@ -198,9 +200,13 @@ pub async fn subscribe_push(
 }
 
 /// Removes a push subscription owned by the signed-in user.
-/// Flat wire payload: `{"endpoint": "..."}`.
+/// Flat wire payload: `{"endpoint": "...", "expected_user_id": ...}`.
 #[post("/api/notifications/push/unsubscribe", auth: AuthSession, headers: HeaderMap)]
-pub async fn unsubscribe_push(endpoint: String) -> Result<(), ServerFnError> {
+pub async fn unsubscribe_push(
+    endpoint: String,
+    expected_user_id: Option<String>,
+) -> Result<(), ServerFnError> {
+    super::check_account(&auth.0.user_id, expected_user_id.as_deref())?;
     if is_cross_site_fetch(&headers) {
         return Err(forbidden_error("Cross-site requests are not allowed."));
     }
@@ -208,16 +214,23 @@ pub async fn unsubscribe_push(endpoint: String) -> Result<(), ServerFnError> {
     if trimmed.is_empty() {
         return Ok(());
     }
-    push_subscription::delete_for_user_in(&crate::db::DB, &auth.0.user_id, trimmed)
+    let removed = push_subscription::delete_for_user_in(&crate::db::DB, &auth.0.user_id, trimmed)
         .await
         .map_err(server_error)?;
+    if expected_user_id.is_some() && removed == 0 {
+        return Err(forbidden_error("The subscription has changed."));
+    }
     Ok(())
 }
 
 /// Checks whether the signed-in user currently owns a stored push subscription for `endpoint`.
-/// Flat wire payload: `{"endpoint": "..."}`.
+/// Flat wire payload: `{"endpoint": "...", "expected_user_id": ...}`.
 #[post("/api/notifications/push/status", auth: AuthSession)]
-pub async fn check_push_subscription(endpoint: String) -> Result<bool, ServerFnError> {
+pub async fn check_push_subscription(
+    endpoint: String,
+    expected_user_id: Option<String>,
+) -> Result<bool, ServerFnError> {
+    super::check_account(&auth.0.user_id, expected_user_id.as_deref())?;
     let trimmed = endpoint.trim();
     if trimmed.is_empty() {
         return Ok(false);

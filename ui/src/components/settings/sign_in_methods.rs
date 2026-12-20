@@ -468,8 +468,7 @@ mod tests {
     }
 
     /// What the advice to get a password from an admin says it costs.
-    const LINK_AGAIN: &str =
-        "If single sign-on is linked, that removes the link, so link it again from Settings after.";
+    const LINK_AGAIN: &str = "This removes any single sign-on link. You can link it again";
 
     #[test]
     fn an_account_without_a_password_is_told_to_ask_an_admin() {
@@ -480,7 +479,7 @@ mod tests {
             },
             None,
         );
-        assert!(html.contains("Ask an admin to set one"), "{html}");
+        assert!(html.contains("Ask an admin to set a password"), "{html}");
         assert!(html.contains(LINK_AGAIN), "{html}");
         assert!(!html.contains("Link single sign-on<"), "{html}");
         assert!(!html.contains("Current password"), "{html}");
@@ -602,10 +601,7 @@ mod tests {
         // Without one, an admin sets it, which costs the account its single
         // sign-on link.
         let html = render_password(PasswordProof::NoPassword);
-        assert!(
-            html.contains("This account has no password. Ask an admin to set one"),
-            "{html}"
-        );
+        assert!(html.contains("Ask an admin to set a password"), "{html}");
         assert!(html.contains(LINK_AGAIN), "{html}");
         assert!(!html.contains("Change Password"), "{html}");
         assert!(!html.contains("New password"), "{html}");

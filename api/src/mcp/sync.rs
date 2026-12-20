@@ -230,6 +230,7 @@ mod tests {
             kept: 1,
             kept_not_stored: None,
             not_pending: 0,
+            has_discovery_seed: false,
             expirable: Default::default(),
             tracks: vec![
                 done("s1", SyncAction::Delete),
@@ -283,6 +284,7 @@ mod tests {
             kept: 0,
             kept_not_stored: Some(database_failure(Stage::Delete, "disk I/O error")),
             not_pending: 0,
+            has_discovery_seed: false,
             expirable: Default::default(),
             tracks: vec![done("s1", SyncAction::Delete)],
         };
@@ -318,6 +320,7 @@ mod tests {
             kept: 200,
             kept_not_stored: None,
             not_pending: 0,
+            has_discovery_seed: false,
             expirable: Default::default(),
             tracks,
         };
@@ -361,6 +364,7 @@ mod tests {
             kept: 1,
             kept_not_stored: None,
             not_pending: 0,
+            has_discovery_seed: false,
             expirable: Default::default(),
             tracks,
         };
@@ -384,6 +388,7 @@ mod tests {
             kept: 0,
             kept_not_stored: None,
             not_pending: 0,
+            has_discovery_seed: false,
             expirable: Default::default(),
             tracks: vec![],
         })));

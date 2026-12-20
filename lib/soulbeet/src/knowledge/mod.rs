@@ -48,7 +48,7 @@ pub enum KnowledgeError {
     AlgorithmRetired { algorithm: String },
     #[error("ListenBrainz refused the saved token")]
     TokenRefused,
-    #[error("ListenBrainz now asks for a token for this; save one in Settings > Library")]
+    #[error("ListenBrainz needs a token. Save one in Settings > Discovery.")]
     TokenRequired,
     #[error("Deezer refused the request ({code}): {message}")]
     Deezer { code: u32, message: String },

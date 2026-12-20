@@ -112,6 +112,30 @@ pub fn forbidden_error<E: std::fmt::Display>(e: E) -> ServerFnError {
     }
 }
 
+/// A sign-in in another tab can replace the cookie while a form remains open.
+/// Older clients omit the account hint. The session always determines access.
+#[cfg(feature = "server")]
+pub(super) fn check_account(
+    user_id: &str,
+    expected_user_id: Option<&str>,
+) -> Result<(), ServerFnError> {
+    if expected_user_id.is_some_and(|expected| expected != user_id) {
+        return Err(forbidden_error("The signed-in account has changed."));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, feature = "server"))]
+#[test]
+fn account_guard_rejects_a_switched_session_and_accepts_legacy_clients() {
+    assert!(check_account("alice", None).is_ok());
+    assert!(check_account("alice", Some("alice")).is_ok());
+    assert!(matches!(
+        check_account("bob", Some("alice")),
+        Err(ServerFnError::ServerError { code: 403, .. })
+    ));
+}
+
 pub fn bad_request_error<E: std::fmt::Display>(e: E) -> ServerFnError {
     ServerFnError::ServerError {
         message: e.to_string(),

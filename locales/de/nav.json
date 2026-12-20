@@ -113,7 +113,7 @@
   "setup.default_password_error": "Dieses Konto nutzt noch das Standardpasswort. Ändere es zuerst in Soulbeet Web und melde dich danach hier an.",
   "setup.default_password_pair_error": "Dieses Konto nutzt noch das Standardpasswort. Ändere es zuerst in Soulbeet Web und kopple danach erneut.",
   "setup.pairing_instructions_prefix": "Öffne Soulbeet Web auf einem angemeldeten Gerät und gehe zu ",
-  "setup.pairing_instructions_path": "Einstellungen > Konto & Apps > Gerät verknüpfen",
+  "setup.pairing_instructions_path": "Einstellungen > Konto > Gerät verknüpfen",
   "setup.pairing_input_aria": "8-stelliger Kopplungscode oder Kopplungslink",
   "setup.pairing_submit": "Diesen Computer koppeln",
   "setup.pairing_submitting": "Computer wird gekoppelt...",

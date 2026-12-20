@@ -147,6 +147,30 @@ class ManualPinDownloadsTest {
     }
 
     @Test
+    fun storageLimitPausesAfterCurrentBatchAndResumesWithoutRepeatingSavedTracks() = runTest {
+        val core = SavedPlaylist(51)
+        var attempts = 0
+        core.beforeDownload = {
+            attempts++
+            if (it == "song-2") throw FfiException.AudioStorageFull()
+            if (it == "song-3") throw FfiException.Http("busy")
+        }
+        assertFalse(core.reconcile())
+        assertEquals(3, attempts)
+        assertEquals(listOf("song-1"), core.downloaded)
+        val paused = ManualPinDownloads.progress.value.getValue(core.target)
+        assertEquals(PinDownloadPhase.INCOMPLETE, paused.phase)
+        assertTrue(paused.storageLimitReached)
+        assertTrue(ManualPinDownloads.pausedForStorage)
+        assertEquals(1, paused.completed)
+        core.beforeDownload = {}
+        assertFalse(core.reconcile())
+        assertFalse(ManualPinDownloads.pausedForStorage)
+        assertEquals(51, core.downloaded.distinct().size)
+        assertNull(ManualPinDownloads.progress.value[core.target])
+    }
+
+    @Test
     fun failedSongNeverCountsAsDownloadedOrBlocksTheRemainingCollection() = runTest {
         val core = SavedPlaylist(26)
         core.beforeDownload = { if (it == "song-1") throw FfiException.ServerHttp(503u, "busy") }

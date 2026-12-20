@@ -33,7 +33,7 @@ How `BEETS_CONFIG_OVERLAY` merges with `/app/beets_config.yaml` (or `BEETS_CONFI
 -   Inside `paths:`, keys that override an existing rule (including `comp` / `comp:true` and `singleton` / `singleton:true`) are updated in place, so overriding `comp:` does not shadow `comp:true disctotal:2..`. New custom path rules are placed ahead of the default rules in the order you write them.
 -   Lists and scalar values (including `plugins:` and `pluginpath:`) replace the base value when present in the overlay.
 -   Use absolute paths for any filesystem paths inside the overlay (for example `pluginpath:` or `smartplaylist.playlist_dir:`), because the merged config is materialized under `/tmp`.
--   Changes to the overlay file are picked up automatically on the next health check or import without restarting the container. **Settings > System & Health** lists both `Config` and `Overlay` and reports any YAML syntax errors immediately.
+-   Changes to the overlay file are picked up automatically on the next health check or import without restarting the container. **Settings > System** lists both `Config` and `Overlay` and reports any YAML syntax errors immediately.
 
 ### Replacing the entire config (`BEETS_CONFIG`)
 
@@ -79,18 +79,18 @@ When beets handled the import as one task (one track, or one album folder that b
 
 ## Existing library import
 
-Choose **Import from disk** on Home or **Import Existing Library** under **Settings > Library & Quality**. Scan the folder, then check whether the preview describes files in your personal library or copies from an external folder. The server checks the folder path, including any subfolder you enter. If you are not an administrator, choose a subfolder inside an approved import location. It cannot overlap another listener’s library.
+Choose **Import from disk** on Home or **Import Existing Library** under **Settings > My Library**. Scan the folder, then check whether the preview describes files in your personal library or copies from an external folder. The server checks the folder path, including any subfolder you enter. If you are not an administrator, choose a subfolder inside an approved import location. It cannot overlap another listener’s library.
 
-For a personal folder, **Tag In-Place** is selected initially. The scan respects your choice of **Register As-Is** even if every track is already indexed. An external folder only supports **Tag & Organize** and the preview shows that the files will be copied.
+For a personal folder, the default is **Leave files untouched**. An external folder only supports **Tag & Organize** and the preview shows that the files will be copied.
 
+-   **Leave files untouched** (`register_as_is`) records the current tags in the beets database without changing the files or looking up new metadata. Automatic quality upgrades skip music imported this way.
 -   **Tag & Organize** matches music with MusicBrainz and arranges it by artist and album. Moving files in your personal library can reset Navidrome play counts or ratings, even if beets has never indexed those files.
 -   **Tag In-Place** updates tags without moving or renaming files.
--   **Register As-Is** records the current tags in the beets database without changing the audio files or looking up new metadata.
--   **Enrich In-Place** (`enrich_in_place`, launched via **Enrich Library** in **Settings > Library & Quality** or via MCP): re-runs beets in place across both already-indexed and unindexed tracks in your personal library to fill missing genres, cover art, lyrics, and ReplayGain without moving, renaming, or deleting files.
+-   **Enrich In-Place** (`enrich_in_place`) fills in missing genres, cover art, lyrics and ReplayGain in your personal library without moving, renaming or deleting files. Start it with **Enrich Library** in **Settings > My Library** or via MCP.
 
 ### Reviewing an import
 
--   **Already-indexed files are skipped during initial imports**: for **Tag & Organize**, **Tag In-Place**, and **Register As-Is**, files already tracked in your folder's beets library database are detected and skipped automatically, so re-running an import only processes new or untracked files. (**Enrich In-Place** intentionally revisits already-indexed tracks to backfill missing metadata.)
+-   Running an import again skips files already indexed in the folder's beets database. **Enrich In-Place** revisits indexed tracks to fill in missing metadata.
 -   **Uncertain matches go to the Match Picker**: any album or track that beets cannot match confidently in quiet mode is surfaced in the **Match Picker** on the **Activity** page, where you can review candidate MusicBrainz releases, pick a match (or paste a MusicBrainz ID/URL), or import it as-is.
 -   **Skipping and cancelling** leave skipped source files on disk. Check Activity for work already completed before cancellation.
 

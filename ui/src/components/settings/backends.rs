@@ -1,4 +1,4 @@
-//! The switches of the download backends an admin turns on, under Settings > Config > Connections.
+//! The switches of the download backends an admin turns on, under Settings > Connections.
 
 use std::future::Future;
 use std::pin::Pin;

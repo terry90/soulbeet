@@ -13,10 +13,23 @@ import org.soulbeet.app.data.LivingMixFilterTab
 import org.soulbeet.app.data.VibeFeelUi
 import org.soulbeet.app.data.VibeRotationUi
 import org.soulbeet.app.data.WeatherConditionUi
+import org.soulbeet.app.data.friendlyDiscoveryProfileLabel
 import org.soulbeet.app.ui.components.normalizeMixSlug
 import org.soulbeet.core.FfiTrackSort
+import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.ReplayGainMode
 import java.util.Locale
+
+internal fun MediaPlaybackUiState.previewHintResource(): Int {
+    val play = activePlay
+    return when {
+        play?.isPreview != true || play.songId != currentTrackId ||
+            play.expectedUserId.isBlank() || play.expectedServer.isBlank() -> R.string.android_player_preview_cd
+        previewCanCount -> R.string.android_player_preview_can_count
+        play.submitted -> R.string.android_player_preview_cd
+        else -> R.string.android_player_preview_wont_count
+    }
+}
 
 @Composable
 internal fun DiscoverStudioMode.localizedLabel(): String = when (this) {
@@ -248,6 +261,14 @@ internal fun localizedDiscoverUpdatedLabel(
         elapsedSecs < 86_400L -> stringResource(R.string.android_discover_updated_hours, (elapsedSecs / 3_600L).toInt())
         else -> stringResource(R.string.android_discover_updated_days, (elapsedSecs / 86_400L).toInt())
     }
+}
+
+@Composable
+internal fun ContextualMixUi.localizedMixTitle(): String {
+    if (!kind.equals("rolling", ignoreCase = true) || title != friendlyDiscoveryProfileLabel(slug)) {
+        return title
+    }
+    return localizedDiscoveryProfileLabel(slug)
 }
 
 @Composable

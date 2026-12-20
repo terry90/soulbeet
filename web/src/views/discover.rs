@@ -4,12 +4,12 @@
 //! and Section 03 From Your Vault (Forgotten Gems, Fresh Arrivals, and Time Capsules modal).
 
 use dioxus::prelude::*;
-use shared::navidrome::{DiscoveryProgress, GenerationStatus, ProfilePhase};
-use shared::recommendation::UpdateCultureProfileRequest;
+use shared::navidrome::{DiscoveryProgress, GenerationStatus};
+use shared::recommendation::{EngineState, UpdateCultureProfileRequest};
 use shared::system::NavidromeStatus;
 use ui::i18n::{
-    format_profile_phase_short_localized, format_relative_timestamp_localized,
-    format_rolling_profile_label_localized,
+    discovery_progress_summary_localized, format_relative_timestamp_localized,
+    rolling_mix_label, waiting_for_picks,
 };
 use ui::soulbeet_i18n::use_locale_signal;
 use ui::{
@@ -48,60 +48,9 @@ enum ActiveDiscoverModal {
     TimeCapsules,
 }
 
-fn discovery_progress_summary_localized(
-    progress: &DiscoveryProgress,
-    t: Translator,
-) -> (String, u32) {
-    if progress.profiles.is_empty() {
-        return (t.discover_preparing_recs().to_string(), 8);
-    }
-    let total_profiles = progress.profiles.len() as f64;
-    let mut completed_units = 0.0f64;
-    let mut active_label: Option<String> = None;
-
-    for pp in &progress.profiles {
-        match pp.phase {
-            ProfilePhase::Done | ProfilePhase::Skipped => {
-                completed_units += 1.0;
-            }
-            ProfilePhase::Waiting => {}
-            _ => {
-                let frac = if pp.total > 0 {
-                    (pp.current as f64 / pp.total as f64).clamp(0.0, 1.0)
-                } else {
-                    0.25
-                };
-                completed_units += frac;
-                if active_label.is_none() {
-                    let display_profile = if pp.profile.starts_with("Seasonal:") {
-                        pp.profile.as_str()
-                    } else {
-                        format_rolling_profile_label_localized(&pp.profile, t)
-                    };
-                    let phase_label = format_profile_phase_short_localized(pp.phase, t);
-                    if pp.total > 0 {
-                        active_label = Some(format!(
-                            "{}: {} ({}/{})",
-                            display_profile, phase_label, pp.current, pp.total
-                        ));
-                    } else {
-                        active_label = Some(format!("{}: {}", display_profile, phase_label));
-                    }
-                }
-            }
-        }
-    }
-
-    let pct = ((completed_units / total_profiles) * 100.0)
-        .round()
-        .clamp(6.0, 98.0) as u32;
-    let label = active_label.unwrap_or_else(|| t.discover_generating_fresh().to_string());
-    (label, pct)
-}
-
 #[cfg(test)]
-fn discovery_progress_summary(progress: &DiscoveryProgress) -> (String, u32) {
-    discovery_progress_summary_localized(progress, Translator(Locale::En))
+fn discovery_progress_summary(progress: &DiscoveryProgress) -> (String, u8) {
+    discovery_progress_summary_localized(progress, &[], Translator(Locale::En))
 }
 
 /// Returns true when `progress` is a terminal snapshot belonging to a newly triggered run
@@ -300,19 +249,21 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                     .map(|r| r.total_imported)
                     .unwrap_or(0);
                 discovery_cfg.restart();
+                let session = *studio.session_gen.peek();
+                let user = auth.peek_user_id();
                 spawn(async move {
                     let gen = studio.next_contextual_mixes_gen();
                     let live_location = *studio.live_weather_location.peek();
-                    let (triage_res, (mixes_res, perm_denied)) = futures::future::join(
-                        auth.call(api::list_pending_discovery_tracks()),
+                    let ((), (mixes_res, perm_denied)) = futures::future::join(
+                        studio.refresh_pending_tracks(auth),
                         fetch_contextual_mixes_with_context(&auth, live_location),
                     )
                     .await;
+                    if *studio.session_gen.peek() != session || auth.peek_user_id() != user {
+                        return;
+                    }
                     if perm_denied {
                         studio.set_live_weather_location(false);
-                    }
-                    if let Ok(triage) = triage_res {
-                        studio.triage_tracks.set(triage);
                     }
                     if let Ok(refreshed_mixes) = mixes_res {
                         studio.apply_contextual_mixes_if_current(gen, refreshed_mixes);
@@ -410,6 +361,11 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
     };
     let awaiting_initial_mixes = !mixes_loaded && mixes.is_empty();
     let groups = partition_discover_mixes(&mixes);
+    let waiting = !discovery_disabled && !nav_unlinked && !is_generating && waiting_for_picks(&mixes);
+    let no_listens = cfg_info
+        .as_ref()
+        .and_then(|cfg| cfg.last_run.as_ref())
+        .is_some_and(|run| run.state == EngineState::NoListeningData);
 
     let culture = studio.culture_profile.read().clone();
     let local_code = culture
@@ -658,9 +614,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                     div { class: "flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-beet-accent-surface border border-beet-accent-solid/30 px-3.5 py-2.5 text-[12px] text-beet-accent-text",
                         span { "{t.discover_connect_nav_banner()}" }
                         Link {
-                            to: Route::SettingsPage {
-                                tab: Some("account".to_string()),
-                            },
+                            to: Route::settings("account", None),
                             class: "font-semibold underline underline-offset-2 hover:brightness-110 shrink-0",
                             "{t.discover_open_account_settings()}"
                         }
@@ -669,9 +623,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                     div { class: "flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-beet-surface border border-beet-border-subtle px-3.5 py-2.5 text-[12px] text-beet-text-secondary",
                         span { "{t.discover_disabled_short_banner()}" }
                         Link {
-                            to: Route::SettingsPage {
-                                tab: Some("discovery".to_string()),
-                            },
+                            to: Route::settings("discovery", None),
                             class: "font-semibold text-beet-leaf-text hover:underline shrink-0",
                             "{t.discover_enable_in_settings()}"
                         }
@@ -684,7 +636,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                         let (status_label, pct) = current_progress
                             .as_ref()
                             .filter(|p| p.status == GenerationStatus::Running)
-                            .map(|p| discovery_progress_summary_localized(p, t))
+                            .map(|p| discovery_progress_summary_localized(p, &mixes, t))
                             .unwrap_or_else(|| (t.discover_starting_refresh().to_string(), 8));
                         rsx! {
                             div { class: "rounded-[12px] bg-beet-surface border border-beet-accent/30 px-4 py-3 space-y-2",
@@ -880,10 +832,16 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                     }
                                     div { class: "min-w-0 flex-1",
                                         p { class: "text-[13.5px] font-semibold text-beet-text-primary truncate",
-                                            "{t.discover_all_caught_up()}"
+                                            if waiting { "{t.mix_prep_awaiting_first_fill()}" } else { "{t.discover_all_caught_up()}" }
                                         }
-                                        p { class: "text-[12px] text-beet-text-secondary truncate",
-                                            "{t.discover_all_reviewed()}"
+                                        p { class: "text-[12px] text-beet-text-secondary",
+                                            if waiting && no_listens {
+                                                "{t.discover_no_listening_data()}"
+                                            } else if waiting {
+                                                "{t.mix_prep_awaiting_first_fill_desc()}"
+                                            } else {
+                                                "{t.discover_all_reviewed()}"
+                                            }
                                         }
                                     }
                                 }
@@ -900,7 +858,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                     let t_keep = track.clone();
                                     let t_drop = track.clone();
                                     let expiring_soon = track.days_remaining.is_some_and(|d| d <= 1);
-                                    let friendly_profile = format_rolling_profile_label_localized(&active_dt.profile, t);
+                                    let friendly_profile = rolling_mix_label(&active_dt.profile, &mixes, t);
                                     let sub_line = match track.album.as_deref().map(str::trim).filter(|a| !a.is_empty() && !a.eq_ignore_ascii_case(&track.title)) {
                                         Some(alb) => format!("{} · {alb}", track.artist),
                                         None => track.artist.clone(),
@@ -1282,6 +1240,7 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use shared::navidrome::ProfilePhase;
 
     #[test]
     fn refresh_discovery_stays_disabled_until_config_loads() {

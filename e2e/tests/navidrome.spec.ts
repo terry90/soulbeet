@@ -69,7 +69,7 @@ test('links the admin, streams the first import and signs back in through Navidr
       await context.clearCookies();
       await loginViaUi(page, { username: navidromeAdminUser, password: navidromeAdminPassword });
       await openSettings(page);
-      await page.getByRole('tab', { name: 'System & Health', exact: true }).click();
+      await page.getByRole('tab', { name: 'System', exact: true }).click();
       await expect(page.getByText('Connected', { exact: true })).toBeVisible({ timeout: 30_000 });
     });
   } finally {

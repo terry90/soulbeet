@@ -2651,6 +2651,7 @@ mod tests {
 
         let auto = core.auto_browse();
         auto.save_resumption_session(&PersistedPlaybackSession {
+            active_play: None,
             queue_track_ids: vec!["t1".into(), "t2".into()],
             current_index: 0,
             position_ms: 95_000,

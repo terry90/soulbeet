@@ -285,7 +285,7 @@ fn configure_slskd() -> UserAction {
     UserAction::new(
         UserActionCode::ConfigureBackend,
         "Set the slskd URL and API key",
-        "Settings > Config",
+        "Settings > Connections",
     )
 }
 
@@ -680,7 +680,7 @@ mod tests {
             action(
                 UserActionCode::ConfigureBackend,
                 "Set the slskd URL and API key",
-                "Settings > Config"
+                "Settings > Connections"
             )
         );
         assert_eq!(

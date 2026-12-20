@@ -1398,10 +1398,10 @@ pub(crate) fn compose_system_readiness(
                     .into(),
             ),
             fix_hint: Some(
-                "Connect your music server account in Settings > Account & Apps to browse and stream your library."
+                "Connect your music server in Settings > Account to browse and play your music."
                     .into(),
             ),
-            action_label: Some("Open Account & Apps".into()),
+            action_label: Some("Open Account".into()),
             action_route: Some("/settings?tab=account".into()),
             admin_only_fix: false,
             technical_detail: tech,
@@ -1446,13 +1446,13 @@ pub(crate) fn compose_system_readiness(
                     .into(),
             ),
             fix_hint: Some(if is_admin {
-                "Add a library admin account in Settings > Users & Libraries so updates show up immediately."
+                "Set up the Navidrome Admin Service in Settings > Connections for instant updates."
                     .into()
             } else {
                 "Ask your server admin to link a library admin account for instant updates.".into()
             }),
-            action_label: is_admin.then(|| "Open Users & Libraries".into()),
-            action_route: is_admin.then(|| "/settings?tab=users".into()),
+            action_label: is_admin.then(|| "Open Connections".into()),
+            action_route: is_admin.then(|| "/settings?tab=connections".into()),
             admin_only_fix: true,
             technical_detail: None,
         },
@@ -1466,10 +1466,8 @@ pub(crate) fn compose_system_readiness(
                 "Soulbeet checks automatic refresh access as soon as your music server reconnects."
                     .into(),
             ),
-            fix_hint: Some(
-                "Reconnect your music server account in Settings > Account & Apps.".into(),
-            ),
-            action_label: Some("Open Account & Apps".into()),
+            fix_hint: Some("Reconnect your music server in Settings > Account.".into()),
+            action_label: Some("Open Account".into()),
             action_route: Some("/settings?tab=account".into()),
             admin_only_fix: false,
             technical_detail: None,
@@ -1508,7 +1506,7 @@ pub(crate) fn compose_system_readiness(
                         .into(),
                 ),
                 fix_hint: Some(if is_admin {
-                    "Check offline download sources in Settings > Connections & Backends.".into()
+                    "Check offline download sources in Settings > Connections.".into()
                 } else {
                     "Downloads are still working; ask your server admin if a secondary source stays offline."
                         .into()
@@ -1553,7 +1551,7 @@ pub(crate) fn compose_system_readiness(
                     .into(),
             ),
             fix_hint: Some(if is_admin {
-                "Check your connection settings in Settings > Connections & Backends.".into()
+                "Check your download sources in Settings > Connections.".into()
             } else {
                 "Ask your server admin to check the download connection.".into()
             }),
@@ -1600,7 +1598,7 @@ pub(crate) fn compose_system_readiness(
                         .into(),
                 ),
                 fix_hint: Some(if is_admin {
-                    "Review importer diagnostics in Settings > System & Health.".into()
+                    "Review importer diagnostics in Settings > System.".into()
                 } else {
                     "Imports still work; ask your server admin to review the importer setup."
                         .into()
@@ -1803,6 +1801,11 @@ pub(crate) fn compose_system_readiness(
                 technical_detail: None,
             });
         } else {
+            let (label, route) = if inputs.library_warning.is_some() {
+                ("Open Users & Libraries", "/settings?tab=users")
+            } else {
+                ("Open My Library", "/settings?tab=library")
+            };
             checks.push(ReadinessCheckItem {
                 id: "library_paths".into(),
                 title: "Folder Isolation & Path Mapping".into(),
@@ -1816,8 +1819,8 @@ pub(crate) fn compose_system_readiness(
                     "Check that your library path matches your music server and personal folders do not overlap the shared default library."
                         .into(),
                 ),
-                action_label: Some("Open Users & Libraries".into()),
-                action_route: Some("/settings?tab=users".into()),
+                action_label: Some(label.into()),
+                action_route: Some(route.into()),
                 admin_only_fix: true,
                 technical_detail: Some(path_details.join(" | ")),
             });
@@ -1858,11 +1861,11 @@ pub(crate) fn compose_system_readiness(
                         .into(),
                 ),
                 fix_hint: Some(
-                    "One or more household accounts need to sign in again before shared tracks can be safely deleted."
+                    "Review the affected accounts under Deletion Checks in Settings > My Library."
                         .into(),
                 ),
-                action_label: Some("Open Users & Libraries".into()),
-                action_route: Some("/settings?tab=users".into()),
+                action_label: Some("Open My Library".into()),
+                action_route: Some("/settings?tab=library".into()),
                 admin_only_fix: true,
                 technical_detail: Some(detail),
             });
@@ -2754,6 +2757,9 @@ mod tests {
         let listener_view = compose_system_readiness(degraded_inputs.clone(), false);
         assert_eq!(listener_view.overall, ReadinessSeverity::ActionNeeded);
         assert_eq!(listener_view.checks.len(), 6);
+        assert!(listener_view.checks.iter().all(|check| {
+            !check.admin_only_fix || (check.action_label.is_none() && check.action_route.is_none())
+        }));
         let listener_json = serde_json::to_string(&listener_view).unwrap();
         for forbidden in [
             "secret_bob",
@@ -2773,8 +2779,22 @@ mod tests {
             );
         }
 
-        let admin_view = compose_system_readiness(degraded_inputs, true);
+        let admin_view = compose_system_readiness(degraded_inputs.clone(), true);
         assert_eq!(admin_view.checks.len(), 8);
+        for (id, label, tab) in [
+            ("library_scanner", "Open Connections", "connections"),
+            ("downloads", "Open Connections", "connections"),
+            ("library_paths", "Open Users & Libraries", "users"),
+            ("household_protection", "Open My Library", "library"),
+        ] {
+            let check = admin_view.checks.iter().find(|c| c.id == id).unwrap();
+            assert_eq!(check.action_label.as_deref(), Some(label), "{id}");
+            assert_eq!(
+                check.action_route,
+                Some(format!("/settings?tab={tab}")),
+                "{id}"
+            );
+        }
         assert!(admin_view
             .checks
             .iter()
@@ -2785,6 +2805,24 @@ mod tests {
             .any(|c| c.id == "household_protection" && c.technical_detail.is_some()));
         let admin_json = serde_json::to_string(&admin_view).unwrap();
         assert!(!admin_json.contains('\u{2014}'));
+
+        let mut offline = degraded_inputs;
+        offline.library_warning = None;
+        offline.health.navidrome_online = false;
+        offline.scan_by = None;
+        let admin = compose_system_readiness(offline.clone(), true);
+        let paths = admin
+            .checks
+            .iter()
+            .find(|c| c.id == "library_paths")
+            .unwrap();
+        assert_eq!(paths.action_route.as_deref(), Some("/settings?tab=library"));
+        let listener = compose_system_readiness(offline, false);
+        for id in ["music_server", "library_scanner"] {
+            let check = listener.checks.iter().find(|c| c.id == id).unwrap();
+            assert_eq!(check.action_label.as_deref(), Some("Open Account"));
+            assert_eq!(check.action_route.as_deref(), Some("/settings?tab=account"));
+        }
     }
 
     #[tokio::test]

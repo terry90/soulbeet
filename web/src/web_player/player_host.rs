@@ -11,7 +11,10 @@ use std::rc::Rc;
 use dioxus::logger::tracing::warn;
 use dioxus::prelude::*;
 #[cfg(feature = "web")]
-use shared::client::{ConnectDevice, NavidromeSessionInfo};
+use shared::client::{
+    ActiveDiscoveryPlay, ConnectDevice, DiscoveryPlayOutcome, DiscoveryPlayRequest,
+    NavidromeSessionInfo,
+};
 use shared::endless::{EndlessFeel, EndlessRequest};
 #[cfg(feature = "web")]
 use shared::replaygain::ReplayGainMode;
@@ -43,6 +46,8 @@ pub(super) struct WebAudioEngine {
     loaded_track_id: Rc<RefCell<Option<String>>>,
     pending_seek_secs: Rc<Cell<Option<f64>>>,
     pending_transfer_seek: Rc<Cell<Option<f64>>>,
+    pending_resume_play: RefCell<Option<(bool, Option<ActiveDiscoveryPlay>)>>,
+    active_play: Signal<Option<ActiveDiscoveryPlay>>,
     pending_restore: Rc<RefCell<Option<PendingRestore>>>,
     pending_restore_autoplay_gen: Rc<Cell<Option<u64>>>,
     last_session_save_ms: Rc<Cell<f64>>,
@@ -79,6 +84,23 @@ impl WebAudioEngine {
 
     pub(super) fn take_pending_restore(&self) -> Option<PendingRestore> {
         take_pending_restore(&self.pending_restore)
+    }
+
+    pub(super) fn set_pending_transfer_play(&self, snapshot: &shared::client::PlaybackSnapshot) {
+        let song = snapshot.song_id.as_deref().or_else(|| {
+            snapshot.queue_song_ids.get(snapshot.queue_index).map(String::as_str)
+        });
+        let play = snapshot.active_play.clone().filter(|play| play.matches_song(song));
+        *self.pending_resume_play.borrow_mut() = Some((snapshot.is_pending_discovery, play));
+    }
+
+    pub(super) fn checkpoint_play(&self) {
+        let mut active = self.active_play;
+        let play = self.bridge.snapshot().active_play
+            .or_else(|| self.pending_restore.borrow().as_ref()?.active_play.clone());
+        if *active.peek() != play {
+            active.set(play);
+        }
     }
 
     pub(super) fn set_pending_transfer_seek(&self, secs: Option<f64>) {
@@ -242,6 +264,8 @@ fn spawn_web_replay_gain_hydration(
 fn persist_engine_session_now(
     auth: Auth,
     live_audio_pos: Option<f64>,
+    mut active_play: Signal<Option<ActiveDiscoveryPlay>>,
+    checkpoint: Option<ActiveDiscoveryPlay>,
     loaded_track_id: &RefCell<Option<String>>,
     pending_seek_secs: &Cell<Option<f64>>,
     pending_restore: &RefCell<Option<PendingRestore>>,
@@ -290,7 +314,11 @@ fn persist_engine_session_now(
         restore_wants_autoplay,
         now_f64 as i64,
     );
-    save_web_session(built.as_ref());
+    let play = checkpoint.or_else(|| pending_restore.borrow().as_ref()?.active_play.clone());
+    if play != *active_play.peek() {
+        active_play.set(play.clone());
+    }
+    save_web_session(built, play);
     last_session_save_ms.set(now_f64);
 }
 
@@ -310,6 +338,8 @@ pub(super) fn persist_from_engine(
     persist_engine_session_now(
         auth,
         live_pos,
+        engine.active_play,
+        snap.active_play,
         &engine.loaded_track_id,
         &engine.pending_seek_secs,
         &engine.pending_restore,
@@ -368,7 +398,6 @@ pub(super) fn use_web_audio_engine(
         let load_gen_ev = Rc::clone(&load_gen);
         let loaded_ev = Rc::clone(&loaded_track_id);
         let pending_seek_ev = Rc::clone(&pending_seek_secs);
-        let pending_restore_ev = Rc::clone(&pending_restore);
         let pending_autoplay_ev = Rc::clone(&pending_restore_autoplay_gen);
         let last_save_ev = Rc::clone(&last_session_save_ms);
         let js_adv_ev = Rc::clone(&js_preloaded_advance);
@@ -381,7 +410,37 @@ pub(super) fn use_web_audio_engine(
         let boot_sig = bootstrap;
         let mut studio_ev = studio;
 
+        let checkpoint = {
+            let bridge = Rc::clone(&bridge_weak);
+            let loaded = Rc::clone(&loaded_track_id);
+            let seek = Rc::clone(&pending_seek_secs);
+            let restore = Rc::clone(&pending_restore);
+            let autoplay = Rc::clone(&pending_restore_autoplay_gen);
+            let generation = Rc::clone(&load_gen);
+            let saved = Rc::clone(&last_session_save_ms);
+            move |position| {
+                let play = bridge.borrow().upgrade().and_then(|b| b.snapshot().active_play);
+                persist_engine_session_now(
+                    auth,
+                    position,
+                    studio.active_play,
+                    play,
+                    &loaded,
+                    &seek,
+                    &restore,
+                    &autoplay,
+                    &generation,
+                    &saved,
+                    player_state,
+                    position_secs,
+                    duration_secs,
+                    studio.connect_devices,
+                    studio.local_device_id,
+                );
+            }
+        };
         let bridge = JsAudioBridge::create(move |event: AudioEngineEvent| {
+            let permanent = matches!(event, AudioEngineEvent::ScrobbleSubmit { .. });
             runtime.in_scope(scope_id, || match event {
                 AudioEngineEvent::Timeupdate {
                     gen,
@@ -404,21 +463,7 @@ pub(super) fn use_web_audio_engine(
                     }
                     let now_ms = js_sys::Date::now();
                     if now_ms - last_save_ev.get() >= SESSION_TIMEUPDATE_SAVE_INTERVAL_MS {
-                        persist_engine_session_now(
-                            auth,
-                            Some(current_time),
-                            &loaded_ev,
-                            &pending_seek_ev,
-                            &pending_restore_ev,
-                            &pending_autoplay_ev,
-                            &load_gen_ev,
-                            &last_save_ev,
-                            state_sig,
-                            pos_sig,
-                            dur_sig,
-                            studio_ev.connect_devices,
-                            studio_ev.local_device_id,
-                        );
+                        checkpoint(Some(current_time));
                     }
                 }
                 AudioEngineEvent::Loadedmetadata {
@@ -454,21 +499,7 @@ pub(super) fn use_web_audio_engine(
                             if state_sig.peek().status == PlaybackStatus::Loading {
                                 state_sig.write().status = PlaybackStatus::Paused;
                             }
-                            persist_engine_session_now(
-                                auth,
-                                applied_seek,
-                                &loaded_ev,
-                                &pending_seek_ev,
-                                &pending_restore_ev,
-                                &pending_autoplay_ev,
-                                &load_gen_ev,
-                                &last_save_ev,
-                                state_sig,
-                                pos_sig,
-                                dur_sig,
-                                studio_ev.connect_devices,
-                                studio_ev.local_device_id,
-                            );
+                            checkpoint(applied_seek);
                         } else if let Some(b) = bridge_weak_ev.borrow().upgrade() {
                             // Reload auto-resume is not a user gesture; avoid wedging desktop AudioContext.
                             b.play(false);
@@ -503,21 +534,7 @@ pub(super) fn use_web_audio_engine(
                         w.status = PlaybackStatus::Playing;
                         w.autoplay_blocked = false;
                     }
-                    persist_engine_session_now(
-                        auth,
-                        Some(current_time),
-                        &loaded_ev,
-                        &pending_seek_ev,
-                        &pending_restore_ev,
-                        &pending_autoplay_ev,
-                        &load_gen_ev,
-                        &last_save_ev,
-                        state_sig,
-                        pos_sig,
-                        dur_sig,
-                        studio_ev.connect_devices,
-                        studio_ev.local_device_id,
-                    );
+                    checkpoint(Some(current_time));
                 }
                 AudioEngineEvent::Buffering { gen, track_id } => {
                     if studio_ev.controlled_device_id.peek().is_some()
@@ -549,21 +566,7 @@ pub(super) fn use_web_audio_engine(
                     // preventing deadlocked Lock Screen Play buttons after OS interruptions.
                     if state_sig.peek().status.is_active() {
                         state_sig.write().status = PlaybackStatus::Paused;
-                        persist_engine_session_now(
-                            auth,
-                            Some(current_time),
-                            &loaded_ev,
-                            &pending_seek_ev,
-                            &pending_restore_ev,
-                            &pending_autoplay_ev,
-                            &load_gen_ev,
-                            &last_save_ev,
-                            state_sig,
-                            pos_sig,
-                            dur_sig,
-                            studio_ev.connect_devices,
-                            studio_ev.local_device_id,
-                        );
+                        checkpoint(Some(current_time));
                     }
                 }
                 AudioEngineEvent::TrackAdvanced {
@@ -601,21 +604,7 @@ pub(super) fn use_web_audio_engine(
                     if !state_sig.peek().status.is_active() {
                         state_sig.write().status = PlaybackStatus::Playing;
                     }
-                    persist_engine_session_now(
-                        auth,
-                        Some(0.0),
-                        &loaded_ev,
-                        &pending_seek_ev,
-                        &pending_restore_ev,
-                        &pending_autoplay_ev,
-                        &load_gen_ev,
-                        &last_save_ev,
-                        state_sig,
-                        pos_sig,
-                        dur_sig,
-                        studio_ev.connect_devices,
-                        studio_ev.local_device_id,
-                    );
+                    checkpoint(Some(0.0));
                 }
                 AudioEngineEvent::Ended { gen, track_id } => {
                     if studio_ev.controlled_device_id.peek().is_some()
@@ -641,9 +630,12 @@ pub(super) fn use_web_audio_engine(
                     }
                     pending_autoplay_ev.set(None);
                     pending_seek_ev.set(None);
-                    let mut w = state_sig.write();
-                    w.status = PlaybackStatus::Error(media_error_message(code));
-                    w.autoplay_blocked = false;
+                    {
+                        let mut w = state_sig.write();
+                        w.status = PlaybackStatus::Error(media_error_message(code));
+                        w.autoplay_blocked = false;
+                    }
+                    checkpoint(None);
                 }
                 AudioEngineEvent::PlayRejected {
                     gen,
@@ -670,58 +662,102 @@ pub(super) fn use_web_audio_engine(
                         if not_allowed {
                             studio_ev.show_toast("Tap Play to allow audio in this browser tab");
                         }
-                        persist_engine_session_now(
-                            auth,
-                            None,
-                            &loaded_ev,
-                            &pending_seek_ev,
-                            &pending_restore_ev,
-                            &pending_autoplay_ev,
-                            &load_gen_ev,
-                            &last_save_ev,
-                            state_sig,
-                            pos_sig,
-                            dur_sig,
-                            studio_ev.connect_devices,
-                            studio_ev.local_device_id,
-                        );
+                        checkpoint(None);
                     }
                 }
-                AudioEngineEvent::ScrobbleNowPlaying { track_id } => {
-                    let active_is_disc = state_sig
-                        .peek()
-                        .current_track
-                        .as_ref()
-                        .is_some_and(|t| t.id == track_id && t.is_discovery);
-                    if active_is_disc || studio_ev.is_pending_discovery_song(&track_id) {
-                        if let Some(b) = bridge_weak_ev.borrow().upgrade() {
-                            b.mark_discovery(&track_id);
-                        }
+                AudioEngineEvent::ScrobbleNowPlaying { track_id, user_id }
+                | AudioEngineEvent::ScrobbleSubmit { track_id, user_id } => {
+                    if auth.peek_user_id().as_ref() != Some(&user_id)
+                        || studio_ev.triage_loaded_for.peek().as_ref() != Some(&user_id)
+                        || studio_ev.controlled_device_id.peek().is_some()
+                        || studio_ev.is_pending_discovery_song(&track_id)
+                        || state_sig.peek().current_track.as_ref()
+                            .is_some_and(|t| t.id == track_id && t.is_discovery)
+                    {
                         return;
                     }
-                    if let Some(nav) = boot_sig.peek().as_ref().and_then(|b| b.navidrome.clone()) {
+                    let nav = boot_sig.peek().as_ref()
+                        .filter(|b| b.user_id == user_id)
+                        .and_then(|b| b.navidrome.clone());
+                    if let Some(nav) = nav {
+                        if permanent {
+                            checkpoint(None);
+                        }
                         wasm_bindgen_futures::spawn_local(async move {
-                            crate::navidrome_web::send_scrobble(&nav, &track_id, false).await;
+                            if auth.peek_user_id().as_ref() == Some(&user_id) {
+                                crate::navidrome_web::send_scrobble(&nav, &track_id, permanent).await;
+                            }
                         });
                     }
                 }
-                AudioEngineEvent::ScrobbleSubmit { track_id } => {
-                    let active_is_disc = state_sig
-                        .peek()
-                        .current_track
-                        .as_ref()
-                        .is_some_and(|t| t.id == track_id && t.is_discovery);
-                    if active_is_disc || studio_ev.is_pending_discovery_song(&track_id) {
-                        if let Some(b) = bridge_weak_ev.borrow().upgrade() {
-                            b.mark_discovery(&track_id);
+                AudioEngineEvent::ClassifyPlay { play_id, track_id, user_id } => {
+                    let bridge = bridge_weak_ev.borrow().clone();
+                    let checkpoint = checkpoint.clone();
+                    let session = *studio_ev.session_gen.peek();
+                    spawn(async move {
+                        let mut preview = None;
+                        for delay in [0, 1000, 5000] {
+                            if delay > 0 {
+                                gloo_timers::future::TimeoutFuture::new(delay).await;
+                            }
+                            if auth.peek_user_id().as_ref() != Some(&user_id)
+                                || *studio_ev.session_gen.peek() != session
+                            {
+                                return;
+                            }
+                            preview = auth.call(api::classify_discovery_song(
+                                track_id.clone(), user_id.clone(),
+                            )).await.ok().flatten();
+                            if preview.is_some() {
+                                break;
+                            }
                         }
+                        if auth.peek_user_id().as_ref() == Some(&user_id)
+                            && *studio_ev.session_gen.peek() == session
+                        {
+                            if let Some(b) = bridge.upgrade() {
+                                b.set_play_classification(&play_id, preview);
+                                checkpoint(None);
+                            }
+                        }
+                    });
+                }
+                AudioEngineEvent::DiscoveryPlay { play } => {
+                    if studio_ev.controlled_device_id.peek().is_some()
+                        || play.is_preview != Some(true)
+                        || auth.peek_user_id().as_ref() != Some(&play.expected_user_id)
+                    {
                         return;
                     }
-                    if let Some(nav) = boot_sig.peek().as_ref().and_then(|b| b.navidrome.clone()) {
-                        wasm_bindgen_futures::spawn_local(async move {
-                            crate::navidrome_web::send_scrobble(&nav, &track_id, true).await;
-                        });
-                    }
+                    let Some(generation) = play.generation else { return };
+                    checkpoint(None);
+                    let request = DiscoveryPlayRequest {
+                        play_id: play.play_id,
+                        song_id: play.song_id,
+                        discovery_track_id: play.discovery_track_id,
+                        started_at_ms: play.started_at_ms,
+                        generation,
+                        expected_user_id: play.expected_user_id,
+                    };
+                    let settings = studio_ev.settings;
+                    spawn(async move {
+                        for delay in [0, 1000, 5000] {
+                            if delay > 0 {
+                                gloo_timers::future::TimeoutFuture::new(delay).await;
+                            }
+                            if auth.peek_user_id().as_ref() != Some(&request.expected_user_id)
+                                || settings.and_then(|s| s.preview_history()) != Some(generation)
+                            {
+                                break;
+                            }
+                            if !matches!(
+                                auth.call(api::submit_discovery_play(request.clone())).await,
+                                Ok(DiscoveryPlayOutcome::Retry)
+                            ) {
+                                break;
+                            }
+                        }
+                    });
                 }
                 AudioEngineEvent::MediaAction { action, seek_time } => {
                     if studio_ev.controlled_device_id.peek().is_some() {
@@ -827,21 +863,7 @@ pub(super) fn use_web_audio_engine(
                     if duration.is_finite() && duration > 0.0 {
                         dur_sig.set(duration);
                     }
-                    persist_engine_session_now(
-                        auth,
-                        Some(current_time),
-                        &loaded_ev,
-                        &pending_seek_ev,
-                        &pending_restore_ev,
-                        &pending_autoplay_ev,
-                        &load_gen_ev,
-                        &last_save_ev,
-                        state_sig,
-                        pos_sig,
-                        dur_sig,
-                        studio_ev.connect_devices,
-                        studio_ev.local_device_id,
-                    );
+                    checkpoint(Some(current_time));
                 }
             });
         });
@@ -870,6 +892,8 @@ pub(super) fn use_web_audio_engine(
             loaded_track_id,
             pending_seek_secs,
             pending_transfer_seek,
+            pending_resume_play: RefCell::new(None),
+            active_play: studio.active_play,
             pending_restore,
             pending_restore_autoplay_gen,
             last_session_save_ms,
@@ -935,11 +959,44 @@ pub(super) fn use_pending_discovery_sync_effect(
     let curation_overrides = studio.curation_overrides;
 
     #[cfg(feature = "web")]
+    {
+        let needs_pending_list = use_memo(move || {
+            *studio.triage_loaded.read()
+                && studio.triage_loaded_for.read().is_none()
+                && player_state.read().status.is_active()
+                && studio.controlled_device_id.read().is_none()
+        });
+        // A failed initial read should not silence library history for the rest of the tab.
+        let _retry_pending_list = use_resource(move || {
+            let retry = needs_pending_list();
+            let session = *studio.session_gen.read();
+            async move {
+                if !retry {
+                    return;
+                }
+                let mut delay = 2_000;
+                loop {
+                    gloo_timers::future::TimeoutFuture::new(delay).await;
+                    if !*needs_pending_list.peek() || *studio.session_gen.peek() != session {
+                        return;
+                    }
+                    studio.refresh_pending_tracks(auth).await;
+                    delay = (delay * 3).min(60_000);
+                }
+            }
+        });
+    }
+
+    #[cfg(feature = "web")]
     let audio_for_triage_sync = Rc::clone(audio_handle);
     use_effect(move || {
         let triage = triage_tracks.read();
         let kept = optimistic_kept.read();
         let lifetimes = discovery_lifetimes.read();
+        #[cfg(feature = "web")]
+        let complete_ids = triage.iter().all(|t| {
+            t.song_id.as_deref().is_some_and(|id| !id.is_empty()) || kept.contains(&t.id)
+        });
         let mut next_map: HashMap<String, (String, Option<u32>)> = HashMap::new();
         for dt in triage.iter() {
             if let Some(sid) = dt.song_id.as_deref().filter(|s| !s.is_empty()) {
@@ -957,13 +1014,32 @@ pub(super) fn use_pending_discovery_sync_effect(
             pending_discovery_songs.set(next_map.clone());
         }
 
-        let overrides = curation_overrides.peek();
+        let overrides = curation_overrides.read();
         let is_overridden_non_discovery = |sid: &str| {
             overrides.get(sid).and_then(|ov| ov.is_discovery) == Some(false)
         };
 
         #[cfg(feature = "web")]
         if let Some(engine) = audio_for_triage_sync.as_ref() {
+            let user = auth.user_id().unwrap_or_default();
+            let generation = studio.settings.and_then(|s| s.preview_history());
+            let loaded = studio.triage_loaded_for.read().as_ref() == Some(&user);
+            let pending = next_map.iter()
+                .filter(|(id, _)| !is_overridden_non_discovery(id))
+                .map(|(id, (row, _))| (id.as_str(), row.as_str()))
+                .collect();
+            let promoted: Vec<_> = overrides.iter()
+                .filter(|(_, row)| row.is_discovery == Some(false))
+                .map(|(id, _)| id.as_str())
+                .collect();
+            engine.bridge.set_history_context(
+                &user,
+                generation,
+                loaded && complete_ids,
+                loaded && !complete_ids,
+                &pending,
+                &promoted,
+            );
             if let Some(loaded_id) = engine.loaded_track_id.borrow().clone() {
                 let active_is_disc = player_state
                     .peek()
@@ -973,6 +1049,7 @@ pub(super) fn use_pending_discovery_sync_effect(
                 let effective_disc = !is_overridden_non_discovery(&loaded_id)
                     && (active_is_disc || next_map.contains_key(&loaded_id));
                 engine.bridge.set_discovery(&loaded_id, effective_disc);
+                engine.checkpoint_play();
             }
         }
 
@@ -1462,6 +1539,10 @@ pub(super) fn dispatch_local_player_command(
                     if let Some(track) = next_state.current_track.as_ref() {
                         let is_disc = track.is_discovery
                             || studio.is_pending_discovery_song(&track.id);
+                        let saved = engine.bridge.snapshot().active_play;
+                        if let Some(play) = saved.filter(|p| p.matches_song(Some(&track.id))) {
+                            *engine.pending_resume_play.borrow_mut() = Some((is_disc, Some(play)));
+                        }
                         start_web_audio_track(
                             engine,
                             track,
@@ -1887,6 +1968,8 @@ pub(super) fn clear_web_audio(engine: &WebAudioEngine) {
     *engine.js_preloaded_advance.borrow_mut() = None;
     engine.pending_seek_secs.set(None);
     engine.pending_transfer_seek.set(None);
+    engine.pending_resume_play.borrow_mut().take();
+    engine.checkpoint_play();
     engine.pending_restore_autoplay_gen.set(None);
 }
 
@@ -1968,6 +2051,9 @@ pub(super) fn start_web_audio_restore(
         defer_autoplay_until_metadata: should_autoplay,
         seek_secs: (restore.position_secs > 0.0).then_some(restore.position_secs),
         is_discovery: is_disc,
+        discovery_track_id: track.discovery_track_id.clone(),
+        active_play: restore.active_play,
+        restoring: true,
         volume: sanitize_volume(state_snap.volume),
         muted: state_snap.muted,
         rg_linear,
@@ -1980,6 +2066,7 @@ pub(super) fn start_web_audio_restore(
         media_actions: actions,
     });
     engine.load_gen.set(next_gen);
+    engine.checkpoint_play();
     engine
         .pending_restore_autoplay_gen
         .set(should_autoplay.then_some(next_gen));
@@ -2016,6 +2103,9 @@ fn start_web_audio_track(
     autoplay: bool,
     initial_seek_secs: Option<f64>,
 ) {
+    let resume = engine.pending_resume_play.borrow_mut().take();
+    let restoring = resume.is_some();
+    let (was_preview, active_play) = resume.unwrap_or_default();
     let state_snap = player_state.peek().clone();
     if state_snap.offline_only && !track.is_offline_cached {
         clear_web_audio(engine);
@@ -2077,7 +2167,10 @@ fn start_web_audio_track(
         autoplay,
         defer_autoplay_until_metadata: false,
         seek_secs,
-        is_discovery,
+        is_discovery: is_discovery || was_preview,
+        discovery_track_id: track.discovery_track_id.clone(),
+        active_play,
+        restoring,
         volume: sanitize_volume(state_snap.volume),
         muted: state_snap.muted,
         rg_linear,

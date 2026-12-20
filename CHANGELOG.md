@@ -6,11 +6,11 @@
 
 Start with a playlist or a folder of music, then listen on the web, desktop, Android or Android Auto in English, French, German, Spanish or Russian.
 
-- **Your first import**: From Home, preview a public playlist, connect an assistant or scan a folder with the option to leave your files and tags untouched.
-- **Discovery**: Play a mood or save a Living Mix, and hear a different mix of artists each week as Discovery learns from the songs you keep and drop.
-- **Desktop listening**: Open a synced mix from the sidebar, browse albums while the music plays and control playback from the macOS menu bar. If your mixes can’t refresh, your pins and downloads stay safe on desktop and Android.
-- **Listening across devices**: Your phone keeps your queue and place when you reconnect. On Android, the mini-player shows which device is playing and lights up as you swipe to change songs. Drag the progress bar to jump to a time. Playback controls stay in view on square phones and in landscape.
-- **Library care**: Find duplicates, fill in missing covers and lyrics, or upgrade a recording to lossless audio while protecting music other listeners use. On Android, a fix restores libraries that appeared empty after an update and lets you pull down to retry.
+- **Simpler settings**: Find everyday controls in General. Open Advanced to fine-tune volume, the queue and your Discovery mixes. Your existing choices carry over.
+- **Discovery**: New listeners get three weekly mixes once there’s enough listening history. Previews stay out of your history unless you choose to count them, even if you drop the song later.
+- **Your library**: Start with a public playlist or scan a folder. Imports leave existing files and tags untouched by default. Library care can find duplicates, fill in missing covers and improve audio quality.
+- **Desktop listening**: Open a synced mix from the sidebar, browse albums while the music plays and control playback from the macOS menu bar.
+- **Android listening**: Take favorites and your Drive Mix offline. Downloads count toward the limit you choose. Your phone keeps your queue and place when you reconnect.
 
 [Explore the players and setup options](https://github.com/terry90/soulbeet/blob/master/docs/clients.md)
 

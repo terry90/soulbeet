@@ -15,6 +15,7 @@ static NEXT_PALETTE_ID: AtomicUsize = AtomicUsize::new(0);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaletteCategory {
     Navigation,
+    Settings,
     Playback,
     Curation,
     Mixes,
@@ -25,6 +26,7 @@ impl PaletteCategory {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Navigation => "Navigate",
+            Self::Settings => "Settings",
             Self::Playback => "Playback",
             Self::Curation => "Curation",
             Self::Mixes => "Mixes & Radio",
@@ -35,6 +37,7 @@ impl PaletteCategory {
     pub fn label_localized(self, t: Translator) -> &'static str {
         match self {
             Self::Navigation => t.palette_cat_navigate(),
+            Self::Settings => t.settings_title(),
             Self::Playback => t.palette_cat_playback(),
             Self::Curation => t.palette_cat_curation(),
             Self::Mixes => t.palette_cat_mixes_radio(),
@@ -52,6 +55,58 @@ pub struct PaletteCommand {
     pub category: PaletteCategory,
     pub shortcut: Option<String>,
     pub keywords: Vec<String>,
+}
+
+impl PaletteCommand {
+    pub fn setting(id: &str, label: &str, section: Option<&str>, keywords: &[&str]) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            subtitle: section.map(str::to_owned),
+            category: PaletteCategory::Settings,
+            shortcut: None,
+            keywords: keywords.iter().map(|&s| s.to_owned()).collect(),
+        }
+    }
+
+    pub fn advanced_settings(t: Translator, history_available: bool) -> Vec<Self> {
+        let section = Some(t.settings_tab_advanced());
+        let mut commands = vec![
+            Self::setting(
+                "settings.volume",
+                t.settings_advanced_volume(),
+                section,
+                &[
+                    "volume replaygain normalization loudness preamp",
+                    t.settings_audio_replaygain_label(),
+                    t.settings_audio_preamp_label(),
+                ],
+            ),
+            Self::setting(
+                "settings.queue",
+                t.settings_advanced_queue(),
+                section,
+                &[
+                    "queue radio endless refill batch",
+                    t.settings_endless_batch_size(),
+                    t.settings_endless_refill_trigger(),
+                    t.settings_endless_include_discovery_label(),
+                ],
+            ),
+        ];
+        if history_available {
+            commands.push(Self::setting(
+                "settings.history",
+                t.settings_history_title(),
+                section,
+                &[
+                    "listening history scrobble scrobbling discovery previews",
+                    t.settings_history_previews(),
+                ],
+            ));
+        }
+        commands
+    }
 }
 
 /// Pure guard deciding whether a global window `keydown` event should be ignored.
@@ -128,7 +183,10 @@ pub fn filter_palette_commands_localized<'a>(
 ) -> Vec<&'a PaletteCommand> {
     let query = raw_query.trim().to_lowercase();
     if query.is_empty() {
-        return commands.iter().collect();
+        return commands
+            .iter()
+            .filter(|cmd| cmd.category != PaletteCategory::Settings)
+            .collect();
     }
 
     let tokens: Vec<&str> = query.split_whitespace().collect();
@@ -261,6 +319,30 @@ fn CommandPaletteDialog(
 
     let filtered_for_key = filtered.clone();
     let search_q_for_key = trimmed_query.clone();
+    let active_option = (total_rows > 0).then(|| format!("{id}-option-{clamped_idx}"));
+    let mut move_selection = {
+        let id = id.clone();
+        move |index: usize| {
+            selected_idx.set(index);
+            document::eval(&format!(
+                r#"document.getElementById("{id}-option-{index}")?.scrollIntoView({{block: "nearest"}});"#
+            ));
+        }
+    };
+    let select_command = {
+        let id = id.clone();
+        use_callback(move |(cmd_id, category): (String, PaletteCategory)| {
+            if category == PaletteCategory::Settings {
+                // Release the modal focus trap before the destination tries to focus its control.
+                document::eval(&format!(
+                    r#"delete window["{id}-return"];
+                    document.getElementById("{id}")?.close();"#
+                ));
+            }
+            on_select.call(cmd_id);
+            on_close.call(());
+        })
+    };
 
     rsx! {
         dialog {
@@ -289,10 +371,13 @@ fn CommandPaletteDialog(
                         input {
                             id: "{id}-input",
                             r#type: "text",
+                            aria_label: t.palette_placeholder(),
+                            aria_controls: "{id}-results",
+                            aria_activedescendant: active_option,
                             value: "{current_query}",
                             placeholder: t.palette_placeholder(),
                             autocomplete: "off",
-                            class: "beet-pill-input flex-1 bg-transparent text-[15px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none",
+                            class: "beet-pill-input min-w-0 flex-1 bg-transparent text-[15px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none",
                             oninput: move |evt| {
                                 query.set(evt.value());
                                 selected_idx.set(0);
@@ -302,13 +387,13 @@ fn CommandPaletteDialog(
                                     Key::ArrowDown => {
                                         evt.prevent_default();
                                         if total_rows > 0 {
-                                            selected_idx.set((clamped_idx + 1) % total_rows);
+                                            move_selection((clamped_idx + 1) % total_rows);
                                         }
                                     }
                                     Key::ArrowUp => {
                                         evt.prevent_default();
                                         if total_rows > 0 {
-                                            selected_idx.set(if clamped_idx == 0 {
+                                            move_selection(if clamped_idx == 0 {
                                                 total_rows - 1
                                             } else {
                                                 clamped_idx - 1
@@ -318,8 +403,7 @@ fn CommandPaletteDialog(
                                     Key::Enter => {
                                         evt.prevent_default();
                                         if let Some(cmd) = filtered_for_key.get(clamped_idx) {
-                                            on_select.call(cmd.id.clone());
-                                            on_close.call(());
+                                            select_command.call((cmd.id.clone(), cmd.category));
                                         } else if has_search_fallback {
                                             if let Some(cb) = &on_search_query {
                                                 cb.call(search_q_for_key.clone());
@@ -342,6 +426,7 @@ fn CommandPaletteDialog(
 
                     // Results List
                     div {
+                        id: "{id}-results",
                         role: "listbox",
                         aria_label: t.palette_matching_aria(),
                         class: "flex-1 min-h-0 max-h-[52dvh] overflow-y-auto studio-scrollbar p-2 space-y-1",
@@ -354,6 +439,12 @@ fn CommandPaletteDialog(
                                 {
                                     let is_selected = idx == clamped_idx;
                                     let cmd_id = cmd.id.clone();
+                                    let category = cmd.category;
+                                    let label_layout = if category == PaletteCategory::Settings {
+                                        "[overflow-wrap:anywhere]"
+                                    } else {
+                                        "truncate"
+                                    };
                                     let row_cls = if is_selected {
                                         "bg-beet-surface-high text-beet-text-primary border-beet-border-default"
                                     } else {
@@ -362,25 +453,25 @@ fn CommandPaletteDialog(
                                     rsx! {
                                         button {
                                             key: "{cmd.id}",
+                                            id: "{id}-option-{idx}",
                                             r#type: "button",
                                             role: "option",
                                             aria_selected: if is_selected { "true" } else { "false" },
-                                            class: "w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-[8px] border text-left transition-colors duration-100 cursor-pointer {row_cls}",
+                                            class: "w-full min-h-11 flex items-center justify-between gap-3 px-3 py-2.5 rounded-[8px] border text-left transition-colors duration-100 cursor-pointer {row_cls}",
                                             onmouseenter: move |_| selected_idx.set(idx),
                                             onclick: move |_| {
-                                                on_select.call(cmd_id.clone());
-                                                on_close.call(());
+                                                select_command.call((cmd_id.clone(), category));
                                             },
                                             div { class: "flex items-center gap-2.5 min-w-0",
                                                 span { class: "px-1.5 py-0.5 rounded bg-beet-sunken text-beet-text-tertiary tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider shrink-0",
                                                     "{cmd.category.label_localized(t)}"
                                                 }
                                                 div { class: "min-w-0",
-                                                    p { class: "text-[14px] font-medium truncate text-beet-text-primary",
+                                                    p { class: "text-[14px] font-medium text-beet-text-primary {label_layout}",
                                                         "{cmd.label}"
                                                     }
                                                     if let Some(sub) = cmd.subtitle.as_deref() {
-                                                        p { class: "text-[12px] text-beet-text-tertiary truncate",
+                                                        p { class: "text-[12px] text-beet-text-tertiary {label_layout}",
                                                             "{sub}"
                                                         }
                                                     }
@@ -408,6 +499,7 @@ fn CommandPaletteDialog(
                                     };
                                     rsx! {
                                         button {
+                                            id: "{id}-option-{fallback_idx}",
                                             r#type: "button",
                                             role: "option",
                                             aria_selected: if is_selected { "true" } else { "false" },
@@ -482,6 +574,27 @@ mod tests {
         // Normal shortcuts allowed on non-editable page elements when no dialog is open
         assert!(!should_ignore_shortcut_target("BODY", None, false, false, false, " ", false));
         assert!(!should_ignore_shortcut_target("DIV", None, false, false, false, "l", false));
+    }
+
+    #[test]
+    fn settings_match_localized_names_and_hidden_aliases_only_after_typing() {
+        let t = Translator(Locale::Fr);
+        let commands = PaletteCommand::advanced_settings(t, true);
+        assert!(filter_palette_commands(&commands, "  ").is_empty());
+        for (query, expected) in [
+            ("scrobble", "settings.history"),
+            ("history", "settings.history"),
+            (t.settings_history_title(), "settings.history"),
+            (t.settings_history_previews(), "settings.history"),
+            ("ReplayGain", "settings.volume"),
+            ("refill", "settings.queue"),
+            (t.settings_endless_refill_trigger(), "settings.queue"),
+        ] {
+            let results = filter_palette_commands_localized(&commands, query, t);
+            assert_eq!(results[0].id, expected, "{query}");
+        }
+        let unsupported = PaletteCommand::advanced_settings(t, false);
+        assert!(filter_palette_commands(&unsupported, "scrobble").is_empty());
     }
 
     #[test]

@@ -208,22 +208,33 @@ async fn lost_grant_hides_automatic_downloads_without_replacing_or_evicting_them
         .unwrap()
         .is_empty());
     assert_eq!(storage.0.lock().unwrap().published.len(), 2);
-    handle
-        .set_cache_policy(FfiCachePolicy {
-            max_bytes: 1,
-            auto_pin_drive_mix: false,
-            ..default_cache_policy()
-        })
-        .await
-        .unwrap();
+    let previous = handle.cache_policy().await.unwrap();
+    let requested = FfiCachePolicy {
+        max_bytes: 1,
+        auto_pin_drive_mix: false,
+        ..default_cache_policy()
+    };
+    assert!(matches!(
+        handle.set_cache_policy(requested.clone()).await,
+        Err(FfiError::AudioStorageFull)
+    ));
+    assert_eq!(handle.cache_policy().await.unwrap(), previous);
     handle.unpin(playlist).await.unwrap();
+    assert!(matches!(
+        handle.set_cache_policy(requested.clone()).await,
+        Err(FfiError::AudioStorageFull)
+    ));
     assert_eq!(handle.core().list_offline_tracks().await.unwrap().len(), 2);
     storage.0.lock().unwrap().denied = false;
     assert_eq!(handle.list_offline_tracks().await.unwrap().len(), 2);
     storage.0.lock().unwrap().refused_removals_left = 2;
-    assert_eq!(handle.enforce_cache_budget().await.unwrap(), 0);
+    assert!(matches!(
+        handle.set_cache_policy(requested.clone()).await,
+        Err(FfiError::AudioStorageFull)
+    ));
+    assert_eq!(handle.cache_policy().await.unwrap(), previous);
     assert_eq!(handle.list_offline_tracks().await.unwrap().len(), 2);
-    assert_eq!(handle.enforce_cache_budget().await.unwrap(), 2);
+    handle.set_cache_policy(requested).await.unwrap();
     assert!(storage.0.lock().unwrap().files.is_empty());
 }
 
@@ -817,4 +828,267 @@ async fn shared_publish_sanitizes_punctuation_and_overlong_formats() {
                 && captured.chars().all(|c| c.is_ascii_alphanumeric())
         );
     }
+}
+
+const SONG_BYTES: u64 = b"fLaCFAKEAUDIOBYTES1234567890".len() as u64;
+
+async fn set_audio_limit(handle: &SoulbeetCoreHandle, bytes: u64) {
+    let mut policy = handle.cache_policy().await.unwrap();
+    policy.max_bytes = bytes;
+    handle.set_cache_policy(policy).await.unwrap();
+}
+
+#[tokio::test]
+async fn audio_budget_counts_shared_staging_and_keeps_the_previous_version() {
+    let (tmp, handle, storage) = setup().await;
+    set_audio_limit(&handle, 2 * SONG_BYTES - 1).await;
+    assert!(matches!(
+        handle
+            .download_track("trk-1".into(), FLAC, true, None)
+            .await,
+        Err(FfiError::AudioStorageFull)
+    ));
+    assert!(storage.0.lock().unwrap().published.is_empty());
+    assert!(!tmp.path().join("audio").exists());
+    set_audio_limit(&handle, 2 * SONG_BYTES).await;
+    let original = handle
+        .download_track("trk-1".into(), FLAC, true, None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle
+            .download_track("trk-1".into(), FLAC, true, None)
+            .await,
+        Err(FfiError::AudioStorageFull)
+    ));
+    assert_eq!(storage.0.lock().unwrap().published.len(), 1);
+    assert_eq!(
+        handle.list_offline_tracks().await.unwrap()[0].local_path,
+        original.local_path
+    );
+}
+
+#[tokio::test]
+async fn audio_budget_does_not_rotate_automatic_downloads_or_displace_manual_pins() {
+    let (_tmp, handle, storage) = setup().await;
+    storage.0.lock().unwrap().destination = None;
+    set_audio_limit(&handle, SONG_BYTES).await;
+    let first = handle.run_auto_cache_rules(FLAC, true).await.unwrap();
+    assert_eq!(first.len(), 1);
+    assert!(handle
+        .run_auto_cache_rules(FLAC, true)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(handle.clear_unpinned_cache().await.unwrap(), 0);
+    assert_eq!(handle.cache_policy().await.unwrap().max_bytes, SONG_BYTES);
+    assert_eq!(
+        handle.list_offline_tracks().await.unwrap()[0].track_id,
+        first[0]
+    );
+
+    let other = if first[0] == "trk-1" {
+        "trk-2"
+    } else {
+        "trk-1"
+    };
+    let pin = FfiPinTarget::Track { id: other.into() };
+    handle.pin(pin.clone()).await.unwrap();
+    let saved = handle
+        .download_track(other.into(), FLAC, false, None)
+        .await
+        .unwrap();
+    assert!(saved.pinned);
+    assert_eq!(handle.list_offline_tracks().await.unwrap().len(), 1);
+    set_audio_limit(&handle, 2 * SONG_BYTES).await;
+    assert_eq!(
+        handle.run_auto_cache_rules(FLAC, true).await.unwrap(),
+        first
+    );
+    let previous = handle.cache_policy().await.unwrap();
+    assert!(matches!(
+        handle
+            .set_cache_policy(FfiCachePolicy {
+                max_bytes: 0,
+                ..previous.clone()
+            })
+            .await,
+        Err(FfiError::AudioStorageFull)
+    ));
+    assert_eq!(handle.cache_policy().await.unwrap(), previous);
+    assert_eq!(handle.list_offline_tracks().await.unwrap().len(), 2);
+    set_audio_limit(&handle, SONG_BYTES).await;
+    let stats = handle.cache_stats().await.unwrap();
+    assert_eq!(stats.total_audio_bytes, SONG_BYTES);
+    assert_eq!(stats.max_audio_bytes, SONG_BYTES);
+    assert!(std::path::Path::new(&saved.local_path).exists());
+    assert!(matches!(
+        handle
+            .download_track(first[0].clone(), FLAC, true, None)
+            .await,
+        Err(FfiError::AudioStorageFull)
+    ));
+    handle.unpin(pin).await.unwrap();
+    set_audio_limit(&handle, 0).await;
+    assert_eq!(handle.cache_stats().await.unwrap().total_audio_bytes, 0);
+}
+
+#[tokio::test]
+async fn audio_budget_is_shared_across_concurrent_manual_saves() {
+    let (tmp, handle, storage) = setup().await;
+    storage.0.lock().unwrap().destination = None;
+    set_audio_limit(&handle, SONG_BYTES).await;
+    let (a, b) = tokio::join!(
+        handle.download_track("trk-1".into(), FLAC, true, None),
+        handle.download_track("trk-2".into(), FLAC, true, None)
+    );
+    assert!(matches!(
+        (a, b),
+        (Ok(_), Err(FfiError::AudioStorageFull)) | (Err(FfiError::AudioStorageFull), Ok(_))
+    ));
+    assert_eq!(
+        handle.cache_stats().await.unwrap().total_audio_bytes,
+        SONG_BYTES
+    );
+    assert_eq!(
+        std::fs::read_dir(tmp.path().join("audio")).unwrap().count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn audio_budget_rejects_chunked_overflow_and_releases_the_part() {
+    use axum::body::{Body, Bytes};
+    let requests = Arc::new(AtomicUsize::new(0));
+    let calls = requests.clone();
+    let app = Router::new().route(
+        "/rest/download",
+        get(move || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async {
+                let chunks = [b"fLaC", b"data"]
+                    .map(|chunk| Ok::<_, std::io::Error>(Bytes::from_static(chunk)));
+                Body::from_stream(futures::stream::iter(chunks))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let tmp = TempDir::new().unwrap();
+    let handle = SoulbeetCoreHandle::open(test_config(&tmp, Some(url), false))
+        .await
+        .unwrap();
+    set_audio_limit(&handle, 7).await;
+    assert!(matches!(
+        handle
+            .download_track("large".into(), FLAC, true, None)
+            .await,
+        Err(FfiError::AudioStorageFull)
+    ));
+    assert_eq!(
+        std::fs::read_dir(tmp.path().join("audio")).unwrap().count(),
+        0
+    );
+    assert!(handle.list_offline_tracks().await.unwrap().is_empty());
+    set_audio_limit(&handle, 8).await;
+    let saved = handle
+        .download_track("fit".into(), FLAC, true, None)
+        .await
+        .unwrap();
+    assert_eq!(saved.size_bytes, 8);
+    assert!(handle
+        .prefetch_queue(vec!["fit".into(), "next".into()], 0, FLAC, true)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn audio_budget_startup_keeps_manual_saves_after_disabling_automatic_downloads() {
+    let (tmp, handle, storage) = setup().await;
+    assert_eq!(
+        handle.run_auto_cache_rules(FLAC, true).await.unwrap().len(),
+        2
+    );
+    handle
+        .pin(FfiPinTarget::Track { id: "trk-1".into() })
+        .await
+        .unwrap();
+    drop(handle);
+
+    let mut config = test_config(&tmp, None, true);
+    config.cache_policy.auto_pin_drive_mix = false;
+    config.cache_policy.auto_pin_starred = false;
+    config.cache_policy.auto_pin_weekly_radar = false;
+    config.cache_policy.auto_pin_active_seasonal = false;
+    for _ in 0..2 {
+        let reopened = SoulbeetCoreHandle::open(config.clone()).await.unwrap();
+        reopened.set_shared_audio_storage(Box::new(storage.clone()));
+        reopened.enforce_cache_budget().await.unwrap();
+        assert_eq!(reopened.list_pinned_targets().await.unwrap().len(), 1);
+        reopened.clear_unpinned_cache().await.unwrap();
+        let kept = reopened.list_offline_tracks().await.unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].track_id, "trk-1");
+        assert!(kept[0].pinned);
+    }
+}
+
+#[tokio::test]
+async fn audio_budget_charges_failed_replacement_cleanup_until_the_document_is_gone() {
+    let (tmp, handle, storage) = setup().await;
+    let old = handle
+        .download_track("trk-1".into(), FLAC, true, None)
+        .await
+        .unwrap();
+    storage.0.lock().unwrap().refused_removals_left = 1;
+    let current = handle
+        .download_track("trk-1".into(), FLAC, true, None)
+        .await
+        .unwrap();
+    assert_ne!(old.local_path, current.local_path);
+    assert_eq!(
+        handle.cache_stats().await.unwrap().total_audio_bytes,
+        2 * SONG_BYTES
+    );
+    drop(handle);
+    let reopened = SoulbeetCoreHandle::open(test_config(&tmp, None, true))
+        .await
+        .unwrap();
+    reopened.set_shared_audio_storage(Box::new(storage.clone()));
+    let mut limit = reopened.cache_policy().await.unwrap();
+    limit.max_bytes = SONG_BYTES;
+    assert!(matches!(
+        reopened.set_cache_policy(limit.clone()).await,
+        Err(FfiError::AudioStorageFull)
+    ));
+    storage.0.lock().unwrap().files.remove(&old.local_path);
+    reopened.set_cache_policy(limit).await.unwrap();
+    assert_eq!(
+        reopened.cache_stats().await.unwrap().total_audio_bytes,
+        SONG_BYTES
+    );
+    assert_eq!(
+        reopened.list_offline_tracks().await.unwrap()[0].local_path,
+        current.local_path
+    );
+}
+
+#[tokio::test]
+async fn audio_budget_shares_staging_space_between_parallel_document_saves() {
+    let (_tmp, handle, storage) = setup().await;
+    set_audio_limit(&handle, 3 * SONG_BYTES).await;
+    let (a, b) = tokio::join!(
+        handle.download_track("trk-1".into(), FLAC, true, None),
+        handle.download_track("trk-2".into(), FLAC, true, None)
+    );
+    a.unwrap();
+    b.unwrap();
+    assert_eq!(storage.0.lock().unwrap().files.len(), 2);
+    assert_eq!(
+        handle.cache_stats().await.unwrap().total_audio_bytes,
+        2 * SONG_BYTES
+    );
 }

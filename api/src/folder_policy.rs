@@ -195,7 +195,7 @@ impl fmt::Display for FolderRefusal {
                 "This path is inside another user's library folder."
             }
             FolderRefusal::Unchecked => {
-                "Another user's folder cannot be resolved, so this path cannot be checked. An admin can review folders in Settings > Library."
+                "Another user's folder cannot be resolved, so this path cannot be checked. An admin can review folders in Settings > Users & Libraries."
             }
             FolderRefusal::Changed => "The folder path changed while it was being created",
         })
@@ -405,7 +405,7 @@ pub async fn log_folder_conflicts() {
             let (folders, roots) = rows.inputs();
             let n = folder_conflicts(&folders, &roots).len();
             if n > 0 {
-                tracing::warn!("{n} folder conflicts found after the upgrade checks; an admin can review them in Settings > Library");
+                tracing::warn!("{n} folder conflicts found after the upgrade checks; an admin can review them in Settings > Users & Libraries");
             }
         }
         Err(e) => tracing::warn!("Could not check library folders: {e}"),

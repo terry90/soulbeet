@@ -113,7 +113,7 @@
   "setup.default_password_error": "This account still uses the default password. Change it in Soulbeet Web first, then sign in here.",
   "setup.default_password_pair_error": "This account still uses the default password. Change it in Soulbeet Web first, then pair again.",
   "setup.pairing_instructions_prefix": "Open Soulbeet Web on any signed-in device and go to ",
-  "setup.pairing_instructions_path": "Settings > Account & Apps > Link a Device",
+  "setup.pairing_instructions_path": "Settings > Account > Link a Device",
   "setup.pairing_input_aria": "8-character pairing code or pairing link",
   "setup.pairing_submit": "Pair This Computer",
   "setup.pairing_submitting": "Pairing Computer...",

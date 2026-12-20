@@ -107,6 +107,7 @@ import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.PlaybackOrigin
 import org.soulbeet.app.R
 import org.soulbeet.app.data.friendlyDiscoveryProfileLabel
+import org.soulbeet.app.data.rollingMixFor
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -164,8 +165,10 @@ fun SoulbeetApp(
             if (oledMode) android.graphics.Color.BLACK else 0xFF0F0518.toInt(),
         )
     }
-    LaunchedEffect(state.isBooting, state.config.isConfigured, state.shareNotificationsEnabled) {
-        if (!state.isBooting && state.config.isConfigured && state.shareNotificationsEnabled) {
+    LaunchedEffect(state.isBooting, state.config.isConfigured, state.shareNotificationPreferenceLoaded) {
+        if (!state.isBooting && state.config.isConfigured && state.shareNotificationPreferenceLoaded &&
+            state.shareNotificationsEnabled
+        ) {
             onPromptNotificationPermissionOnce()
         }
     }
@@ -496,7 +499,9 @@ private fun MainStudioShell(
                             title = card.discovery.title,
                             artist = card.discovery.artist,
                             discoveryTrackId = card.discovery.id,
-                            sourceLabel = friendlyDiscoveryProfileLabel(card.discovery.profileSlug, card.discovery.mixSlug),
+                            sourceLabel = state.contextualMixes
+                                .rollingMixFor(card.discovery.profileSlug, card.discovery.mixSlug)?.title
+                                ?: friendlyDiscoveryProfileLabel(card.discovery.profileSlug, card.discovery.mixSlug),
                         )
                     },
                     onOpenCultureEditor = { viewModel.setShowCultureEditor(true) },
@@ -742,6 +747,7 @@ private fun MainStudioShell(
     }
 
     if (state.showSettingsSheet) {
+        val history by viewModel.discoveryHistory.collectAsStateWithLifecycle()
         SettingsSheet(
             state = state,
             onDismiss = { viewModel.setShowSettingsSheet(false) },
@@ -756,6 +762,17 @@ private fun MainStudioShell(
             onChangeEndlessBatchSize = viewModel::setEndlessBatchSize,
             onChangeEndlessTriggerRemaining = viewModel::setEndlessTriggerRemaining,
             onToggleEndlessIncludeDiscovery = viewModel::setEndlessIncludeDiscovery,
+            onRetryEndless = viewModel::retryEndlessSettings,
+            onResolveEndless = viewModel::resolveEndlessSettings,
+            onResetEndlessTiming = viewModel::resetEndlessTiming,
+            history = history,
+            onChangeHistory = viewModel::setDiscoveryHistory,
+            onRetryHistory = viewModel::refreshDiscoveryHistory,
+            onOpenTasteAndWeather = {
+                viewModel.setShowSettingsSheet(false)
+                viewModel.setShowCultureEditor(true)
+                viewModel.selectTab(AppTab.DISCOVER)
+            },
             onSelectCacheQuota = viewModel::setCacheMaxAudioBytes,
             onSelectDownloadFolder = viewModel::setDownloadFolder,
             onClearUnpinnedCache = viewModel::clearUnpinnedCache,
@@ -1577,7 +1594,7 @@ internal fun MiniPlayer(
                                 modifier = Modifier.weight(1f, fill = false),
                             )
                             if (pb.isPendingDiscovery) {
-                                val previewCd = stringResource(R.string.android_player_preview_cd)
+                                val previewCd = stringResource(pb.previewHintResource())
                                 Surface(
                                     color = colors.accentSurface,
                                     shape = SoulbeetShapes.full,

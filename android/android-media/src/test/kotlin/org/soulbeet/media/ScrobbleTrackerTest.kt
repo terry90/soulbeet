@@ -6,6 +6,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.soulbeet.core.FfiDiscoveryHistory
 import org.soulbeet.core.FfiOutboxMutation
 
 class ScrobbleTrackerTest {
@@ -15,7 +16,7 @@ class ScrobbleTrackerTest {
         var epochSec = 1_700_000_100L
         var monoMs = 10_000L
         val tracker = ScrobbleTracker(
-            clockEpochSeconds = { epochSec },
+            clockEpochMs = { epochSec * 1_000L },
             monotonicClockMs = { monoMs },
         )
 
@@ -52,7 +53,7 @@ class ScrobbleTrackerTest {
     fun seekingStraightToNinetyPercentDoesNotScrobbleWithoutRealListeningTime() {
         var monoMs = 1_000L
         val tracker = ScrobbleTracker(
-            clockEpochSeconds = { 1_700_000_200L },
+            clockEpochMs = { 1_700_000_200L * 1_000L },
             monotonicClockMs = { monoMs },
         )
 
@@ -68,7 +69,7 @@ class ScrobbleTrackerTest {
     fun resumingAtSeventyFivePercentAfterIgnitionDoesNotDuplicateScrobbleImmediately() {
         var monoMs = 5_000L
         val tracker = ScrobbleTracker(
-            clockEpochSeconds = { 1_700_000_300L },
+            clockEpochMs = { 1_700_000_300L * 1_000L },
             monotonicClockMs = { monoMs },
         )
 
@@ -83,7 +84,7 @@ class ScrobbleTrackerTest {
     fun pauseStopsAccumulationAndResumeContinuesAccurately() {
         var monoMs = 0L
         val tracker = ScrobbleTracker(
-            clockEpochSeconds = { 1_700_000_400L },
+            clockEpochMs = { 1_700_000_400L * 1_000L },
             monotonicClockMs = { monoMs },
         )
 
@@ -113,7 +114,7 @@ class ScrobbleTrackerTest {
     fun firesAt240SecondsForLongTracksBeforeHalfway() {
         var monoMs = 0L
         val tracker = ScrobbleTracker(
-            clockEpochSeconds = { 1_700_001_000L },
+            clockEpochMs = { 1_700_001_000L * 1_000L },
             monotonicClockMs = { monoMs },
         )
 
@@ -137,7 +138,7 @@ class ScrobbleTrackerTest {
     fun ignoresInterludesShorterThanThirtySeconds() {
         var monoMs = 0L
         val tracker = ScrobbleTracker(
-            clockEpochSeconds = { 1_700_001_500L },
+            clockEpochMs = { 1_700_001_500L * 1_000L },
             monotonicClockMs = { monoMs },
         )
 
@@ -152,7 +153,7 @@ class ScrobbleTrackerTest {
         var epochSec = 1_700_002_000L
         var monoMs = 0L
         val tracker = ScrobbleTracker(
-            clockEpochSeconds = { epochSec },
+            clockEpochMs = { epochSec * 1_000L },
             monotonicClockMs = { monoMs },
         )
 
@@ -186,7 +187,7 @@ class ScrobbleTrackerTest {
         var epochSec = 1_700_003_000L
         var monoMs = 0L
         val tracker = ScrobbleTracker(
-            clockEpochSeconds = { epochSec },
+            clockEpochMs = { epochSec * 1_000L },
             monotonicClockMs = { monoMs },
         )
 
@@ -203,7 +204,7 @@ class ScrobbleTrackerTest {
         assertNull(tracker.onTick(isPlaying = true, durationMs = 200_000L))
         assertNull(tracker.onPlayingStateChanged(isPlaying = false, durationMs = 200_000L))
         assertFalse(tracker.hasScrobbled())
-        assertEquals(0L, tracker.accumulatedPlayMs())
+        assertEquals(300_000L, tracker.accumulatedPlayMs())
 
         // Transitioning to an owned track resumes normal permanent scrobbling
         epochSec = 1_700_003_500L
@@ -225,7 +226,7 @@ class ScrobbleTrackerTest {
     fun markPendingDiscoverySuppressesLateRefreshedDiscoveryTrack() {
         var monoMs = 0L
         val tracker = ScrobbleTracker(
-            clockEpochSeconds = { 1_700_004_000L },
+            clockEpochMs = { 1_700_004_000L * 1_000L },
             monotonicClockMs = { monoMs },
         )
 
@@ -247,5 +248,144 @@ class ScrobbleTrackerTest {
         monoMs += 150_000L
         assertNull(tracker.onTick(isPlaying = true, durationMs = 180_000L))
         assertFalse(tracker.hasScrobbled())
+    }
+
+    private val optedIn = FfiDiscoveryHistory("https://music.test", "user", "session", true, 2L)
+
+    @Test
+    fun enabledAfterFirstPlaybackStartsWithNextOccurrenceAndNeverUsesOrdinaryOutbox() {
+        var time = 0L
+        var policy = optedIn.copy(enabled = false, generation = 1L)
+        val tracker = ScrobbleTracker({ 123_456L }, { time }, { policy })
+        tracker.onTrackStarted("preview", 45_000L, true, true)
+        val skipped = tracker.snapshot()!!
+        policy = optedIn
+        time += 45_000L
+        assertNull(tracker.onTick())
+        assertNull(skipped.generation)
+
+        tracker.onTrackStarted("preview", 45_000L, true, true, "row")
+        time += 22_499L
+        assertNull(tracker.onTick())
+        time++
+        val event = requireNotNull(tracker.onTick())
+        val report = requireNotNull(event.preview)
+        assertTrue(report.playId != skipped.playId)
+        assertEquals("row", report.discoveryTrackId)
+        assertEquals(123_456L, report.startedAtMs)
+        assertEquals(2L, report.generation)
+        assertEquals("session", report.expectedSessionId)
+        assertTrue(runCatching { event.toOutboxMutation() }.isFailure)
+        assertNull(tracker.onTick())
+
+        tracker.onTrackStarted("preview", 45_000L, true, false)
+        time += 22_500L
+        assertNull(requireNotNull(tracker.onTick()).preview)
+        assertTrue(tracker.snapshot()!!.playId != report.playId)
+    }
+
+    @Test
+    fun unresolvedPreviewKeepsListeningTimeAndOriginThroughKeepAndPause() {
+        var time = 0L
+        val tracker = ScrobbleTracker({ time + 1L }, { time }, { optedIn })
+        tracker.onTrackStarted("a", 200_000L, false, null)
+        time += 75_000L
+        assertNull(tracker.snapshot())
+        tracker.onPlayingStateChanged(true)
+        time += 100_000L
+        assertNull(tracker.onPlayingStateChanged(false))
+        tracker.markPendingDiscovery("other")
+        assertNull(tracker.onTick())
+        tracker.markPendingDiscovery("a", "row")
+        tracker.markLibraryTrack("a")
+        time += 200_000L
+        val preview = requireNotNull(tracker.onTick()?.preview)
+        assertEquals("row", preview.discoveryTrackId)
+        assertEquals(75_001L, preview.startedAtMs)
+        assertEquals(100_000L, tracker.accumulatedPlayMs())
+        assertNull(tracker.onTick())
+    }
+
+    @Test
+    fun transferAndRestartReusePlayIdAndOnlyCreditActualListening() {
+        var time = 0L
+        fun tracker() = ScrobbleTracker({ 11L }, { time }, { optedIn })
+        val sender = tracker()
+        sender.onTrackStarted("a", 200_000L, true, true)
+        time += 60_000L
+        val state = requireNotNull(sender.snapshot())
+        sender.freezeTransfer(state.playId, true)
+        time += 90_000L
+        assertNull(sender.onTick(true))
+        assertEquals(60_000L, sender.accumulatedPlayMs())
+
+        val receiver = tracker()
+        receiver.onTrackStarted("a", 200_000L, false, false, resumed = true, activePlay = state)
+        time += 200_000L
+        assertNull(receiver.onPlayingStateChanged(true))
+        time += 39_999L
+        assertNull(receiver.onTick())
+        time++
+        assertEquals(state.playId, receiver.onTick()?.preview?.playId)
+        val restarted = tracker()
+        restarted.onTrackStarted("a", 200_000L, true, false, resumed = true, activePlay = receiver.snapshot())
+        time += 110_000L
+        assertNull(restarted.onTick())
+    }
+
+    @Test
+    fun pausedPreviewLosesItsEligibilityWhenSettingsChange() {
+        val tracker = ScrobbleTracker({ 123_456L }, { 0L }, { optedIn })
+        tracker.onTrackStarted("same", 45_000L, true, true)
+        tracker.onPlayingStateChanged(false)
+        val repository = SoulbeetMediaRepository()
+        repository.updatePlay(tracker.snapshot())
+        assertTrue(repository.playbackState.value.previewCanCount)
+        repository.onDiscoveryHistoryChanged(optedIn.copy(enabled = false, generation = 3L))
+        assertFalse(repository.playbackState.value.previewCanCount)
+        repository.onDiscoveryHistoryChanged(optedIn.copy(generation = 4L))
+        assertFalse(repository.playbackState.value.previewCanCount)
+    }
+
+    @Test
+    fun queuedCopyAfterKeepUsesVerifiedOriginForEachPlay() {
+        var time = 0L
+        val tracker = ScrobbleTracker({ 123_456L }, { time }, { optedIn })
+        tracker.onTrackStarted("same", 45_000L, true, null)
+        tracker.markPendingDiscovery("same", "row")
+        tracker.markLibraryTrack("same")
+        time += 22_500L
+        assertNotNull(tracker.onTick()?.preview)
+        tracker.onTrackStarted("same", 45_000L, true, null)
+        time += 22_500L
+        assertNull(tracker.onTick())
+        tracker.markLibraryTrack("same")
+        assertNull(requireNotNull(tracker.onTick()).preview)
+        assertFalse(tracker.isCurrentTrackDiscovery())
+    }
+
+    @Test
+    fun legacyResumeRevocationSessionChangeAndShortPreviewAllFailClosed() {
+        var time = 0L
+        var policy = optedIn
+        val tracker = ScrobbleTracker({ 11L }, { time }, { policy })
+        tracker.onTrackStarted("a", 200_000L, true, true, resumed = true)
+        time += 110_000L
+        assertNull(tracker.onTick())
+        tracker.onTrackStarted("a", 29_999L, true, true)
+        time += 29_999L
+        assertNull(tracker.onTick())
+        for (replacement in listOf(
+            optedIn.copy(enabled = false), optedIn.copy(generation = 4L),
+            optedIn.copy(userId = "other"), optedIn.copy(sessionId = "other"),
+            optedIn.copy(server = "https://other.test"),
+        )) {
+            policy = optedIn
+            tracker.onTrackStarted("a", 200_000L, true, true)
+            policy = replacement
+            time += 100_000L
+            assertNull(tracker.onTick())
+            assertNull(tracker.snapshot()?.generation)
+        }
     }
 }
