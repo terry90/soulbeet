@@ -47,9 +47,20 @@ const HANDOFF_WINDOW: Duration = Duration::from_secs(60);
 pub(crate) static PAIRING_CREATE_LIMITER: LazyLock<WindowLimiter> =
     LazyLock::new(|| WindowLimiter::new(15, Duration::from_secs(60)));
 
-/// Server-wide failure cap + exponential backoff for unauthenticated handoff
-/// redemptions (`/api/auth/pairing/redeem` and `/api/auth/handoff/exchange`).
+/// Server-wide failure cap + exponential backoff for unauthenticated
+/// redemptions by manual code (`/api/auth/pairing/redeem`).
 pub(crate) static HANDOFF_LIMITER: LazyLock<HandoffLimiter> = LazyLock::new(HandoffLimiter::new);
+
+/// Whether a pairing redemption is one `HANDOFF_LIMITER` counts: one by the
+/// 8-character manual code alone, which 40 bits make worth guessing. A QR
+/// token or a native sign-in code is 256 random bits, so it is never
+/// counted, and whoever spends the server's budget on wrong manual codes
+/// cannot keep a phone from scanning a QR code or a native app from
+/// finishing its single sign-on.
+pub(crate) fn redeems_by_manual_code(token: Option<&str>, manual_code: Option<&str>) -> bool {
+    let given = |value: Option<&str>| value.is_some_and(|v| !v.trim().is_empty());
+    given(manual_code) && !given(token)
+}
 
 #[derive(Default)]
 struct HandoffLimiterState {
@@ -59,7 +70,7 @@ struct HandoffLimiterState {
     blocked_until: Option<Instant>,
 }
 
-/// Server-wide brute-force limiter for device handoff redemption endpoints.
+/// Server-wide brute-force limiter for pairing redemptions by manual code.
 pub struct HandoffLimiter {
     state: Mutex<HandoffLimiterState>,
 }
@@ -886,6 +897,19 @@ mod tests {
         assert!(svg.starts_with("<svg"));
         assert!(svg.contains("</svg>"));
         assert!(svg.contains("#0F0518"));
+    }
+
+    #[test]
+    fn only_a_redemption_by_manual_code_alone_is_counted() {
+        assert!(redeems_by_manual_code(None, Some("ABCD-EFGH")));
+        assert!(redeems_by_manual_code(Some("  "), Some("ABCD-EFGH")));
+        // Malformed or not, a manual code is a guess.
+        assert!(redeems_by_manual_code(None, Some("x")));
+        assert!(!redeems_by_manual_code(Some("qr-token"), None));
+        assert!(!redeems_by_manual_code(Some("qr-token"), Some(" ")));
+        // Both or neither is a bad request, refused before any code is read.
+        assert!(!redeems_by_manual_code(Some("qr-token"), Some("ABCD-EFGH")));
+        assert!(!redeems_by_manual_code(None, None));
     }
 
     #[test]

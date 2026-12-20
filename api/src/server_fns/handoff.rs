@@ -17,8 +17,8 @@ use crate::{
     db::DB,
     handoff::{
         create_qr_pairing_in, exchange_native_oidc_code_in, get_pairing_status_in,
-        redeem_qr_pairing_in, revoke_pairing_in, HandoffError, HandoffLimiter, RedeemedUser,
-        HANDOFF_LIMITER, PAIRING_CREATE_LIMITER,
+        redeem_qr_pairing_in, redeems_by_manual_code, revoke_pairing_in, HandoffError,
+        HandoffLimiter, RedeemedUser, HANDOFF_LIMITER, PAIRING_CREATE_LIMITER,
     },
     oauth::codes::SessionCheck,
     oauth::limits::{retry_after_seconds, try_again_in},
@@ -177,9 +177,13 @@ pub async fn redeem_pairing_code(
     device_name: Option<String>,
     platform: Option<String>,
 ) -> Result<NativeAuthExchangeResponse, ServerFnError> {
-    let instant = std::time::Instant::now();
-    if let Err(wait) = HANDOFF_LIMITER.admit(instant) {
-        return Err(rate_limited_error(HandoffLimiter::rate_limit_message(wait)));
+    // Only a manual code is worth guessing, so only it draws on the server's
+    // failure budget: a QR scan is never refused for someone else's guesses.
+    let counted = redeems_by_manual_code(token.as_deref(), manual_code.as_deref());
+    if counted {
+        if let Err(wait) = HANDOFF_LIMITER.admit(std::time::Instant::now()) {
+            return Err(rate_limited_error(HandoffLimiter::rate_limit_message(wait)));
+        }
     }
 
     let now = chrono::Utc::now().timestamp();
@@ -195,11 +199,15 @@ pub async fn redeem_pairing_code(
     .await
     {
         Ok(user) => {
-            HANDOFF_LIMITER.record_success();
+            if counted {
+                HANDOFF_LIMITER.record_success();
+            }
             user
         }
         Err(err) => {
-            HANDOFF_LIMITER.record_failure(std::time::Instant::now());
+            if counted {
+                HANDOFF_LIMITER.record_failure(std::time::Instant::now());
+            }
             return Err(map_handoff_error(err));
         }
     };
@@ -216,11 +224,8 @@ pub async fn exchange_native_handoff(
     device_name: Option<String>,
     platform: Option<String>,
 ) -> Result<NativeAuthExchangeResponse, ServerFnError> {
-    let instant = std::time::Instant::now();
-    if let Err(wait) = HANDOFF_LIMITER.admit(instant) {
-        return Err(rate_limited_error(HandoffLimiter::rate_limit_message(wait)));
-    }
-
+    // The code is 256 random bits bound to a PKCE verifier: not worth
+    // guessing, so it takes no part in the manual codes' failure budget.
     let now = chrono::Utc::now().timestamp();
     let redeemed = match exchange_native_oidc_code_in(
         &DB,
@@ -233,14 +238,8 @@ pub async fn exchange_native_handoff(
     )
     .await
     {
-        Ok(user) => {
-            HANDOFF_LIMITER.record_success();
-            user
-        }
-        Err(err) => {
-            HANDOFF_LIMITER.record_failure(std::time::Instant::now());
-            return Err(map_handoff_error(err));
-        }
+        Ok(user) => user,
+        Err(err) => return Err(map_handoff_error(err)),
     };
 
     finish_native_exchange(redeemed).await
