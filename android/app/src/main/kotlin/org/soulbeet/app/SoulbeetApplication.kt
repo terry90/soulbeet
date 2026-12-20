@@ -43,6 +43,8 @@ class SoulbeetApplication : Application() {
      */
     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    internal val listeningHistory = ListeningHistory()
+
     val isAppInForeground: StateFlow<Boolean>
         get() = Companion.isAppInForeground
 
@@ -107,6 +109,7 @@ class SoulbeetApplication : Application() {
             initializeCoreFromPreferences()
         }
 
+        listeningHistory.observe(appScope)
         SoulbeetWidgetUpdater.startObserving(
             context = applicationContext,
             scope = appScope,

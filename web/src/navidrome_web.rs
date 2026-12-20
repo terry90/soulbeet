@@ -319,6 +319,8 @@ mod wire {
 
     #[derive(Debug, Deserialize)]
     pub(super) struct RawSong {
+        #[serde(rename = "albumId", default)]
+        pub(super) album_id: Option<String>,
         pub(super) id: String,
         pub(super) title: String,
         #[serde(default)]
@@ -379,6 +381,7 @@ mod wire {
                 id: self.id,
                 title: self.title,
                 artist: self.artist.unwrap_or_else(|| "Unknown Artist".to_string()),
+                album_id: self.album_id,
                 album: self.album,
                 cover_art_url,
                 cover_art_id: Some(cover_id),

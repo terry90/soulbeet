@@ -23,6 +23,10 @@ To function as a client for your own server, the app handles the following infor
 
 None of this data is transmitted to the developer or to third-party trackers.
 
+## Jump Back In
+
+Your Soulbeet server keeps the latest position for up to 12 collections per account so your other players can resume them. Each record contains the collection and song identifiers, song and album names, artwork identifier, queue index, elapsed time, duration and time of the listen. Android and desktop cache positions locally and sync offline changes when connected. These bookmarks stay within your Soulbeet installation. Deleting the account removes its server bookmarks.
+
 ## Discovery preview history
 
 **Include Discovery previews in listening history** starts off for every account. Turn it on in **Settings > Advanced > Listening history** to report [qualifying plays](docs/clients.md#discovery-previews-in-listening-history) to Navidrome. Soulbeet sends these plays through its server even when you stream directly. The server player may share them with linked services even if sharing is off on your device. Previews do not trigger live Now Playing reports to Navidrome. Your connected devices can still see playback through Soulbeet Connect.

@@ -8,12 +8,13 @@ use shared::download::DownloadProgress;
 use shared::library_import::{LibraryImportBatchStatus, LibraryImportMode};
 use shared::system::{HealthLevel, NavidromeStatus, SystemHealth};
 use ui::soulbeet_i18n::{use_locale_signal, RichSegment};
+use ui::resume::{Card, ResumeCard};
 use ui::{
     normalize_mix_slug, partition_discover_mixes, resolve_playlist_mix_sleeve_slug, use_i18n,
-    use_player, use_system_health, ArtFallbackKind, CoverImage, DiskImportRequest,
+    use_player, use_system_health, DiskImportRequest,
     DismissedOnboardingStrip, EmptyLibraryWorkbench, IconArrowRight, IconCheck, IconDiscover,
-    IconLibrary, IconPlay, IconShieldAlert, IconX, LibraryImportModal, Locale,
-    NavidromeOnboardingState, OnboardingTab, OnboardingWarmingRibbon, PlaylistArtwork,
+    IconLibrary, IconShieldAlert, IconX, LibraryImportModal, Locale,
+    NavidromeOnboardingState, OnboardingTab, OnboardingWarmingRibbon,
     PlaylistImportModal, TrackRow, TrackRowState, Translator,
 };
 
@@ -1098,106 +1099,87 @@ fn SessionHome(user_id: String) -> Element {
         })
         .collect();
 
-    let play_album = use_callback(move |(album_id, album_name): (String, String)| {
-        let t_cb = peek_translator(locale);
+    let points = crate::web_player::resume::use_home_history(auth, player);
+    let mut resume_request = use_signal(|| 0u64);
+    let play_card = use_callback(move |card: Card| {
+        let request = resume_request.peek().wrapping_add(1);
+        resume_request.set(request);
+        if card.toggle_current(player) {
+            return;
+        }
+        let t = peek_translator(locale);
+        let point = card.point;
         if player.offline_only() {
-            studio.show_toast(t_cb.home_offline_album_toast());
+            studio.show_toast(if point.playlist {
+                t.home_offline_playlist_toast()
+            } else {
+                t.home_offline_album_toast()
+            });
             return;
         }
         let Some(info) = studio.navidrome_info() else {
             return;
         };
+        let generation = player.state_signal().peek().queue_generation;
+        let device = player.remote_device_id();
         spawn(async move {
-            match fetch_album_tracks(&info, &album_id).await {
-                Ok(mut tracks) if !tracks.is_empty() => {
-                    for t in &mut tracks {
-                        studio.apply_curation_overrides(t);
-                    }
-                    player.play_queue(tracks, 0);
-                    player.set_album_source(Some(album_id));
+            let id = point.collection_id.clone();
+            let synthetic = point.playlist && id.starts_with("mix:");
+            let mut tracks = if synthetic {
+                match auth
+                    .call(api::get_contextual_mix_playlist(
+                        id[4..].into(),
+                        Some(false),
+                    ))
+                    .await
+                {
+                    Ok(pl) => pl
+                        .tracks
+                        .iter()
+                        .map(|t| studio.track_from_contextual(t))
+                        .collect(),
+                    Err(_) => Vec::new(),
                 }
-                _ => {
-                    studio.show_toast(t_cb.home_no_playable_album_toast(&album_name));
-                }
+            } else if point.playlist {
+                fetch_playlist_tracks(&info, &id).await.unwrap_or_default()
+            } else {
+                fetch_album_tracks(&info, &id).await.unwrap_or_default()
+            };
+            if request != *resume_request.peek()
+                || player.offline_only()
+                || generation != player.state_signal().peek().queue_generation
+                || device != player.remote_device_id()
+            {
+                return;
+            }
+            if point.playlist && !synthetic && !tracks.is_empty() {
+                studio.sync_playlist_count(&id, tracks.len() as u32);
+            }
+            tracks.retain(|t| {
+                !crate::web_player::is_player_track_hidden_by_pending_drop(
+                    &studio.pending_drops.peek(),
+                    t,
+                )
+            });
+            if tracks.is_empty() {
+                studio.show_toast(if point.playlist {
+                    t.home_no_playable_playlist_toast(&card.title)
+                } else {
+                    t.home_no_playable_album_toast(&card.title)
+                });
+                return;
+            }
+            for track in &mut tracks {
+                studio.apply_curation_overrides(track);
+            }
+            player.resume_collection(tracks, &point);
+            if point.playlist {
+                player.set_playback_source(card.slug, (!synthetic).then_some(id));
+            } else {
+                player.set_album_source(Some(id));
             }
         });
     });
-
-    let play_playlist = use_callback(move |(playlist_id, name): (String, String)| {
-        let t_cb = peek_translator(locale);
-        if player.offline_only() {
-            studio.show_toast(t_cb.home_offline_playlist_toast());
-            return;
-        }
-        let Some(info) = studio.navidrome_info() else {
-            return;
-        };
-        spawn(async move {
-            match fetch_playlist_tracks(&info, &playlist_id).await {
-                Ok(mut tracks) => {
-                    studio.sync_playlist_count(&playlist_id, tracks.len() as u32);
-                    if tracks.is_empty() {
-                        studio.show_toast(t_cb.home_no_playable_playlist_toast(&name));
-                    } else {
-                        for t in &mut tracks {
-                            studio.apply_curation_overrides(t);
-                        }
-                        let resolved_slug = {
-                            let pl_opt = studio
-                                .playlists
-                                .peek()
-                                .iter()
-                                .find(|p| p.id == playlist_id)
-                                .cloned();
-                            let matched_slug = studio
-                                .contextual_mixes
-                                .peek()
-                                .iter()
-                                .find(|m| m.navidrome_playlist_id.as_deref() == Some(playlist_id.as_str()))
-                                .map(|m| m.slug.clone());
-                            resolve_playlist_mix_sleeve_slug(
-                                matched_slug.as_deref(),
-                                pl_opt.as_ref().map(|p| p.name.as_str()).unwrap_or(&name),
-                                pl_opt.as_ref().map(|p| p.comment.as_str()),
-                            )
-                        };
-                        player.play_queue(tracks, 0);
-                        player.set_playback_source(resolved_slug, Some(playlist_id.clone()));
-                    }
-                }
-                Err(_) => {
-                    studio.show_toast(t_cb.home_no_playable_playlist_toast(&name));
-                }
-            }
-        });
-    });
-
-    // Prefer personal / custom smart playlists for Jump Back In so we don't duplicate
-    // the "Made for Right Now" or Seasonal Hero mixes shown right below.
-    let shown_mix_playlist_ids: Vec<&str> = mixes
-        .iter()
-        .filter_map(|m| m.navidrome_playlist_id.as_deref())
-        .collect();
-    let mut jump_playlists: Vec<_> = playlists
-        .iter()
-        .filter(|pl| !pl.category.is_soulbeet_mix() && pl.song_count > 0)
-        .take(2)
-        .cloned()
-        .collect();
-    if jump_playlists.len() < 2 {
-        let needed = 2 - jump_playlists.len();
-        jump_playlists.extend(
-            playlists
-                .iter()
-                .filter(|pl| {
-                    pl.category.is_soulbeet_mix()
-                        && pl.song_count > 0
-                        && !shown_mix_playlist_ids.contains(&pl.id.as_str())
-                })
-                .take(needed)
-                .cloned(),
-        );
-    }
 
     let shelves_empty = home_shelves_empty(
         readiness,
@@ -1293,7 +1275,87 @@ fn SessionHome(user_id: String) -> Element {
         import_modal_open.set(true);
     });
     let active_mix_slug = player.active_mix_slug();
-    let active_playlist_id = player.active_playlist_id();
+    let mut cards = Vec::new();
+    for point in points {
+        let id = &point.collection_id;
+        if !has_music
+            || !has_session.unwrap_or(false)
+            || studio.pending_drops.read().is_hidden(&point.song_id)
+            || studio.deleted_song_ids.read().contains(&point.song_id)
+            || (!point.playlist && studio.deleted_album_ids.read().contains(id))
+        {
+            continue;
+        }
+        let (title, cover, slug) = if point.playlist {
+            let mix = mixes.iter().find(|m| {
+                m.navidrome_playlist_id.as_ref() == Some(id)
+                    || id.strip_prefix("mix:") == Some(m.slug.as_str())
+            });
+            if let Some(pl) = playlists
+                .iter()
+                .find(|pl| &pl.id == id && pl.song_count > 0)
+            {
+                let slug = resolve_playlist_mix_sleeve_slug(
+                    mix.map(|m| m.slug.as_str()),
+                    &pl.name,
+                    Some(&pl.comment),
+                );
+                (pl.name.clone(), pl.cover_art_url(300), slug)
+            } else if let Some(m) = mix.filter(|m| m.track_count > 0 && id.starts_with("mix:")) {
+                (ui::format_mix_title(m), None, Some(m.slug.clone()))
+            } else {
+                continue;
+            }
+        } else if let Some(album) = albums.iter().find(|a| &a.id == id) {
+            (album.name.clone(), album.cover_art_url.clone(), None)
+        } else if !point.album.is_empty() {
+            (
+                point.album.clone(),
+                point
+                    .cover_art_id
+                    .as_deref()
+                    .map(|id| ui::web_cover_art_url(id, 300)),
+                None,
+            )
+        } else {
+            continue;
+        };
+        cards.push(Card {
+            title,
+            subtitle: point.song_title.clone(),
+            point,
+            cover,
+            slug,
+        });
+        if cards.len() == shared::resume::VISIBLE {
+            break;
+        }
+    }
+    let recently_added = library == HomeLibrary::RecentlyAdded && cards.is_empty();
+    // Navidrome's recent albums are a listening history without precise bookmarks.
+    if recently_added || library == HomeLibrary::Shelves {
+        for album in &albums {
+            if cards.len() >= shared::resume::VISIBLE {
+                break;
+            }
+            if cards
+                .iter()
+                .any(|c| !c.point.playlist && c.point.collection_id == album.id)
+            {
+                continue;
+            }
+            cards.push(Card {
+                point: shared::resume::ResumePoint {
+                    collection_id: album.id.clone(),
+                    ..Default::default()
+                },
+                title: album.name.clone(),
+                subtitle: album.artist.clone(),
+                cover: album.cover_art_url.clone(),
+                slug: None,
+            });
+        }
+    }
 
     rsx! {
         div { class: "space-y-8",
@@ -1319,129 +1381,39 @@ fn SessionHome(user_id: String) -> Element {
             if !home_ready || library == HomeLibrary::Checking {
                 HomeLoadingSkeleton {}
             } else {
-                // 1. Quick-Resume Bento Grid (Recent Albums + Playlists)
-                if !albums.is_empty() || !jump_playlists.is_empty() {
+            if !cards.is_empty() {
                 section { class: "space-y-3",
-                    div { class: "flex items-center justify-between",
+                    div { class: "flex items-center justify-between gap-2",
                         h2 { class: "text-[18px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                            if library == HomeLibrary::RecentlyAdded {
-                                "{t.library_recently_added()}"
-                            } else {
-                                "{t.home_jump_back_in()}"
-                            }
+                            if recently_added { "{t.library_recently_added()}" }
+                            else { "{t.home_jump_back_in()}" }
                         }
                         Link {
                             to: Route::LibraryPage { tab: None },
-                            class: "inline-flex items-center gap-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-primary",
+                            class: "inline-flex items-center gap-1 text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary",
                             span { "{t.home_open_library()}" }
                             IconArrowRight { size: 13 }
                         }
                     }
-
-                    div { class: "grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3",
-                        for alb in albums.iter().take(4) {
+                    div { class: "grid grid-cols-[repeat(auto-fit,minmax(min(100%,17rem),1fr))] gap-3",
+                        for item in cards {
                             {
-                                let aid_play = alb.id.clone();
-                                let aname = alb.name.clone();
+                                let id = item.point.collection_id.clone();
+                                let to = if !item.point.playlist {
+                                    Route::AlbumDetailPage { id: id.clone() }
+                                } else if let Some(slug) = id.strip_prefix("mix:") {
+                                    Route::MixDetailPage { slug: slug.into() }
+                                } else { Route::PlaylistDetailPage { id: id.clone() } };
+                                let play = item.clone();
                                 rsx! {
-                                    article {
-                                        key: "home-alb-{alb.id}",
-                                        class: "group relative flex items-center gap-3 p-2.5 rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-left transition-colors",
-                                        div { class: "w-12 h-12 rounded-[8px] overflow-hidden bg-beet-surface-low border border-beet-border-subtle shrink-0 flex items-center justify-center",
-                                            CoverImage {
-                                                src: alb.cover_art_url.clone(),
-                                                alt: alb.name.clone(),
-                                                kind: ArtFallbackKind::Album,
-                                                icon_size: 20,
-                                            }
-                                        }
-                                        div { class: "min-w-0 flex-1",
-                                            Link {
-                                                to: Route::AlbumDetailPage { id: alb.id.clone() },
-                                                class: "block text-[14px] font-semibold text-beet-text-primary truncate rounded-[4px] after:absolute after:inset-0 after:content-[''] after:rounded-[12px]",
-                                                "{alb.name}"
-                                            }
-                                            p { class: "text-[12px] text-beet-text-secondary truncate",
-                                                "{alb.artist}"
-                                            }
-                                        }
-                                        button {
-                                            r#type: "button",
-                                            aria_label: t.mix_card_play_aria(&alb.name),
-                                            title: t.mix_card_play_aria(&alb.name),
-                                            class: "relative z-10 min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:w-8 sm:h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 [@media(hover:none)]:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shrink-0 cursor-pointer",
-                                            onclick: move |_| {
-                                                play_album.call((aid_play.clone(), aname.clone()));
-                                            },
-                                            IconPlay { size: 13, filled: true, class: "ml-0.5".to_string() }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        for pl in jump_playlists.iter() {
-                            {
-                                let pid_play = pl.id.clone();
-                                let pname = pl.name.clone();
-                                let category = pl.category;
-                                let tracks_upper_label = t.mix_card_tracks_upper(u64::from(pl.song_count));
-                                let matched_mix_slug = mixes
-                                    .iter()
-                                    .find(|m| m.navidrome_playlist_id.as_deref() == Some(pl.id.as_str()))
-                                    .map(|m| m.slug.as_str());
-                                let mix_slug = resolve_playlist_mix_sleeve_slug(
-                                    matched_mix_slug,
-                                    &pl.name,
-                                    Some(&pl.comment),
-                                );
-                                let pl_cover_url = pl.cover_art_url(300);
-                                let pl_is_active = active_playlist_id.as_deref() == Some(pl.id.as_str())
-                                    || mix_slug.as_deref().is_some_and(|s| {
-                                        active_mix_slug
-                                            .as_deref()
-                                            .is_some_and(|a| normalize_mix_slug(a) == normalize_mix_slug(s))
-                                    });
-                                rsx! {
-                                    article {
-                                        key: "home-pl-{pl.id}",
-                                        class: "group relative flex items-center gap-3 p-2.5 rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-left transition-colors",
-                                        div { class: "w-12 h-12 rounded-[8px] overflow-hidden border border-beet-border-subtle shrink-0 flex items-center justify-center",
-                                            PlaylistArtwork {
-                                                mix_slug,
-                                                cover_art_url: pl_cover_url,
-                                                alt: pl.name.clone(),
-                                                svg_id_prefix: format!("home-pl-{}", pl.id),
-                                                icon_size: 20,
-                                                is_active: pl_is_active,
-                                            }
-                                        }
-                                        div { class: "min-w-0 flex-1",
-                                            Link {
-                                                to: Route::PlaylistDetailPage { id: pl.id.clone() },
-                                                class: "block text-[14px] font-semibold text-beet-text-primary truncate rounded-[4px] after:absolute after:inset-0 after:content-[''] after:rounded-[12px]",
-                                                "{pl.name}"
-                                            }
-                                            div { class: "flex items-center gap-1.5 mt-0.5",
-                                                span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                                    "{tracks_upper_label}"
-                                                }
-                                                if let Some(tag) = category.badge_label() {
-                                                    span { class: "px-1.5 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle tabular-nums-mono text-[11px] font-semibold tracking-wider text-beet-text-tertiary",
-                                                        "{tag}"
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        button {
-                                            r#type: "button",
-                                            aria_label: t.mix_card_play_aria(&pl.name),
-                                            title: t.mix_card_play_aria(&pl.name),
-                                            class: "relative z-10 min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:w-8 sm:h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 [@media(hover:none)]:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shrink-0 cursor-pointer",
-                                            onclick: move |_| {
-                                                play_playlist.call((pid_play.clone(), pname.clone()));
-                                            },
-                                            IconPlay { size: 13, filled: true, class: "ml-0.5".to_string() }
+                                    ResumeCard {
+                                        key: "{item.point.playlist}-{id}",
+                                        card: item.clone(),
+                                        on_play: move |_| play_card.call(play.clone()),
+                                        Link {
+                                            to, title: item.title.clone(),
+                                            class: "block text-[14px] font-semibold text-beet-text-primary truncate rounded-[4px] after:absolute after:inset-0 after:rounded-[14px]",
+                                            "{item.title}"
                                         }
                                     }
                                 }

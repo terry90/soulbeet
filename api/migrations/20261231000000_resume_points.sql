@@ -1,0 +1,4 @@
+CREATE TABLE resume_points (
+    user_id TEXT PRIMARY KEY NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    points TEXT NOT NULL
+);

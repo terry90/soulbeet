@@ -544,9 +544,21 @@ fn web_effective_gain_uses_album_context_in_auto_mode() {
 }
 
 #[test]
+fn persisted_web_session_before_resume_preserves_queue_and_position() {
+    let old = r#"{"user_id":"a","queue":[{"id":"s","title":"Song","duration_secs":180}],"queue_index":0,"position_secs":42.5}"#;
+    let (state, pos, _, _) =
+        hydrate_initial_player_state(None, Some(serde_json::from_str(old).unwrap()), Some("a"));
+    assert_eq!(state.current_track.unwrap().id, "s");
+    assert_eq!(pos, 42.5);
+    assert!(state.source_album_id.is_none());
+    assert!(state.source_playlist_id.is_none());
+}
+
+#[test]
 fn persisted_web_session_roundtrip_rederives_cover_art_and_hydrates_state() {
     let track_a = PlayerTrack {
         id: "song-a".into(),
+        album_id: Some("al-99".into()),
         title: "Nightcall".into(),
         artist: "Kavinsky".into(),
         album: Some("OutRun".into()),
@@ -584,6 +596,7 @@ fn persisted_web_session_roundtrip_rederives_cover_art_and_hydrates_state() {
         PlaybackStatus::Playing,
     );
 
+    st.source_playlist_id = Some("pl-a".into());
     let session = build_persisted_web_session(
         "user-a",
         &st,
@@ -604,6 +617,8 @@ fn persisted_web_session_roundtrip_rederives_cover_art_and_hydrates_state() {
     let (hydrated, pos, dur, pending) =
         hydrate_initial_player_state(Some(prefs), Some(decoded), Some("user-a"));
 
+    assert_eq!(hydrated.source_playlist_id.as_deref(), Some("pl-a"));
+    assert_eq!(hydrated.queue[0].album_id.as_deref(), Some("al-99"));
     assert_eq!(hydrated.volume, 0.72);
     assert!(hydrated.shuffle);
     assert_eq!(hydrated.repeat, RepeatMode::All);
@@ -1912,6 +1927,7 @@ fn non_superseding_queue_mutations_wake_snapshots_without_invalidating_connect_h
         PlayerCommand::LoadQueue {
             tracks: vec![track("p1")],
             start_index: 0,
+            start_position_ms: 0,
             autoplay: false,
         },
         PlayerCommand::PlayQueueShuffled {

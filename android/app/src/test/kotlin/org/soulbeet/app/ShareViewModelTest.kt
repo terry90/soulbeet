@@ -958,6 +958,9 @@ class ShareViewModelTest {
         override suspend fun listDiscoveryTriage(pendingOnly: Boolean): List<FfiDiscoveryTrack> = emptyList()
         override suspend fun listOfflineTracks(): List<FfiDownloadOutcome> = emptyList()
         override suspend fun listPinnedTargets(): List<FfiPinState> = emptyList()
+        override suspend fun recordListen(listen: org.soulbeet.core.FfiListen) = Unit
+        override suspend fun syncResumePoints() = Unit
+        override suspend fun resumeTiles(): List<org.soulbeet.core.FfiResumeTile> = emptyList()
         override suspend fun listPlaylists(): List<FfiPlaylist> = emptyList()
         override suspend fun listStarredTracks(): List<FfiTrack> = emptyList()
         override suspend fun listTracks(query: String?, sort: FfiTrackSort, ascending: Boolean, offlineOnly: Boolean, starredOnly: Boolean, limit: UInt, offset: UInt): FfiTrackPage = FfiTrackPage(emptyList(), 0uL)

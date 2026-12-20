@@ -6,6 +6,7 @@ mod connect;
 mod curation;
 mod mix_context;
 mod player_host;
+pub mod resume;
 mod session;
 mod studio_context;
 mod sync_ws;
@@ -443,6 +444,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         dispatcher,
     );
 
+    resume::use_recorder(auth, studio, player_ctx);
     player_host::use_endless_effects(auth, studio, playback, connect, dispatcher);
 
     #[cfg(feature = "web")]

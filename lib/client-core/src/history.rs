@@ -623,4 +623,70 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(core.discovery_history_sync(), None);
     }
+
+    #[tokio::test]
+    async fn resume_points_survive_a_slow_read_offline_reopen_and_account_switch() {
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let (start, go) = (entered.clone(), release.clone());
+        let writes = Arc::new(AtomicUsize::new(0));
+        let sent = writes.clone();
+        let server = serve(
+            Router::new()
+                .route("/music/api/settings", get(|| async { reply(false, 0) }))
+                .route("/music/api/client/resume", get(move || async move {
+                    start.notify_one();
+                    go.notified().await;
+                    Json(json!([]))
+                }).post(move |Json(body): Json<Value>| async move {
+                    assert_eq!(body["expected_user_id"], "u1");
+                    assert_eq!(body["points"][0]["position_ms"], 42400);
+                    sent.fetch_add(1, Ordering::SeqCst);
+                    Json(body["points"].clone())
+                })),
+        ).await;
+        let dir = TempDir::new().unwrap();
+        let cfg = config(&dir, &server);
+        let core = Arc::new(SoulbeetCore::init(cfg.clone()).await.unwrap());
+        core.refresh_discovery_history().await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO albums(id,name,artist_name,updated_at) VALUES ('a','Album','Artist',1);
+             INSERT INTO tracks(id,title,album_id,artist_name,album_name,updated_at,is_discovery)
+             VALUES ('s','Song','a','Artist','Album',1,0), ('preview','Preview','a','Artist','Album',2,1);"
+        ).execute(&core.pool).await.unwrap();
+        let owner = core.discovery_history_sync().unwrap().session_id;
+        crate::db::set_cursor(&core.pool, "discovery_map", &owner).await.unwrap();
+        assert!(core.resume_tiles().await.unwrap().is_empty());
+        let reader = core.clone();
+        let read = tokio::spawn(async move { reader.sync_resume_points().await.unwrap() });
+        tokio::time::timeout(Duration::from_secs(5),entered.notified()).await.unwrap();
+        let listen = crate::resume::FfiListen {
+            song_id: "s".into(), playlist_id: None, position_ms: 42400,
+            duration_ms: 180000, index: 0, played_at_ms: 2000,
+        };
+        core.record_listen(listen.clone()).await.unwrap();
+        core.record_listen(crate::resume::FfiListen { song_id:"preview".into(), played_at_ms:3000, ..listen }).await.unwrap();
+        let writer = core.clone();
+        let write = tokio::spawn(async move { writer.sync_resume_points().await.unwrap() });
+        tokio::task::yield_now().await;
+        release.notify_one();
+        read.await.unwrap();
+        write.await.unwrap();
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        core.pool.close().await;
+        for _ in 0..2 {
+            let client = SoulbeetCore::init(cfg.clone()).await.unwrap();
+            client.set_offline_only(true);
+            client.sync_resume_points().await.unwrap();
+            let tiles = client.resume_tiles().await.unwrap();
+            assert_eq!(tiles.len(), 1);
+            assert_eq!(tiles[0].song_id, "s");
+            assert_eq!(tiles[0].position_ms, 42400);
+            client.pool.close().await;
+        }
+        let client = SoulbeetCore::init(cfg).await.unwrap();
+        client.replace_auth(None).await.unwrap();
+        assert!(client.resume_tiles().await.unwrap().is_empty());
+    }
+
 }

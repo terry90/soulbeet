@@ -821,6 +821,9 @@
   .h-\[2px\] {
     height: 2px;
   }
+  .h-\[3px\] {
+    height: 3px;
+  }
   .h-\[4px\] {
     height: 4px;
   }
@@ -1675,6 +1678,9 @@
   .grid-cols-\[auto_1fr\] {
     grid-template-columns: auto 1fr;
   }
+  .grid-cols-\[repeat\(auto-fit\,minmax\(min\(100\%\,17rem\)\,1fr\)\)\] {
+    grid-template-columns: repeat(auto-fit,minmax(min(100%, 17rem),1fr));
+  }
   .grid-rows-\[0fr\] {
     grid-template-rows: 0fr;
   }
@@ -2402,6 +2408,9 @@
   }
   .bg-beet-accent-text {
     background-color: var(--color-beet-accent-text);
+  }
+  .bg-beet-border-default {
+    background-color: var(--color-beet-border-default);
   }
   .bg-beet-border-strong {
     background-color: var(--color-beet-border-strong);
@@ -4032,6 +4041,10 @@
   .after\:rounded-\[12px\]::after {
     content: var(--tw-content);
     border-radius: 12px;
+  }
+  .after\:rounded-\[14px\]::after {
+    content: var(--tw-content);
+    border-radius: 14px;
   }
   .after\:content-\[\'\'\]::after {
     --tw-content: '';

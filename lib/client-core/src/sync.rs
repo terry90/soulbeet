@@ -3572,7 +3572,9 @@ fn song_to_local(song: SubsonicSong, now: i64) -> LocalTrack {
         starred: song.starred.is_some(),
         user_rating: song.user_rating.unwrap_or(0),
         play_count: song.play_count.unwrap_or(0),
-        last_played_at: None,
+        last_played_at: song.played.as_deref()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|t| t.timestamp()),
         musicbrainz_id: song.music_brainz_id,
         is_discovery,
         created_at: song.created,
@@ -3734,7 +3736,7 @@ pub fn classify_playlist(name: &str, comment: Option<&str>) -> (String, Option<S
         || lower_name.contains("drive mix")
         || lower_name.contains("focus flow")
         || lower_name.contains("deep focus")
-        || lower_name.contains("late night")
+        || lower_name.trim() == "late night"
         || lower_name.contains("morning boost")
         || lower_name.contains("morning lift")
         || lower_name.contains("weekend warmup")
@@ -4062,6 +4064,12 @@ mod tests {
     }
 
     #[test]
+    fn personal_playlist_with_two_mix_keywords_keeps_its_identity() {
+        assert_eq!(super::classify_playlist("Late Night Drive", None).0, "user");
+        assert_eq!(super::classify_playlist("Late Night", None).0, "moment");
+    }
+
+    #[test]
     fn classify_playlist_classifies_daily_mixes_and_vault_mixes_as_moment() {
         use super::classify_playlist;
 
@@ -4209,6 +4217,7 @@ mod tests {
             starred: None,
             created: Some("2026-01-01T00:00:00Z".into()),
             song: vec![SubsonicSong {
+                played: None,
                 id: "t1".into(),
                 title: "Keep".into(),
                 artist: "Artist".into(),

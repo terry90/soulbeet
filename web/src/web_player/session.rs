@@ -183,6 +183,8 @@ pub struct PersistedPlayerTrack {
     #[serde(default)]
     pub artist: String,
     #[serde(default)]
+    pub album_id: Option<String>,
+    #[serde(default)]
     pub album: Option<String>,
     #[serde(default)]
     pub cover_art_id: Option<String>,
@@ -220,6 +222,7 @@ impl From<&PlayerTrack> for PersistedPlayerTrack {
             id: t.id.clone(),
             title: t.title.clone(),
             artist: t.artist.clone(),
+            album_id: t.album_id.clone(),
             album: t.album.clone(),
             cover_art_id: t.cover_art_id.clone(),
             duration_secs: t.duration_secs,
@@ -252,6 +255,7 @@ impl PersistedPlayerTrack {
             id: self.id,
             title: self.title,
             artist: self.artist,
+            album_id: self.album_id,
             album: self.album,
             cover_art_url,
             cover_art_id: self.cover_art_id,
@@ -275,6 +279,12 @@ impl PersistedPlayerTrack {
 /// Per-tab playback session persisted in `sessionStorage` (`soulbeet.web_player.session.v1`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PersistedWebSession {
+    #[serde(default)]
+    pub source_playlist_id: Option<String>,
+    #[serde(default)]
+    pub source_mix_slug: Option<String>,
+    #[serde(default)]
+    pub source_album_id: Option<String>,
     #[serde(
         default,
         deserialize_with = "ActiveDiscoveryPlay::deserialize_optional",
@@ -368,6 +378,9 @@ pub fn build_persisted_web_session(
         state.status.is_active() || pending_restore_autoplay
     };
     Some(PersistedWebSession {
+        source_playlist_id: state.source_playlist_id.clone(),
+        source_mix_slug: state.source_mix_slug.clone(),
+        source_album_id: state.source_album_id.clone(),
         active_play: None,
         user_id: uid.to_string(),
         queue: state.queue.iter().map(PersistedPlayerTrack::from).collect(),
@@ -426,6 +439,9 @@ pub fn hydrate_initial_player_state(
     let saved_shuffle = (!sess.shuffle_order.is_empty()).then_some(sess.shuffle_order.as_slice());
     state.hydrate_restored_session_with_shuffle_order(tracks, idx, initial_status, saved_shuffle);
 
+    state.source_playlist_id = sess.source_playlist_id;
+    state.source_mix_slug = sess.source_mix_slug;
+    state.source_album_id = sess.source_album_id;
     let pending_restore = has_playable_id.then_some(PendingRestore {
         active_play: sess.active_play.filter(|play| {
             play.matches_song(Some(&current.id)) && play.expected_user_id == sess.user_id

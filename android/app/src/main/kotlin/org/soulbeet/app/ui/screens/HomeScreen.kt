@@ -1,6 +1,9 @@
 package org.soulbeet.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -23,6 +26,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.ui.platform.LocalDensity
+import org.soulbeet.app.isCurrent
+import org.soulbeet.app.data.FormattingUtils
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.CircularProgressIndicator
@@ -72,7 +79,7 @@ fun HomeScreen(
     state: AppUiState,
     artAuthority: String,
     bottomContentPadding: PaddingValues,
-    onPlayContainer: (mediaId: String, title: String) -> Unit,
+    onResumeItem: (QuickResumeItem) -> Unit,
     onOpenMix: (ContextualMixUi) -> Unit,
     onPlayMix: (ContextualMixUi) -> Unit,
     onOpenTriage: () -> Unit,
@@ -109,9 +116,8 @@ fun HomeScreen(
             contentPadding = listPadding,
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
-            // 1. Jump Back In 2x3 Compact Grid
-            if (state.quickResume.isNotEmpty()) {
-                item(key = "quick_resume") {
+            item(key = "quick_resume") {
+                if (state.quickResume.isNotEmpty()) {
                     Column(
                         modifier = Modifier.animateItem(),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -121,35 +127,25 @@ fun HomeScreen(
                             style = type.titleMd,
                             color = colors.textPrimary,
                         )
-                        val rows = state.quickResume.chunked(2)
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            rows.forEach { pair ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    pair.forEach { item ->
-                                        val isQuickTileActive = item.isPlaylist && (
-                                            item.id == state.activePlayingPlaylistId ||
-                                                isActiveMixSlug(
-                                                    state.activePlayingMixSlug,
-                                                    resolvePlaylistSleeveSlug(
-                                                        item.title,
-                                                        item.playlistSlug,
-                                                        item.playlistKind,
-                                                    ),
-                                                )
+                        BoxWithConstraints(Modifier.fillMaxWidth()) {
+                            val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+                            val columns = (maxWidth / (254.dp * scale)).toInt().coerceIn(1, 3)
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                state.quickResume.chunked(columns).forEach { row ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        row.forEach { item ->
+                                            QuickResumeTile(
+                                                item = item,
+                                                artAuthority = artAuthority,
+                                                isActive = item.isCurrent(state) && state.playback.isPlaying,
+                                                onClick = { onResumeItem(item) },
+                                                modifier = Modifier.weight(1f),
                                             )
-                                        QuickResumeTile(
-                                            item = item,
-                                            artAuthority = artAuthority,
-                                            isActive = isQuickTileActive,
-                                            onClick = { onPlayContainer(item.containerMediaId, item.title) },
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    }
-                                    if (pair.size == 1) {
-                                        Spacer(modifier = Modifier.weight(1f))
+                                        }
+                                        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                                     }
                                 }
                             }
@@ -585,19 +581,19 @@ private fun QuickResumeTile(
         color = colors.surface,
         shape = SoulbeetShapes.sm,
         border = BorderStroke(1.dp, colors.borderSubtle),
-        modifier = modifier.height(56.dp),
+        modifier = modifier.heightIn(min = 64.dp),
     ) {
         Row(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxWidth().padding(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val tileArtShape = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp)
+            val tileArtShape = RoundedCornerShape(8.dp)
             if (item.isPlaylist) {
                 PlaylistArtwork(
                     name = item.title,
                     coverArtId = item.coverArtId,
                     artAuthority = artAuthority,
-                    size = 56.dp,
+                    size = 48.dp,
                     slug = item.playlistSlug,
                     kind = item.playlistKind,
                     shape = tileArtShape,
@@ -609,7 +605,7 @@ private fun QuickResumeTile(
                     coverArtId = item.coverArtId,
                     artAuthority = artAuthority,
                     fallbackTitle = item.title,
-                    size = 56.dp,
+                    size = 48.dp,
                     shape = tileArtShape,
                     showBorder = false,
                     fallbackKind = ArtworkFallbackKind.ALBUM,
@@ -635,22 +631,50 @@ private fun QuickResumeTile(
                     )
                     if (item.isOfflineReady) OfflineDot()
                 }
-                Text(
-                    text = item.subtitle,
-                    style = type.monoXs,
-                    color = colors.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = item.subtitle,
+                        style = type.bodySm,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (item.positionMs > 0) {
+                        Text(
+                            text = FormattingUtils.formatDurationMs(item.positionMs),
+                            style = type.monoXs,
+                            color = colors.leafText,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (item.positionMs > 0 && item.durationMs > 0) {
+                    val progress = (item.positionMs.toFloat() / item.durationMs).coerceIn(0f, 1f)
+                    Box(Modifier.fillMaxWidth().height(3.dp).background(colors.borderSubtle)) {
+                        Box(Modifier.fillMaxWidth(progress).height(3.dp).background(colors.leafSolid))
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier.size(32.dp).background(
+                    if (isActive) colors.leafSolid else colors.leafSurface,
+                    RoundedCornerShape(50),
+                ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (isActive) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    contentDescription = stringResource(
+                        if (isActive) R.string.android_player_pause_cd else R.string.android_common_play,
+                    ),
+                    tint = if (isActive) colors.leafInk else colors.leafText,
+                    modifier = Modifier.size(18.dp),
                 )
             }
-            Icon(
-                imageVector = Icons.Filled.PlayArrow,
-                contentDescription = null,
-                tint = colors.textMuted,
-                modifier = Modifier
-                    .padding(end = 8.dp)
-                    .size(16.dp),
-            )
         }
     }
 }

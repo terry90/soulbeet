@@ -18,6 +18,7 @@ pub use connect_edits::*;
 
 mod player_context;
 pub use player_context::*;
+pub mod resume;
 
 mod components;
 pub use components::*;

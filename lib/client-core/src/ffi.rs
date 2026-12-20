@@ -3825,6 +3825,21 @@ impl SoulbeetCoreHandle {
         .await
     }
 
+    pub async fn resume_tiles(&self) -> Result<Vec<crate::resume::FfiResumeTile>, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move { core.resume_tiles().await.map_err(FfiError::from) }).await
+    }
+
+    pub async fn record_listen(&self, listen: crate::resume::FfiListen) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move { core.record_listen(listen).await.map_err(FfiError::from) }).await
+    }
+
+    pub async fn sync_resume_points(&self) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move { core.sync_resume_points().await.map_err(FfiError::from) }).await
+    }
+
     pub fn discovery_history_sync(&self) -> Option<FfiDiscoveryHistory> {
         self.core.discovery_history_sync()
     }

@@ -179,6 +179,7 @@ mod tests {
                     &PlayerCommand::LoadQueue {
                         tracks: vec![track("A"), track("B")],
                         start_index: 1,
+                        start_position_ms: 0,
                         autoplay,
                     },
                     &mut pos,

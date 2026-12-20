@@ -286,7 +286,8 @@ where
                 ELSE excluded.user_rating
             END,
             play_count = MAX(tracks.play_count, excluded.play_count),
-            last_played_at = COALESCE(excluded.last_played_at, tracks.last_played_at),
+            last_played_at = CASE WHEN excluded.last_played_at > COALESCE(tracks.last_played_at, 0)
+                THEN excluded.last_played_at ELSE tracks.last_played_at END,
             musicbrainz_id = COALESCE(excluded.musicbrainz_id, tracks.musicbrainz_id),
             is_discovery = CASE
                 WHEN ? OR EXISTS (
@@ -404,7 +405,8 @@ where
             cover_art_id = COALESCE(excluded.cover_art_id, playlists.cover_art_id),
             is_smart = excluded.is_smart,
             kind = excluded.kind,
-            slug = COALESCE(excluded.slug, playlists.slug),
+            slug = CASE WHEN excluded.kind = 'user' THEN excluded.slug
+                        ELSE COALESCE(excluded.slug, playlists.slug) END,
             changed_at = excluded.changed_at,
             offline_priority = CASE
                 WHEN excluded.offline_priority != 0 THEN 1
@@ -428,7 +430,8 @@ where
             cover_art_id = COALESCE(excluded.cover_art_id, playlists.cover_art_id),
             is_smart = excluded.is_smart,
             kind = excluded.kind,
-            slug = COALESCE(excluded.slug, playlists.slug),
+            slug = CASE WHEN excluded.kind = 'user' THEN excluded.slug
+                        ELSE COALESCE(excluded.slug, playlists.slug) END,
             changed_at = excluded.changed_at,
             offline_priority = excluded.offline_priority,
             updated_at = excluded.updated_at
@@ -1920,6 +1923,18 @@ mod upgrade_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn resume_reclassified_playlist_loses_stale_mix_identity() {
+        let pool = open_pool(Path::new(":memory:")).await.unwrap();
+        sqlx::query("INSERT INTO playlists(id, name, kind, slug, updated_at) VALUES ('p', 'Late Night Drive', 'moment', 'drive', 1)")
+            .execute(&pool).await.unwrap();
+        let mut row = list_playlists(&pool).await.unwrap().remove(0);
+        row.kind = "user".into();
+        row.slug = None;
+        upsert_playlist(&pool, &row).await.unwrap();
+        assert_eq!(list_playlists(&pool).await.unwrap()[0].slug, None);
+    }
 
     #[tokio::test]
     async fn legacy_playback_session_keeps_repeated_tracks_and_position() {

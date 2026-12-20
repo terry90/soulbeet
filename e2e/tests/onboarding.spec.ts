@@ -744,3 +744,81 @@ test('renders onboarding workbench without horizontal overflow on mobile viewpor
   await expect(page.getByText(HOSTED_MCP, { exact: true })).toBeVisible();
   await assertNoHorizontalOverflow();
 });
+
+test('Jump Back In follows the saved song after an album reorder and remembers a pause', async ({
+  context,
+  page,
+}) => {
+  await stageConnectedLibrary(page);
+  const user = uniqueUser('resume');
+  await registerUser(context.request, user);
+  await loginViaApi(context, user);
+  const { user_id } = await (await context.request.get('/api/auth/me')).json();
+  const point = {
+    playlist: false, collection_id: 'record', song_id: 'return', song_title: 'Return',
+    album: 'Evening', cover_art_id: null, index: 0, position_ms: 12_000, duration_ms: 60_000,
+    played_at_ms: Date.now() - 10_000,
+  };
+  const submit = (uid: string) => context.request.post('/api/client/resume', {
+    data: { expected_user_id: uid, points: [point] },
+  });
+  expect((await submit('another-account')).status()).toBe(403);
+  expect((await submit(user_id)).ok()).toBeTruthy();
+
+  const album = { id: 'record', name: 'Evening', artist: 'Hills', songCount: 2 };
+  const song = ['intro', 'return'].map((id) => ({
+    id, title: id === 'return' ? 'Return' : 'Intro', album: album.name,
+    artist: album.artist, albumId: album.id, duration: 60, suffix: 'wav',
+  }));
+  await page.route('**/rest/getAlbumList2*', (route) => route.fulfill({
+    json: { 'subsonic-response': { status: 'ok', version: '1.16.1', albumList2: { album: [album] } } },
+  }));
+  await page.route(/getAlbum[?]/, (route) => route.fulfill({
+    json: { 'subsonic-response': { status: 'ok', version: '1.16.1', album: { ...album, song } } },
+  }));
+
+  // One minute of silent 8-bit PCM lets the browser exercise a real seek.
+  const pcm = Buffer.alloc(60 * 8000 + 44, 128);
+  pcm.write('RIFF');
+  pcm.writeUInt32LE(pcm.length - 8, 4);
+  pcm.write('WAVEfmt ', 8);
+  pcm.writeUInt32LE(16, 16);
+  pcm.writeUInt16LE(1, 20);
+  pcm.writeUInt16LE(1, 22);
+  pcm.writeUInt32LE(8000, 24);
+  pcm.writeUInt32LE(8000, 28);
+  pcm.writeUInt16LE(1, 32);
+  pcm.writeUInt16LE(8, 34);
+  pcm.write('data', 36);
+  pcm.writeUInt32LE(pcm.length - 44, 40);
+  await page.route('**/rest/stream*', (route) => {
+    const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? '');
+    const start = Number(range?.[1] ?? 0);
+    const end = range?.[2] ? Math.min(Number(range[2]), pcm.length - 1) : pcm.length - 1;
+    return route.fulfill({
+      status: range ? 206 : 200,
+      contentType: 'audio/wav',
+      headers: {
+        'accept-ranges': 'bytes',
+        ...(range ? { 'content-range': `bytes ${start}-${end}/${pcm.length}` } : {}),
+      },
+      body: pcm.subarray(start, end + 1),
+    });
+  });
+
+  await page.goto('/');
+  const tile = page.locator('article').filter({ has: page.getByRole('link', { name: 'Evening' }) });
+  await expect(tile).toHaveCount(1);
+  await tile.getByRole('button', { name: /Resume.*Return.*00:12/ }).click();
+  await expect.poll(() => page.evaluate(() => {
+    const playing = Array.from(document.querySelectorAll('audio')).find((item) => !item.paused);
+    return playing && new URL(playing.currentSrc).searchParams.get('id') === 'return'
+      ? playing.currentTime : 0;
+  })).toBeGreaterThan(13);
+  await tile.getByRole('button', { name: /Pause/ }).click();
+  await expect.poll(async () => {
+    const result = await context.request.get('/api/client/resume', { params: { expected_user_id: user_id } });
+    const [saved] = await result.json();
+    return saved.song_id === 'return' && saved.index === 1 ? saved.position_ms : 0;
+  }).toBeGreaterThan(12_500);
+});

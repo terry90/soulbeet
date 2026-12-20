@@ -1461,8 +1461,9 @@ pub(super) fn dispatch_local_player_command(
                     sync_engine_up_next(engine, &next_state, nav_snap.as_ref(), &studio);
                 }
             }
-            PlayerCommand::LoadQueue { autoplay, .. } => {
-                let initial_seek = engine.pending_transfer_seek.take();
+            PlayerCommand::LoadQueue { autoplay, start_position_ms, .. } => {
+                let initial_seek = engine.pending_transfer_seek.take().or_else(||
+                    (*start_position_ms > 0).then_some(*start_position_ms as f64 / 1000.0));
                 if next_state.current_track.is_none() {
                     clear_web_audio(engine);
                 } else if let Some(track) = next_state.current_track.as_ref() {
