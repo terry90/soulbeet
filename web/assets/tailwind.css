@@ -1463,11 +1463,11 @@
   .flex-1 {
     flex: 1;
   }
-  .flex-\[1_1_6rem\] {
-    flex: 1 1 6rem;
-  }
   .flex-\[1_1_9\.5rem\] {
     flex: 1 1 9.5rem;
+  }
+  .flex-\[1_1_9rem\] {
+    flex: 1 1 9rem;
   }
   .flex-\[1_1_12rem\] {
     flex: 1 1 12rem;
