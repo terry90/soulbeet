@@ -219,18 +219,32 @@ On the mini-player, hold a sideways swipe from the title across Play. The whole 
 
 ## Refreshing the screenshots
 
-The pictures in [screenshots](../screenshots) (`home.png`, `onboarding.png`, `vibe.png`, `library-care.png`, `discover.png`, `search.png`, `album.png`, `dashboard.png`, `downloads.png`, `settings.png`, `mobile.png`) are taken on the e2e stub stack, so they need no running Soulbeet, no account, and no real external service. The specs register their own account, search the stub MusicBrainz for "Night Garden" (fixture albums kept for the pictures), and stage the rest in the browser: drawn covers, the downloads panel part way through an album, a Navidrome library for the dashboard and its health, a personal library folder, and the version check. The downloader and beets report their real health.
+### Android
 
-1. Build the app (the stack runs the release binary) from the repository root:
+The README opens with two captures from the [Android app](#android-and-android-auto-android). Use a portrait emulator with a sample library and album art. Set `ANDROID_SERIAL` to that emulator's serial from `adb devices`. The current pair uses a 1080 × 2322 display at 390 dpi with gesture navigation.
+
+1. Start a track on Home. Wait for artwork to load and any temporary messages to clear. Capture the full screen with the mini player and all four tabs visible.
    ```bash
-   npm ci && npx @tailwindcss/cli -i ./web/assets/input.css -o ./web/assets/tailwind.css
-   dx bundle --package web --release
+   adb -s "$ANDROID_SERIAL" exec-out screencap -p > screenshots/mobile.png
    ```
-2. Start the stub stack and take the pictures:
+2. Tap the title in the mini player to open Now Playing. Keep the same track and display settings.
    ```bash
-   cd e2e && npm ci && npx playwright install chromium
-   scripts/dev-stack.sh up
-   npm run screenshots
-   scripts/dev-stack.sh down
+   adb -s "$ANDROID_SERIAL" exec-out screencap -p > screenshots/mobile-player.png
    ```
-   The stack needs a Python 3.11 interpreter, as in the image (`PYTHON=/path/to/python3.11` if it is not `python3.11` on the PATH).
+3. Check both images side by side for matching artwork, song and rating. Check for private details, clipped controls and notifications before committing. Update the README alt text if the sample changes.
+
+### Web
+
+The desktop gallery uses the [seeded local build](#seeded-local-dev-build). Its sample library and mock Navidrome provide the albums, artwork and playback. Playwright stages the service checks, transfers and library statistics in the browser.
+
+Install the web build tools, `sqlite3` and `ffmpeg`. From the repository root, run
+
+```bash
+npm ci
+(cd e2e && npm ci && npx playwright install chromium)
+./scripts/dev-seeded.sh up --local-only --build
+(cd e2e && E2E_BASE_URL=http://127.0.0.1:9766 npm run screenshots)
+./scripts/dev-seeded.sh down
+```
+
+The mobile web test saves its images under `e2e/test-results/` so refreshing the web gallery leaves the Android screenshots intact.

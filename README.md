@@ -2,6 +2,19 @@
 
 **Owning your music shouldn't feel like 2004.**
 
+Soulbeet is a mobile-first, self-hosted music player powered by Navidrome and beets. Search across sources, download missing tracks in one tap, and organize your library from your phone.
+
+[Quick start](#quick-start) · [More screenshots](#screenshots)
+
+<p align="center">
+  <a href="screenshots/mobile.png"><img src="screenshots/mobile.png" alt="Android Home with recent playlists, albums and Paper Lanterns in the mini player" width="300" /></a>
+  <a href="screenshots/mobile-player.png"><img src="screenshots/mobile-player.png" alt="Android Now Playing with the Glass Atlas artwork, four-star rating and playback controls" width="300" /></a>
+  <br />
+  <sub>Home and Now Playing on Android</sub>
+</p>
+
+Discover new music and listen on Android, Android Auto, desktop, or the web. You can also ask your [AI assistant](docs/mcp.md) to build a playlist from your library.
+
 [![Docker Pulls](https://img.shields.io/docker/pulls/docccccc/soulbeet)](https://hub.docker.com/r/docccccc/soulbeet)
 [![Docker Image Size](https://img.shields.io/docker/image-size/docccccc/soulbeet)](https://hub.docker.com/r/docccccc/soulbeet/tags)
 [![Docker Image Version](https://img.shields.io/docker/v/docccccc/soulbeet)](https://hub.docker.com/r/docccccc/soulbeet/tags)
@@ -9,12 +22,6 @@
 [![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/terry90/soulbeet/image-build-push.yml)](https://github.com/terry90/soulbeet/actions)
 [![GitHub License](https://img.shields.io/github/license/terry90/soulbeet)](https://github.com/terry90/soulbeet)
 [![GitHub Repo stars](https://img.shields.io/github/stars/terry90/soulbeet)](https://github.com/terry90/soulbeet)
-
-Soulbeet is a self-hosted music player, downloader, library organizer, and discovery studio powered by Navidrome and beets. Search for any track or album, acquire missing music in one tap across multiple sources, and listen on the web, desktop, Android, Android Auto, or through your AI assistant via MCP.
-
-<p align="center">
-  <img src="screenshots/home.png" alt="Soulbeet Studio Home" width="100%" />
-</p>
 
 ## Quick Start (2 Minutes)
 <a id="quick-start"></a>
@@ -89,27 +96,25 @@ See [Existing library import](docs/beets.md#existing-library-import) for details
 
 ## Screenshots
 
-| First-Run Onboarding | Service status |
+![Home on a wide screen with recent albums, mixes and the queue open](screenshots/home.png)
+
+| Discover and Daily Mixes | Play a Mood |
 | :---: | :---: |
-| ![Soulbeet First-Run Onboarding](screenshots/onboarding.png) | ![Soulbeet Service status](screenshots/settings.png) |
+| ![Seasonal picks and Daily Mixes](screenshots/discover.png) | ![Finding tracks by energy, tempo and mood](screenshots/vibe.png) |
 
-| Play a Mood | Library Care Studio |
+| Album | Library Insights |
 | :---: | :---: |
-| ![Soulbeet Play a Mood](screenshots/vibe.png) | ![Soulbeet Library Care Studio](screenshots/library-care.png) |
+| ![Night Garden track list and ratings](screenshots/album.png) | ![Listening history, ratings and favorite genres](screenshots/dashboard.png) |
 
-| Discovery & Daily Mixes | Library Stats Bento |
+| Search | Active transfers |
 | :---: | :---: |
-| ![Soulbeet Discovery](screenshots/discover.png) | ![Soulbeet Library Stats Bento](screenshots/dashboard.png) |
+| ![Track and album search results](screenshots/search.png) | ![Download progress for an album and a track](screenshots/downloads.png) |
 
-| Unified Multi-Backend Search | Active Transfers |
+| Library Care | Service status |
 | :---: | :---: |
-| ![Soulbeet Unified Search](screenshots/search.png) | ![Soulbeet Active Transfers](screenshots/downloads.png) |
+| ![Finding missing artwork, lyrics and duplicate tracks](screenshots/library-care.png) | ![Service checks in System settings](screenshots/settings.png) |
 
-<p align="center">
-  <img src="screenshots/mobile.png" alt="Soulbeet Mobile" width="280" />
-</p>
-
-More screenshots (`home`, `onboarding`, `vibe`, `library-care`, `discover`, `search`, `album`, `dashboard`, `downloads`, `settings`, `mobile`): [screenshots](./screenshots)
+[First run with an empty library](screenshots/onboarding.png) · [Browse all screenshots](./screenshots)
 
 ## Core Features
 

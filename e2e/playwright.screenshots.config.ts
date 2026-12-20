@@ -1,9 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
 import { baseUrl } from './helpers/env.js';
 
-// Retakes the pictures in ../screenshots against the local seeded stack
-// (`./scripts/dev-seeded.sh reset --local-only --port 9765`) or the stub stack
-// (`e2e/scripts/dev-stack.sh up`), then `npm run screenshots`.
+// Use the seeded library and mock Navidrome from scripts/dev-seeded.sh.
 export default defineConfig({
   testDir: '.',
   fullyParallel: false,
@@ -32,7 +30,7 @@ export default defineConfig({
       use: {
         ...devices['iPhone 14'],
         browserName: 'chromium',
-        viewport: { width: 390, height: 844 },
+        viewport: { width: 390, height: 780 },
         deviceScaleFactor: 2,
       },
     },
