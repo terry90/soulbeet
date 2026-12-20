@@ -152,7 +152,8 @@ Start with focused tests. Choose checks for each area touched. For changes share
 | Android | Regenerate [Rust bindings](android/core-bindings/README.md) with `./scripts/build-android-core.sh`, then `cd android && ./gradlew :android-media:testDebugUnitTest :app:testDebugUnitTest` |
 
 - For web UI checks, `./scripts/dev-seeded.sh up --local-only --build` starts an [isolated demo](docs/development.md#seeded-local-dev-build) with automatic admin login. Stop it with `./scripts/dev-seeded.sh down`.
-- For every UI change, show side-by-side before and after screenshots of the same view at the same size in the final reply. Check long translations, large text and narrow screens.
+- For every UI change, show **Before** and **After** screenshots side by side in **both the PR description and the final reply**. Capture the same view at the same size with the same sample data. Check long translations, large text and narrow screens.
+  - Embed the images directly in the PR description and verify they render on GitHub. If later commits change the UI, refresh the comparison in place and preserve the rest of the description.
 - For Android playback, run the [seek checks](docs/development.md#verifying-android-seeks) on downloaded tracks, warm streams and first transcodes before and after the last byte. Count requests for the current and next song. Reuse buffered bytes without restarting a transfer. Verify missing ranges, actual playback, duration, queue and resume state.
 - Run required device checks on the candidate build before distribution. Keep the procedure reproducible. Fix and retest regressions. Report evidence and unverified paths, distinguishing local results from observations on the user's device.
 
