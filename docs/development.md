@@ -1,11 +1,40 @@
 # Development
 
-This page covers running Soulbeet (server/web, desktop app, and Android app) from source, running the tests, and refreshing the screenshots.
+To start Soulbeet locally, [run the server and web UI](#running-the-server-and-web-ui-from-source) or use the [seeded local build](#seeded-local-dev-build) with sample data. The sections below cover tests, native clients and screenshots.
+
+## Choosing checks
+
+Start with the tests closest to the change, then cover the clients and services that use it. Run these commands from the repository root. See the [test workflow](../.github/workflows/test.yml) for dependencies and lint commands.
+
+| Change | Check |
+| --- | --- |
+| Server and shared libraries | `cargo test --workspace --exclude desktop --features server,dioxus/server --lib --locked` |
+| Web routes in the server binary | `cargo test -p web --features server,dioxus/server --bins --locked` |
+| Browser build | `cargo check -p web --target wasm32-unknown-unknown --no-default-features --features web --locked` |
+| Providers and discovery | `cargo test -p soulbeet --lib --locked` |
+| Native client core | `cargo test -p client-core --locked` |
+| Desktop | `cargo test -p desktop --locked` |
+| Android | Regenerate [Rust bindings](../android/core-bindings/README.md) with `./scripts/build-android-core.sh`, then run `(cd android && ./gradlew :android-media:testDebugUnitTest :app:testDebugUnitTest)` |
+| Python helpers | `python -m pytest -q lib/soulbeet/tests/probe lib/soulbeet/tests/import lib/soulbeet/tests/sonic` with Python 3.11+, beets, numpy and pytest |
+
+For changes to Android seeking, buffering or stream reuse, run the [seek checks](#verifying-android-seeks). For Android player UI changes, [check the layout](#checking-the-android-player-layout) on the candidate build.
+
+### Testing upgrades
+
+Keep committed SQL files in `api/migrations/` and `lib/client-core/migrations/` unchanged. SQLx checks the entire file, including comments. Give each new migration a version higher than the last one in its directory. A preview APK can already have applied a migration before a release is tagged.
+
+If a checksum differs, identify the build that applied the migration, restore the original file and test again with the old history intact. Only discard databases you created as disposable test fixtures.
+
+Run `bash scripts/check-upgrades.sh` from a checkout with release tags. To check a specific earlier build as well, pass its commit or tag, for example `bash scripts/check-upgrades.sh v1.0.0-beta-1`. The script reads the earlier SQL from Git, creates populated temporary databases, runs the current server and client startup migrations, then reopens both databases and verifies the saved data. CI also checks the pull request base or previous main branch revision.
+
+For changes to stored data, add a test that writes the old format and reads it through the current application. Include affected preferences, caches, queues, offline downloads and credentials. Check the data and the behavior that uses it after an in-place upgrade and a second restart. Test a fresh install separately.
+
+On Android, install the new APK over a populated earlier build on an emulator without clearing storage. Check Library, playback state and refresh after restart.
 
 ## Running the server and web UI from source
 
-1. Install Rust and `dioxus_cli`.
-2. Build or watch Tailwind CSS. **Mandatory Tailwind CSS gate:** whenever you add, modify, or remove any Tailwind class in `web/src/`, `ui/src/`, or `web/assets/input.css`, regenerate and commit `web/assets/tailwind.css` before testing, taking screenshots, or opening a PR (CI verifies `git diff --exit-code web/assets/tailwind.css`):
+1. Install Rust, the Dioxus CLI (`dioxus-cli`), Node.js and npm.
+2. When adding, changing or removing Tailwind classes in `web/src/`, `ui/src/` or `desktop/src/`, or editing `web/assets/input.css`, regenerate and commit `web/assets/tailwind.css` **before testing, taking screenshots or opening a PR**. CI checks the generated file with `git diff --exit-code web/assets/tailwind.css`.
    ```bash
    npm ci && npx @tailwindcss/cli -i ./web/assets/input.css -o ./web/assets/tailwind.css
    ```
@@ -17,21 +46,6 @@ This page covers running Soulbeet (server/web, desktop app, and Android app) fro
    ```bash
    dx serve --platform web
    ```
-4. Run the server, core, and Python tests (the Python tests need Python 3.11+ with beets, numpy, and pytest installed):
-   ```bash
-   cargo test --workspace --exclude desktop --features server,dioxus/server --lib
-   cargo test -p soulbeet --lib
-   cargo test -p client-core
-   python -m pytest -q lib/soulbeet/tests/probe lib/soulbeet/tests/import lib/soulbeet/tests/sonic
-   ```
-
-### Testing upgrades
-
-Keep committed SQL files in `api/migrations/` and `lib/client-core/migrations/` unchanged. SQLx checks the entire file, including comments. Give each new migration a version higher than the last one in its directory. A preview APK can already have applied a migration before a release is tagged.
-
-Run `bash scripts/check-upgrades.sh` from a checkout with release tags. To check a specific earlier build as well, pass its commit or tag, for example `bash scripts/check-upgrades.sh v1.0.0-beta-1`. The script reads the earlier SQL from Git, creates populated temporary databases, runs the current server and client startup migrations, then reopens both databases and verifies the saved data. CI also checks the pull request base or previous main branch revision.
-
-For changes to stored data, add a test that writes the old format and reads it through the current application. Include settings and saved files when relevant. On Android, install the new APK over a populated earlier build and check Library and playback after a restart. Clearing app storage would skip the upgrade.
 
 ### Local Sonic analysis development overrides
 
@@ -72,11 +86,11 @@ A release can reuse successful tests from the master push for the exact commit. 
 To review UI and UX changes interactively in desktop and mobile browsers without touching real data or external services, run the one-command seeded dev stack (debug binary on port `9766` with passwordless `admin` auto-login, mock Navidrome with SVG covers and playable demo audio, local service stubs, and an isolated SQLite DB under `.runtime-dev/`):
 
 ```bash
-./scripts/dev-seeded.sh up                 # Start stack (builds debug web bundle if needed)
-./scripts/dev-seeded.sh up --build         # Rebuild debug web bundle and restart
-./scripts/dev-seeded.sh reset --all-mixes  # Reset DB and surface every built-in mix sleeve
-./scripts/dev-seeded.sh up --local-only    # Bind 127.0.0.1 instead of 0.0.0.0 (LAN)
-./scripts/dev-seeded.sh down               # Stop all dev stack daemons
+./scripts/dev-seeded.sh up --local-only          # Bind only to 127.0.0.1
+./scripts/dev-seeded.sh up --local-only --build  # Rebuild after code changes
+./scripts/dev-seeded.sh up                       # Allow access from a trusted LAN
+./scripts/dev-seeded.sh reset --all-mixes        # Reset demo data and show every built-in mix sleeve
+./scripts/dev-seeded.sh down                     # Stop all dev stack daemons
 ```
 
 By default it binds `0.0.0.0:9766` (trusted LAN only) so you can open `http://127.0.0.1:9766` on your workstation or `http://<workstation-ip>:9766` on your phone. Auto-login (`SOULBEET_DEV_AUTOLOGIN=1`) is compiled only in debug builds and omitted from release binaries.
