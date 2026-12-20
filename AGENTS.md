@@ -111,54 +111,31 @@ complexity of the application.
 - Keep provider-specific behavior behind the traits in `lib/soulbeet/src/traits.rs`. Follow the [download backend contract](docs/download-backends.md). Check registration and `reload_providers()` in `api/src/services.rs`. Verify third-party behavior against upstream source.
 - Each music folder has its own [beets database](docs/beets.md#library-databases). Route library file deletions through `api/src/core/delete_guard/`. Preserve [checks for other listeners and pending work](docs/mcp.md#what-every-deletion-checks).
 - Keep self-hosted installs working at different addresses. Reuse `api/src/base_url.rs` for the public origin. Keep credentials and signed URLs out of logs, fixtures and screenshots.
-- Fix the underlying cause. Install required dependencies. Never add a fallback or silently substitute another tool, font or implementation to work around a missing prerequisite.
+- Fix the underlying cause. Install required dependencies. Never hide a missing prerequisite behind a fallback or substitute.
 
 ## Interface changes
 
-- **Write for listeners.** Use warm, familiar music language everywhere, including prototypes, tooltips and empty states. Think “Daily Mixes” or “Your Sound”. Keep technical jargon, internal names like “Sonic”, algorithms and raw scores out of the interface.
-- **Localize new copy.** Start in `locales/en/`. Update `locales/_meta/` and all complete locales. Follow the [localization guide](docs/localization.md) for placeholders, plurals and length limits. Regenerate Android resources with `cargo run -p i18n-sync`, commit the generated changes and run `bash scripts/check-i18n-hygiene.sh`.
-
-### Tailwind CSS
-
-When adding, changing or removing classes in `web/src/`, `ui/src/`, `desktop/src/` or `web/assets/input.css`, regenerate and commit `web/assets/tailwind.css` **before testing, taking screenshots or opening a PR**.
-
-```sh
-npm ci && npx @tailwindcss/cli -i ./web/assets/input.css -o ./web/assets/tailwind.css
-```
+- **Write for listeners.** Use familiar music language like “Daily Mixes” and “Your Sound”. Keep technical jargon, internal names, algorithms and raw scores out of all UI copy, including prototypes.
+- **Localize new copy.** Follow the [localization guide](docs/localization.md). Update the English catalog, metadata and all complete locales. Regenerate and commit Android resources, then run `bash scripts/check-i18n-hygiene.sh`.
+- After changing Tailwind classes in web, shared UI or desktop code, or editing `web/assets/input.css`, [regenerate and commit `web/assets/tailwind.css`](docs/development.md#running-the-server-and-web-ui-from-source) **before testing, taking screenshots or opening a PR**.
 
 ## Database and persisted data upgrades
 
-- Keep committed migrations in `api/migrations/` and `lib/client-core/migrations/` byte-for-byte unchanged, including comments. A preview build may already have applied them. Append a migration with a unique, higher version.
-- On a checksum mismatch, identify the build that wrote it, restore the original migration and retest with the old history intact. Only discard databases you created as disposable fixtures.
-- For any change to persisted data, including preferences, caches, queues, offline downloads and credentials, test an in-place upgrade from a populated previous build, a second restart and a fresh install. Verify the affected data and behavior. Add a regression test that reads the old format.
-- Run `bash scripts/check-upgrades.sh` before shipping. Pass the last distributed preview commit as an extra baseline when relevant. See [Testing upgrades](docs/development.md#testing-upgrades).
-- For Android persistence changes, install over the previous APK on an emulator without clearing storage. Check Library, playback state and refresh after restart.
+- Keep committed migrations in `api/migrations/` and `lib/client-core/migrations/` byte-for-byte unchanged, even for preview builds. Append a migration with a unique, higher version. Never clear user data to fix an upgrade.
+- For any persisted data change, add a regression test that reads the old format. Verify a populated in-place upgrade, a second restart and a fresh install on each affected platform.
+- Follow [Testing upgrades](docs/development.md#testing-upgrades) and run `bash scripts/check-upgrades.sh` before shipping. Include the last distributed preview when relevant.
 
 ## Verification before delivery
 
+- Start with focused tests. Follow the [development guide](docs/development.md#choosing-checks) for each affected platform. Check both server and browser builds when they share the changed code.
 - For bugs, reproduce the reported sequence on the affected build when available. Add a regression test that fails on the old behavior and runs in CI.
-- Exercise relevant first-use, warm, repeated, reversed, interrupted and restart paths. Measure requests, bytes, database writes and jobs where they occur. Check that repeated actions do not duplicate work or affect unrelated items.
-
-Start with focused tests. Choose checks for each area touched. For changes shared by the server and browser, check both builds. The [test workflow](.github/workflows/test.yml) includes platform dependencies and lint commands.
-
-| Change | Check |
-| --- | --- |
-| Server and shared libraries | `cargo test --workspace --exclude desktop --features server,dioxus/server --lib --locked` |
-| Web routes | `cargo test -p web --features server,dioxus/server --bins --locked` |
-| Browser build | `cargo check -p web --target wasm32-unknown-unknown --no-default-features --features web --locked` |
-| Providers and discovery | `cargo test -p soulbeet --lib --locked` |
-| Native client core | `cargo test -p client-core --locked` |
-| Desktop | `cargo test -p desktop --locked` |
-| Android | Regenerate [Rust bindings](android/core-bindings/README.md) with `./scripts/build-android-core.sh`, then `cd android && ./gradlew :android-media:testDebugUnitTest :app:testDebugUnitTest` |
-
-- For web UI checks, `./scripts/dev-seeded.sh up --local-only --build` starts an [isolated demo](docs/development.md#seeded-local-dev-build) with automatic admin login. Stop it with `./scripts/dev-seeded.sh down`.
+- Verify the actual workflow under realistic conditions. Test relevant interruptions, retries, restarts, cache states and network changes. Measure resource use and confirm that repeated actions do not duplicate work or affect unrelated items.
 - For every UI change, show **Before** and **After** screenshots side by side in **both the PR description and the final reply**. Capture the same view at the same size with the same sample data. Check long translations, large text and narrow screens.
   - Embed the images directly in the PR description and verify they render on GitHub. If later commits change the UI, refresh the comparison in place and preserve the rest of the description.
-- For Android playback, run the [seek checks](docs/development.md#verifying-android-seeks) on downloaded tracks, warm streams and first transcodes before and after the last byte. Count requests for the current and next song. Reuse buffered bytes without restarting a transfer. Verify missing ranges, actual playback, duration, queue and resume state.
-- Run required device checks on the candidate build before distribution. Keep the procedure reproducible. Fix and retest regressions. Report evidence and unverified paths, distinguishing local results from observations on the user's device.
+- Run required device checks on the candidate build before distribution. Fix and retest regressions. Report evidence and unverified paths, distinguishing local results from observations on the user's device.
 
 ## Documentation and pull requests
 
-- Update affected guides, release notes and metadata with behavior changes. Keep private plans, prompts, reviews and handoffs out of the repository.
+- Update affected guides, release notes and metadata with behavior changes. Keep project-wide rules here and feature-specific test procedures in [Development](docs/development.md). Keep private plans, prompts, reviews and handoffs out of the repository.
 - The web app reads [CHANGELOG.md](CHANGELOG.md) after login. Keep each release to 3 to 5 highlights. After any edit to that file, run `cargo test --locked -p shared --lib changelog::tests` before building or pushing.
 - Use descriptive branch names without a `feat/` prefix and one-line commit messages. Open PRs ready for review. If the branch already has a PR, update it. Never force-push an open PR. Merging requires separate authorization.
