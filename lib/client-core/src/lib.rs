@@ -9,6 +9,7 @@ pub mod error;
 pub mod ffi;
 mod history;
 pub mod locale;
+mod mixes;
 pub mod models;
 pub mod notifications;
 pub mod outbox;
@@ -21,6 +22,9 @@ pub mod transfers;
 pub use crate::endless::{EndlessEngine, EndlessSettings, EndlessState, EndlessSync};
 pub use crate::ffi::FfiDiscoveryHistory as DiscoveryHistory;
 pub use crate::ffi::FfiDiscoveryPlay as DiscoveryPlay;
+pub use crate::mixes::{
+    FfiDiscoveryMix as DiscoveryMix, FfiDiscoveryMixSettings as DiscoveryMixSettings,
+};
 pub use crate::models::ActiveDiscoveryPlay;
 pub use crate::notifications::NotificationsClient;
 pub use crate::share::{
@@ -78,6 +82,7 @@ pub struct SoulbeetCore {
     cache: CacheManager,
     outbox: MutationOutbox,
     discovery_play_lock: tokio::sync::Mutex<()>,
+    mix_settings: tokio::sync::Mutex<Option<mixes::ConfirmedSettings>>,
     search: SearchEngine,
     share: ShareClient,
     notifications: NotificationsClient,
@@ -214,6 +219,7 @@ impl SoulbeetCore {
             cache,
             outbox,
             discovery_play_lock: tokio::sync::Mutex::new(()),
+            mix_settings: tokio::sync::Mutex::new(None),
             search,
             share,
             notifications,
@@ -325,32 +331,18 @@ impl SoulbeetCore {
 
     /// Updates the user's explicit UI locale preference (`None` or `"auto"` reverts to OS/browser
     /// default), persists it to local SQLite, marks `ui_locale_dirty = true`, and attempts a
-    /// best-effort `POST /api/settings` when online (clearing the dirty flag on HTTP 2xx).
+    /// best-effort `POST /api/settings` when online. Only a matching reply clears the dirty flag.
     pub async fn set_locale_preference(&self, locale: Option<String>) -> CoreResult<()> {
         let normalized = normalize_preference_input(locale.as_deref())?;
-        let gen = self.locale.bump_pref_generation();
-        match normalized {
-            Some(loc) => {
-                let tag = loc.bcp47().to_string();
-                let active_gen = self.locale.set_active_in_memory(loc);
-                self.locale.set_preference_in_memory(Some(tag.clone()));
-                db::set_cursor(&self.pool, CURSOR_UI_LOCALE, &tag).await?;
-                self.locale
-                    .persist_resolved_if_current(&self.pool, loc, active_gen)
-                    .await?;
-            }
-            None => {
-                self.locale.set_preference_in_memory(None);
-                db::delete_cursor(&self.pool, CURSOR_UI_LOCALE).await?;
-            }
-        }
+        let mut sync = self.locale.sync.lock().await;
+        sync.edit += 1;
+        sync.unsupported = false;
+        self.locale.save_preference(&self.pool, normalized).await?;
         db::set_cursor(&self.pool, CURSOR_UI_LOCALE_DIRTY, "1").await?;
+        drop(sync);
 
         if !self.is_offline_only() {
-            let _ = self
-                .sync
-                .push_locale_if_current(normalized.map(soulbeet_i18n::Locale::bcp47), gen)
-                .await;
+            let _ = self.sync.flush_dirty_locale().await;
         }
         Ok(())
     }
@@ -360,7 +352,10 @@ impl SoulbeetCore {
     /// Called on sign-out / account disconnect so a prior user's preference never leaks into
     /// a subsequent account signing in on the same device.
     pub async fn clear_locale_state(&self) -> CoreResult<()> {
-        self.locale.bump_pref_generation();
+        let mut sync = self.locale.sync.lock().await;
+        sync.edit += 1;
+        sync.unsupported = false;
+        sync.bootstrap_missing = false;
         self.locale.set_preference_in_memory(None);
         let active_gen = self.locale.set_active_in_memory(soulbeet_i18n::Locale::En);
         db::delete_cursor(&self.pool, CURSOR_UI_LOCALE).await?;
@@ -376,22 +371,10 @@ impl SoulbeetCore {
     /// a redundant `POST /api/settings`.
     pub async fn adopt_server_locale(&self, locale: Option<&str>) -> CoreResult<()> {
         let adopted = locale.and_then(|raw| normalize_preference_input(Some(raw)).ok().flatten());
-        self.locale.bump_pref_generation();
-        match adopted {
-            Some(loc) => {
-                let tag = loc.bcp47();
-                let active_gen = self.locale.set_active_in_memory(loc);
-                self.locale.set_preference_in_memory(Some(tag.to_string()));
-                db::set_cursor(&self.pool, CURSOR_UI_LOCALE, tag).await?;
-                self.locale
-                    .persist_resolved_if_current(&self.pool, loc, active_gen)
-                    .await?;
-            }
-            None => {
-                self.locale.set_preference_in_memory(None);
-                db::delete_cursor(&self.pool, CURSOR_UI_LOCALE).await?;
-            }
-        }
+        let mut sync = self.locale.sync.lock().await;
+        sync.edit += 1;
+        sync.unsupported = false;
+        self.locale.save_preference(&self.pool, adopted).await?;
         db::set_cursor(&self.pool, CURSOR_UI_LOCALE_DIRTY, "0").await?;
         Ok(())
     }

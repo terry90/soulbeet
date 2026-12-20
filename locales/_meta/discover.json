@@ -544,5 +544,11 @@
   "home.onboarding.mcp_unavailable": {
     "slot": "body",
     "context": "Server address unavailable"
+  },
+  "vibe.modal.song_count": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Listener settings",
+    "android": "app"
   }
 }

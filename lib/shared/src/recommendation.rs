@@ -62,6 +62,45 @@ impl DiscoveryProfile {
             DiscoveryProfile::Adventurous => "Adventurous",
         }
     }
+
+    pub fn default_playlist_name(profile: &str) -> &'static str {
+        match profile {
+            "Conservative" => "Comfort Zone",
+            "Balanced" => "Fresh Picks",
+            "Adventurous" => "Deep Cuts",
+            _ => "Discovery",
+        }
+    }
+
+    pub fn playlist_name(raw: &str, profile: &str) -> String {
+        serde_json::from_str::<serde_json::Value>(raw)
+            .ok()
+            .and_then(|m| m.get(profile)?.as_str().map(str::to_owned))
+            .unwrap_or_else(|| Self::default_playlist_name(profile).to_owned())
+    }
+
+    /// Old accounts store a total across all three mixes, with the remainder in Deep Cuts.
+    pub fn track_counts(raw: &str) -> std::collections::HashMap<String, u32> {
+        let total: u32 = raw.parse().unwrap_or(30);
+        let per = total / 3;
+        Self::profile_numbers(raw, [per, per, total - per * 2])
+    }
+
+    pub fn lifetime_days(raw: &str) -> std::collections::HashMap<String, u32> {
+        Self::profile_numbers(raw, [raw.parse().unwrap_or(7); 3])
+    }
+
+    fn profile_numbers(raw: &str, fallback: [u32; 3]) -> std::collections::HashMap<String, u32> {
+        let stored = serde_json::from_str::<serde_json::Value>(raw).unwrap_or_default();
+        Self::NAMES
+            .into_iter()
+            .zip(fallback)
+            .map(|(key, default)| {
+                let number = stored[key].as_u64().and_then(|v| u32::try_from(v).ok());
+                (key.to_owned(), number.unwrap_or(default))
+            })
+            .collect()
+    }
 }
 
 impl std::fmt::Display for DiscoveryProfile {

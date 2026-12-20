@@ -43,21 +43,15 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AllInclusive
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Explore
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -92,6 +86,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
@@ -169,6 +164,7 @@ fun SettingsSheet(
     history: DiscoveryHistoryState,
     onChangeHistory: (Boolean) -> Unit,
     onRetryHistory: () -> Unit,
+    discoveryMixSettings: @Composable () -> Unit = {},
     onOpenTasteAndWeather: () -> Unit,
     onSelectCacheQuota: (Long) -> Unit,
     onSelectDownloadFolder: (Uri?) -> Unit,
@@ -341,13 +337,17 @@ fun SettingsSheet(
                             .verticalScroll(rememberScrollState())
                             .padding(horizontal = 20.dp)
                             .padding(top = 12.dp, bottom = 32.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         when (page) {
                             SettingsPage.Home -> SettingsHome(historyAvailable, storageFull, open)
                             SettingsPage.General -> {
                                 VolumeSwitch(state, onSelectReplayGainMode)
-                                SettingLink(SettingsPage.Volume, volumeMode.localizedLabel(), open)
+                                SettingsLinkRow(
+                                    title = stringResource(R.string.android_settings_replaygain_title),
+                                    summary = volumeMode.localizedLabel(),
+                                    onClick = { open(SettingsPage.Volume) },
+                                )
                                 HorizontalDivider(color = colors.borderSubtle)
                                 EndlessSettings(state, onRetryEndless, onResolveEndless) {
                                     SettingsToggle(
@@ -361,7 +361,11 @@ fun SettingsSheet(
                                         SettingsEndlessFeelChips(state.playback.endlessFeel, onSelectEndlessFeel)
                                     }
                                 }
-                                SettingLink(SettingsPage.Queue, queueSummary(state), open)
+                                SettingsLinkRow(
+                                    title = stringResource(R.string.settings_advanced_queue),
+                                    summary = queueSummary(state),
+                                    onClick = { open(SettingsPage.Queue) },
+                                )
                                 HorizontalDivider(color = colors.borderSubtle)
                                 Appearance(state, onToggleOled, onSelectLocale)
                                 HorizontalDivider(color = colors.borderSubtle)
@@ -384,13 +388,18 @@ fun SettingsSheet(
                                 CarControls(state.config.librarySecondaryAction, onSelectAutoSecondaryAction)
                             }
                             SettingsPage.Library -> {
-                                SettingLink(SettingsPage.Downloads, storageSummary(state), open)
+                                SettingsLinkRow(
+                                    title = stringResource(R.string.android_settings_downloads),
+                                    summary = storageSummary(state, compact = true),
+                                    onClick = { open(SettingsPage.Downloads) },
+                                )
                                 if (storageFull) StorageWarning()
+                                HorizontalDivider(color = colors.borderSubtle)
                                 AccountSharing(state, onToggleAcceptShares, onRetryAcceptShares, onOpenShareHistory)
+                                HorizontalDivider(color = colors.borderSubtle)
                                 SyncSettings(state, onTriggerSync, onDrainOutbox, onRetryFailedOutbox)
                             }
                             SettingsPage.Downloads -> {
-                                SettingsScope(R.string.settings_scope_device)
                                 StorageLimit(state, storageFull, onSelectCacheQuota, onClearUnpinnedCache)
                                 HorizontalDivider(color = colors.borderSubtle)
                                 DownloadQuality(state, onSelectQualityProfile)
@@ -399,6 +408,7 @@ fun SettingsSheet(
                                     state, onToggleAutoPinDriveMix, onToggleAutoPinStarred,
                                     onToggleAutoPinWeeklyRadar, onToggleAutoPinActiveSeasonal, onToggleWifiOnlyAutoCache,
                                 )
+                                HorizontalDivider(color = colors.borderSubtle)
                                 DownloadLocation(
                                     state.config.downloadTreeUri, permissionCheckRevision, onSelectDownloadFolder,
                                     onPick = { folderPicker.launch(it) },
@@ -407,12 +417,19 @@ fun SettingsSheet(
                                 )
                             }
                             SettingsPage.Discovery -> {
+                                discoveryMixSettings()
+                                HorizontalDivider(color = colors.borderSubtle)
                                 SettingsLinkRow(
-                                    stringResource(R.string.android_discover_taste_weather),
-                                    stringResource(R.string.android_discover_taste_subtitle),
-                                    Icons.Filled.Explore, onOpenTasteAndWeather,
+                                    title = stringResource(R.string.android_discover_taste_weather),
+                                    onClick = onOpenTasteAndWeather,
                                 )
-                                if (historyAvailable) SettingLink(SettingsPage.History, historySummary, open)
+                                if (historyAvailable) {
+                                    SettingsLinkRow(
+                                        title = stringResource(R.string.settings_history_title),
+                                        summary = historySummary,
+                                        onClick = { open(SettingsPage.History) },
+                                    )
+                                }
                             }
                             SettingsPage.Account -> AccountSettings(state, onOpenChangePassword) {
                                 showDisconnectConfirm = true
@@ -521,13 +538,13 @@ private fun SettingsHome(historyAvailable: Boolean, storageFull: Boolean, open: 
             { IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, stringResource(R.string.android_search_clear_cd)) } }
         },
         colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = colors.leafSolid,
+            focusedBorderColor = colors.textSecondary,
             unfocusedBorderColor = colors.borderDefault,
             focusedTextColor = colors.textPrimary,
             unfocusedTextColor = colors.textPrimary,
             focusedPlaceholderColor = colors.textSecondary,
             unfocusedPlaceholderColor = colors.textSecondary,
-            cursorColor = colors.leafSolid,
+            cursorColor = colors.textPrimary,
         ),
         shape = SoulbeetShapes.md,
         modifier = Modifier.fillMaxWidth(),
@@ -544,8 +561,18 @@ private fun SettingsHome(historyAvailable: Boolean, storageFull: Boolean, open: 
             R.string.android_settings_library_summary, R.string.android_settings_accept_shares,
             R.string.android_settings_share_history, R.string.android_settings_sync_title,
         ),
-        SettingsPage.Discovery to listOf(R.string.android_discover_taste_weather),
-        SettingsPage.Account to listOf(R.string.android_settings_change_password, R.string.android_settings_disconnect_server),
+        SettingsPage.Discovery to listOf(
+            R.string.android_settings_discovery_summary, R.string.android_discover_taste_weather,
+            R.string.settings_advanced_mixes, R.string.settings_discovery_seasonal_title,
+            R.string.settings_discovery_skip_live_title, R.string.settings_discovery_track_count_label,
+            R.string.settings_discovery_playlist_name_label, R.string.settings_discovery_expires_after_label,
+            R.string.android_discover_profile_comfort_zone, R.string.android_discover_profile_deep_cuts,
+            R.string.android_discover_profile_fresh_picks,
+        ),
+        SettingsPage.Account to listOf(
+            R.string.android_settings_account_summary, R.string.android_settings_change_password,
+            R.string.android_settings_disconnect_server,
+        ),
         SettingsPage.Advanced to listOf(R.string.android_settings_advanced_summary),
         SettingsPage.Downloads to listOf(
             R.string.android_settings_offline_cache, R.string.android_settings_quality_title,
@@ -579,11 +606,10 @@ private fun SettingsHome(historyAvailable: Boolean, storageFull: Boolean, open: 
         val summary = when {
             page == SettingsPage.Library && storageFull -> R.string.android_settings_storage_full
             search.isNotEmpty() && match != null -> match
-            page == SettingsPage.Account -> null
             page == SettingsPage.Advanced && !historyAvailable -> R.string.settings_advanced_queue
             else -> labels.first()
         }
-        SettingLink(page, summary?.let { stringResource(it) }, open)
+        SettingLink(page, stringResource(summary), open)
         found = true
     }
     if (!found) SettingsDetail(stringResource(R.string.android_settings_no_matches))
@@ -594,11 +620,12 @@ private fun SettingLink(page: SettingsPage, summary: String?, open: (SettingsPag
     SettingsLinkRow(stringResource(page.title), summary, page.icon, { open(page) })
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SettingsLinkRow(
+internal fun SettingsLinkRow(
     title: String,
-    summary: String?,
-    icon: ImageVector,
+    summary: String? = null,
+    icon: ImageVector? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -606,20 +633,31 @@ private fun SettingsLinkRow(
     val type = LocalSoulbeetTypography.current
     Surface(
         onClick = onClick,
-        color = colors.surface,
+        color = if (icon != null) colors.surface else Color.Transparent,
         shape = SoulbeetShapes.md,
-        border = BorderStroke(1.dp, colors.borderSubtle),
-        modifier = modifier.fillMaxWidth().heightIn(min = 56.dp),
+        border = if (icon != null) BorderStroke(1.dp, colors.borderSubtle) else null,
+        modifier = modifier.fillMaxWidth().heightIn(min = 48.dp),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            modifier = if (icon != null) Modifier.padding(horizontal = 12.dp, vertical = 10.dp) else Modifier,
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(icon, contentDescription = null, tint = colors.accentText)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(title, style = type.body, color = colors.textPrimary)
-                if (summary != null) SettingsDetail(summary)
+            if (icon != null) {
+                Icon(icon, contentDescription = null, tint = colors.textSecondary)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(title, style = type.body, color = colors.textPrimary)
+                    if (summary != null) SettingsDetail(summary)
+                }
+            } else {
+                FlowRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(title, Modifier.padding(end = 8.dp), style = type.body, color = colors.textPrimary)
+                    if (summary != null) SettingsDetail(summary)
+                }
             }
             Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = colors.textSecondary)
         }
@@ -627,7 +665,7 @@ private fun SettingsLinkRow(
 }
 
 @Composable
-private fun SettingsHeading(label: Int) {
+internal fun SettingsHeading(label: Int) {
     Text(
         stringResource(label), modifier = Modifier.semantics { heading() },
         style = LocalSoulbeetTypography.current.body, color = LocalSoulbeetColors.current.textPrimary,
@@ -635,18 +673,13 @@ private fun SettingsHeading(label: Int) {
 }
 
 @Composable
-private fun SettingsDetail(text: String, error: Boolean = false) {
+internal fun SettingsDetail(text: String, error: Boolean = false) {
     val colors = LocalSoulbeetColors.current
     Text(text, style = LocalSoulbeetTypography.current.bodySm, color = if (error) colors.crimsonText else colors.textSecondary)
 }
 
 @Composable
-private fun SettingsScope(label: Int) {
-    Text(stringResource(label), style = LocalSoulbeetTypography.current.bodySm, color = LocalSoulbeetColors.current.leafText)
-}
-
-@Composable
-private fun SettingsToggle(
+internal fun SettingsToggle(
     title: String,
     subtitle: String?,
     checked: Boolean,
@@ -655,28 +688,35 @@ private fun SettingsToggle(
     enabled: Boolean = true,
 ) {
     val colors = LocalSoulbeetColors.current
-    Row(
-        modifier = modifier.fillMaxWidth().heightIn(min = 52.dp)
+    Column(
+        modifier = modifier.fillMaxWidth().heightIn(min = 48.dp)
             .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.Center,
     ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(title, style = LocalSoulbeetTypography.current.body, color = colors.textPrimary)
-            if (subtitle != null) SettingsDetail(subtitle)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(title, Modifier.weight(1f), style = LocalSoulbeetTypography.current.body, color = colors.textPrimary)
+            Switch(
+                checked = checked,
+                enabled = enabled,
+                onCheckedChange = null,
+                colors = settingsSwitchColors(),
+            )
         }
-        Switch(
-            checked = checked,
-            enabled = enabled,
-            onCheckedChange = null,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = colors.leafInk,
-                checkedTrackColor = colors.leafSolid,
-                uncheckedThumbColor = colors.textMuted,
-                uncheckedTrackColor = colors.surfaceLow,
-            ),
-        )
+        if (subtitle != null) SettingsDetail(subtitle)
     }
+}
+
+@Composable
+internal fun settingsSwitchColors() = with(LocalSoulbeetColors.current) {
+    SwitchDefaults.colors(
+        checkedThumbColor = leafInk,
+        checkedTrackColor = leafSolid,
+        uncheckedThumbColor = textMuted,
+        uncheckedTrackColor = surfaceLow,
+    )
 }
 
 @Composable
@@ -712,7 +752,6 @@ internal fun ListeningHistory(
     onChange: (Boolean) -> Unit,
     onRetry: () -> Unit,
 ) {
-    SettingsScope(R.string.settings_scope_account)
     when {
         history.loading -> SettingsDetail(stringResource(R.string.android_settings_loading_pref))
         !history.supported && !history.failed -> SettingsDetail(
@@ -720,7 +759,7 @@ internal fun ListeningHistory(
         )
         history.supported -> {
             SettingsToggle(
-                title = stringResource(R.string.settings_history_previews),
+                title = stringResource(R.string.android_settings_endless_include_disc),
                 subtitle = stringResource(R.string.settings_history_detail),
                 checked = history.enabled,
                 onCheckedChange = onChange,
@@ -738,14 +777,24 @@ internal fun ListeningHistory(
 }
 
 @Composable
-private fun SettingsButton(label: Int, onClick: () -> Unit) {
+internal fun SettingsButton(label: Int, onClick: () -> Unit) {
+    SettingsButton(label, enabled = true, onClick = onClick)
+}
+
+@Composable
+private fun SettingsButton(label: Int, enabled: Boolean, onClick: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     OutlinedButton(
         onClick = onClick,
+        enabled = enabled,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         border = BorderStroke(1.dp, colors.borderDefault),
     ) {
-        Text(stringResource(label), style = LocalSoulbeetTypography.current.bodySm, color = colors.leafText)
+        Text(
+            stringResource(label),
+            style = LocalSoulbeetTypography.current.bodySm,
+            color = if (enabled) colors.textPrimary else colors.textMuted,
+        )
     }
 }
 
@@ -787,7 +836,7 @@ private fun ConfirmSettings(
 internal fun VolumeSwitch(state: AppUiState, onSelect: (String) -> Unit) {
     SettingsToggle(
         title = stringResource(R.string.android_settings_volume_switch),
-        subtitle = stringResource(R.string.settings_scope_device),
+        subtitle = null,
         checked = ReplayGainMode.fromStorageKey(state.config.replayGainMode) != ReplayGainMode.OFF,
         onCheckedChange = { enabled ->
             onSelect(if (enabled) state.config.lastEnabledReplayGainMode else ReplayGainMode.OFF.storageKey)
@@ -800,9 +849,7 @@ internal fun VolumeSwitch(state: AppUiState, onSelect: (String) -> Unit) {
 internal fun VolumeSettings(state: AppUiState, onSelect: (String) -> Unit, onAdjust: (Float) -> Unit) {
     val mode = ReplayGainMode.fromStorageKey(state.config.replayGainMode)
     val adjustment = ReplayGainCalculator.sanitizePreampDb(state.config.replayGainPreampDb)
-    SettingsScope(R.string.settings_scope_device)
     SettingsHeading(R.string.android_settings_replaygain_title)
-    SettingsDetail(mode.localizedDescription())
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -818,6 +865,8 @@ internal fun VolumeSettings(state: AppUiState, onSelect: (String) -> Unit, onAdj
             )
         }
     }
+    SettingsDetail(mode.localizedDescription())
+    HorizontalDivider(color = LocalSoulbeetColors.current.borderSubtle)
     SettingsSlider(
         label = stringResource(R.string.android_settings_preamp_gain),
         value = adjustment,
@@ -832,9 +881,8 @@ internal fun VolumeSettings(state: AppUiState, onSelect: (String) -> Unit, onAdj
         SettingsButton(R.string.settings_advanced_reset) { confirm = true }
         if (confirm) {
             ConfirmSettings(
-                R.string.settings_advanced_reset,
+                R.string.android_settings_volume_reset,
                 listOf(
-                    stringResource(R.string.settings_scope_device),
                     stringResource(R.string.android_settings_replaygain_title) + " · " + ReplayGainMode.TRACK.localizedLabel(),
                     stringResource(R.string.android_settings_preamp_gain) + " · 0 dB",
                 ).joinToString("\n"),
@@ -849,6 +897,7 @@ internal fun VolumeSettings(state: AppUiState, onSelect: (String) -> Unit, onAdj
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsSlider(
     label: String,
@@ -865,8 +914,14 @@ private fun SettingsSlider(
     val shown = pending ?: value
     val formatted = display(shown)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(label, style = type.body, color = colors.textPrimary)
-        SettingsDetail(formatted)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(label, Modifier.padding(end = 8.dp), style = type.body, color = colors.textPrimary)
+            SettingsDetail(formatted)
+        }
         Slider(
             modifier = Modifier.semantics {
                 contentDescription = label
@@ -885,9 +940,11 @@ private fun SettingsSlider(
             steps = steps,
             enabled = enabled,
             colors = SliderDefaults.colors(
-                thumbColor = colors.leafSolid,
-                activeTrackColor = colors.leafSolid,
+                thumbColor = colors.textPrimary,
+                activeTrackColor = colors.textSecondary,
+                activeTickColor = colors.surfaceHigh,
                 inactiveTrackColor = colors.surface,
+                inactiveTickColor = colors.textMuted,
             ),
         )
     }
@@ -898,13 +955,12 @@ private fun queueSummary(state: AppUiState): String {
     val pb = state.playback
     if (pb.endlessSync == FfiEndlessSync.LOADING) return stringResource(R.string.android_settings_loading_pref)
     if (pb.endlessSync == FfiEndlessSync.UNAVAILABLE) return stringResource(R.string.android_settings_endless_unavailable)
-    return queueTiming(pb.endlessBatchSize, pb.endlessTriggerRemaining)
+    return stringResource(
+        R.string.settings_queue_summary,
+        pb.endlessBatchSize.toString(),
+        pb.endlessTriggerRemaining.toString(),
+    )
 }
-
-@Composable
-private fun queueTiming(batch: Int, remaining: Int) =
-    pluralStringResource(R.plurals.android_plural_tracks, batch, batch) + " · " +
-        pluralStringResource(R.plurals.android_plural_remaining, remaining, remaining)
 
 @Composable
 private fun EndlessSettings(
@@ -913,7 +969,6 @@ private fun EndlessSettings(
     onResolve: (Boolean) -> Unit,
     content: @Composable () -> Unit,
 ) {
-    SettingsScope(R.string.settings_scope_account)
     val sync = state.playback.endlessSync
     when (sync) {
         FfiEndlessSync.CURRENT -> Unit
@@ -975,9 +1030,8 @@ internal fun QueueSettings(
         SettingsButton(R.string.settings_advanced_reset) { confirm = true }
         if (confirm) {
             ConfirmSettings(
-                R.string.settings_advanced_reset,
+                R.string.android_settings_queue_reset,
                 listOf(
-                    stringResource(R.string.settings_scope_account),
                     stringResource(R.string.android_settings_endless_batch) + " · " + DEFAULT_ENDLESS_BATCH_SIZE,
                     stringResource(R.string.android_settings_endless_threshold) + " · " + DEFAULT_ENDLESS_TRIGGER_REMAINING,
                 ).joinToString("\n"),
@@ -992,9 +1046,6 @@ internal fun QueueSettings(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun Appearance(state: AppUiState, onToggleOled: (Boolean) -> Unit, onSelectLocale: (String?) -> Unit) {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    SettingsScope(R.string.settings_scope_account)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         val selectedLocale = state.config.localePreference?.trim()?.takeIf { it.isNotEmpty() }
         val autoLabel = stringResource(R.string.settings_language_auto)
@@ -1007,24 +1058,7 @@ internal fun Appearance(state: AppUiState, onToggleOled: (Boolean) -> Unit, onSe
             "ru" to "Русский",
         )
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Icon(Icons.Filled.Language, contentDescription = null, tint = colors.accentText)
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.settings_language_label),
-                    style = type.body,
-                    color = colors.textPrimary,
-                )
-                Text(
-                    text = stringResource(R.string.settings_language_description),
-                    style = type.bodySm,
-                    color = colors.textSecondary,
-                )
-            }
-        }
+        SettingsHeading(R.string.settings_language_label)
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1041,10 +1075,9 @@ internal fun Appearance(state: AppUiState, onToggleOled: (Boolean) -> Unit, onSe
             }
         }
     }
-    SettingsScope(R.string.settings_scope_device)
     SettingsToggle(
         stringResource(R.string.android_settings_oled_title),
-        stringResource(R.string.android_settings_oled_sub),
+        null,
         state.config.oledMode, onToggleOled,
     )
 }
@@ -1075,7 +1108,7 @@ private fun NotificationSettings(
     }
     SettingsToggle(
         stringResource(R.string.android_settings_share_notifs),
-        stringResource(R.string.android_settings_share_notifs_sub),
+        null,
         enabled,
         onCheckedChange = {
             onToggle(it)
@@ -1096,88 +1129,32 @@ private fun NotificationSettings(
         )
     }
     SettingsLinkRow(
-        stringResource(R.string.android_settings_notif_sound),
-        stringResource(R.string.android_settings_notif_sound_sub),
-        Icons.Rounded.NotificationsActive,
-        openChannel,
+        title = stringResource(R.string.android_settings_notif_sound),
+        onClick = openChannel,
     )
 }
 
 @Composable
 internal fun CarControls(action: LibrarySecondaryAction, onSelect: (LibrarySecondaryAction) -> Unit) {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Icon(Icons.Filled.DirectionsCar, contentDescription = null, tint = colors.gold)
-            Column {
-                Text(stringResource(R.string.android_settings_auto_controls), style = type.body, color = colors.textPrimary)
-                Text(
-                    stringResource(R.string.android_settings_auto_controls_sub),
-                    style = type.bodySm,
-                    color = colors.textSecondary,
-                )
-            }
-        }
-        SettingsAutoSecondaryActionChips(
-            selectedAction = action,
-            onSelectAction = onSelect,
-        )
-    }
+    SettingsHeading(R.string.android_settings_auto_controls)
+    SettingsAutoSecondaryActionChips(selectedAction = action, onSelectAction = onSelect)
+    SettingsDetail(stringResource(R.string.android_settings_auto_controls_sub))
 }
 
 @Composable
 private fun AccountSettings(state: AppUiState, onOpenChangePassword: () -> Unit, onDisconnect: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    Surface(
-        color = colors.surface,
-        shape = SoulbeetShapes.md,
-        border = BorderStroke(1.dp, colors.borderSubtle),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(
-                text = state.config.username.ifBlank { stringResource(R.string.android_settings_connected_account) },
-                style = type.body,
-                color = colors.textPrimary,
-            )
-            Text(
-                text = state.config.serverUrl,
-                style = type.monoSm,
-                color = colors.textMuted,
-            )
-            if (!state.config.offlineOnly) {
-                Spacer(Modifier.size(6.dp))
-                OutlinedButton(
-                    onClick = onOpenChangePassword,
-                    shape = SoulbeetShapes.full,
-                    border = BorderStroke(1.dp, colors.borderDefault),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Lock,
-                        contentDescription = null,
-                        tint = colors.accentText,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.android_settings_change_password),
-                        style = type.bodySm,
-                        color = colors.textPrimary,
-                    )
-                }
-            }
-        }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = state.config.username.ifBlank { stringResource(R.string.android_settings_connected_account) },
+            style = type.titleMd,
+            color = colors.textPrimary,
+        )
+        SettingsDetail(state.config.serverUrl)
+    }
+    if (!state.config.offlineOnly) {
+        SettingsButton(R.string.android_settings_change_password, onOpenChangePassword)
     }
     OutlinedButton(
         onClick = onDisconnect,
@@ -1194,7 +1171,7 @@ private fun AccountSettings(state: AppUiState, onOpenChangePassword: () -> Unit,
             modifier = Modifier.size(18.dp),
         )
         Spacer(Modifier.width(8.dp))
-        Text(stringResource(R.string.android_settings_disconnect_server), style = type.body, color = colors.crimsonText)
+        Text(stringResource(R.string.android_settings_disconnect_server), style = type.bodySm, color = colors.crimsonText)
     }
 }
 
@@ -1205,7 +1182,6 @@ private fun AccountSharing(
     onRetry: () -> Unit,
     onHistory: () -> Unit,
 ) {
-    SettingsScope(R.string.settings_scope_account)
     val offline = state.config.offlineOnly
     val error = state.acceptSharesError
     if (state.acceptShares == null) {
@@ -1238,10 +1214,8 @@ private fun AccountSharing(
         SettingsButton(R.string.android_common_retry, onRetry)
     }
     SettingsLinkRow(
-        stringResource(R.string.android_settings_share_history),
-        stringResource(R.string.android_settings_share_history_sub),
-        Icons.Filled.History,
-        onHistory,
+        title = stringResource(R.string.android_settings_share_history),
+        onClick = onHistory,
     )
 }
 
@@ -1290,54 +1264,35 @@ private fun SyncSettings(
 
 @Composable
 internal fun DownloadQuality(state: AppUiState, onSelectQualityProfile: (String) -> Unit) {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        val activeQualityKey = state.config.qualityProfileKey
-        val isAutoQuality = activeQualityKey != OfflineSyncWorker.PROFILE_LOSSLESS_FLAC &&
-            activeQualityKey != OfflineSyncWorker.PROFILE_CELLULAR_OPUS_160
-        val isFlac = activeQualityKey == OfflineSyncWorker.PROFILE_LOSSLESS_FLAC
-        val networkStatusLabel = if (state.playback.isUnmeteredNetwork) {
-            stringResource(R.string.android_settings_wifi_lossless)
-        } else {
-            stringResource(R.string.android_settings_cellular_opus)
-        }
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = colors.leafText)
-            Column(modifier = Modifier.weight(1f)) {
-                Text(stringResource(R.string.android_settings_quality_title), style = type.body, color = colors.textPrimary)
-                Text(
-                    text = when {
-                        isAutoQuality -> stringResource(R.string.android_settings_quality_auto_sub, networkStatusLabel)
-                        isFlac -> stringResource(R.string.android_settings_quality_flac_sub)
-                        else -> stringResource(R.string.android_settings_quality_opus_sub)
-                    },
-                    style = type.bodySm,
-                    color = colors.textSecondary,
-                )
+    val profile = state.config.qualityProfileKey
+    SettingsHeading(R.string.android_settings_quality_title)
+    SettingsStreamingQualityChips(profile, onSelectQualityProfile)
+    val description = when (profile) {
+        OfflineSyncWorker.PROFILE_LOSSLESS_FLAC -> stringResource(R.string.android_settings_quality_flac_sub)
+        OfflineSyncWorker.PROFILE_CELLULAR_OPUS_160 -> stringResource(R.string.android_settings_quality_opus_sub)
+        else -> {
+            val current = if (state.playback.isUnmeteredNetwork) {
+                R.string.android_settings_wifi_lossless
+            } else {
+                R.string.android_settings_cellular_opus
             }
+            stringResource(R.string.android_settings_quality_auto_sub, stringResource(current))
         }
-        SettingsStreamingQualityChips(
-            activeQualityKey = activeQualityKey,
-            onSelectQualityProfile = onSelectQualityProfile,
-        )
     }
+    SettingsDetail(description)
 }
 
 @Composable
-private fun storageSummary(state: AppUiState): String {
+private fun storageSummary(state: AppUiState, compact: Boolean = false): String {
     val stats = state.cacheStats ?: return stringResource(R.string.android_settings_loading_cache)
     val budget = state.config.cacheMaxAudioBytes ?: stats.maxAudioBytes.toLong()
+    val used = FormattingUtils.formatCacheBudget(stats.totalAudioBytes.toLong(), budget)
+    if (compact) return used
     val count = stats.cachedTrackCount.toInt()
+    val tracks = pluralStringResource(R.plurals.android_plural_tracks, count, count)
+    if (stats.unpinnedAudioBytes == 0uL) return "$used · $tracks"
     return stringResource(
-        R.string.android_settings_cache_summary,
-        FormattingUtils.formatCacheBudget(stats.totalAudioBytes.toLong(), budget),
-        pluralStringResource(R.plurals.android_plural_tracks, count, count),
-        FormattingUtils.formatBytes(stats.unpinnedAudioBytes.toLong()),
+        R.string.android_settings_cache_summary, used, tracks, FormattingUtils.formatBytes(stats.unpinnedAudioBytes.toLong()),
     )
 }
 
@@ -1377,8 +1332,12 @@ internal fun StorageLimit(
             )
         }
     }
-    SettingsDetail(stringResource(R.string.android_settings_limit_detail))
-    SettingsButton(R.string.android_settings_clear_unpinned, onClear)
+    if (!full) SettingsDetail(stringResource(R.string.android_settings_limit_detail))
+    SettingsButton(
+        label = R.string.android_settings_clear_unpinned,
+        enabled = state.cacheStats?.unpinnedAudioBytes != 0uL,
+        onClick = onClear,
+    )
     pending?.let { bytes ->
         ConfirmSettings(
             R.string.android_settings_lower_limit,
@@ -1411,25 +1370,25 @@ internal fun AutomaticDownloads(
     HorizontalDivider(color = colors.borderSubtle)
     SettingsToggle(
         title = stringResource(R.string.android_settings_autopin_drive),
-        subtitle = stringResource(R.string.android_settings_autopin_drive_sub),
+        subtitle = null,
         checked = state.config.autoPinDriveMix,
         onCheckedChange = onToggleAutoPinDriveMix,
     )
     SettingsToggle(
         title = stringResource(R.string.android_settings_autopin_starred),
-        subtitle = stringResource(R.string.android_settings_autopin_starred_sub),
+        subtitle = null,
         checked = state.config.autoPinStarred,
         onCheckedChange = onToggleAutoPinStarred,
     )
     SettingsToggle(
         title = stringResource(R.string.android_settings_autopin_radar),
-        subtitle = stringResource(R.string.android_settings_autopin_radar_sub),
+        subtitle = null,
         checked = state.config.autoPinWeeklyRadar,
         onCheckedChange = onToggleAutoPinWeeklyRadar,
     )
     SettingsToggle(
         title = stringResource(R.string.android_settings_autopin_seasonal),
-        subtitle = stringResource(R.string.android_settings_autopin_seasonal_sub),
+        subtitle = null,
         checked = state.config.autoPinActiveSeasonal,
         onCheckedChange = onToggleAutoPinActiveSeasonal,
     )
@@ -1463,34 +1422,19 @@ private fun DownloadLocation(
     }
     val unavailable = tree != null && !available
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Icon(
-                Icons.Filled.Folder,
-                contentDescription = null,
-                tint = if (unavailable) colors.crimsonText else colors.leafText,
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(stringResource(R.string.android_settings_download_location), style = type.body, color = colors.textPrimary)
-                Text(
-                    text = tree?.let { DeviceAudioStorage.folderName(it) }
-                        ?: stringResource(R.string.android_settings_only_in_soulbeet),
-                    style = type.bodySm,
-                    color = when {
-                        tree == null -> colors.textSecondary
-                        unavailable -> colors.crimsonText
-                        else -> colors.leafText
-                    },
-                )
-            }
-        }
-        Text(
+        SettingsHeading(R.string.android_settings_download_location)
+        SettingsDetail(
+            text = tree?.let { DeviceAudioStorage.folderName(it) }
+                ?: stringResource(R.string.android_settings_only_in_soulbeet),
+            error = unavailable,
+        )
+        SettingsDetail(
             text = when {
                 tree == null -> stringResource(R.string.android_settings_folder_hint_private)
                 !available -> stringResource(R.string.android_settings_folder_hint_lost)
                 else -> stringResource(R.string.android_settings_folder_hint_shared)
             },
-            style = type.bodySm,
-            color = if (unavailable) colors.crimsonText else colors.textSecondary,
+            error = unavailable,
         )
         Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
@@ -1513,7 +1457,7 @@ private fun DownloadLocation(
                         stringResource(R.string.android_settings_change_folder)
                     },
                     style = type.bodySm,
-                    color = colors.leafText,
+                    color = colors.textPrimary,
                     textAlign = TextAlign.Center,
                 )
             }
@@ -1614,7 +1558,7 @@ private fun ChangePasswordDialog(
                         }
                     },
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.leafSolid,
+                        focusedBorderColor = colors.textSecondary,
                         unfocusedBorderColor = colors.borderDefault,
                     ),
                     modifier = Modifier.fillMaxWidth(),
@@ -1636,7 +1580,7 @@ private fun ChangePasswordDialog(
                         imeAction = ImeAction.Next,
                     ),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.leafSolid,
+                        focusedBorderColor = colors.textSecondary,
                         unfocusedBorderColor = colors.borderDefault,
                     ),
                     modifier = Modifier.fillMaxWidth(),
@@ -1661,7 +1605,7 @@ private fun ChangePasswordDialog(
                         onDone = { if (!inFlight) submit() },
                     ),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.leafSolid,
+                        focusedBorderColor = colors.textSecondary,
                         unfocusedBorderColor = colors.borderDefault,
                     ),
                     modifier = Modifier.fillMaxWidth(),
@@ -1821,11 +1765,11 @@ internal fun SegmentedOptionChip(
     Surface(
         selected = selected,
         onClick = { if (!selected) onClick() },
-        color = if (selected) colors.leafSurface else colors.surface,
+        color = if (selected) colors.surfaceHighest else colors.surface,
         shape = SoulbeetShapes.full,
         border = BorderStroke(
             1.dp,
-            if (selected) colors.leafText.copy(alpha = 0.5f) else colors.borderSubtle,
+            if (selected) colors.textSecondary else colors.borderSubtle,
         ),
         modifier = modifier.heightIn(min = 48.dp),
     ) {
@@ -1836,7 +1780,7 @@ internal fun SegmentedOptionChip(
             Text(
                 text = label,
                 style = type.bodySm,
-                color = if (selected) colors.leafText else colors.textSecondary,
+                color = if (selected) colors.textPrimary else colors.textSecondary,
             )
         }
     }

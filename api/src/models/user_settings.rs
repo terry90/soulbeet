@@ -633,15 +633,7 @@ impl UserSettings {
 
     /// Get the playlist name for a specific profile
     pub fn get_playlist_name_for_profile(names_json: &str, profile: &str) -> String {
-        serde_json::from_str::<serde_json::Value>(names_json)
-            .ok()
-            .and_then(|m| m.get(profile)?.as_str().map(str::to_owned))
-            .unwrap_or_else(|| match profile {
-                "Conservative" => "Comfort Zone".to_string(),
-                "Balanced" => "Fresh Picks".to_string(),
-                "Adventurous" => "Deep Cuts".to_string(),
-                _ => "Discovery".to_string(),
-            })
+        DiscoveryProfile::playlist_name(names_json, profile)
     }
 
     /// Parse per-profile track counts from the JSON column, with fallback for legacy integer values.
@@ -650,9 +642,7 @@ impl UserSettings {
     }
 
     pub fn track_counts(raw: &str) -> std::collections::HashMap<String, u32> {
-        let total: u32 = raw.parse().unwrap_or(30);
-        let per = total / 3;
-        Self::profile_numbers(raw, [per, per, total - per * 2])
+        DiscoveryProfile::track_counts(raw)
     }
 
     pub fn parse_lifetime_days(&self) -> std::collections::HashMap<String, u32> {
@@ -660,19 +650,7 @@ impl UserSettings {
     }
 
     pub fn lifetime_days(raw: &str) -> std::collections::HashMap<String, u32> {
-        Self::profile_numbers(raw, [raw.parse().unwrap_or(7); 3])
-    }
-
-    fn profile_numbers(raw: &str, fallback: [u32; 3]) -> std::collections::HashMap<String, u32> {
-        let stored = serde_json::from_str::<serde_json::Value>(raw).unwrap_or_default();
-        DiscoveryProfile::NAMES
-            .into_iter()
-            .zip(fallback)
-            .map(|(key, default)| {
-                let number = stored[key].as_u64().and_then(|v| u32::try_from(v).ok());
-                (key.to_owned(), number.unwrap_or(default))
-            })
-            .collect()
+        DiscoveryProfile::lifetime_days(raw)
     }
 
     /// Get track count for a specific profile.

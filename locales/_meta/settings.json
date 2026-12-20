@@ -143,10 +143,7 @@
   "settings.notifications.status_ready": {
     "slot": "setting_description",
     "max_chars": 120,
-    "context": "Helper text explaining browser shared music push alerts",
-    "protected_terms": [
-      "Soulbeet"
-    ]
+    "context": "Helper text explaining browser shared music push alerts"
   },
   "settings.desktop.engine_description": {
     "slot": "setting_description",
@@ -172,10 +169,7 @@
   "settings.desktop.password_desc": {
     "slot": "setting_description",
     "max_chars": 100,
-    "context": "Description for Desktop account password update form",
-    "protected_terms": [
-      "Soulbeet"
-    ]
+    "context": "Description for Desktop account password update form"
   },
   "settings.desktop.soulbeet_server_label": {
     "slot": "setting_label",
@@ -284,7 +278,7 @@
   },
   "settings.history.detail": {
     "slot": "setting_description",
-    "max_chars": 64,
+    "max_chars": 72,
     "context": "Listening history for pending Discovery picks",
     "android": "app"
   },
@@ -505,12 +499,14 @@
   "settings.discovery.last_mix": {
     "slot": "setting_description",
     "max_chars": 96,
-    "context": "Editing Discovery mix settings"
+    "context": "Editing Discovery mix settings",
+    "android": "app"
   },
   "settings.discovery.remove_warning": {
     "slot": "setting_description",
     "max_chars": 184,
-    "context": "Editing Discovery mix settings"
+    "context": "Editing Discovery mix settings",
+    "android": "app"
   },
   "settings.discovery.edit_mixes": {
     "slot": "setting_label",
@@ -525,21 +521,124 @@
   "settings.discovery.shorten": {
     "slot": "setting_description",
     "max_chars": 184,
-    "context": "Editing Discovery mix settings"
+    "context": "Editing Discovery mix settings",
+    "android": "app"
   },
   "settings.discovery.invalid_name": {
     "slot": "setting_description",
     "max_chars": 64,
-    "context": "Editing Discovery mix settings"
+    "context": "Editing Discovery mix settings",
+    "android": "app"
   },
   "settings.discovery.playlist_failed": {
     "slot": "setting_description",
     "max_chars": 96,
-    "context": "Editing Discovery mix settings"
+    "context": "Editing Discovery mix settings",
+    "android": "app"
   },
   "settings.discovery.history_on": {
     "slot": "setting_label",
     "max_chars": 32,
     "context": "Listening history for pending Discovery picks"
+  },
+  "settings.account.save_password": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Listener settings"
+  },
+  "settings.readiness.item.library_paths.hint": {
+    "slot": "setting_description",
+    "max_chars": 136,
+    "context": "Listener settings"
+  },
+  "settings.queue.summary": {
+    "slot": "setting_description",
+    "max_chars": 64,
+    "context": "Listener settings",
+    "android": "app"
+  },
+  "settings.discovery.review_days": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Discovery mix preferences",
+    "android": "app"
+  },
+  "settings.desktop.open": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Listener settings"
+  },
+  "settings.library.import_btn": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Listener settings"
+  },
+  "settings.discovery.turn_off": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Discovery mix preferences"
+  },
+  "settings.discovery.expires_after_label": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Discovery mix preferences",
+    "android": "app"
+  },
+  "settings.discovery.playlist_name_label": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Discovery mix preferences",
+    "android": "app"
+  },
+  "settings.discovery.seasonal_desc": {
+    "slot": "setting_description",
+    "max_chars": 120,
+    "context": "Discovery mix preferences",
+    "android": "app"
+  },
+  "settings.discovery.seasonal_title": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Discovery mix preferences",
+    "android": "app"
+  },
+  "settings.discovery.skip_live_desc": {
+    "slot": "setting_description",
+    "max_chars": 96,
+    "context": "Discovery mix preferences",
+    "android": "app"
+  },
+  "settings.discovery.skip_live_title": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Discovery mix preferences",
+    "android": "app"
+  },
+  "settings.discovery.track_count_label": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Discovery mix preferences",
+    "android": "app"
+  },
+  "settings.discovery.weekly_desc": {
+    "slot": "setting_description",
+    "max_chars": 144,
+    "context": "Discovery mix preferences",
+    "android": "app"
+  },
+  "settings.advanced.reset_account": {
+    "slot": "setting_description",
+    "max_chars": 64,
+    "context": "Listener settings"
+  },
+  "settings.advanced.reset_device": {
+    "slot": "setting_description",
+    "max_chars": 64,
+    "context": "Listener settings"
+  },
+  "settings.advanced.reset_browser": {
+    "slot": "setting_description",
+    "max_chars": 64,
+    "context": "Listener settings"
   }
 }

@@ -48,7 +48,7 @@ fn valid(enabled: bool, generation: i64) -> bool {
     generation >= 0 && (!enabled || generation > 0)
 }
 
-fn valid_server(server: &str) -> bool {
+pub(crate) fn valid_server(server: &str) -> bool {
     url::Url::parse(server).is_ok_and(|url| {
         matches!(url.scheme(), "http" | "https")
             && url.has_host()

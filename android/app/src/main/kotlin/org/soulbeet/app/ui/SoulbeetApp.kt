@@ -127,6 +127,7 @@ import org.soulbeet.app.ui.screens.AddToPlaylistSheet
 import org.soulbeet.app.ui.screens.ConnectDevicesSheet
 import org.soulbeet.app.ui.screens.ContainerDetailSheet
 import org.soulbeet.app.ui.screens.DiscoverScreen
+import org.soulbeet.app.ui.screens.DiscoveryMixSettings
 import org.soulbeet.app.ui.screens.ForegroundShareBannerCard
 import org.soulbeet.app.ui.screens.HomeScreen
 import org.soulbeet.app.ui.screens.LibraryScreen
@@ -768,6 +769,7 @@ private fun MainStudioShell(
             history = history,
             onChangeHistory = viewModel::setDiscoveryHistory,
             onRetryHistory = viewModel::refreshDiscoveryHistory,
+            discoveryMixSettings = { DiscoveryMixSettings(viewModel, state.config.offlineOnly) },
             onOpenTasteAndWeather = {
                 viewModel.setShowSettingsSheet(false)
                 viewModel.setShowCultureEditor(true)

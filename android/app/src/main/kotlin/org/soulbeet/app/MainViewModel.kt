@@ -1131,6 +1131,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
     internal var ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    internal val discoveryMixEditor = DiscoveryMixEditor(
+        viewModelScope,
+        dispatcher = { ioDispatcher },
+        coreProvider = { coreClientProvider() },
+        online = { uiState.value.config.run { isConfigured && !offlineOnly } },
+    )
     private var localSearchJob: Job? = null
     private var remoteSearchJob: Job? = null
     private val localSearchGen = java.util.concurrent.atomic.AtomicLong(0L)
@@ -1322,7 +1328,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 previousConfig = cfg
                 _uiState.update {
                     it.copy(
-                        config = cfg,
+                        config = if (localePreferenceJob?.isActive == true) {
+                            cfg.copy(localePreference = it.config.localePreference)
+                        } else cfg,
                         liveWeatherLocationEnabled = cfg.liveWeatherLocationEnabled,
                     )
                 }
@@ -1854,6 +1862,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val resolvedRole = resolvedRoleFromBoot.ifBlank { "user" }
             sessionGen.incrementAndGet()
             resetDiscoveryHistory()
+            discoveryMixEditor.reset()
             stopDiscoveryProgressPolling()
             lastHandledTerminalProgressKey = null
             _uiState.update { it.copy(isCompletingInitialSync = true) }
@@ -1970,6 +1979,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val currentConfig = _uiState.value.config
         sessionGen.incrementAndGet()
         resetDiscoveryHistory()
+        discoveryMixEditor.reset()
         manualSyncJob?.cancel()
         localePreferenceJob?.cancel()
         localePreferenceJob = null
@@ -2362,6 +2372,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            if (next) discoveryMixEditor.invalidate()
             if (_uiState.value.showSettingsSheet) refreshDiscoveryHistory()
             val shouldReloadTracks = _uiState.value.libraryCategory == LibraryCategory.TRACKS ||
                 _uiState.value.libraryTracks.isNotEmpty()
@@ -2385,26 +2396,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setLocalePreference(tag: String?) {
         val cleanTag = tag?.trim()?.takeIf { it.isNotEmpty() }
+        val core = coreClientProvider()
         val gen = localeChangeGen.incrementAndGet()
+        fun current() = localeChangeGen.get() == gen && coreClientProvider() === core
         _uiState.update { it.copy(config = it.config.copy(localePreference = cleanTag)) }
         localePreferenceJob = viewModelScope.launch {
-            if (localeChangeGen.get() != gen) return@launch
+            if (!current()) return@launch
             prefsStore.setLocalePreference(cleanTag)
-            if (localeChangeGen.get() != gen) return@launch
+            if (!current()) return@launch
+            if (core != null) launch(ioDispatcher) {
+                if (current()) {
+                    try {
+                        core.setLocalePreference(cleanTag)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        android.util.Log.w("SoulbeetLocale", "Could not save language in core", error)
+                    }
+                }
+            }
             LocaleManager.applyAppLocale(
                 context = appContext,
                 tag = cleanTag,
                 ioDispatcher = ioDispatcher,
-                onCoreLocaleUpdated = { effectiveBcp47 -> onCoreLocaleUpdated(effectiveBcp47) },
+                onCoreLocaleUpdated = { if (current()) core?.setActiveLocale(it) },
             )
-            if (localeChangeGen.get() != gen) return@launch
-            withContext(ioDispatcher) {
-                runCatching {
-                    coreClientProvider()?.setLocalePreference(cleanTag)
-                }.onFailure { err ->
-                    android.util.Log.w("SoulbeetLocale", "Failed to sync locale preference to core", err)
-                }
-            }
         }
     }
 
@@ -2424,6 +2440,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val boot = withContext(ioDispatcher) {
             runCatching { core.fetchBootstrap() }.getOrNull()
         } ?: return null
+        if (coreClientProvider() !== core) return null
         if (backfillRole) {
             val resolvedRole = if (boot.isAdmin) "admin" else "user"
             runCatching { prefsStore.setUserRole(resolvedRole) }
@@ -2439,36 +2456,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         core: CoreClient,
         expectedGen: Long = localeChangeGen.get(),
     ) {
-        if (localeChangeGen.get() != expectedGen) return
+        // The Activity restart can start a refresh after the tap but before the core saves it.
+        fun current() = localeChangeGen.get() == expectedGen &&
+            localePreferenceJob?.isActive != true && coreClientProvider() === core
+        if (!current()) return
         val mergedPreference = core.getLocalePreference()?.trim()?.takeIf { it.isNotEmpty() }
         val currentLocal = _uiState.value.config.localePreference?.trim()?.takeIf { it.isNotEmpty() }
         val effectiveBcp47 = LocalizedContext.effectiveBcp47(appContext, mergedPreference)
         if (mergedPreference != currentLocal) {
-            if (localeChangeGen.get() != expectedGen) return
             _uiState.update { st ->
                 st.copy(config = st.config.copy(localePreference = mergedPreference))
             }
             prefsStore.setLocalePreference(mergedPreference)
-            if (localeChangeGen.get() != expectedGen) return
+            if (!current()) return
             LocaleManager.applyAppLocale(
                 context = appContext,
                 tag = mergedPreference,
                 ioDispatcher = ioDispatcher,
-                onCoreLocaleUpdated = { bcp47 -> onCoreLocaleUpdated(bcp47, core) },
+                onCoreLocaleUpdated = { if (current()) core.setActiveLocale(it) },
             )
         } else if (core.getActiveLocale() != effectiveBcp47) {
             core.setActiveLocale(effectiveBcp47)
-        }
-    }
-
-    private fun onCoreLocaleUpdated(
-        effectiveBcp47: String,
-        targetCore: CoreClient? = coreClientProvider(),
-    ) {
-        val core = targetCore ?: return
-        val clean = effectiveBcp47.trim()
-        if (clean.isNotEmpty()) {
-            core.setActiveLocale(clean)
         }
     }
 
@@ -2813,6 +2821,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setShowSettingsSheet(show: Boolean) {
+        if (!show) discoveryMixEditor.invalidate()
         val core = SoulbeetCoreProvider.getOrNull()
         _uiState.update { state ->
             val willLoadAcceptShares = show &&

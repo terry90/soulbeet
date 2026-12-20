@@ -12,6 +12,7 @@ use tokio::task::JoinHandle;
 use crate::connect::ConnectState;
 use crate::endless::{EndlessSettings, FfiEndlessSync};
 use crate::error::CoreError;
+pub use crate::mixes::{FfiDiscoveryMix, FfiDiscoveryMixSettings};
 use crate::models::{
     AudioQualityProfile, AutoBrowseGroupKind, AutoBrowseKind, AutoBrowseNode, CachePolicy,
     CacheStats, ClientBootstrapDto, ClientConfig, ConnectCommandDto, ConnectDeviceDto,
@@ -3800,6 +3801,26 @@ impl SoulbeetCoreHandle {
         self.run_async(async move {
             let dto = core.fetch_bootstrap().await.map_err(FfiError::from)?;
             Ok(dto.map(Into::into))
+        })
+        .await
+    }
+
+    pub async fn discovery_mix_settings(&self) -> Result<Option<FfiDiscoveryMixSettings>, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move { core.discovery_mix_settings().await.map_err(FfiError::from) })
+            .await
+    }
+
+    pub async fn set_discovery_mix_settings(
+        &self,
+        expected: FfiDiscoveryMixSettings,
+        updated: FfiDiscoveryMixSettings,
+    ) -> Result<FfiDiscoveryMixSettings, FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            core.set_discovery_mix_settings(expected, updated)
+                .await
+                .map_err(FfiError::from)
         })
         .await
     }

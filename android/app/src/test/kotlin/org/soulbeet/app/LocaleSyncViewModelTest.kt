@@ -4,8 +4,10 @@ import android.app.Application
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -141,6 +143,58 @@ class LocaleSyncViewModelTest {
         assertEquals(listOf("fr", "de"), core.setActiveLocaleCalls)
         assertEquals(listOf<String?>("fr", null), core.setLocalePreferenceCalls)
         assertTrue(SoulbeetMediaRepository.shared.localeVersion.value > versionBeforeAuto)
+    }
+
+    @Test
+    fun foregroundRefreshDuringLanguageChangeCannotUndoTheTap() = runTest(testDispatcher) {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val (vm, core) = newViewModel()
+        for (choice in listOf("fr", null)) {
+            val saving = CompletableDeferred<Unit>()
+            val finish = CompletableDeferred<Unit>()
+            core.bootstrapResponse = bootstrap(core.getLocalePreference())
+            core.setLocalePreferenceHandler = { tag ->
+                saving.complete(Unit)
+                finish.await()
+                core.localePreferenceValue = tag
+            }
+            vm.setLocalePreference(choice)
+            saving.await()
+            try {
+                vm.refreshBootstrapFromCore(core)
+            } finally {
+                finish.complete(Unit)
+            }
+            vm.localePreferenceJob?.join()
+            advanceUntilIdle()
+            assertEquals(choice, vm.uiState.value.config.localePreference)
+            assertEquals(choice, AppPreferencesStore(app).getSnapshot().localePreference)
+            assertEquals(choice, LocalizedContext.readSavedLocaleTag(app))
+            assertEquals(choice, core.getLocalePreference())
+        }
+        assertEquals(listOf("fr", null), core.setLocalePreferenceCalls)
+    }
+
+    @Test
+    fun lateBootstrapCannotApplyThePreviousAccountsLanguage() = runTest(testDispatcher) {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val (vm, previous) = newViewModel()
+        val requested = CompletableDeferred<Unit>()
+        val reply = CompletableDeferred<FfiClientBootstrap>()
+        previous.fetchBootstrapHandler = {
+            requested.complete(Unit)
+            reply.await()
+        }
+        val refresh = async { vm.refreshBootstrapFromCore(previous) }
+        requested.await()
+        val current = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
+        vm.coreClientProvider = { current }
+        reply.complete(bootstrap("es"))
+        assertNull(refresh.await())
+        assertNull(vm.uiState.value.config.localePreference)
+        assertNull(AppPreferencesStore(app).getSnapshot().localePreference)
+        assertNull(LocalizedContext.readSavedLocaleTag(app))
+        assertTrue(current.setActiveLocaleCalls.isEmpty())
     }
 
     @Test

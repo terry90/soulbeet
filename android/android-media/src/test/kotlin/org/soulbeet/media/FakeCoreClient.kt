@@ -14,6 +14,7 @@ import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDownloadOutcome
 import org.soulbeet.core.FfiDiscoveryHistory
+import org.soulbeet.core.FfiDiscoveryMixSettings
 import org.soulbeet.core.FfiDiscoveryPlay
 import org.soulbeet.core.FfiDrainReport
 import org.soulbeet.core.FfiEndlessFeel
@@ -276,6 +277,11 @@ open class FakeCoreClient : CoreClient {
         pinSource: String?,
     ): FfiDownloadOutcome = throw UnsupportedOperationException()
     override suspend fun classifyDiscovery(trackId: String): Boolean? = getTrack(trackId)?.isDiscovery
+    override suspend fun discoveryMixSettings(): FfiDiscoveryMixSettings? = null
+    override suspend fun setDiscoveryMixSettings(
+        expected: FfiDiscoveryMixSettings,
+        updated: FfiDiscoveryMixSettings,
+    ) = updated
     override fun discoveryHistorySync(): FfiDiscoveryHistory? = null
     override suspend fun discoveryHistory(): FfiDiscoveryHistory? = discoveryHistorySync()
     override suspend fun refreshDiscoveryHistory(): FfiDiscoveryHistory? = discoveryHistory()

@@ -5656,5 +5656,59 @@
     "max_chars": 96,
     "context": "Android settings and download controls",
     "android": "app"
+  },
+  "android_settings_mixes_offline": {
+    "slot": "setting_description",
+    "max_chars": 64,
+    "context": "Discovery mix preferences",
+    "android": "app"
+  },
+  "android_settings_mixes_failed": {
+    "slot": "setting_description",
+    "max_chars": 112,
+    "context": "Discovery mix preferences",
+    "android": "app"
+  },
+  "android_settings_mix_turn_off": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Discovery mix preferences",
+    "android": "app"
+  },
+  "android_settings_mix_count_range": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Discovery mix preferences",
+    "android": "app"
+  },
+  "android_settings_mix_days_range": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Discovery mix preferences",
+    "android": "app"
+  },
+  "android_settings_discovery_summary": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Discovery mix preferences",
+    "android": "app"
+  },
+  "android_settings_account_summary": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Listener settings",
+    "android": "app"
+  },
+  "android_settings_volume_reset": {
+    "slot": "setting_description",
+    "max_chars": 64,
+    "context": "Listener settings",
+    "android": "app"
+  },
+  "android_settings_queue_reset": {
+    "slot": "setting_description",
+    "max_chars": 72,
+    "context": "Listener settings",
+    "android": "app"
   }
 }

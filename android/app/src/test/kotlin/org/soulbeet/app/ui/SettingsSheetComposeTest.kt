@@ -36,9 +36,11 @@ import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.ListeningHistory
 import org.soulbeet.app.ui.screens.QueueSettings
 import org.soulbeet.app.ui.screens.SettingsSheet
+import org.soulbeet.app.ui.screens.SettingsToggle
 import org.soulbeet.app.ui.screens.StorageLimit
 import org.soulbeet.app.ui.screens.VolumeSettings
 import org.soulbeet.app.ui.screens.VolumeSwitch
+import org.soulbeet.core.FfiCacheStats
 import org.soulbeet.core.FfiDiscoveryHistory
 
 @RunWith(RobolectricTestRunner::class)
@@ -52,9 +54,12 @@ class SettingsSheetComposeTest {
         loading = false,
     )
 
-    @Test
-    fun navigationAndSearchOpenOneEditorWithoutWriting() {
-        val writes = mutableListOf<String>()
+    private fun assertNoScopeHeadings() {
+        composeRule.onNodeWithText("Your account").assertDoesNotExist()
+        composeRule.onNodeWithText("This device").assertDoesNotExist()
+    }
+
+    private fun showSettings(writes: MutableList<String>) {
         composeRule.setContent {
             SoulbeetTheme {
                 SettingsSheet(
@@ -71,6 +76,9 @@ class SettingsSheetComposeTest {
                     history = policy,
                     onChangeHistory = { writes += "history" },
                     onRetryHistory = { writes += "refresh" },
+                    discoveryMixSettings = {
+                        SettingsToggle("Discovery mixes", null, true, { writes += "mixes" })
+                    },
                     onOpenTasteAndWeather = {},
                     onSelectCacheQuota = { writes += "limit" },
                     onSelectDownloadFolder = { writes += "folder" },
@@ -87,14 +95,54 @@ class SettingsSheetComposeTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun navigationAndSearchOpenOneEditorWithoutWriting() {
+        val writes = mutableListOf<String>()
+        showSettings(writes)
         composeRule.onNodeWithText("Advanced").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
+        assertNoScopeHeadings()
         composeRule.onNodeWithText("Listening history").performScrollTo().performClick()
-        composeRule.onNodeWithText("Include Discovery previews in listening history").assertIsOff()
+        assertNoScopeHeadings()
+        composeRule.onNodeWithText("Include Discovery previews").assertIsOff()
+        composeRule.onNodeWithText("linked services", substring = true).assertExists()
         composeRule.onNodeWithContentDescription("Back to Advanced").performClick()
         composeRule.onNodeWithContentDescription("Back to Settings").performClick()
         composeRule.onNode(hasSetTextAction()).performScrollTo().performTextInput("scrobble")
         composeRule.onNodeWithText("Listening history").performScrollTo().performClick()
-        composeRule.onNodeWithText("Include Discovery previews in listening history").assertIsOff()
+        composeRule.onNodeWithText("Include Discovery previews").assertIsOff()
+        composeRule.runOnIdle { assertTrue(writes.isEmpty()) }
+    }
+
+    @Test
+    fun mixSearchOpensDiscoveryAndKeepsTasteAndHistoryReachable() {
+        val writes = mutableListOf<String>()
+        showSettings(writes)
+        composeRule.onNodeWithText("Discovery mixes").assertDoesNotExist()
+        composeRule.onNode(hasSetTextAction()).performTextInput("playlist name")
+        composeRule.onNodeWithText("Discovery").performScrollTo().performClick()
+        composeRule.onNodeWithText("Discovery mixes").assertHeightIsAtLeast(48.dp)
+        composeRule.onNodeWithText("Taste & Weather").performScrollTo().assertHeightIsAtLeast(48.dp)
+        composeRule.onNodeWithText("Listening history").performScrollTo().performClick()
+        composeRule.onNodeWithText("Include Discovery previews").assertIsOff()
+        composeRule.onNodeWithContentDescription("Back to Discovery").performClick()
+        composeRule.onNodeWithText("Discovery mixes").assertExists()
+        composeRule.runOnIdle { assertTrue(writes.isEmpty()) }
+    }
+
+    @Test
+    fun generalKeepsVolumeLanguageAndAndroidAutoWithoutScopeHeadings() {
+        val writes = mutableListOf<String>()
+        showSettings(writes)
+        composeRule.onNodeWithText("General").performScrollTo().performClick()
+        assertNoScopeHeadings()
+        composeRule.onNodeWithText("Volume method").performScrollTo().performClick()
+        assertNoScopeHeadings()
+        composeRule.onNodeWithText("Song").assertIsSelected()
+        composeRule.onNodeWithContentDescription("Back to General").performClick()
+        composeRule.onNodeWithText("Display language").performScrollTo().assertExists()
+        composeRule.onNodeWithText("Android Auto shortcut").performScrollTo().assertExists()
         composeRule.runOnIdle { assertTrue(writes.isEmpty()) }
     }
 
@@ -103,7 +151,7 @@ class SettingsSheetComposeTest {
         var history by mutableStateOf(DiscoveryHistoryState())
         var offline by mutableStateOf(false)
         val edits = mutableListOf<Boolean>()
-        val label = "Include Discovery previews in listening history"
+        val label = "Include Discovery previews"
         composeRule.setContent {
             SoulbeetTheme {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -152,6 +200,25 @@ class SettingsSheetComposeTest {
     }
 
     @Test
+    fun emptyTemporaryStorageKeepsManualDownloadsOutOfCleanup() {
+        val empty = FfiCacheStats(3072uL, 3072uL, 0uL, 1uL, 1uL, 0uL, 0uL, 4096uL)
+        var stats by mutableStateOf(empty)
+        var cleanups = 0
+        composeRule.setContent {
+            SoulbeetTheme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    StorageLimit(AppUiState(cacheStats = stats), false, {}, { cleanups++ })
+                }
+            }
+        }
+        composeRule.onNodeWithText("0 B temporary", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Clear temporary music").assertIsNotEnabled()
+        stats = empty.copy(totalAudioBytes = 4096uL, unpinnedAudioBytes = 1024uL)
+        composeRule.onNodeWithText("Clear temporary music").performScrollTo().performClick()
+        composeRule.runOnIdle { assertEquals(1, cleanups) }
+    }
+
+    @Test
     fun loweringStorageRequiresConfirmationAndRaisingDoesNot() {
         val edits = mutableListOf<Long>()
         composeRule.setContent {
@@ -197,6 +264,7 @@ class SettingsSheetComposeTest {
         composeRule.onNodeWithContentDescription("Add when this many are left")
             .performSemanticsAction(SemanticsActions.SetProgress) { it(4f) }
         composeRule.onNodeWithText("Restore defaults").performScrollTo().performClick()
+        composeRule.onNodeWithText("Reset queue timing for your account?").assertExists()
         composeRule.onNodeWithText("Cancel").performClick()
         composeRule.runOnIdle { assertEquals(listOf("batch 12", "remaining 4"), edits) }
         composeRule.onNodeWithText("Restore defaults").performClick()
