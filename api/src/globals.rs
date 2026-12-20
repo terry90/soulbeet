@@ -1,7 +1,7 @@
 #[cfg(feature = "server")]
 use std::collections::HashMap;
 #[cfg(feature = "server")]
-use std::sync::{LazyLock, Once};
+use std::sync::{Arc, LazyLock, Once};
 #[cfg(feature = "server")]
 use std::time::Duration;
 
@@ -101,7 +101,7 @@ impl Default for UserChannel {
 }
 
 #[cfg(feature = "server")]
-pub static USER_CHANNELS: LazyLock<RwLock<HashMap<UserId, UserChannel>>> =
+pub static USER_CHANNELS: LazyLock<RwLock<HashMap<UserId, Arc<UserChannel>>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
 #[cfg(feature = "server")]
@@ -213,7 +213,7 @@ fn seasonal_cooldown_elapsed(
 #[cfg(feature = "server")]
 pub async fn get_or_create_user_channel(user: &UserId) -> broadcast::Sender<DownloadEvent> {
     let mut map = USER_CHANNELS.write().await;
-    let channel = map.entry(user.clone()).or_insert_with(UserChannel::new);
+    let channel = map.entry(user.clone()).or_default();
     channel.sender.clone()
 }
 
@@ -258,73 +258,29 @@ pub fn send_user_event_now(user: &UserId, event: DownloadEvent) -> bool {
     }
 }
 
-/// Register a new task for a user
-#[cfg(feature = "server")]
-pub async fn register_user_task(user: &UserId) {
-    let mut map = USER_CHANNELS.write().await;
-    let channel = map.entry(user.clone()).or_insert_with(UserChannel::new);
-    channel.add_task();
-}
-
-/// RAII guard that registers a user's background task synchronously before spawning and
-/// unregisters it automatically when dropped (including on task panic or cancellation).
+/// Keep the registered channel so dropping a task never has to acquire the
+/// registry lock or rely on another task running after cancellation.
 #[cfg(feature = "server")]
 pub struct UserTaskGuard {
-    user: UserId,
+    channel: Arc<UserChannel>,
 }
 
 #[cfg(feature = "server")]
 impl UserTaskGuard {
     pub async fn acquire(user: UserId) -> Self {
-        register_user_task(&user).await;
-        Self { user }
+        let mut map = USER_CHANNELS.write().await;
+        let channel = map.entry(user).or_default();
+        channel.add_task();
+        Self {
+            channel: Arc::clone(channel),
+        }
     }
 }
 
 #[cfg(feature = "server")]
 impl Drop for UserTaskGuard {
     fn drop(&mut self) {
-        if let Ok(map) = USER_CHANNELS.try_read() {
-            if let Some(channel) = map.get(&self.user) {
-                channel.remove_task();
-            }
-            return;
-        }
-        let user = self.user.clone();
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                unregister_user_task(&user).await;
-            });
-        }
-    }
-}
-
-/// Unregister a task for a user and clean up if no tasks remain
-#[cfg(feature = "server")]
-pub async fn unregister_user_task(user: &UserId) {
-    let should_cleanup = {
-        let map = USER_CHANNELS.read().await;
-        if let Some(channel) = map.get(user) {
-            channel.remove_task()
-        } else {
-            false
-        }
-    };
-
-    // If no more tasks and no receivers, we can clean up
-    // Note: We keep the channel around for a bit in case new connections come in
-    if should_cleanup {
-        let map = USER_CHANNELS.read().await;
-        if let Some(channel) = map.get(user) {
-            if channel.sender.receiver_count() == 0 && channel.task_count() == 0 {
-                info!(
-                    "User {} has no active tasks or receivers, eligible for cleanup",
-                    user
-                );
-                // We don't immediately remove to avoid race conditions
-                // A background cleanup task could periodically clean stale channels
-            }
-        }
+        self.channel.remove_task();
     }
 }
 
@@ -1085,6 +1041,17 @@ async fn run_automation() {
 #[cfg(all(test, feature = "server"))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn task_drop_releases_the_channel_even_while_another_user_holds_the_registry() {
+        let user = UserId::new("task-drop-while-locked");
+        let task = UserTaskGuard::acquire(user.clone()).await;
+        let mut map = USER_CHANNELS.write().await;
+        assert_eq!(map[&user].task_count(), 1);
+        drop(task);
+        assert_eq!(map[&user].task_count(), 0);
+        map.remove(&user);
+    }
 
     #[test]
     fn the_recommendation_cycle_starts_within_six_hours_of_boot() {

@@ -274,9 +274,7 @@ pub async fn download_updates_ws(
         } else {
             drop(map);
             let mut map = USER_CHANNELS.write().await;
-            let channel = map
-                .entry(user.clone())
-                .or_insert_with(crate::globals::UserChannel::new);
+            let channel = map.entry(user.clone()).or_default();
             channel.sender.subscribe()
         }
     };
