@@ -4,6 +4,8 @@ Soulbeet ships three client surfaces backed by your Soulbeet server and Navidrom
 
 The Desktop and Android apps both embed `lib/client-core`, an offline-first Rust engine that mirrors your library into local SQLite (WAL mode with FTS5 full-text search), manages an LRU audio and artwork cache (`Smart Auto`, `LosslessFlac`, `CellularOpus160`, or custom Navidrome transcode profiles), queues offline ratings and scrobbles in a mutation outbox, and connects to Soulbeet Connect.
 
+If the server cannot refresh the mix list, Desktop and Android keep the last synced mixes, their pins and songs downloaded just for those mixes. A successful refresh removes mixes that are no longer active.
+
 ## Web Studio Player
 
 The web player uses the connection details returned by `/api/client/bootstrap` to browse your Navidrome library, play music, load covers and record plays. The server chooses a connection for each account.
