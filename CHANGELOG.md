@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0 - 2026-12-12
+## 1.0.0 - 2026-12-20
 
 ### Build your library and discover new music
 
@@ -8,8 +8,8 @@ Start with a playlist or a folder of music, then listen on the web, desktop, And
 
 - **Your first import**: From Home, preview a public playlist, connect an assistant or scan a folder with the option to leave your files and tags untouched.
 - **Discovery**: Play a mood or save a Living Mix, and hear a different mix of artists each week as Discovery learns from the songs you keep and drop.
-- **Desktop listening**: Browse albums while the music plays, keep downloads running when you go back and control playback from the macOS menu bar.
-- **Listening across devices**: Your phone keeps its queue and place when you reconnect. On Android, the mini-player and tabs share the cover’s colors. The whole song row lights up as you swipe to change tracks. Drag the bar there or in Now Playing to jump to a time. Playback controls stay in view on square phones and in landscape.
+- **Desktop listening**: Open a synced mix from the sidebar, browse albums while the music plays and control playback from the macOS menu bar. If your mixes can’t refresh, your pins and downloads stay safe on desktop and Android.
+- **Listening across devices**: Your phone keeps your queue and place when you reconnect. On Android, the mini-player shows which device is playing and lights up as you swipe to change songs. Drag the progress bar to jump to a time. Playback controls stay in view on square phones and in landscape.
 - **Library care**: Find duplicates, fill in missing covers and lyrics, or upgrade a recording to lossless audio while protecting music other listeners use. On Android, a fix restores libraries that appeared empty after an update and lets you pull down to retry.
 
 [Explore the players and setup options](https://github.com/terry90/soulbeet/blob/master/docs/clients.md)
