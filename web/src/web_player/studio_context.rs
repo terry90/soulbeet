@@ -92,8 +92,7 @@ pub struct WebStudioContext {
     pub shortcuts_modal_open: Signal<bool>,
     pub retag_modal_song_id: Signal<Option<String>>,
     pub library_care_backfill: Signal<Option<BackfillJobStatus>>,
-    pub toast_notice: Signal<Option<String>>,
-    pub toast_gen: Signal<u64>,
+    pub notices: ui::Notices,
     pub playlists: Signal<Vec<SubsonicPlaylistSummary>>,
     pub playlists_refresh_tick: Signal<u64>,
     pub selected_playlist_id: Signal<Option<String>>,
@@ -515,6 +514,7 @@ impl WebStudioContext {
     /// Resets per-slice loading flags and clears user-scoped session data on sign-out
     /// or user switch so stale data never leaks across accounts.
     pub fn reset_session_slices(&mut self) {
+        self.notices.clear();
         self.bootstrap.set(None);
         self.bootstrap_loaded.set(false);
         self.browse_loaded.set(false);
@@ -912,14 +912,7 @@ impl WebStudioContext {
     }
 
     pub fn show_toast(&mut self, msg: impl Into<String>) {
-        let text = msg.into();
-        let next_gen = self.toast_gen.peek().wrapping_add(1);
-        self.toast_gen.set(next_gen);
-        self.toast_notice.set(Some(text));
-    }
-
-    pub fn dismiss_toast(&mut self) {
-        self.toast_notice.set(None);
+        self.notices.show(msg.into());
     }
 
     pub fn open_acquire_picker(&mut self, key: &str) {
@@ -983,6 +976,7 @@ impl WebStudioContext {
             self.show_toast("This track is not in Navidrome yet.");
             return;
         }
+        self.notices.clear_confirmation();
         self.playlist_modal
             .set(Some(PlaylistModalState::AddTracks {
                 item_label: item_label.into(),
@@ -1107,8 +1101,18 @@ impl WebStudioContext {
     }
 
     pub fn send_connect(&self, msg: ConnectClientMessage) {
-        if let Some(tx) = self.connect_outbound.peek().as_ref() {
-            let _ = tx.unbounded_send(msg);
+        let queued = match &msg {
+            ConnectClientMessage::SendCommand {
+                command: shared::client::ConnectCommand::EnqueueNext { song_ids }, ..
+            } => Some(self.notices.pending_queue(true, song_ids.len())),
+            ConnectClientMessage::SendCommand {
+                command: shared::client::ConnectCommand::EnqueueLast { song_ids }, ..
+            } => Some(self.notices.pending_queue(false, song_ids.len())),
+            _ => None,
+        };
+        let sent = self.connect_outbound.peek().as_ref().is_some_and(|tx| tx.unbounded_send(msg).is_ok());
+        if let Some(complete) = queued {
+            complete(sent);
         }
     }
 

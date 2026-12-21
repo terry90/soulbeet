@@ -19,6 +19,12 @@ Start with the tests closest to the change, then cover the clients and services 
 
 For changes to Android seeking, buffering or stream reuse, run the [seek checks](#verifying-android-seeks). For Android player UI changes, [check the layout](#checking-the-android-player-layout) on the candidate build.
 
+### Verifying queue and playlist confirmations
+
+On Android, web and desktop, add a track to the queue and immediately open **Add to Playlist**. Check that the first message clears, only one confirmation appears after saving, and the last row stays reachable. Try two actions in quick succession. Check that the second message replaces the first and gets its own timeout. Taps and clicks should reach the controls underneath. Try the same flow with a shared song and while controlling another device.
+
+Web and desktop share `ui::FloatingNotice`. Use the player’s enqueue methods for listener actions. The player supplies feedback once, so menus should just dispatch the action. Connect replays dispatch silently. For a native dialog, check that only its live region announces the message. Keep actions such as Undo accessible separately.
+
 ### Testing native HTTPS
 
 The shared Rust HTTP and WebSocket clients use rustls with AWS-LC. Android uses bundled Conscrypt for OkHttp and keeps the platform trust manager. Run `cargo test --locked -p client-core --test tls` and `(cd android && ./gradlew :android-media:testDebugUnitTest --tests '*SoulbeetHttpTest' --tests '*SameOriginHttpDataSourceTest')`. The loopback servers test TLS 1.3 with only `X25519MLKEM768`, conventional TLS 1.3, TLS 1.2 and rejection of an untrusted certificate.
@@ -225,6 +231,14 @@ Review the initial and scrolled states at full size. Compare the song, artwork, 
 Check the installed app with system bars visible. Try 400 × 400, 560 × 465, 594 × 570, 800 × 320 and a tall phone at normal and 150% text size. Rotate through both sides of a camera cutout. With three-button navigation on the side, tap the center of the gear and verify that Settings opens.
 
 At 560 × 320 dp, control another player and open Library. With a 24 dp side cutout and 24 dp bars at the top and bottom, scroll to a playlist. At both normal and 150% text size, check that the playlist row fits above the player and opens on tap. Check the same row with three-button navigation on the side. The device name should be visible beside the arrow, and tapping it should open Devices.
+
+On Android, open a shared song, tap **Play Now**, then open **Add to Playlist** from Now Playing. With six editable playlists at 390 × 844 dp, check that the entire last row fits on first open at normal and 150% text size. Try an immediate upward swipe, background the app and reopen it. Repeat with a longer list, scroll to the end and tap the last row. Check that the selected playlist gains the song once. Repeat directly from the shared song and from a song menu in a shared album. Queue a song and immediately open the picker. Check that the queue confirmation clears and that no rows move. After a successful save, check the playlist name below the status bar and tap through the confirmation. Repeat with a failed save and check that retry works.
+
+Check list sheets at 560 × 320 dp and 150% text. Open a seasonal mix, swipe up from its heading and play the last song. Repeat after returning from the background. From a scrolled playlist, open an album and check that its heading is visible. Select the last recipient in Share, check that Share remains reachable, then check Done on the result. Try a failed source selection and retry. Open New Playlist and scroll to Description. In the removal confirmation, scroll past a long list of listeners and cancel.
+
+Check **Hide from my mixes** on a shared song and album at normal and 150% text. On a 390 dp phone, the full label should fit on one line with Cancel below it. Check the German label at 320 dp. Verify that the explanation mentions the one-star rating and that hiding an album shows the total number of songs. Test both actions with sample music.
+
+For new Android sheets, use `SheetList` with `sheetSection` for the heading and `items` for the rows. Use `SheetContent` when an action needs to stay visible while the list scrolls. Call `FloatingNotice` inside the sheet for temporary messages. It floats below the status bar in a separate window so it never changes the scroll range. Verify that only the front sheet shows a message and that all visible rows stay in place as it appears and disappears. Add a case to `SheetScrollingTest` that checks the final row’s complete bounds and taps it.
 
 At 320 × 560 dp with a 48 dp cutout and a 24 dp gesture bar, check that all five rating stars fit above the local playback controls. When controlling another player, check both timestamps and the full volume control, then scroll to the ratings. At 400 × 400 dp, open the preview explanation, check that the cover and title stay clear of it, dismiss it and scroll to Keep and Drop.
 

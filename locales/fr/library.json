@@ -98,11 +98,11 @@
   "guard.unavailable_title": "Suppression indisponible",
   "guard.drop_btn": "Retirer le titre",
   "guard.delete_btn": "Supprimer définitivement",
-  "guard.unstar_hide_btn": "Retirer des favoris et masquer",
+  "guard.hide_from_mixes": "Masquer de mes mix",
   "guard.drop_body": "Cette suggestion sera retirée de votre file de découverte et marquée comme ignorée afin de ne plus être proposée. Votre bibliothèque permanente restera intacte.",
   "guard.delete_body": "La confirmation supprimera définitivement le fichier audio de votre bibliothèque et du stockage. Cette action est irréversible.",
   "guard.also_in_playlists": "Également dans vos playlists",
-  "guard.protected_body": "Ce fichier est partagé avec d'autres auditeurs de votre bibliothèque et sera conservé sur le disque. Vous pouvez le retirer de vos favoris et le masquer de vos mix personnels.",
+  "guard.protected_body": "Le titre reste dans la bibliothèque. Vous le retirerez de vos favoris et lui donnerez 1 étoile.",
   "guard.listeners_aria": "Auditeurs protégeant ce titre",
   "guard.unavailable_body": "Ce titre ne peut pas être supprimé pour le moment. Le fichier audio reste intact sur le disque.",
   "guard.reasons_aria": "Raisons de la protection contre la suppression",
@@ -123,8 +123,8 @@
     "other": "La confirmation supprimera définitivement {removable} sur {count} titres{size_suffix} de votre bibliothèque et du stockage. Les titres protégés ou indisponibles resteront intacts."
   },
   "guard.album_protected_body": {
-    "one": "Tous les titres de cet album sont partagés avec d'autres auditeurs et resteront sur le disque. Vous pouvez retirer des favoris et masquer {count} titre de vos mix personnels.",
-    "other": "Tous les titres de cet album sont partagés avec d'autres auditeurs et resteront sur le disque. Vous pouvez retirer des favoris et masquer les {count} titres de vos mix personnels."
+    "one": "L’album reste dans la bibliothèque. Vous retirerez {count} titre de vos favoris et lui donnerez 1 étoile.",
+    "other": "L’album reste dans la bibliothèque. Vous retirerez les {count} titres de vos favoris et donnerez 1 étoile à chacun."
   },
   "guard.album_unavailable_body": "Cet album ne peut pas être supprimé pour le moment. Tous les fichiers restent intacts sur le disque.",
   "guard.album_row_permanent": "Suppression définitive de la bibliothèque et du stockage",

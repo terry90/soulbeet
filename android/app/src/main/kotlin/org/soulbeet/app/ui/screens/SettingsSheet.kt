@@ -24,8 +24,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -124,7 +122,8 @@ import org.soulbeet.app.data.ShareNotificationManager
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
-import org.soulbeet.app.ui.components.SheetNoticeBanner
+import org.soulbeet.app.ui.components.FloatingNotice
+import org.soulbeet.app.ui.components.SheetContent
 import org.soulbeet.app.ui.localizedDescription
 import org.soulbeet.app.ui.localizedLabel
 import org.soulbeet.core.FfiEndlessSync
@@ -307,8 +306,9 @@ fun SettingsSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
+        FloatingNotice(notice, onDismissNotice)
         BackHandler(onBack = back)
-        Box(modifier = Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
+        SheetContent {
             val title = stringResource(page.title)
             Column(
                 modifier = Modifier.fillMaxWidth().semantics { paneTitle = title },
@@ -447,12 +447,6 @@ fun SettingsSheet(
                     }
                 }
             }
-
-            SheetNoticeBanner(
-                notice = notice,
-                onDismiss = onDismissNotice,
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
         }
     }
 

@@ -1211,7 +1211,6 @@ pub(super) fn dispatch_remote_player_command(
                         song_ids: vec![track.id],
                     },
                 });
-                studio.show_toast(format!("Queued next on {target_name}"));
             }
         }
         PlayerCommand::EnqueueLast(track) => {
@@ -1222,7 +1221,6 @@ pub(super) fn dispatch_remote_player_command(
                         song_ids: vec![track.id],
                     },
                 });
-                studio.show_toast(format!("Added to queue on {target_name}"));
             }
         }
         PlayerCommand::EnqueueNextBatch(tracks) => {
@@ -1232,17 +1230,10 @@ pub(super) fn dispatch_remote_player_command(
                 .filter(|id| !id.trim().is_empty())
                 .collect();
             if !song_ids.is_empty() {
-                let n = song_ids.len();
                 studio.send_connect(ConnectClientMessage::SendCommand {
                     target_device_id: target_id,
                     command: ConnectCommand::EnqueueNext { song_ids },
                 });
-                let msg = if n == 1 {
-                    format!("Queued next on {target_name}")
-                } else {
-                    format!("Queued {n} tracks next on {target_name}")
-                };
-                studio.show_toast(msg);
             }
         }
         PlayerCommand::EnqueueLastBatch(tracks) => {
@@ -1252,17 +1243,10 @@ pub(super) fn dispatch_remote_player_command(
                 .filter(|id| !id.trim().is_empty())
                 .collect();
             if !song_ids.is_empty() {
-                let n = song_ids.len();
                 studio.send_connect(ConnectClientMessage::SendCommand {
                     target_device_id: target_id,
                     command: ConnectCommand::EnqueueLast { song_ids },
                 });
-                let msg = if n == 1 {
-                    format!("Added to queue on {target_name}")
-                } else {
-                    format!("Added {n} tracks to queue on {target_name}")
-                };
-                studio.show_toast(msg);
             }
         }
         PlayerCommand::PlayTrack(track) => {

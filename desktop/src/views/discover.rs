@@ -856,11 +856,11 @@ fn DesktopPlayAMoodView() -> Element {
         }
         let cfg = studio.config.peek().clone();
         if cfg.offline_only || player.offline_only() {
-            studio.status_toast.set(Some(
+            studio.notices.show(
                 peek_translator(locale)
                     .discover_offline_mood_toast()
                     .into(),
-            ));
+            );
             return;
         }
         let Some(base) = cfg
@@ -904,9 +904,7 @@ fn DesktopPlayAMoodView() -> Element {
                         .collect();
                     let t = peek_translator(locale);
                     if tracks.is_empty() {
-                        studio
-                            .status_toast
-                            .set(Some(t.discover_no_mood_matches_toast().into()));
+                        studio.notices.show(t.discover_no_mood_matches_toast().into());
                     } else {
                         let count = tracks.len();
                         let label = if resp.generated_title.trim().is_empty() {
@@ -915,15 +913,13 @@ fn DesktopPlayAMoodView() -> Element {
                             resp.generated_title
                         };
                         player.play_queue(tracks, 0);
-                        studio
-                            .status_toast
-                            .set(Some(t.discover_playing_mood_toast(count as u64, &label)));
+                        studio.notices.show(t.discover_playing_mood_toast(count as u64, &label));
                     }
                 }
                 Err(err) => {
-                    studio.status_toast.set(Some(
+                    studio.notices.show(
                         peek_translator(locale).discover_start_mix_failed(&err),
-                    ));
+                    );
                 }
             }
             playing_now.set(false);
@@ -979,9 +975,9 @@ fn DesktopPlayAMoodView() -> Element {
                     studio.refresh_contextual_mixes_after_mutation();
                     let next = save_success_tick.peek().wrapping_add(1);
                     save_success_tick.set(next);
-                    studio.status_toast.set(Some(
+                    studio.notices.show(
                         peek_translator(locale).discover_saved_living_mix_toast(&name),
-                    ));
+                    );
                 }
                 Err(err) => {
                     save_error.set(Some(err));
@@ -1104,11 +1100,11 @@ fn DesktopLivingMixesView() -> Element {
                     }
                     studio.refresh_contextual_mixes_after_mutation();
                     let t = peek_translator(locale);
-                    studio.status_toast.set(Some(if enabled {
+                    studio.notices.show(if enabled {
                         t.discover_living_mix_enabled_toast().into()
                     } else {
                         t.discover_living_mix_muted_toast().into()
-                    }));
+                    });
                 }
                 Err(err) => {
                     mutation_error.set(Some(err));
@@ -1150,9 +1146,9 @@ fn DesktopLivingMixesView() -> Element {
                     mutation_success_tick.set(next);
                     refresh_tick += 1;
                     studio.refresh_contextual_mixes_after_mutation();
-                    studio.status_toast.set(Some(
+                    studio.notices.show(
                         peek_translator(locale).discover_saved_living_mix_toast(&name),
-                    ));
+                    );
                 }
                 Err(err) => {
                     mutation_error.set(Some(err));
@@ -1192,11 +1188,11 @@ fn DesktopLivingMixesView() -> Element {
                     mutation_success_tick.set(next);
                     refresh_tick += 1;
                     studio.refresh_contextual_mixes_after_mutation();
-                    studio.status_toast.set(Some(
+                    studio.notices.show(
                         peek_translator(locale)
                             .discover_living_mix_removed_toast()
                             .into(),
-                    ));
+                    );
                 }
                 Err(err) => {
                     mutation_error.set(Some(err));

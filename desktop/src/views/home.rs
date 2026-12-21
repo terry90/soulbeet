@@ -151,11 +151,11 @@ pub fn HomeView() -> Element {
             }
             let tracks = filter_tracks_for_offline_play(tracks, player.offline_only());
             if tracks.is_empty() {
-                studio.status_toast.set(Some(if card.point.playlist {
+                studio.notices.show(if card.point.playlist {
                     t.home_no_playable_playlist_toast(&card.title)
                 } else {
                     t.home_no_playable_album_toast(&card.title)
-                }));
+                });
                 return;
             }
             player.resume_collection(tracks, &card.point);

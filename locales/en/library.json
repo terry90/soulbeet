@@ -98,11 +98,11 @@
   "guard.unavailable_title": "Deletion unavailable",
   "guard.drop_btn": "Drop Track",
   "guard.delete_btn": "Delete Permanently",
-  "guard.unstar_hide_btn": "Unstar & Hide From My Mixes",
+  "guard.hide_from_mixes": "Hide from my mixes",
   "guard.drop_body": "This discovery pick will be removed from your discovery queue and marked as skipped so it won't be recommended again. Your permanent library will not be touched.",
   "guard.delete_body": "Confirming will permanently remove the audio file from your library and storage. This cannot be undone.",
   "guard.also_in_playlists": "Also in your playlists",
-  "guard.protected_body": "This file is shared with other listeners in your library and will be kept intact on disk. You can safely unstar it and hide it from your personal mixes.",
+  "guard.protected_body": "The song stays in the library. You’ll remove it from your favorites and set your rating to 1 star.",
   "guard.listeners_aria": "Listeners protecting this track",
   "guard.unavailable_body": "This track cannot be deleted right now. The audio file remains untouched on disk.",
   "guard.reasons_aria": "Deletion guard reasons",
@@ -123,8 +123,8 @@
     "other": "Confirming will permanently delete {removable} of {count} tracks{size_suffix} from your library and storage. Any protected or unavailable tracks will remain untouched."
   },
   "guard.album_protected_body": {
-    "one": "Every track on this album is shared with other listeners in your library and will remain on disk. You can unstar and hide all {count} track from your personal mixes.",
-    "other": "Every track on this album is shared with other listeners in your library and will remain on disk. You can unstar and hide all {count} tracks from your personal mixes."
+    "one": "The album stays in the library. You’ll remove {count} song from your favorites and rate it 1 star.",
+    "other": "The album stays in the library. You’ll remove all {count} songs from your favorites and rate each one 1 star."
   },
   "guard.album_unavailable_body": "This album cannot be deleted right now. All files remain untouched on disk.",
   "guard.album_row_permanent": "Permanent removal from library & storage",

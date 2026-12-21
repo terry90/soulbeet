@@ -2117,6 +2117,7 @@ pub struct PlayerContext {
     duration_secs: Signal<f64>,
     offline_only: Memo<bool>,
     dispatcher: Callback<PlayerCommand>,
+    queue_notices: Option<(crate::Notices, Signal<Option<String>>)>,
 }
 
 impl PlayerContext {
@@ -2134,6 +2135,7 @@ impl PlayerContext {
             duration_secs,
             offline_only,
             dispatcher,
+            queue_notices: None,
         }
     }
 
@@ -2418,26 +2420,46 @@ impl PlayerContext {
         self.dispatch(PlayerCommand::CycleRepeat);
     }
 
+    pub fn with_queue_notices(
+        mut self,
+        notices: crate::Notices,
+        controlled_device: Signal<Option<String>>,
+    ) -> Self {
+        self.queue_notices = Some((notices, controlled_device));
+        self
+    }
+
+    /// Only a listener's enqueue action needs feedback. Connect replay uses raw dispatch,
+    /// and remote controllers acknowledge the command when their transport accepts it.
+    fn enqueue(&self, command: PlayerCommand) {
+        if let Some((notices, controlled_device)) = self.queue_notices {
+            if controlled_device.peek().is_none() {
+                notices.queue_action(&command);
+            }
+        }
+        self.dispatch(command);
+    }
+
     pub fn enqueue_next(&self, track: PlayerTrack) {
-        self.dispatch(PlayerCommand::EnqueueNext(track));
+        self.enqueue(PlayerCommand::EnqueueNext(track));
     }
 
     pub fn enqueue_last(&self, track: PlayerTrack) {
-        self.dispatch(PlayerCommand::EnqueueLast(track));
+        self.enqueue(PlayerCommand::EnqueueLast(track));
     }
 
     pub fn enqueue_next_batch(&self, tracks: Vec<PlayerTrack>) {
         if tracks.is_empty() {
             return;
         }
-        self.dispatch(PlayerCommand::EnqueueNextBatch(tracks));
+        self.enqueue(PlayerCommand::EnqueueNextBatch(tracks));
     }
 
     pub fn enqueue_last_batch(&self, tracks: Vec<PlayerTrack>) {
         if tracks.is_empty() {
             return;
         }
-        self.dispatch(PlayerCommand::EnqueueLastBatch(tracks));
+        self.enqueue(PlayerCommand::EnqueueLastBatch(tracks));
     }
 
     pub fn remove_from_queue(&self, index: usize) {

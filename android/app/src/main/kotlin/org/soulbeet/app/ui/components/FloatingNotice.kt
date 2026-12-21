@@ -1,0 +1,122 @@
+package org.soulbeet.app.ui.components
+
+import android.view.WindowManager.LayoutParams
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
+import org.soulbeet.app.UiNotice
+import org.soulbeet.app.theme.LocalSoulbeetColors
+import org.soulbeet.app.theme.LocalSoulbeetTypography
+
+/** A sheet's anchor moves while opening. Keep feedback anchored to the window instead. */
+internal class NoticePosition(private val topInset: Int) : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize,
+    ) = IntOffset((windowSize.width - popupContentSize.width) / 2, topInset)
+}
+
+@Composable
+internal fun FloatingNotice(notice: UiNotice?, onDismiss: () -> Unit) {
+    // When sheets are stacked, only the front window should show and announce the message.
+    if (notice == null || notice.message.isBlank() || !LocalWindowInfo.current.isWindowFocused) return
+
+    val topInset = WindowInsets.safeDrawing.getTop(LocalDensity.current)
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    // A quick confirmation must let the very next tap through, even on a short screen.
+    val flags = LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+        if (notice.isError) 0 else LayoutParams.FLAG_NOT_TOUCHABLE
+    Popup(
+        popupPositionProvider = remember(topInset) { NoticePosition(topInset) },
+        properties = PopupProperties(flags = flags, dismissOnBackPress = false),
+        onDismissRequest = onDismiss,
+    ) {
+        val arrival = remember(notice) { Animatable(0f) }
+        LaunchedEffect(notice) { arrival.animateTo(1f, tween(160)) }
+        Surface(
+            modifier = Modifier
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .widthIn(max = 340.dp)
+                .heightIn(max = LocalConfiguration.current.screenHeightDp.dp / 3)
+                .graphicsLayer {
+                    alpha = arrival.value
+                    translationY = -8.dp.toPx() * (1f - arrival.value)
+                }
+                .semantics { liveRegion = LiveRegionMode.Polite },
+            shape = RoundedCornerShape(22.dp),
+            color = colors.textPrimary,
+            shadowElevation = 6.dp,
+        ) {
+            val interaction = if (!notice.isError) Modifier else {
+                Modifier.clickable(onClick = onDismiss).verticalScroll(key(notice) { rememberScrollState() })
+            }
+            Row(
+                modifier = interaction.padding(start = 12.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (notice.isConfirmation) {
+                    Box(Modifier.size(21.dp).background(colors.leafSolid, CircleShape), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Check, null, Modifier.size(16.dp), tint = colors.leafInk)
+                    }
+                } else if (notice.isError) {
+                    Icon(Icons.Filled.ErrorOutline, null, Modifier.size(21.dp), tint = colors.crimsonSolid)
+                }
+                Text(
+                    text = notice.message,
+                    style = type.body,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.canvas,
+                    maxLines = if (notice.isError) Int.MAX_VALUE else 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}

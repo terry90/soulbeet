@@ -2950,11 +2950,9 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                         on_play: move |_| player.play_queue(queue.to_vec(), idx),
                                                         on_play_next: move |_| {
                                                             player.enqueue_next(t_next.clone());
-                                                            studio.show_toast(t.library_playing_next_toast(&t_next.title));
                                                         },
                                                         on_add_to_queue: move |_| {
                                                             player.enqueue_last(t_queue.clone());
-                                                            studio.show_toast(t.library_added_queue_toast(&t_queue.title));
                                                         },
                                                         on_add_to_playlist: move |_| {
                                                             studio.open_add_to_playlist(t_pl.title.clone(), vec![t_pl.id.clone()]);
@@ -3120,11 +3118,9 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                                 on_play: move |_| player.play_track(t_play.clone()),
                                                                 on_play_next: move |_| {
                                                                     player.enqueue_next(t_next.clone());
-                                                                    studio.show_toast(t.library_playing_next_toast(&t_next.title));
                                                                 },
                                                                 on_add_to_queue: move |_| {
                                                                     player.enqueue_last(t_queue.clone());
-                                                                    studio.show_toast(t.library_added_queue_toast(&t_queue.title));
                                                                 },
                                                                 on_add_to_playlist: move |_| {
                                                                     studio.open_add_to_playlist(t_pl.title.clone(), vec![t_pl.id.clone()]);
@@ -3171,11 +3167,9 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                                 on_play: move |_| player.play_queue(all_songs.clone(), idx),
                                                                 on_play_next: move |_| {
                                                                     player.enqueue_next(t_next.clone());
-                                                                    studio.show_toast(t.library_playing_next_toast(&t_next.title));
                                                                 },
                                                                 on_add_to_queue: move |_| {
                                                                     player.enqueue_last(t_queue.clone());
-                                                                    studio.show_toast(t.library_added_queue_toast(&t_queue.title));
                                                                 },
                                                                 on_add_to_playlist: move |_| {
                                                                     studio.open_add_to_playlist(t_pl.title.clone(), vec![t_pl.id.clone()]);

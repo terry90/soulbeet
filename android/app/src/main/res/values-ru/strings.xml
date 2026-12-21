@@ -188,24 +188,21 @@
     <string name="android_endless_refresh_cd">Обновить автоподбор</string>
     <string name="android_endless_title">Автоподбор</string>
     <string name="android_endless_title_count">Автоподбор · %1$d</string>
-    <string name="android_guard_active_body">Файл защищён на диске: подтверждение уберёт трек из избранного и скроет его из миксов (1★).</string>
     <string name="android_guard_active_upper">ЗАЩИТА ОТ УДАЛЕНИЯ</string>
     <string name="android_guard_album_blocked_body">Этот альбом сейчас нельзя удалить. Все файлы останутся на диске.</string>
     <string name="android_guard_album_delete_all_body">Подтверждение навсегда удалит %1$s из %2$s треков%3$s с диска и из библиотеки Beets. Это действие необратимо.</string>
     <string name="android_guard_album_delete_all_title">Удалить альбом навсегда?</string>
     <string name="android_guard_album_delete_partial_body">Подтверждение навсегда удалит %1$s из %2$s треков%3$s с диска и из Beets. Общие и недоступные треки останутся нетронутыми.</string>
     <string name="android_guard_album_delete_partial_title">Удалить треки альбома?</string>
-    <string name="android_guard_album_protect_body">Все треки этого альбома используются другими слушателями и останутся на диске. Подтверждение уберёт их из избранного и скроет из ваших миксов (всего: %1$s).</string>
     <string name="android_guard_album_shared_title">Общий альбом медиатеки</string>
     <string name="android_guard_album_unavailable_title">Удаление недоступно</string>
+    <string name="android_guard_check_failed">Не удалось проверить, слушает ли этот трек кто-то ещё.</string>
     <string name="android_guard_delete_track_btn">Удалить трек</string>
     <string name="android_guard_drop_body">Этот трек ещё на оценке в Обзоре. Если убрать его, он исчезнет из очереди на оценку через 5 секунд (можно отменить).</string>
     <string name="android_guard_drop_title">Убрать трек из обзора?</string>
     <string name="android_guard_drop_track_btn">Убрать трек</string>
     <string name="android_guard_hard_delete_body">Подтверждение навсегда удалит трек с диска и из библиотеки Beets через 5 секунд (можно отменить).</string>
-    <string name="android_guard_hide_mixes_btn">Скрыть из миксов</string>
     <string name="android_guard_in_playlists">Также в ваших плейлистах: %1$s</string>
-    <string name="android_guard_protected_listeners_body">Файл останется на диске для других слушателей: подтверждение уберёт трек из избранного и скроет его из миксов (1★).</string>
     <string name="android_guard_protected_listeners_upper">ЗАЩИЩЕНО ДРУГИМИ СЛУШАТЕЛЯМИ</string>
     <string name="android_guard_protected_title">Защищённый трек медиатеки</string>
     <string name="android_guard_remove_title">Удалить из медиатеки?</string>
@@ -1018,6 +1015,17 @@
     <string name="android_widget_tap_play_resume">Нажмите «Играть», чтобы продолжить</string>
     <string name="android_widget_your_library">Ваша медиатека</string>
     <string name="app_name">Soulbeet</string>
+    <plurals name="guard_album_protected_body">
+        <item quantity="one">Альбом останется в медиатеке. Вы уберёте из избранного %1$d трек и поставите ему 1 звезду.</item>
+        <item quantity="few">Альбом останется в медиатеке. Вы уберёте из избранного %1$d трека и поставите каждому 1 звезду.</item>
+        <item quantity="many">Альбом останется в медиатеке. Вы уберёте из избранного %1$d треков и поставите каждому 1 звезду.</item>
+        <item quantity="other">Альбом останется в медиатеке. Вы уберёте из избранного %1$d трека и поставите каждому 1 звезду.</item>
+    </plurals>
+    <string name="guard_hide_from_mixes">Скрыть из миксов</string>
+    <string name="guard_protected_body">Трек останется в медиатеке. Вы уберёте его из избранного и поставите ему 1 звезду.</string>
+    <string name="library_added_to_playlist_toast">Добавлено в «%1$s»</string>
+    <string name="library_created_playlist_toast">Плейлист «%1$s» создан</string>
+    <string name="modal_applying">Применение...</string>
     <string name="settings_advanced_changed">Показать изменённые настройки</string>
     <string name="settings_advanced_mixes">Миксы Обзора</string>
     <string name="settings_advanced_queue">Очередь и радио</string>
@@ -1061,6 +1069,20 @@
     <string name="settings_tab_general">Общие</string>
     <string name="settings_tab_library">Моя медиатека</string>
     <string name="settings_tab_system">Система</string>
+    <plurals name="share_added_n_queue">
+        <item quantity="one">Добавлен %1$d трек в очередь</item>
+        <item quantity="few">Добавлено %1$d трека в очередь</item>
+        <item quantity="many">Добавлено %1$d треков в очередь</item>
+        <item quantity="other">Добавлено %1$d треков в очередь</item>
+    </plurals>
+    <plurals name="share_added_n_up_next">
+        <item quantity="one">Добавлен %1$d трек следующим</item>
+        <item quantity="few">Добавлено %1$d трека следующими</item>
+        <item quantity="many">Добавлено %1$d треков следующими</item>
+        <item quantity="other">Добавлено %1$d треков следующими</item>
+    </plurals>
+    <string name="share_added_queue_single">Добавлено в очередь</string>
+    <string name="share_playing_next_single">Будет следующим</string>
     <string name="share_target_label">Импорт в Soulbeet</string>
     <plurals name="vibe_modal_song_count">
         <item quantity="one">%1$d трек</item>

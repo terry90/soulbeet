@@ -1598,17 +1598,9 @@ fn SessionHome(user_id: String) -> Element {
                                         on_play: move |_| player.play_queue(all_tracks.to_vec(), idx),
                                         on_play_next: move |_| {
                                             player.enqueue_next(t_next.clone());
-                                            studio.show_toast(
-                                                peek_translator(locale)
-                                                    .mix_detail_playing_next_toast(&t_next.title),
-                                            );
                                         },
                                         on_add_to_queue: move |_| {
                                             player.enqueue_last(t_queue.clone());
-                                            studio.show_toast(
-                                                peek_translator(locale)
-                                                    .mix_detail_added_queue_toast(&t_queue.title),
-                                            );
                                         },
                                         on_add_to_playlist: move |_| {
                                             studio.open_add_to_playlist(t_pl.title.clone(), vec![t_pl.id.clone()]);

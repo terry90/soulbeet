@@ -50,6 +50,7 @@ fn modal_open_script(id: &str) -> String {
 #[component]
 pub fn Modal(props: Props) -> Element {
     let t = use_i18n();
+    let notices = try_use_context::<crate::Notices>();
     let id = use_hook(|| format!("modal-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed)));
     // Set once the browser shows the dialog, which never happens on the server.
     let shown = use_hook(|| Rc::new(Cell::new(false)));
@@ -58,6 +59,9 @@ pub fn Modal(props: Props) -> Element {
         let (id, shown) = (id.clone(), shown.clone());
         move |_| {
             shown.set(true);
+            if let Some(notices) = notices {
+                notices.open_dialog(id.clone());
+            }
             document::eval(&modal_open_script(&id));
         }
     };
@@ -67,6 +71,9 @@ pub fn Modal(props: Props) -> Element {
         // still inert: close it first so focus can go back.
         use_drop(move || {
             if shown.get() {
+                if let Some(notices) = notices {
+                    notices.close_dialog(&id);
+                }
                 document::eval(&format!(
                     r#"const dialog = document.getElementById("{id}");
                     if (dialog && dialog.open) dialog.close();
@@ -91,6 +98,10 @@ pub fn Modal(props: Props) -> Element {
             event.prevent_default();
             props.on_close.call(());
         },
+
+        if let Some(notices) = notices {
+            crate::FloatingNotice { notices, dialog: id.clone() }
+        }
 
         // The area around the panel
         div {

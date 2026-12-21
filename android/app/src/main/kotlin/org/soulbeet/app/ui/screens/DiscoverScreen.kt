@@ -19,8 +19,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -124,7 +122,8 @@ import org.soulbeet.app.ui.components.MixSleeveBackdrop
 import org.soulbeet.app.ui.components.MixSleeveCard
 import org.soulbeet.app.ui.components.MixSleeveLayout
 import org.soulbeet.app.ui.components.PreparingStatusChip
-import org.soulbeet.app.ui.components.SheetNoticeBanner
+import org.soulbeet.app.ui.components.FloatingNotice
+import org.soulbeet.app.ui.components.SheetContent
 import org.soulbeet.app.ui.components.SlimSeasonalHeroStrip
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackRow
@@ -1707,12 +1706,8 @@ private fun AllMomentsSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding(),
-        ) {
+        FloatingNotice(state.notice, onDismissNotice)
+        SheetContent {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1933,12 +1928,6 @@ private fun AllMomentsSheet(
                     }
                 }
             }
-
-            SheetNoticeBanner(
-                notice = state.notice,
-                onDismiss = onDismissNotice,
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
         }
     }
 }
@@ -1980,12 +1969,8 @@ private fun TimeCapsulesSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding(),
-        ) {
+        FloatingNotice(state.notice, onDismissNotice)
+        SheetContent {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2194,12 +2179,6 @@ private fun TimeCapsulesSheet(
                     }
                 }
             }
-
-            SheetNoticeBanner(
-                notice = state.notice,
-                onDismiss = onDismissNotice,
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
         }
     }
 }
@@ -2353,7 +2332,10 @@ private fun TasteAndWeatherDialog(
                 Text(text = stringResource(R.string.android_discover_taste_weather), style = type.titleMd, color = colors.textPrimary)
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                     when {
                         !hasLoadedCultureProfile -> {
                             Row(

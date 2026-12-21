@@ -13,7 +13,7 @@ use shared::notifications::{ShareBatchDetailDto, ShareBatchTrackDto, ShareBatchT
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
     friendly_error, use_player, web_cover_art_url, ArtFallbackKind, CoverImage, IconAlertTriangle,
-    IconCheck, IconDisc3, IconListMusic, IconListPlus, IconLoader, IconMoreHorizontal, IconPlay,
+    IconDisc3, IconListMusic, IconListPlus, IconLoader, IconMoreHorizontal, IconPlay,
     IconRefreshCw, Modal, PlayerTrack, TrackIndex,
 };
 
@@ -268,40 +268,11 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
     let mut marked_read = use_signal(|| false);
     let mut poll_count = use_signal(|| 0u32);
     let mut fetch_tick = use_signal(|| 0u64);
-    let mut footer_feedback = use_signal(|| None::<String>);
-    let mut footer_feedback_gen = use_signal(|| 0u64);
-    let mut row_feedback = use_signal(|| None::<(String, String, u64)>);
     let mut open_row_menu = use_signal(|| None::<String>);
 
     let req_batch_id = request.batch_id.clone();
     let req_notif_id = request.notification_id.clone();
     let req_recipient_id = request.recipient_user_id.clone();
-
-    let mut show_footer_feedback = move |msg: String| {
-        let next_gen = footer_feedback_gen.peek().wrapping_add(1);
-        footer_feedback_gen.set(next_gen);
-        footer_feedback.set(Some(msg));
-        spawn(async move {
-            ui::sleep_ms(2600).await;
-            if *footer_feedback_gen.peek() == next_gen {
-                footer_feedback.set(None);
-            }
-        });
-    };
-
-    let mut show_row_feedback = move |share_id: String, label: &'static str| {
-        let next_gen = row_feedback
-            .peek()
-            .as_ref()
-            .map_or(1, |(_, _, g)| g.wrapping_add(1));
-        row_feedback.set(Some((share_id, label.to_string(), next_gen)));
-        spawn(async move {
-            ui::sleep_ms(2400).await;
-            if row_feedback.peek().as_ref().is_some_and(|(_, _, g)| *g == next_gen) {
-                row_feedback.set(None);
-            }
-        });
-    };
 
     // Fetch batch details (initial load + manual refresh + indexing poll ticks).
     let mut active_req_gen = use_signal(|| 0u64);
@@ -744,8 +715,6 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                         let share_id = track.share_id.clone();
                                         let is_ready = track.status == ShareBatchTrackStatus::Ready
                                             && track.song_id.is_some();
-                                        let row_badge = row_feedback()
-                                            .and_then(|(sid, lbl, _)| (sid == share_id).then_some(lbl));
                                         let menu_is_open =
                                             open_row_menu().as_deref() == Some(share_id.as_str());
                                         let dur_label = track.duration_s.map(format_duration_s);
@@ -761,10 +730,6 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                         let cover_row_next_mob = cover_art_id.clone();
                                         let cover_row_queue_mob = cover_art_id.clone();
                                         let sid_toggle = share_id.clone();
-                                        let sid_next = share_id.clone();
-                                        let sid_queue = share_id.clone();
-                                        let sid_next_mob = share_id.clone();
-                                        let sid_queue_mob = share_id.clone();
 
                                         rsx! {
                                             div {
@@ -792,23 +757,9 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                                 }
                                                             }
                                                         }
-                                                        if let Some(ref badge) = row_badge {
-                                                            div { class: "sm:hidden pt-0.5",
-                                                                span { class: "px-1.5 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/35 text-beet-leaf-text text-[10.5px] font-semibold inline-flex items-center gap-1 leading-none",
-                                                                    IconCheck { size: 10 }
-                                                                    "{badge}"
-                                                                }
-                                                            }
-                                                        }
                                                     }
 
-                                                    // Inline row status / feedback pill or actions
-                                                    if let Some(ref badge) = row_badge {
-                                                        span { class: "hidden sm:inline-flex px-2 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/35 text-beet-leaf-text text-[11px] font-semibold shrink-0 items-center gap-1",
-                                                            IconCheck { size: 11 }
-                                                            "{badge}"
-                                                        }
-                                                    } else if track.status == ShareBatchTrackStatus::Indexing {
+                                                    if track.status == ShareBatchTrackStatus::Indexing {
                                                         span { class: "px-2 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text text-[11px] font-medium shrink-0",
                                                             "{t.share_finishing_up()}"
                                                         }
@@ -859,7 +810,6 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                                 onclick: move |_| {
                                                                     let t_item = t_for_next.clone();
                                                                     let cov = cover_row_next.clone();
-                                                                    let sid = sid_next.clone();
                                                                     action_busy.set(true);
                                                                     spawn(async move {
                                                                         let hydrated = hydrate_ready_tracks(
@@ -872,7 +822,6 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                                         action_busy.set(false);
                                                                         if let Some(pt) = hydrated.into_iter().next() {
                                                                             player.enqueue_next(pt);
-                                                                            show_row_feedback(sid, t.share_up_next_pill());
                                                                         }
                                                                     });
                                                                 },
@@ -887,7 +836,6 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                                 onclick: move |_| {
                                                                     let t_item = t_for_queue.clone();
                                                                     let cov = cover_row_queue.clone();
-                                                                    let sid = sid_queue.clone();
                                                                     action_busy.set(true);
                                                                     spawn(async move {
                                                                         let hydrated = hydrate_ready_tracks(
@@ -900,7 +848,6 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                                         action_busy.set(false);
                                                                         if let Some(pt) = hydrated.into_iter().next() {
                                                                             player.enqueue_last(pt);
-                                                                            show_row_feedback(sid, t.share_queued_pill());
                                                                         }
                                                                     });
                                                                 },
@@ -937,7 +884,6 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                                 open_row_menu.set(None);
                                                                 let t_item = t_for_next_mob.clone();
                                                                 let cov = cover_row_next_mob.clone();
-                                                                let sid = sid_next_mob.clone();
                                                                 action_busy.set(true);
                                                                 spawn(async move {
                                                                     let hydrated = hydrate_ready_tracks(
@@ -950,7 +896,6 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                                     action_busy.set(false);
                                                                     if let Some(pt) = hydrated.into_iter().next() {
                                                                         player.enqueue_next(pt);
-                                                                        show_row_feedback(sid, t.share_up_next_pill());
                                                                     }
                                                                 });
                                                             },
@@ -965,7 +910,6 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                                 open_row_menu.set(None);
                                                                 let t_item = t_for_queue_mob.clone();
                                                                 let cov = cover_row_queue_mob.clone();
-                                                                let sid = sid_queue_mob.clone();
                                                                 action_busy.set(true);
                                                                 spawn(async move {
                                                                     let hydrated = hydrate_ready_tracks(
@@ -978,7 +922,6 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                                     action_busy.set(false);
                                                                     if let Some(pt) = hydrated.into_iter().next() {
                                                                         player.enqueue_last(pt);
-                                                                        show_row_feedback(sid, t.share_queued_pill());
                                                                     }
                                                                 });
                                                             },
@@ -1011,17 +954,6 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
             } else {
                 rsx! {
                     div { class: "space-y-2",
-                        // Inline Top-Layer confirmation pill (visible inside `<dialog>` above page toasts)
-                        if let Some(msg) = footer_feedback() {
-                            div {
-                                role: "status",
-                                aria_live: "polite",
-                                class: "px-3 py-1.5 rounded-[8px] bg-beet-leaf-surface border border-beet-leaf-solid/35 text-beet-leaf-text text-[12.5px] font-medium flex items-center justify-center gap-1.5",
-                                IconCheck { size: 13 }
-                                span { "{msg}" }
-                            }
-                        }
-
                         // Primary full-width Play Now / Play All
                         button {
                             r#type: "button",
@@ -1088,12 +1020,10 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                             1 => {
                                                 if let Some(pt) = hydrated.into_iter().next() {
                                                     player.enqueue_next(pt);
-                                                    show_footer_feedback(t.share_playing_next_single().to_string());
                                                 }
                                             }
                                             _ => {
                                                 player.enqueue_next_batch(hydrated);
-                                                show_footer_feedback(t.share_added_n_up_next(n as u64));
                                             }
                                         }
                                     });
@@ -1125,12 +1055,10 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                             1 => {
                                                 if let Some(pt) = hydrated.into_iter().next() {
                                                     player.enqueue_last(pt);
-                                                    show_footer_feedback(t.share_added_queue_single().to_string());
                                                 }
                                             }
                                             _ => {
                                                 player.enqueue_last_batch(hydrated);
-                                                show_footer_feedback(t.share_added_n_queue(n as u64));
                                             }
                                         }
                                     });

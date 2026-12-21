@@ -160,7 +160,6 @@ fn DesktopShell() -> Element {
     let controlled_device_id = studio.controlled_device_id.read().clone();
     let mini_open = (studio.mini_player_open)();
     let pending_drop_active = studio.pending_drops.read().active().cloned();
-    let status_toast = studio.status_toast.read().clone();
     let guard_modal_track = studio.guard_modal_track.read().clone();
     let guard_preview = studio.guard_preview.read().clone();
     let guard_loading = (studio.guard_loading)();
@@ -173,13 +172,6 @@ fn DesktopShell() -> Element {
     let mut save_queue_ids = use_signal(|| None::<Vec<String>>);
     let mut shortcuts_open = use_signal(|| false);
     let mut settings_target = use_signal(|| None::<SettingsTarget>);
-    let mut status_toast_gen = use_signal(|| 0u64);
-    use_effect(move || {
-        if studio.status_toast.read().is_some() {
-            let next = status_toast_gen.peek().wrapping_add(1);
-            status_toast_gen.set(next);
-        }
-    });
 
     // Auto-fetch Track Sound Profile (online with offline client-core fallback) whenever
     // the Inspector tab is open and the target track changes.
@@ -548,15 +540,11 @@ fn DesktopShell() -> Element {
                         player.play_track(track);
                     })),
                     on_play_next_inspected: Some(EventHandler::new(move |track: ui::PlayerTrack| {
-                        let title = track.title.clone();
                         player.enqueue_next(track);
-                        studio.show_notice(t.library_playing_next_toast(&title));
                     })),
                     on_add_to_queue_inspected: Some(EventHandler::new(
                         move |track: ui::PlayerTrack| {
-                            let title = track.title.clone();
                             player.enqueue_last(track);
-                            studio.show_notice(t.library_added_queue_toast(&title));
                         },
                     )),
                     on_artist_click: Some(EventHandler::new(move |artist: String| {
@@ -574,9 +562,7 @@ fn DesktopShell() -> Element {
                             .filter(|id| !id.trim().is_empty())
                             .collect();
                         if ids.is_empty() {
-                            studio
-                                .status_toast
-                                .set(Some(t.playlists_no_playable_queue().into()));
+                            studio.notices.show(t.playlists_no_playable_queue().into());
                         } else {
                             save_queue_ids.set(Some(ids));
                         }
@@ -686,7 +672,7 @@ fn DesktopShell() -> Element {
                 },
             }
 
-            // Floating 5-second Undo Snackbar for Pending Discovery Drops (or brief status toast)
+            // Keep the actionable Undo control separate from passive confirmations.
             if let Some(pending) = pending_drop_active {
                 {
                     let key_id = pending.key.clone();
@@ -703,18 +689,8 @@ fn DesktopShell() -> Element {
                         }
                     }
                 }
-            } else if let Some(msg) = status_toast {
-                div { class: "fixed bottom-[152px] lg:bottom-24 left-1/2 -translate-x-1/2 z-50 px-4 w-full max-w-md",
-                    UndoSnackbar {
-                        message: msg,
-                        action_label: t.modal_ok().to_string(),
-                        duration_ms: 3500,
-                        key_id: Some(format!("status-toast-{}", status_toast_gen())),
-                        on_undo: move |_| studio.status_toast.set(None),
-                        on_dismiss: move |_| studio.status_toast.set(None),
-                    }
-                }
             }
+            ui::FloatingNotice { notices: studio.notices }
 
             // Shared Add-to-Playlist Picker Modal
             if let Some(track) = studio.add_to_playlist_track.read().clone() {

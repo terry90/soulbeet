@@ -2615,7 +2615,7 @@ pub struct DesktopStudio {
     pub inspector_sound_profile_error: Signal<Option<String>>,
     pub inspector_sound_profile_offline: Signal<bool>,
     pub sound_profile_req_id: Signal<Arc<AtomicU64>>,
-    pub status_toast: Signal<Option<String>>,
+    pub notices: ui::Notices,
     pub library_revision: Signal<u64>,
     pub mpv_cmd_tx: Signal<Option<mpsc::Sender<MpvCommand>>>,
     pub mpv_error: Signal<Option<String>>,
@@ -3048,11 +3048,12 @@ impl DesktopStudio {
     }
 
     pub fn open_add_to_playlist(&mut self, track: PlayerTrack) {
+        self.notices.clear_confirmation();
         self.add_to_playlist_track.set(Some(track));
     }
 
     pub fn show_notice(&mut self, message: impl Into<String>) {
-        self.status_toast.set(Some(message.into()));
+        self.notices.show(message.into());
     }
 
     /// Returns `true` when a Soulbeet server URL is configured (reactive read).
@@ -3334,7 +3335,7 @@ impl DesktopStudio {
     ) {
         let playable = filter_tracks_for_offline_play(tracks, player.offline_only());
         if playable.is_empty() {
-            self.status_toast.set(Some(t.home_no_playable_playlist_toast(t.library_tab_starred())));
+            self.notices.show(t.home_no_playable_playlist_toast(t.library_tab_starred()));
             return;
         }
         match action {
@@ -3376,11 +3377,11 @@ impl DesktopStudio {
         let offline = player.offline_only();
         let (filtered, idx) = collection_queue(tracks, offline, start_index);
         if filtered.is_empty() {
-            self.status_toast.set(Some(if offline {
+            self.notices.show(if offline {
                 format!("No tracks in \"{label}\" are cached offline: pin it first")
             } else {
                 format!("No playable tracks in \"{label}\"")
-            }));
+            });
             return;
         }
         player.play_queue(filtered, idx);
@@ -3410,11 +3411,11 @@ impl DesktopStudio {
         let offline = player.offline_only();
         let filtered = filter_tracks_for_offline_play(tracks, offline);
         if filtered.is_empty() {
-            self.status_toast.set(Some(if offline {
+            self.notices.show(if offline {
                 format!("No tracks in \"{label}\" are cached offline: pin it first")
             } else {
                 format!("No playable tracks in \"{label}\"")
-            }));
+            });
             return;
         }
         player.play_queue_shuffled(filtered);
@@ -3957,7 +3958,6 @@ impl DesktopStudio {
                         song_ids: vec![track.id],
                     },
                 );
-                self.show_notice(format!("Queued next on {remote_name}"));
             }
             PlayerCommand::EnqueueLast(track) => {
                 if track.id.trim().is_empty() {
@@ -3969,7 +3969,6 @@ impl DesktopStudio {
                         song_ids: vec![track.id],
                     },
                 );
-                self.show_notice(format!("Added to queue on {remote_name}"));
             }
             PlayerCommand::EnqueueNextBatch(tracks) => {
                 let song_ids: Vec<String> = tracks
@@ -3980,17 +3979,10 @@ impl DesktopStudio {
                 if song_ids.is_empty() {
                     return;
                 }
-                let n = song_ids.len();
                 self.send_remote_connect_command(
                     target_id,
                     ConnectCommandDto::EnqueueNext { song_ids },
                 );
-                let msg = if n == 1 {
-                    format!("Queued next on {remote_name}")
-                } else {
-                    format!("Queued {n} tracks next on {remote_name}")
-                };
-                self.show_notice(msg);
             }
             PlayerCommand::EnqueueLastBatch(tracks) => {
                 let song_ids: Vec<String> = tracks
@@ -4001,17 +3993,10 @@ impl DesktopStudio {
                 if song_ids.is_empty() {
                     return;
                 }
-                let n = song_ids.len();
                 self.send_remote_connect_command(
                     target_id,
                     ConnectCommandDto::EnqueueLast { song_ids },
                 );
-                let msg = if n == 1 {
-                    format!("Added to queue on {remote_name}")
-                } else {
-                    format!("Added {n} tracks to queue on {remote_name}")
-                };
-                self.show_notice(msg);
             }
             PlayerCommand::RemoveFromQueue(idx) => {
                 let remote_index = self.remote_index_for_row(&target_id, idx);
@@ -5323,9 +5308,7 @@ impl DesktopStudio {
                                     }
                                     studio_sync.refresh_cache_and_playlists().await;
                                     studio_sync.bump_library();
-                                    studio_sync
-                                        .status_toast
-                                        .set(Some(format_imported_tracks_toast(&titles)));
+                                    studio_sync.notices.show(format_imported_tracks_toast(&titles));
                                 });
                             }
                             Ok(TransferEvent::AcquireAndPlay(acq_ev)) => {
@@ -5436,7 +5419,7 @@ impl DesktopStudio {
                                 } else {
                                     format!("{}: {}", notification.title, notification.body)
                                 };
-                                studio.status_toast.set(Some(summary));
+                                studio.notices.show(summary);
                             }
                             Ok(TransferEvent::DiscoveryProgress(progress)) => {
                                 let prev = studio.discovery_progress.peek().clone();
@@ -5550,13 +5533,11 @@ impl DesktopStudio {
         let Some(core) = self.core.peek().clone() else {
             return;
         };
-        let mut studio = *self;
+        let studio = *self;
         spawn(async move {
             match core.cancel_download(&id, &source, backend.as_deref()).await {
-                Ok(()) => studio.status_toast.set(Some("Transfer cancelled.".into())),
-                Err(err) => studio
-                    .status_toast
-                    .set(Some(format!("Could not cancel transfer: {err}"))),
+                Ok(()) => studio.notices.show("Transfer cancelled.".into()),
+                Err(err) => studio.notices.show(format!("Could not cancel transfer: {err}")),
             }
         });
     }
@@ -5574,15 +5555,11 @@ impl DesktopStudio {
         let Some(core) = self.core.peek().clone() else {
             return;
         };
-        let mut studio = *self;
+        let studio = *self;
         spawn(async move {
             match core.resolve_import_choice(&item, choice).await {
-                Ok(()) => studio
-                    .status_toast
-                    .set(Some("Re-running import with your selection...".into())),
-                Err(err) => studio
-                    .status_toast
-                    .set(Some(format!("Could not apply match choice: {err}"))),
+                Ok(()) => studio.notices.show("Re-running import with your selection...".into()),
+                Err(err) => studio.notices.show(format!("Could not apply match choice: {err}")),
             }
         });
     }
@@ -5591,13 +5568,11 @@ impl DesktopStudio {
         let Some(core) = self.core.peek().clone() else {
             return;
         };
-        let mut studio = *self;
+        let studio = *self;
         spawn(async move {
             match core.discard_transfers(&items).await {
-                Ok(()) => studio.status_toast.set(Some("Transfer removed.".into())),
-                Err(err) => studio
-                    .status_toast
-                    .set(Some(format!("Could not discard transfer: {err}"))),
+                Ok(()) => studio.notices.show("Transfer removed.".into()),
+                Err(err) => studio.notices.show(format!("Could not discard transfer: {err}")),
             }
         });
     }
@@ -5943,7 +5918,7 @@ impl DesktopStudio {
                     }
                 }
                 studio.push_mini_snapshot(player);
-                studio.status_toast.set(Some(format!("Keep failed: {err}")));
+                studio.notices.show(format!("Keep failed: {err}"));
                 return;
             }
             player
@@ -5952,10 +5927,10 @@ impl DesktopStudio {
                 .finalize_promoted_discovery(&song_id, disc_id.as_deref());
             studio.finalize_inspected_promoted_discovery(&song_id, disc_id.as_deref());
             studio.push_mini_snapshot(player);
-            studio.status_toast.set(Some(format!(
+            studio.notices.show(format!(
                 "Kept \"{}\" in permanent library",
                 track.title
-            )));
+            ));
             studio.finish_curation(&core, &guard_keys).await;
         });
     }
@@ -6124,9 +6099,7 @@ impl DesktopStudio {
                     }
                 }
                 studio.push_mini_snapshot(player);
-                studio
-                    .status_toast
-                    .set(Some(format!("Star update failed: {err}")));
+                studio.notices.show(format!("Star update failed: {err}"));
                 return;
             }
             if promoted {
@@ -6221,9 +6194,7 @@ impl DesktopStudio {
                     }
                 }
                 studio.push_mini_snapshot(player);
-                studio
-                    .status_toast
-                    .set(Some(format!("Rating update failed: {err}")));
+                studio.notices.show(format!("Rating update failed: {err}"));
                 return;
             }
             studio.finish_curation(&core, &[]).await;
@@ -6258,8 +6229,7 @@ impl DesktopStudio {
 
     pub fn undo_active_drop(&mut self) {
         if let Some(item) = self.pending_drops.write().undo_active() {
-            self.status_toast
-                .set(Some(format!("Restored \"{}\"", item.title)));
+            self.notices.show(format!("Restored \"{}\"", item.title));
         }
     }
 
@@ -6297,9 +6267,7 @@ impl DesktopStudio {
                 }
                 Err(err) => {
                     studio.pending_drops.write().restore_failed(&item);
-                    studio
-                        .status_toast
-                        .set(Some(format!("Failed to drop \"{}\": {err}", item.title)));
+                    studio.notices.show(format!("Failed to drop \"{}\": {err}", item.title));
                 }
             }
         });
@@ -6351,10 +6319,10 @@ impl DesktopStudio {
                     .await;
                 match res {
                     Ok(_) => {
-                        studio.status_toast.set(Some(format!(
+                        studio.notices.show(format!(
                             "Kept file for other listeners: unstarred & hidden \"{}\"",
                             track.title
-                        )));
+                        ));
                         studio.bump_library();
                         studio.refresh_outbox_counts().await;
                         if !core.is_offline_only() {
@@ -6363,9 +6331,7 @@ impl DesktopStudio {
                         }
                     }
                     Err(err) => {
-                        studio
-                            .status_toast
-                            .set(Some(format!("Failed to hide track: {err}")));
+                        studio.notices.show(format!("Failed to hide track: {err}"));
                     }
                 }
             });
@@ -6388,9 +6354,7 @@ impl DesktopStudio {
                 .await;
             match res {
                 Ok(_) => {
-                    studio
-                        .status_toast
-                        .set(Some(format!("Queued removal for \"{}\"", track.title)));
+                    studio.notices.show(format!("Queued removal for \"{}\"", track.title));
                     studio.bump_library();
                     studio.refresh_outbox_counts().await;
                     if !core.is_offline_only() {
@@ -6399,9 +6363,7 @@ impl DesktopStudio {
                     }
                 }
                 Err(err) => {
-                    studio
-                        .status_toast
-                        .set(Some(format!("Remove failed: {err}")));
+                    studio.notices.show(format!("Remove failed: {err}"));
                 }
             }
         });
@@ -6529,14 +6491,13 @@ impl DesktopStudio {
     ) {
         let cfg = self.config.peek().clone();
         if cfg.offline_only {
-            self.status_toast
-                .set(Some("Disable Offline Only mode to acquire catalog tracks.".into()));
+            self.notices.show("Disable Offline Only mode to acquire catalog tracks.".into());
             return;
         }
         let Some(base) = cfg.soulbeet_base_url.clone() else {
-            self.status_toast.set(Some(
+            self.notices.show(
                 "Connect a Soulbeet server in Settings to use Acquire & Play.".into(),
-            ));
+            );
             return;
         };
         let row_key = remote_track_acquire_key(&remote);
@@ -6631,15 +6592,15 @@ impl DesktopStudio {
                                     studio.controlled_device_id.peek().as_deref(),
                                 ) {
                                     player.play_track(track);
-                                    studio.status_toast.set(Some(format!(
+                                    studio.notices.show(format!(
                                         "Already in library: playing \"{}\"",
                                         remote.title
-                                    )));
+                                    ));
                                 } else {
-                                    studio.status_toast.set(Some(format!(
+                                    studio.notices.show(format!(
                                         "Ready in library: \"{}\"",
                                         remote.title
-                                    )));
+                                    ));
                                 }
                             }
                             AcquireAndPlayInitialStatus::Started { backend_ids, .. } => {
@@ -6656,10 +6617,10 @@ impl DesktopStudio {
                                         requested_device_id: requested_device_id.clone(),
                                     },
                                 );
-                                studio.status_toast.set(Some(format!(
+                                studio.notices.show(format!(
                                     "Acquiring \"{}\": tracking live in Activity",
                                     remote.title
-                                )));
+                                ));
                                 // Start live `/api/downloads/updates` tracking only when no
                                 // Desktop supervisor is already running so we never tear down
                                 // `TransfersClient`'s active reconnect loop.
@@ -6736,14 +6697,13 @@ impl DesktopStudio {
     pub fn download_remote_album(&mut self, album: RemoteCatalogAlbum) {
         let cfg = self.config.peek().clone();
         if cfg.offline_only {
-            self.status_toast
-                .set(Some("Disable Offline Only mode to download catalog albums.".into()));
+            self.notices.show("Disable Offline Only mode to download catalog albums.".into());
             return;
         }
         let Some(core) = self.core.peek().clone() else {
-            self.status_toast.set(Some(
+            self.notices.show(
                 "Connect a Soulbeet server in Settings to download albums.".into(),
-            ));
+            );
             return;
         };
         let album_key = remote_album_download_key(&album);
@@ -6776,10 +6736,10 @@ impl DesktopStudio {
                         .downloading_albums
                         .write()
                         .insert(album_key.clone(), queued_state.clone());
-                    studio.status_toast.set(Some(format!(
+                    studio.notices.show(format!(
                         "Queued \"{}\" in Activity",
                         album.title
-                    )));
+                    ));
                     tokio::time::sleep(Duration::from_secs(6)).await;
                     let mut map = studio.downloading_albums.write();
                     if map.get(&album_key) == Some(&queued_state) {
@@ -6792,9 +6752,7 @@ impl DesktopStudio {
                         album_key,
                         RemoteAlbumDownloadState::Failed(msg.clone()),
                     );
-                    studio
-                        .status_toast
-                        .set(Some(format!("Album download failed: {msg}")));
+                    studio.notices.show(format!("Album download failed: {msg}"));
                 }
             }
         });
@@ -6804,8 +6762,7 @@ impl DesktopStudio {
     pub fn steer_seasonal_pack(&mut self, slug: String, steering: CultureSteering) {
         let cfg = self.config.peek().clone();
         if cfg.offline_only {
-            self.status_toast
-                .set(Some("Steering saved locally (offline mode).".into()));
+            self.notices.show("Steering saved locally (offline mode).".into());
             return;
         }
         let Some(base) = cfg.soulbeet_base_url.clone() else {
@@ -6830,10 +6787,10 @@ impl DesktopStudio {
             match req.send().await {
                 Ok(resp) if resp.status().is_success() => {
                     if let Ok(summary) = resp.json::<ContextualMixSummary>().await {
-                        studio.status_toast.set(Some(format!(
+                        studio.notices.show(format!(
                             "Updated seasonal mix steering ({} tracks)",
                             summary.track_count
-                        )));
+                        ));
                     }
                     studio.sync_now(false);
                 }
@@ -6861,9 +6818,7 @@ impl DesktopStudio {
         }
         let cfg = studio.config.peek().clone();
         if cfg.offline_only {
-            studio
-                .status_toast
-                .set(Some("Disable Offline Only mode to refresh discovery.".into()));
+            studio.notices.show("Disable Offline Only mode to refresh discovery.".into());
             return;
         }
         let Some(base) = cfg
@@ -6871,9 +6826,9 @@ impl DesktopStudio {
             .clone()
             .filter(|u| !u.trim().is_empty())
         else {
-            studio.status_toast.set(Some(
+            studio.notices.show(
                 "Connect a Soulbeet server in Settings to generate new discovery tracks.".into(),
-            ));
+            );
             return;
         };
         let auth = cfg.soulbeet_auth();
@@ -6926,7 +6881,7 @@ impl DesktopStudio {
                                 studio.discovery_progress_label.set(None);
                                 studio.discovery_progress_pct.set(None);
                                 studio.discovery_refresh_error.set(Some(msg.clone()));
-                                studio.status_toast.set(Some(msg));
+                                studio.notices.show(msg);
                             }
                             return;
                         }
@@ -6938,7 +6893,7 @@ impl DesktopStudio {
                             studio.discovery_progress_label.set(None);
                             studio.discovery_progress_pct.set(None);
                             studio.discovery_refresh_error.set(Some(msg.clone()));
-                            studio.status_toast.set(Some(msg));
+                            studio.notices.show(msg);
                         }
                         return;
                     }
@@ -6985,9 +6940,9 @@ impl DesktopStudio {
                                     studio.discovery_progress_label.set(None);
                                     studio.discovery_progress_pct.set(None);
                                     studio.discovery_refresh_error.set(None);
-                                    studio.status_toast.set(Some(format!(
+                                    studio.notices.show(format!(
                                         "Discovery refreshed: {total_new} new {noun}. Syncing library..."
-                                    )));
+                                    ));
                                     studio.spawn_refresh_contextual_mixes();
                                     studio.sync_now(false);
                                     return;
@@ -7008,7 +6963,7 @@ impl DesktopStudio {
                                     studio.discovery_progress_label.set(None);
                                     studio.discovery_progress_pct.set(None);
                                     studio.discovery_refresh_error.set(Some(msg.clone()));
-                                    studio.status_toast.set(Some(msg));
+                                    studio.notices.show(msg);
                                     return;
                                 }
                             }
@@ -7043,7 +6998,7 @@ impl DesktopStudio {
                             studio.discovery_progress_label.set(None);
                             studio.discovery_progress_pct.set(None);
                             studio.discovery_refresh_error.set(Some(err.clone()));
-                            studio.status_toast.set(Some(err));
+                            studio.notices.show(err);
                             return;
                         }
                     }
@@ -7096,8 +7051,7 @@ impl DesktopStudio {
             return;
         };
         if core.is_offline_only() {
-            self.status_toast
-                .set(Some("Disable Offline Only mode to sync library".into()));
+            self.notices.show("Disable Offline Only mode to sync library".into());
             return;
         }
         if self.sync_status.peek().syncing {
@@ -7137,10 +7091,10 @@ impl DesktopStudio {
                     studio.refresh_cache_and_playlists().await;
                     studio.spawn_refresh_contextual_mixes();
                     studio.bump_library();
-                    studio.status_toast.set(Some(format!(
+                    studio.notices.show(format!(
                         "Synced {} tracks, {} albums, {} playlists",
                         report.tracks_synced, report.albums_synced, report.playlists_synced
-                    )));
+                    ));
                     studio.refresh_pinned_downloads(core, None);
                 }
                 Err(err) => {
@@ -7148,7 +7102,7 @@ impl DesktopStudio {
                     let mut st = studio.sync_status.write();
                     st.syncing = false;
                     st.last_error = Some(err.to_string());
-                    studio.status_toast.set(Some(format!("Sync failed: {err}")));
+                    studio.notices.show(format!("Sync failed: {err}"));
                 }
             }
         });
@@ -7268,7 +7222,7 @@ impl DesktopStudio {
             match result {
                 Ok(missing_ids) => {
                     let total = missing_ids.len();
-                    studio.status_toast.set(Some(if total == 0 {
+                    studio.notices.show(if total == 0 {
                         format!("“{label}” is available offline")
                     } else if core.is_offline_only() {
                         format!("Pinned “{label}”. Go online to download the music.")
@@ -7276,7 +7230,7 @@ impl DesktopStudio {
                         format!("Downloading one song from “{label}”")
                     } else {
                         format!("Downloading {total} songs from “{label}”")
-                    }));
+                    });
                     studio.refresh_pin_state(&core).await;
                     if total > 0 && studio.is_current_core(&core) && !core.is_offline_only() {
                         studio.refresh_pinned_downloads(core, Some((target, label)));
@@ -7498,7 +7452,6 @@ impl DesktopStudio {
         enqueue_next: bool,
     ) {
         let core_opt = self.core.peek().clone();
-        let mut studio = *self;
         spawn(async move {
             let mut cached_ids: HashSet<String> = HashSet::new();
             let mut pt = None;
@@ -7516,10 +7469,8 @@ impl DesktopStudio {
             let track = pt.unwrap_or_else(|| {
                 crate::vibe_api::similar_track_to_desktop_player_track(&sim, &cached_ids)
             });
-            let title = track.title.clone();
             if enqueue_next {
                 player.enqueue_next(track);
-                studio.status_toast.set(Some(format!("Playing \"{title}\" next")));
             } else {
                 player.play_track(track);
             }
@@ -7579,20 +7530,20 @@ impl DesktopStudio {
             if is_current {
                 let count = similar_tracks.len();
                 player.replace_upcoming(similar_tracks);
-                studio.status_toast.set(Some(format!(
+                studio.notices.show(format!(
                     "Drifting from {} ({count} similar tracks queued)",
                     track.title
-                )));
+                ));
             } else {
                 let mut queue = Vec::with_capacity(similar_tracks.len() + 1);
                 queue.push(track.clone());
                 queue.extend(similar_tracks);
                 let count = queue.len();
                 player.play_queue(queue, 0);
-                studio.status_toast.set(Some(format!(
+                studio.notices.show(format!(
                     "Drifting from {} ({count} tracks)",
                     track.title
-                )));
+                ));
             }
         });
     }
@@ -7600,9 +7551,9 @@ impl DesktopStudio {
     pub fn play_contextual_mix_by_slug(&mut self, player: PlayerContext, slug: String) {
         let cfg = self.config.peek().clone();
         if cfg.offline_only || player.offline_only() {
-            self.status_toast.set(Some(
+            self.notices.show(
                 "Disable Offline Only mode to stream a Living Mix from your server.".into(),
-            ));
+            );
             return;
         }
         let Some(base) = cfg
@@ -7612,14 +7563,13 @@ impl DesktopStudio {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
         else {
-            self.status_toast
-                .set(Some("Connect a Soulbeet server to play Living Mixes.".into()));
+            self.notices.show("Connect a Soulbeet server to play Living Mixes.".into());
             return;
         };
         let auth = cfg.soulbeet_auth();
         let client = self.http_client();
         let core_opt = self.core.peek().clone();
-        let mut studio = *self;
+        let studio = *self;
         spawn(async move {
             match crate::vibe_api::fetch_contextual_mix_playlist(&client, &base, auth.as_ref(), &slug).await {
                 Ok(pl) => {
@@ -7639,9 +7589,9 @@ impl DesktopStudio {
                         .map(|t| crate::vibe_api::contextual_track_to_desktop_player_track(t, &cached_ids))
                         .collect();
                     if tracks.is_empty() {
-                        studio.status_toast.set(Some(
+                        studio.notices.show(
                             "No matching songs in this Living Mix yet.".into(),
-                        ));
+                        );
                     } else {
                         let count = tracks.len();
                         let title = ui::format_mix_title(&pl.summary);
@@ -7650,15 +7600,11 @@ impl DesktopStudio {
                             Some(pl.summary.slug.clone()),
                             pl.summary.navidrome_playlist_id.clone(),
                         );
-                        studio
-                            .status_toast
-                            .set(Some(format!("Playing {title} ({count} songs)")));
+                        studio.notices.show(format!("Playing {title} ({count} songs)"));
                     }
                 }
                 Err(err) => {
-                    studio
-                        .status_toast
-                        .set(Some(format!("Could not load mix: {err}")));
+                    studio.notices.show(format!("Could not load mix: {err}"));
                 }
             }
         });
@@ -7723,14 +7669,23 @@ impl DesktopStudio {
     }
 
     pub fn send_remote_connect_command(&self, target_device_id: String, cmd: ConnectCommandDto) {
-        let Some(core) = self.core.peek().clone() else {
+        let queued = match &cmd {
+            ConnectCommandDto::EnqueueNext { song_ids } => Some(self.notices.pending_queue(true, song_ids.len())),
+            ConnectCommandDto::EnqueueLast { song_ids } => Some(self.notices.pending_queue(false, song_ids.len())),
+            _ => None,
+        };
+        let Some(core) = self.core.peek().clone().filter(|core| !core.is_offline_only()) else {
+            if let Some(complete) = queued {
+                complete(false);
+            }
             return;
         };
-        if core.is_offline_only() {
-            return;
-        }
         spawn(async move {
-            if let Err(err) = core.connect_send_command(target_device_id, cmd).await {
+            let sent = core.connect_send_command(target_device_id, cmd).await;
+            if let Some(complete) = queued {
+                complete(sent.is_ok());
+            }
+            if let Err(err) = sent {
                 tracing::debug!("Failed to send remote Connect command: {err}");
             }
         });
@@ -8290,6 +8245,7 @@ impl DesktopStudio {
     }
 
     pub fn disconnect_server(&mut self, player: PlayerContext) {
+        self.notices.clear();
         self.endless_sync.set(EndlessSync::Unavailable);
         self.endless_settings_gen.peek().fetch_add(1, Ordering::SeqCst);
         // An undoable drop must not enter the shared outbox during a switch of accounts.
@@ -8391,8 +8347,7 @@ impl DesktopStudio {
     fn playlist_endpoint_context(&mut self) -> Option<(String, Option<SoulbeetAuth>, reqwest::Client)> {
         let cfg = self.config.peek().clone();
         if cfg.offline_only {
-            self.status_toast
-                .set(Some("Disable Offline Only mode to edit playlists.".into()));
+            self.notices.show("Disable Offline Only mode to edit playlists.".into());
             return None;
         }
         let Some(base) = cfg
@@ -8400,9 +8355,9 @@ impl DesktopStudio {
             .clone()
             .filter(|u| !u.trim().is_empty())
         else {
-            self.status_toast.set(Some(
+            self.notices.show(
                 "Connect a Soulbeet server in Settings to manage playlists.".into(),
-            ));
+            );
             return None;
         };
         Some((base, cfg.soulbeet_auth(), self.http_client()))
@@ -8423,8 +8378,7 @@ impl DesktopStudio {
         }
         let trimmed = name.trim().to_string();
         if trimmed.is_empty() {
-            self.status_toast
-                .set(Some("Playlist name cannot be empty.".into()));
+            self.notices.show("Playlist name cannot be empty.".into());
             return;
         }
         let Some((base, auth, client)) = self.playlist_endpoint_context() else {
@@ -8471,17 +8425,16 @@ impl DesktopStudio {
                             {
                                 studio.selected_playlist_id.set(Some(created_id));
                             }
-                            studio.status_toast.set(Some(format!(
-                                "Created playlist \"{created_name}\""
-                            )));
+                            let t = studio.settings_translator();
+                            studio.notices.confirm(t.library_created_playlist_toast(&created_name));
                             if let Some(cb) = on_success {
                                 cb.call(());
                             }
                         }
                         Err(err) => {
-                            studio.status_toast.set(Some(format!(
+                            studio.notices.show(format!(
                                 "Playlist created, but failed to decode response: {err}"
-                            )));
+                            ));
                             studio.sync_now(false);
                             if let Some(cb) = on_success {
                                 cb.call(());
@@ -8493,14 +8446,10 @@ impl DesktopStudio {
                     let status = resp.status().as_u16();
                     let body = resp.text().await.unwrap_or_default();
                     let (msg, _) = parse_server_error_message(&body, status);
-                    studio
-                        .status_toast
-                        .set(Some(format!("Could not create playlist: {msg}")));
+                    studio.notices.show(format!("Could not create playlist: {msg}"));
                 }
                 Err(err) => {
-                    studio
-                        .status_toast
-                        .set(Some(format!("Could not create playlist: {err}")));
+                    studio.notices.show(format!("Could not create playlist: {err}"));
                 }
             }
             studio.playlist_mutating.set(false);
@@ -8558,9 +8507,8 @@ impl DesktopStudio {
                             studio.bump_library();
                         }
                     }
-                    studio
-                        .status_toast
-                        .set(Some(format!("Updated playlist \"{updated_name}\"")));
+                    let t = studio.settings_translator();
+                    studio.notices.confirm(t.library_updated_playlist_toast(&updated_name));
                     if let Some(cb) = on_success {
                         cb.call(());
                     }
@@ -8569,14 +8517,10 @@ impl DesktopStudio {
                     let status = resp.status().as_u16();
                     let body = resp.text().await.unwrap_or_default();
                     let (msg, _) = parse_server_error_message(&body, status);
-                    studio
-                        .status_toast
-                        .set(Some(format!("Could not update playlist: {msg}")));
+                    studio.notices.show(format!("Could not update playlist: {msg}"));
                 }
                 Err(err) => {
-                    studio
-                        .status_toast
-                        .set(Some(format!("Could not update playlist: {err}")));
+                    studio.notices.show(format!("Could not update playlist: {err}"));
                 }
             }
             studio.playlist_mutating.set(false);
@@ -8632,9 +8576,7 @@ impl DesktopStudio {
                             studio.bump_library();
                         }
                     }
-                    studio
-                        .status_toast
-                        .set(Some(format!("Deleted playlist \"{playlist_name}\"")));
+                    studio.notices.show(format!("Deleted playlist \"{playlist_name}\""));
                     if let Some(cb) = on_success {
                         cb.call(());
                     }
@@ -8643,14 +8585,10 @@ impl DesktopStudio {
                     let status = resp.status().as_u16();
                     let body = resp.text().await.unwrap_or_default();
                     let (msg, _) = parse_server_error_message(&body, status);
-                    studio
-                        .status_toast
-                        .set(Some(format!("Could not delete playlist: {msg}")));
+                    studio.notices.show(format!("Could not delete playlist: {msg}"));
                 }
                 Err(err) => {
-                    studio
-                        .status_toast
-                        .set(Some(format!("Could not delete playlist: {err}")));
+                    studio.notices.show(format!("Could not delete playlist: {err}"));
                 }
             }
             studio.playlist_mutating.set(false);
@@ -8671,7 +8609,6 @@ impl DesktopStudio {
         let Some((base, auth, client)) = self.playlist_endpoint_context() else {
             return;
         };
-        let count = song_ids.len();
         let core_opt = self.core.peek().clone();
         self.playlist_mutating.set(true);
         let mut studio = *self;
@@ -8701,12 +8638,8 @@ impl DesktopStudio {
                             studio.bump_library();
                         }
                     }
-                    let label = if count == 1 {
-                        format!("Added track to \"{playlist_name}\"")
-                    } else {
-                        format!("Added {count} tracks to \"{playlist_name}\"")
-                    };
-                    studio.status_toast.set(Some(label));
+                    let t = studio.settings_translator();
+                    studio.notices.confirm(t.library_added_to_playlist_toast(&playlist_name));
                     if let Some(cb) = on_success {
                         cb.call(());
                     }
@@ -8715,14 +8648,10 @@ impl DesktopStudio {
                     let status = resp.status().as_u16();
                     let body = resp.text().await.unwrap_or_default();
                     let (msg, _) = parse_server_error_message(&body, status);
-                    studio
-                        .status_toast
-                        .set(Some(format!("Could not add track to playlist: {msg}")));
+                    studio.notices.show(format!("Could not add track to playlist: {msg}"));
                 }
                 Err(err) => {
-                    studio
-                        .status_toast
-                        .set(Some(format!("Could not add track to playlist: {err}")));
+                    studio.notices.show(format!("Could not add track to playlist: {err}"));
                 }
             }
             studio.playlist_mutating.set(false);
@@ -8771,22 +8700,18 @@ impl DesktopStudio {
                             studio.bump_library();
                         }
                     }
-                    studio.status_toast.set(Some(format!(
+                    studio.notices.show(format!(
                         "Removed \"{track_title}\" from playlist"
-                    )));
+                    ));
                 }
                 Ok(resp) => {
                     let status = resp.status().as_u16();
                     let body = resp.text().await.unwrap_or_default();
                     let (msg, _) = parse_server_error_message(&body, status);
-                    studio
-                        .status_toast
-                        .set(Some(format!("Could not remove track from playlist: {msg}")));
+                    studio.notices.show(format!("Could not remove track from playlist: {msg}"));
                 }
                 Err(err) => {
-                    studio
-                        .status_toast
-                        .set(Some(format!("Could not remove track from playlist: {err}")));
+                    studio.notices.show(format!("Could not remove track from playlist: {err}"));
                 }
             }
             studio.playlist_mutating.set(false);
@@ -9015,15 +8940,13 @@ async fn handle_desktop_acquire_event(
                 ) {
                     player.play_track(pt);
                     if studio.controlled_device_id.peek().is_none() {
-                        studio
-                            .status_toast
-                            .set(Some(format!("Playing \"{}\"", remote.title)));
+                        studio.notices.show(format!("Playing \"{}\"", remote.title));
                     }
                 } else {
-                    studio.status_toast.set(Some(format!(
+                    studio.notices.show(format!(
                         "Ready in library: \"{}\"",
                         remote.title
-                    )));
+                    ));
                 }
             }
         }
@@ -9038,10 +8961,10 @@ async fn handle_desktop_acquire_event(
                     message: Some("Needs review in Activity".into()),
                 },
             );
-            studio.status_toast.set(Some(format!(
+            studio.notices.show(format!(
                 "\"{}\" needs attention in Activity",
                 remote.title
-            )));
+            ));
         }
         AcquireAndPlayStage::Failed { ref failure } => {
             studio
@@ -9891,7 +9814,7 @@ fn playback_source_to_mpv(core: &Arc<SoulbeetCore>, source: PlaybackSource) -> M
 }
 
 /// Top-level Dioxus provider that owns the `libmpv` worker, `souvlaki` MPRIS2/SMTC bridge,
-/// `PlayerProvider`, Mini-Player watch/action channels, and in-process `SoulbeetCore`.
+/// `PlayerContext`, Mini-Player watch/action channels, and in-process `SoulbeetCore`.
 #[component]
 pub fn DesktopStudioProvider(children: Element) -> Element {
     let initial_config = use_hook(DesktopConfig::load_from_disk);
@@ -9966,7 +9889,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let guard_modal_track = use_signal(|| None::<PlayerTrack>);
     let guard_preview = use_signal(|| None::<DeleteGuardPreview>);
     let guard_loading = use_signal(|| false);
-    let status_toast = use_signal(|| None::<String>);
+    let notices = ui::use_notices();
     let library_revision = use_signal(|| 0u64);
     let mpv_cmd_tx = use_signal(|| None::<mpsc::Sender<MpvCommand>>);
     let mpv_error = use_signal(|| None::<String>);
@@ -10151,7 +10074,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         inspector_sound_profile_error,
         inspector_sound_profile_offline,
         sound_profile_req_id,
-        status_toast,
+        notices,
         library_revision,
         mpv_cmd_tx,
         mpv_error,
@@ -10207,7 +10130,8 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         duration_secs,
         offline_only,
         on_command,
-    );
+    )
+    .with_queue_notices(notices, controlled_device_id);
 
     // The desktop event loop exits with the last window. Drain the final SQLite
     // write here, including when Clear or a paused seek immediately preceded Close.
@@ -10556,15 +10480,9 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         }
     });
 
-    rsx! {
-        ui::PlayerProvider {
-            state: player_state,
-            position_secs,
-            duration_secs,
-            on_command,
-            {children}
-        }
-    }
+    // Publish the configured player, including the listener's queue feedback.
+    use_context_provider(|| player_ctx);
+    rsx! { {children} }
 }
 
 /// Stable key for tracking per-row Acquire & Play state on Desktop remote catalog results.

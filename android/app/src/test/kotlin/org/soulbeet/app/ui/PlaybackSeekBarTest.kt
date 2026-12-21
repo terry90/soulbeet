@@ -63,6 +63,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.UiNotice
+import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.buildPlaybackSnapshotFromState
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.theme.SoulbeetTheme
@@ -292,10 +294,12 @@ class PlaybackSeekBarTest {
             connectState = FfiConnectState(true, listOf(pc), pc.deviceId, mapOf(pc.deviceId to snapshot)),
             controlledDeviceId = pc.deviceId,
         )
+        val notice = mutableStateOf<UiNotice?>(null)
         var taps = 0
         compose.setContent {
             playerView = LocalView.current
             SoulbeetTheme {
+                FloatingNotice(notice.value) { notice.value = null }
                 StudioScaffold(
                     topBar = {
                         SoulbeetTopAppBar(
@@ -342,6 +346,13 @@ class PlaybackSeekBarTest {
         val card = compose.onNodeWithTag("MiniPlayerCard", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val target = device.fetchSemanticsNode().boundsInRoot
         assertEquals("Keep the full row tappable", card.width, target.width, 1f)
+        compose.focusSheet()
+        val message = "Added to queue"
+        compose.runOnIdle { notice.value = UiNotice(message, isConfirmation = true) }
+        compose.onNodeWithText(message).assertIsDisplayed()
+        assertEquals(row, compose.onNodeWithTag("playlist").fetchSemanticsNode().boundsInRoot)
+        assertEquals(target, device.fetchSemanticsNode().boundsInRoot)
+        compose.runOnIdle { notice.value = null }
         val idle = sample()
         device.performTouchInput { down(center) }
         val pressed = sample()

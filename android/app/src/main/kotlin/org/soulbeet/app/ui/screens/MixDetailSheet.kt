@@ -14,15 +14,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.PlayArrow
@@ -61,6 +59,9 @@ import org.soulbeet.app.AppUiState
 import org.soulbeet.app.MixDetailUi
 import org.soulbeet.app.R
 import org.soulbeet.app.UiNotice
+import org.soulbeet.app.ui.components.FloatingNotice
+import org.soulbeet.app.ui.components.SheetList
+import org.soulbeet.app.ui.components.sheetSection
 import org.soulbeet.app.ui.localizedCompactPreparationPillLabel
 import org.soulbeet.app.ui.localizedMixSleeveMeta
 import org.soulbeet.app.ui.localizedMixSleeveTag
@@ -77,7 +78,6 @@ import org.soulbeet.app.ui.components.OfflineDownloadActionButton
 import org.soulbeet.app.ui.components.PlaylistArtwork
 import org.soulbeet.app.ui.components.PreparingPulseDot
 import org.soulbeet.app.ui.components.PreparingStatusChip
-import org.soulbeet.app.ui.components.SheetNoticeBanner
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.mixSleeveSpecFor
 import org.soulbeet.core.FfiPinTarget
@@ -142,223 +142,214 @@ internal fun MixDetailSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding(),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-            // Mix Sleeve Header Card
-            Surface(
-                shape = SoulbeetShapes.lg,
-                color = spec.gradientEnd,
-                border = BorderStroke(1.dp, spec.borderColor),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    MixSleeveBackdrop(
-                        slug = mix.slug,
-                        isActive = true,
-                        modifier = Modifier.matchParentSize(),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .matchParentSize()
-                            .background(
-                                Brush.horizontalGradient(
-                                    colorStops = arrayOf(
-                                        0.0f to colors.canvas.copy(alpha = 0.86f),
-                                        0.60f to colors.canvas.copy(alpha = 0.56f),
-                                        1.0f to colors.canvas.copy(alpha = 0.18f),
+        FloatingNotice(notice, onDismissNotice)
+        SheetList(rowSpacing = 4.dp, contentKey = mix.slug) {
+            sheetSection(spacing = 14.dp) {
+                // Mix Sleeve Header Card
+                Surface(
+                    shape = SoulbeetShapes.lg,
+                    color = spec.gradientEnd,
+                    border = BorderStroke(1.dp, spec.borderColor),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        MixSleeveBackdrop(
+                            slug = mix.slug,
+                            isActive = true,
+                            modifier = Modifier.matchParentSize(),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .background(
+                                    Brush.horizontalGradient(
+                                        colorStops = arrayOf(
+                                            0.0f to colors.canvas.copy(alpha = 0.86f),
+                                            0.60f to colors.canvas.copy(alpha = 0.56f),
+                                            1.0f to colors.canvas.copy(alpha = 0.18f),
+                                        ),
                                     ),
                                 ),
-                            ),
-                    )
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Surface(
-                                color = spec.pillBackground,
-                                shape = SoulbeetShapes.full,
-                                border = BorderStroke(1.dp, spec.borderColor),
-                                modifier = Modifier.align(Alignment.CenterVertically),
-                            ) {
-                                Text(
-                                    text = tag,
-                                    style = type.monoXs,
-                                    color = spec.pillForeground,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                )
-                            }
-                            if (mix.isPreparing) {
-                                PreparingStatusChip(
-                                    label = if (mix.trackCount > 0) {
-                                        mix.localizedCompactPreparationPillLabel()
-                                            ?: stringResource(R.string.android_mix_prep_preparing)
-                                    } else {
-                                        mix.localizedPreparationStatusLabel()
-                                            ?: stringResource(R.string.android_mix_prep_preparing)
-                                    },
-                                    isActive = mix.isActivelyPreparing,
-                                    isQueued = mix.isQueued,
-                                    compact = true,
-                                    containerColor = Color(0xCC1E0A33),
-                                    modifier = Modifier.align(Alignment.CenterVertically),
-                                )
-                            }
-                            if (!mix.isPreparing || mix.trackCount > 0) {
-                                Text(
-                                    text = metaLine,
-                                    style = type.monoXs,
-                                    color = colors.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.align(Alignment.CenterVertically),
-                                )
-                            }
-                        }
-                        Text(
-                            text = mixTitle,
-                            style = type.titleLg,
-                            color = colors.textPrimary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
                         )
-                        if (mix.subtitle.isNotBlank()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Surface(
+                                    color = spec.pillBackground,
+                                    shape = SoulbeetShapes.full,
+                                    border = BorderStroke(1.dp, spec.borderColor),
+                                    modifier = Modifier.align(Alignment.CenterVertically),
+                                ) {
+                                    Text(
+                                        text = tag,
+                                        style = type.monoXs,
+                                        color = spec.pillForeground,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                                if (mix.isPreparing) {
+                                    PreparingStatusChip(
+                                        label = if (mix.trackCount > 0) {
+                                            mix.localizedCompactPreparationPillLabel()
+                                                ?: stringResource(R.string.android_mix_prep_preparing)
+                                        } else {
+                                            mix.localizedPreparationStatusLabel()
+                                                ?: stringResource(R.string.android_mix_prep_preparing)
+                                        },
+                                        isActive = mix.isActivelyPreparing,
+                                        isQueued = mix.isQueued,
+                                        compact = true,
+                                        containerColor = Color(0xCC1E0A33),
+                                        modifier = Modifier.align(Alignment.CenterVertically),
+                                    )
+                                }
+                                if (!mix.isPreparing || mix.trackCount > 0) {
+                                    Text(
+                                        text = metaLine,
+                                        style = type.monoXs,
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.align(Alignment.CenterVertically),
+                                    )
+                                }
+                            }
                             Text(
-                                text = mix.subtitle,
-                                style = type.bodySm,
-                                color = colors.textSecondary,
-                                maxLines = 3,
+                                text = mixTitle,
+                                style = type.titleLg,
+                                color = colors.textPrimary,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            if (mix.subtitle.isNotBlank()) {
+                                Text(
+                                    text = mix.subtitle,
+                                    style = type.bodySm,
+                                    color = colors.textSecondary,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            // Primary Controls: Play, Shuffle, Pin Offline
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Button(
-                    onClick = onPlayAll,
-                    enabled = hasTracks,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.leafSolid,
-                        contentColor = colors.leafInk,
-                        disabledContainerColor = colors.surfaceHigh,
-                        disabledContentColor = colors.textDisabled,
-                    ),
-                    shape = SoulbeetShapes.full,
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.android_common_play), style = type.body, maxLines = 1, softWrap = false)
-                }
-
-                OutlinedButton(
-                    onClick = onShuffle,
-                    enabled = hasTracks,
-                    shape = SoulbeetShapes.full,
-                    border = BorderStroke(
-                        1.dp,
-                        if (hasTracks) colors.borderDefault else colors.borderSubtle,
-                    ),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = colors.textPrimary,
-                        disabledContentColor = colors.textDisabled,
-                    ),
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    val shuffleTint = if (hasTracks) colors.textPrimary else colors.textDisabled
-                    Icon(
-                        imageVector = Icons.Filled.Shuffle,
-                        contentDescription = null,
-                        tint = shuffleTint,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.android_common_shuffle), style = type.bodySm, color = shuffleTint, maxLines = 1, softWrap = false)
-                }
-
-                OfflineDownloadActionButton(
-                    isPinned = isPinned,
-                    downloadProgress = downloadProgress,
-                    onClick = { onTogglePin(pinTarget, mixTitle) },
-                    enabled = hasTracks || isPinned || downloadProgress != null,
-                    downloadedLabel = stringResource(R.string.android_common_downloaded),
-                    idleLabel = stringResource(R.string.android_common_download),
-                )
-            }
-
-            // Seasonal Culture Steering Pills
-            if (mix.kind == "seasonal" || localPct != null) {
+                // Primary Controls: Play, Shuffle, Pin Offline
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    CultureSteeringOption.entries.forEach { option ->
-                        val selected = mix.steering == option
-                        val label = option.localizedShortLabel(country)
-                        Surface(
-                            onClick = { onSteer(option) },
-                            enabled = !state.steeringInFlight,
-                            color = if (selected) colors.accentSurface else colors.surfaceHigh,
-                            shape = SoulbeetShapes.full,
-                            border = BorderStroke(
-                                1.dp,
-                                if (selected) colors.accentText.copy(alpha = 0.5f) else colors.borderSubtle,
-                            ),
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                                contentAlignment = Alignment.Center,
+                    Button(
+                        onClick = onPlayAll,
+                        enabled = hasTracks,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.leafSolid,
+                            contentColor = colors.leafInk,
+                            disabledContainerColor = colors.surfaceHigh,
+                            disabledContentColor = colors.textDisabled,
+                        ),
+                        shape = SoulbeetShapes.full,
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.android_common_play), style = type.body, maxLines = 1, softWrap = false)
+                    }
+
+                    OutlinedButton(
+                        onClick = onShuffle,
+                        enabled = hasTracks,
+                        shape = SoulbeetShapes.full,
+                        border = BorderStroke(
+                            1.dp,
+                            if (hasTracks) colors.borderDefault else colors.borderSubtle,
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = colors.textPrimary,
+                            disabledContentColor = colors.textDisabled,
+                        ),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        val shuffleTint = if (hasTracks) colors.textPrimary else colors.textDisabled
+                        Icon(
+                            imageVector = Icons.Filled.Shuffle,
+                            contentDescription = null,
+                            tint = shuffleTint,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.android_common_shuffle), style = type.bodySm, color = shuffleTint, maxLines = 1, softWrap = false)
+                    }
+
+                    OfflineDownloadActionButton(
+                        isPinned = isPinned,
+                        downloadProgress = downloadProgress,
+                        onClick = { onTogglePin(pinTarget, mixTitle) },
+                        enabled = hasTracks || isPinned || downloadProgress != null,
+                        downloadedLabel = stringResource(R.string.android_common_downloaded),
+                        idleLabel = stringResource(R.string.android_common_download),
+                    )
+                }
+
+                // Seasonal Culture Steering Pills
+                if (mix.kind == "seasonal" || localPct != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CultureSteeringOption.entries.forEach { option ->
+                            val selected = mix.steering == option
+                            val label = option.localizedShortLabel(country)
+                            Surface(
+                                onClick = { onSteer(option) },
+                                enabled = !state.steeringInFlight,
+                                color = if (selected) colors.accentSurface else colors.surfaceHigh,
+                                shape = SoulbeetShapes.full,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) colors.accentText.copy(alpha = 0.5f) else colors.borderSubtle,
+                                ),
+                                modifier = Modifier.heightIn(min = 48.dp),
                             ) {
-                                Text(
-                                    text = label,
-                                    style = type.monoXs,
-                                    color = if (selected) colors.accentText else colors.textSecondary,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = type.monoXs,
+                                        color = if (selected) colors.accentText else colors.textSecondary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
                             }
                         }
                     }
                 }
+
+                HorizontalDivider(color = colors.borderSubtle)
             }
 
-            HorizontalDivider(color = colors.borderSubtle)
-
             when {
-                detail.isLoading -> {
+                detail.isLoading -> item {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -380,7 +371,7 @@ internal fun MixDetailSheet(
                     }
                 }
 
-                detail.error != null -> {
+                detail.error != null -> item {
                     Surface(
                         color = colors.crimsonSurface,
                         shape = SoulbeetShapes.md,
@@ -397,11 +388,11 @@ internal fun MixDetailSheet(
                     }
                 }
 
-                detail.tracks.isEmpty() && mix.isPreparing -> {
+                detail.tracks.isEmpty() && mix.isPreparing -> item {
                     MixPreparingStatusCard(mix = mix)
                 }
 
-                detail.tracks.isEmpty() -> {
+                detail.tracks.isEmpty() -> item {
                     Text(
                         text = stringResource(R.string.android_mix_empty_tracks),
                         style = type.bodySm,
@@ -409,50 +400,35 @@ internal fun MixDetailSheet(
                         modifier = Modifier.padding(vertical = 16.dp),
                     )
                 }
-
                 else -> {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 400.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        itemsIndexed(detail.tracks, key = { idx, t -> "md_${idx}_${t.id}" }) { idx, track ->
-                            val isCached = state.offlineTrackIds.contains(track.id)
-                            TrackRow(
-                                title = track.title,
-                                artist = track.artistName,
-                                durationSecs = track.durationSecs,
-                                coverArtId = track.coverArtId,
-                                artAuthority = artAuthority,
-                                isPlaying = state.playback.currentTrackId == track.id,
-                                isOfflineCached = isCached,
-                                isUnavailableOffline = state.config.offlineOnly && !isCached,
-                                isPendingDiscovery = track.isDiscovery,
-                                isStarred = track.starred,
-                                userRating = track.userRating.toInt(),
-                                onClick = { onPlayIndex(idx) },
-                                onStarClick = { onStarTrack(track) },
-                                onAddToPlaylistClick = { onAddToPlaylist(track) },
-                                onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
-                                onPlayNextClick = onPlayNextTrack?.let { cb -> { cb(track) } },
-                                onAddToQueueClick = onAddTrackToQueue?.let { cb -> { cb(track) } },
-                                onStartRadioClick = onStartTrackRadio?.let { cb -> { cb(track) } },
-                                onSoundProfileClick = onSoundProfileTrack?.let { cb -> { cb(track) } },
-                                onGoToAlbumClick = if (onGoToTrackAlbum != null && !track.albumId.isNullOrBlank()) ({ onGoToTrackAlbum(track) }) else null,
-                                onGoToArtistClick = if (onGoToTrackArtist != null && !track.artistId.isNullOrBlank()) ({ onGoToTrackArtist(track) }) else null,
-                            )
-                        }
+                    itemsIndexed(detail.tracks, key = { idx, t -> "md_${idx}_${t.id}" }) { idx, track ->
+                        val isCached = state.offlineTrackIds.contains(track.id)
+                        TrackRow(
+                            title = track.title,
+                            artist = track.artistName,
+                            durationSecs = track.durationSecs,
+                            coverArtId = track.coverArtId,
+                            artAuthority = artAuthority,
+                            isPlaying = state.playback.currentTrackId == track.id,
+                            isOfflineCached = isCached,
+                            isUnavailableOffline = state.config.offlineOnly && !isCached,
+                            isPendingDiscovery = track.isDiscovery,
+                            isStarred = track.starred,
+                            userRating = track.userRating.toInt(),
+                            onClick = { onPlayIndex(idx) },
+                            onStarClick = { onStarTrack(track) },
+                            onAddToPlaylistClick = { onAddToPlaylist(track) },
+                            onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
+                            onPlayNextClick = onPlayNextTrack?.let { cb -> { cb(track) } },
+                            onAddToQueueClick = onAddTrackToQueue?.let { cb -> { cb(track) } },
+                            onStartRadioClick = onStartTrackRadio?.let { cb -> { cb(track) } },
+                            onSoundProfileClick = onSoundProfileTrack?.let { cb -> { cb(track) } },
+                            onGoToAlbumClick = if (onGoToTrackAlbum != null && !track.albumId.isNullOrBlank()) ({ onGoToTrackAlbum(track) }) else null,
+                            onGoToArtistClick = if (onGoToTrackArtist != null && !track.artistId.isNullOrBlank()) ({ onGoToTrackArtist(track) }) else null,
+                        )
                     }
                 }
             }
-            }
-
-            SheetNoticeBanner(
-                notice = notice,
-                onDismiss = onDismissNotice,
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
         }
     }
 }
@@ -594,133 +570,66 @@ internal fun AddToPlaylistSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding(),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = stringResource(R.string.android_common_add_to_playlist),
-                    style = type.titleMd,
-                    color = colors.textPrimary,
-                )
-                Text(
-                    text = "${track.title} · ${track.artistName}",
-                    style = type.bodySm,
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+        FloatingNotice(notice, onDismissNotice)
+        SheetList(rowSpacing = 6.dp, contentKey = track.id) {
+            item {
+                PlaylistPickerHeader(track, isBusy, onCreate = { showCreateDialog = true })
             }
-
-            Surface(
-                onClick = { showCreateDialog = true },
-                enabled = !isBusy,
-                color = colors.leafSurface,
-                shape = SoulbeetShapes.md,
-                border = BorderStroke(1.dp, colors.leafText.copy(alpha = 0.45f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Add,
-                        contentDescription = null,
-                        tint = colors.leafText,
-                        modifier = Modifier.size(20.dp),
-                    )
+            if (playlists.isEmpty()) {
+                item {
                     Text(
-                        text = stringResource(R.string.android_common_new_playlist),
-                        style = type.body,
-                        color = colors.leafText,
+                        text = stringResource(R.string.android_mix_no_custom_playlists),
+                        style = type.bodySm,
+                        color = colors.textMuted,
+                        modifier = Modifier.padding(vertical = 12.dp),
                     )
                 }
             }
-
-            if (playlists.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.android_mix_no_custom_playlists),
-                    style = type.bodySm,
-                    color = colors.textMuted,
-                    modifier = Modifier.padding(vertical = 12.dp),
-                )
-            } else {
-                LazyColumn(
+            items(playlists, key = { "add_pl_${it.id}" }) { pl ->
+                Surface(
+                    onClick = { onSelectPlaylist(pl) },
+                    enabled = !isBusy,
+                    color = colors.surface,
+                    shape = SoulbeetShapes.md,
+                    border = BorderStroke(1.dp, colors.borderSubtle),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 360.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                        .heightIn(min = 56.dp),
                 ) {
-                    items(playlists, key = { "add_pl_${it.id}" }) { pl ->
-                        Surface(
-                            onClick = { onSelectPlaylist(pl) },
-                            enabled = !isBusy,
-                            color = colors.surface,
-                            shape = SoulbeetShapes.md,
-                            border = BorderStroke(1.dp, colors.borderSubtle),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 56.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                PlaylistArtwork(
-                                    name = pl.name,
-                                    coverArtId = pl.coverArtId,
-                                    artAuthority = artAuthority,
-                                    size = 40.dp,
-                                    slug = pl.slug,
-                                    kind = pl.kind,
-                                    shape = SoulbeetShapes.xs,
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = pl.name,
-                                        style = type.body,
-                                        color = colors.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    val countInt = pl.songCount.toInt()
-                                    Text(
-                                        text = pluralStringResource(R.plurals.android_plural_tracks, countInt, countInt),
-                                        style = type.monoXs,
-                                        color = colors.textMuted,
-                                    )
-                                }
-                            }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        PlaylistArtwork(
+                            name = pl.name,
+                            coverArtId = pl.coverArtId,
+                            artAuthority = artAuthority,
+                            size = 40.dp,
+                            slug = pl.slug,
+                            kind = pl.kind,
+                            shape = SoulbeetShapes.xs,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = pl.name,
+                                style = type.body,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val countInt = pl.songCount.toInt()
+                            Text(
+                                text = pluralStringResource(R.plurals.android_plural_tracks, countInt, countInt),
+                                style = type.monoXs,
+                                color = colors.textMuted,
+                            )
                         }
                     }
                 }
             }
-            }
-
-            SheetNoticeBanner(
-                notice = notice,
-                onDismiss = onDismissNotice,
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
         }
     }
 
@@ -737,6 +646,62 @@ internal fun AddToPlaylistSheet(
                 onCreatePlaylistWithTrack(name, comment)
             },
         )
+    }
+}
+
+@Composable
+private fun PlaylistPickerHeader(track: FfiTrack, isBusy: Boolean, onCreate: () -> Unit) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    Column(
+        modifier = Modifier.padding(bottom = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = stringResource(R.string.android_common_add_to_playlist),
+                style = type.titleMd,
+                color = colors.textPrimary,
+            )
+            Text(
+                text = "${track.title} · ${track.artistName}",
+                style = type.bodySm,
+                color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Surface(
+            onClick = onCreate,
+            enabled = !isBusy,
+            color = colors.leafSurface,
+            shape = SoulbeetShapes.md,
+            border = BorderStroke(1.dp, colors.leafText.copy(alpha = 0.45f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = null,
+                    tint = colors.leafText,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = stringResource(R.string.android_common_new_playlist),
+                    style = type.body,
+                    color = colors.leafText,
+                )
+            }
+        }
     }
 }
 
@@ -778,7 +743,10 @@ internal fun PlaylistFormDialog(
             Text(text = title, style = type.titleMd, color = colors.textPrimary)
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it.take(120) },

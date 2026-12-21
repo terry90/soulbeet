@@ -15,10 +15,17 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -29,6 +36,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -78,6 +88,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -95,6 +106,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
@@ -102,6 +114,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -115,7 +128,6 @@ import kotlinx.coroutines.withContext
 import org.soulbeet.app.PinDownloadProgress
 import org.soulbeet.app.R
 import org.soulbeet.media.PinDownloadPhase
-import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.AlbumDeleteGuardPreviewUi
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.DeleteGuardPreviewUi
@@ -1708,39 +1720,84 @@ fun OfflineDownloadActionButton(
     }
 }
 
-/**
- * In-sheet floating notice/error banner for ModalBottomSheet overlays, since ModalBottomSheet
- * renders in a separate Dialog window above Scaffold's snackbar host. Tapping the banner
- * dismisses it immediately.
- */
 @Composable
-fun SheetNoticeBanner(
-    notice: UiNotice?,
-    onDismiss: () -> Unit = {},
-    modifier: Modifier = Modifier,
+internal fun EqualWidthActions(
+    fillWidth: Boolean = false,
+    reverseWhenStacked: Boolean = false,
+    content: @Composable () -> Unit,
 ) {
-    if (notice == null || notice.message.isBlank()) return
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    val isError = notice.isError
-    Surface(
-        onClick = onDismiss,
-        color = if (isError) colors.crimsonSurface else colors.surfaceHigh,
-        shape = SoulbeetShapes.md,
-        border = BorderStroke(
-            1.dp,
-            if (isError) colors.crimsonText.copy(alpha = 0.5f) else colors.borderDefault,
-        ),
+    Layout(content = content) { buttons, constraints ->
+        val gap = 8.dp.roundToPx()
+        val widest = buttons.maxOf { it.maxIntrinsicWidth(Constraints.Infinity) }
+        val rowWidth = widest * buttons.size + gap * (buttons.size - 1)
+        val stacked = rowWidth > constraints.maxWidth
+        val width = when {
+            stacked -> constraints.maxWidth
+            fillWidth -> (constraints.maxWidth - gap * (buttons.size - 1)) / buttons.size
+            else -> widest
+        }
+        // A label that wraps even at full width sets the height of both buttons.
+        val wraps = widest > width
+        val minHeight = if (wraps) buttons.maxOf { it.maxIntrinsicHeight(width) } else 0
+        val cell = Constraints(minWidth = width, maxWidth = width, minHeight = minHeight)
+        val items = buttons.map { it.measure(cell) }
+        val height = items.maxOf { it.height }
+        val step = if (wraps || fillWidth) height + gap else height
+        val totalHeight = if (stacked) step * (items.size - 1) + height else height
+        layout(if (stacked || fillWidth) constraints.maxWidth else rowWidth, totalHeight) {
+            items.forEachIndexed { index, item ->
+                if (stacked) {
+                    val row = if (reverseWhenStacked) items.lastIndex - index else index
+                    item.placeRelative(0, row * step)
+                } else {
+                    item.placeRelative(index * (width + gap), 0)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SheetContent(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-    ) {
-        Text(
-            text = notice.message,
-            style = type.bodySm,
-            color = if (isError) colors.crimsonText else colors.textPrimary,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+            .imePadding(),
+        content = content,
+    )
+}
+
+/** Keep the heading, status, rows and trailing actions in a single scroll range. */
+@Composable
+internal fun SheetList(
+    rowSpacing: Dp = 8.dp,
+    contentKey: Any? = Unit,
+    content: LazyListScope.() -> Unit,
+) {
+    SheetContent {
+        // Keep the position across refreshes, but start a different album or playlist at its heading.
+        val listState = key(contentKey) { rememberLazyListState() }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(rowSpacing),
+            content = content,
         )
+    }
+}
+
+internal fun LazyListScope.sheetSection(
+    spacing: Dp = 12.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    item {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(spacing), content = content)
     }
 }
 
@@ -1937,6 +1994,7 @@ fun MultiListenerGuardSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -2065,11 +2123,6 @@ fun MultiListenerGuardSheet(
                             }
                         }
                     }
-                    Text(
-                        text = stringResource(R.string.android_guard_protected_listeners_body),
-                        style = type.bodySm,
-                        color = colors.textSecondary,
-                    )
                 }
 
                 else -> {
@@ -2100,60 +2153,89 @@ fun MultiListenerGuardSheet(
                             }
                         }
                     }
-                    Text(
-                        text = preview.blockReason
-                            ?: stringResource(R.string.android_guard_active_body),
-                        style = type.bodySm,
-                        color = colors.textSecondary,
-                    )
+                    preview.blockReason?.let { reason ->
+                        Text(text = reason, style = type.bodySm, color = colors.textSecondary)
+                    }
                 }
             }
 
-            HorizontalDivider(color = colors.borderSubtle)
+            if (dropMode == PendingDropMode.UnstarAndHide) {
+                Text(
+                    text = stringResource(R.string.guard_protected_body),
+                    style = type.bodySm,
+                    color = colors.textSecondary,
+                )
+            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                OutlinedButton(
-                    onClick = onDismiss,
-                    shape = SoulbeetShapes.full,
-                    border = BorderStroke(1.dp, colors.borderDefault),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp),
-                ) {
-                    Text(text = stringResource(R.string.android_common_cancel), style = type.body, color = colors.textPrimary)
-                }
-
-                val confirmLabel = stringResource(
+            RemovalActions(
+                label = stringResource(
                     when (dropMode) {
                         PendingDropMode.DropDiscovery -> R.string.android_guard_drop_track_btn
                         PendingDropMode.DeleteFromLibrary -> R.string.android_guard_delete_track_btn
-                        PendingDropMode.UnstarAndHide -> R.string.android_guard_hide_mixes_btn
+                        PendingDropMode.UnstarAndHide -> R.string.guard_hide_from_mixes
                     },
-                )
-                Button(
-                    onClick = onConfirm,
-                    shape = SoulbeetShapes.full,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isHardDelete || isDiscoveryDrop) {
-                            colors.crimsonSolid
-                        } else {
-                            colors.accentSolid
-                        },
-                        contentColor = colors.textPrimary,
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp),
-                ) {
-                    Text(
-                        text = confirmLabel,
-                        style = type.body,
-                    )
-                }
-            }
+                ),
+                destructive = isHardDelete || isDiscoveryDrop,
+                onDismiss = onDismiss,
+                onConfirm = onConfirm,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RemovalActions(
+    label: String?,
+    destructive: Boolean,
+    busy: Boolean = false,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    HorizontalDivider(color = colors.borderSubtle)
+    if (label == null) {
+        OutlinedButton(
+            onClick = onDismiss,
+            enabled = !busy,
+            shape = SoulbeetShapes.full,
+            border = BorderStroke(1.dp, colors.borderDefault),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        ) {
+            Text(stringResource(R.string.android_common_close), style = type.body, color = colors.textPrimary)
+        }
+        return
+    }
+
+    EqualWidthActions(fillWidth = true, reverseWhenStacked = true) {
+        TextButton(
+            onClick = onDismiss,
+            enabled = !busy,
+            modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+            Text(stringResource(R.string.android_common_cancel), style = type.body, color = colors.textSecondary)
+        }
+        Button(
+            onClick = onConfirm,
+            enabled = !busy,
+            shape = SoulbeetShapes.full,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (destructive) colors.crimsonSolid else colors.accentSolid,
+                contentColor = colors.textPrimary,
+            ),
+            contentPadding = PaddingValues(10.dp),
+            modifier = Modifier.widthIn(min = 192.dp).heightIn(min = 48.dp),
+        ) {
+            Text(
+                text = when {
+                    !busy -> label
+                    destructive -> stringResource(R.string.android_common_deleting)
+                    else -> stringResource(R.string.modal_applying)
+                },
+                modifier = Modifier.fillMaxWidth(),
+                style = type.body,
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }
@@ -2272,9 +2354,10 @@ fun AlbumDeleteGuardSheet(
                     preview.totalTracks.toString(),
                     sizeSuffix,
                 )
-                preview.isProtectAll -> stringResource(
-                    R.string.android_guard_album_protect_body,
-                    preview.protectedTracks.toString(),
+                preview.isProtectAll -> pluralStringResource(
+                    R.plurals.guard_album_protected_body,
+                    preview.totalTracks,
+                    preview.totalTracks,
                 )
                 else -> stringResource(R.string.android_guard_album_blocked_body)
             }
@@ -2284,51 +2367,54 @@ fun AlbumDeleteGuardSheet(
                 color = colors.textSecondary,
             )
 
-            Surface(
-                color = colors.surface,
-                shape = SoulbeetShapes.md,
-                border = BorderStroke(1.dp, colors.borderSubtle),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+            // Hiding an album applies to every track, even those unavailable for deletion.
+            if (!preview.isProtectAll) {
+                Surface(
+                    color = colors.surface,
+                    shape = SoulbeetShapes.md,
+                    border = BorderStroke(1.dp, colors.borderSubtle),
                 ) {
-                    if (preview.deletableTracks > 0) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(stringResource(R.string.android_guard_row_perm_delete), style = type.bodySm, color = colors.crimsonText)
-                            Text("${preview.deletableTracks}$sizeSuffix", style = type.monoSm, color = colors.crimsonText)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (preview.deletableTracks > 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(stringResource(R.string.android_guard_row_perm_delete), style = type.bodySm, color = colors.crimsonText)
+                                Text("${preview.deletableTracks}$sizeSuffix", style = type.monoSm, color = colors.crimsonText)
+                            }
                         }
-                    }
-                    if (preview.pendingDiscoveryTracks > 0) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(stringResource(R.string.android_guard_row_drop_staging), style = type.bodySm, color = colors.textPrimary)
-                            Text("${preview.pendingDiscoveryTracks}", style = type.monoSm, color = colors.textPrimary)
+                        if (preview.pendingDiscoveryTracks > 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(stringResource(R.string.android_guard_row_drop_staging), style = type.bodySm, color = colors.textPrimary)
+                                Text("${preview.pendingDiscoveryTracks}", style = type.monoSm, color = colors.textPrimary)
+                            }
                         }
-                    }
-                    if (preview.protectedTracks > 0) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(stringResource(R.string.android_guard_row_kept_hide), style = type.bodySm, color = colors.leafText)
-                            Text("${preview.protectedTracks}", style = type.monoSm, color = colors.leafText)
+                        if (preview.protectedTracks > 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(stringResource(R.string.android_guard_row_kept_hide), style = type.bodySm, color = colors.leafText)
+                                Text("${preview.protectedTracks}", style = type.monoSm, color = colors.leafText)
+                            }
                         }
-                    }
-                    if (preview.hardBlockedTracks > 0) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(stringResource(R.string.android_guard_row_unavailable), style = type.bodySm, color = colors.textMuted)
-                            Text("${preview.hardBlockedTracks}", style = type.monoSm, color = colors.textMuted)
+                        if (preview.hardBlockedTracks > 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(stringResource(R.string.android_guard_row_unavailable), style = type.bodySm, color = colors.textMuted)
+                                Text("${preview.hardBlockedTracks}", style = type.monoSm, color = colors.textMuted)
+                            }
                         }
                     }
                 }
@@ -2396,63 +2482,22 @@ fun AlbumDeleteGuardSheet(
                 }
             }
 
-            HorizontalDivider(color = colors.borderSubtle)
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                if (preview.isHardBlocked) {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        enabled = !busy,
-                        shape = SoulbeetShapes.full,
-                        border = BorderStroke(1.dp, colors.borderDefault),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp),
-                    ) {
-                        Text(text = stringResource(R.string.android_common_close), style = type.body, color = colors.textPrimary)
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        enabled = !busy,
-                        shape = SoulbeetShapes.full,
-                        border = BorderStroke(1.dp, colors.borderDefault),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                    ) {
-                        Text(text = stringResource(R.string.android_common_cancel), style = type.body, color = colors.textPrimary)
-                    }
-
-                    val confirmLabel = when {
-                        busy -> stringResource(R.string.android_common_deleting)
-                        preview.isDeleteAll -> stringResource(R.string.android_library_delete_album)
-                        preview.isPartialDelete -> pluralStringResource(
-                            R.plurals.android_plural_delete_tracks,
-                            preview.removableTracks,
-                            preview.removableTracks,
-                        )
-                        else -> stringResource(R.string.android_guard_hide_mixes_btn)
-                    }
-                    Button(
-                        onClick = onConfirm,
-                        enabled = !busy,
-                        shape = SoulbeetShapes.full,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isDestructive) colors.crimsonSolid else colors.accentSolid,
-                            contentColor = colors.textPrimary,
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                    ) {
-                        Text(text = confirmLabel, style = type.body)
-                    }
-                }
-            }
+            RemovalActions(
+                label = when {
+                    preview.isHardBlocked -> null
+                    preview.isDeleteAll -> stringResource(R.string.android_library_delete_album)
+                    preview.isPartialDelete -> pluralStringResource(
+                        R.plurals.android_plural_delete_tracks,
+                        preview.removableTracks,
+                        preview.removableTracks,
+                    )
+                    else -> stringResource(R.string.guard_hide_from_mixes)
+                },
+                destructive = isDestructive,
+                busy = busy,
+                onDismiss = onDismiss,
+                onConfirm = onConfirm,
+            )
         }
     }
 }

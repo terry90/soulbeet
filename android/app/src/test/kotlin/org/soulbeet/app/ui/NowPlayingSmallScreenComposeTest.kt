@@ -2,7 +2,7 @@ package org.soulbeet.app.ui
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.view.View
+import android.view.inspector.WindowInspector
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -41,6 +41,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.UiNotice
 import org.soulbeet.app.R
 import org.soulbeet.app.buildPlaybackSnapshotFromState
 import org.soulbeet.app.theme.SoulbeetTheme
@@ -147,14 +148,26 @@ class NowPlayingSmallScreenComposeTest {
 
     /** Draws the top window (the player sheet is a window of its own) into a PNG. */
     private fun saveTopWindow(dir: File, case: String) {
-        val global = Class.forName("android.view.WindowManagerGlobal")
-        val instance = global.getMethod("getInstance").invoke(null)
-        val views = global.getDeclaredField("mViews").apply { isAccessible = true }.get(instance) as List<*>
-        val view = views.last() as View
+        val view = WindowInspector.getGlobalWindowViews().last()
         val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
         composeRule.runOnUiThread { view.draw(Canvas(bitmap)) }
         dir.mkdirs()
         File(dir, "$case.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w400dp-h400dp-xhdpi")
+    fun aLongNoticeLeavesTheQueueAndTransportReachable() {
+        val message = "Could not connect to the music server. ".repeat(6).trim()
+        showPlayer(1.5f, playingState.copy(notice = UiNotice(message, isError = true)))
+        composeRule.focusSheet()
+        for (label in listOf("Previous track", "Play", "Next track")) {
+            assertFullyVisible(composeRule.onAllNodesWithContentDescription(label).onLast())
+        }
+        composeRule.onNodeWithText(message).assertIsDisplayed()
+        val queue = composeRule.onNodeWithText("Queue").assertIsDisplayed()
+        assertFullyVisible(queue)
+        composeRule.assertNoticeAbove(queue, isError = true)
     }
 
     @Test
@@ -492,11 +505,13 @@ class NowPlayingSmallScreenComposeTest {
     @Config(sdk = [34], qualifiers = "w800dp-h320dp-xhdpi")
     fun landscapeDevicePickerShowsReconnectWithoutDraggingTheSheet() {
         RuntimeEnvironment.setFontScale(1.5f)
+        val error = "Could not reach this device"
+        val current = mutableStateOf(playingState)
         var requests = 0
         composeRule.setContent {
             SoulbeetTheme {
                 ConnectDevicesSheet(
-                    state = playingState,
+                    state = current.value,
                     onDismiss = {},
                     onReconnect = { requests++ },
                     onControlRemote = {},
@@ -509,6 +524,11 @@ class NowPlayingSmallScreenComposeTest {
         }
         val reconnect = composeRule.onNodeWithText("Reconnect")
         assertFullyVisible(reconnect)
+        val before = reconnect.getBoundsInRoot()
+        composeRule.focusSheet()
+        composeRule.runOnIdle { current.value = playingState.copy(notice = UiNotice(error, isError = true)) }
+        composeRule.onNodeWithText(error).assertIsDisplayed()
+        assertEquals(before, reconnect.getBoundsInRoot())
         reconnect.performClick()
         composeRule.runOnIdle { assertEquals(1, requests) }
     }

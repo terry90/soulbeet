@@ -430,6 +430,7 @@ fun QrScannerSheet(
             },
             text = {
                 Text(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                     text = stringResource(R.string.android_qr_http_dialog_body, cleartextPending.serverUrl),
                     style = type.bodySm,
                     color = colors.textSecondary,

@@ -736,11 +736,9 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                                 },
                                                 on_play_next: move |_| {
                                                     player.enqueue_next(t_next.clone());
-                                                    studio.show_toast(t.library_playing_next_toast(&t_next.title));
                                                 },
                                                 on_add_to_queue: move |_| {
                                                     player.enqueue_last(t_queue.clone());
-                                                    studio.show_toast(t.library_added_queue_toast(&t_queue.title));
                                                 },
                                                 on_add_to_playlist: move |_| {
                                                     studio.open_add_to_playlist(
@@ -1136,10 +1134,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                                             class: "w-full flex items-center gap-2.5 px-3 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none",
                                                             onclick: move |_| {
                                                                 album_menu_open.set(false);
-                                                                for track in tracks_for_queue.iter() {
-                                                                    player.enqueue_last(track.clone());
-                                                                }
-                                                                studio.show_toast(t.share_added_n_queue(tracks_for_queue.len() as u64));
+                                                                player.enqueue_last_batch(tracks_for_queue.clone());
                                                             },
                                                             IconListMusic { size: 14, class: "text-beet-text-secondary".to_string() }
                                                             span { "{t.player_add_to_queue()}" }
@@ -1440,11 +1435,9 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                             },
                                             on_play_next: move |_| {
                                                 player.enqueue_next(t_next.clone());
-                                                studio.show_toast(t.library_playing_next_toast(&t_next.title));
                                             },
                                             on_add_to_queue: move |_| {
                                                 player.enqueue_last(t_queue.clone());
-                                                studio.show_toast(t.library_added_queue_toast(&t_queue.title));
                                             },
                                             on_add_to_playlist: move |_| {
                                                 studio.open_add_to_playlist(t_pl.title.clone(), vec![t_pl.id.clone()]);

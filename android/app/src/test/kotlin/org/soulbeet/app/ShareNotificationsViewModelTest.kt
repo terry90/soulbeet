@@ -230,6 +230,11 @@ class ShareNotificationsViewModelTest {
         assertEquals(listOf(listOf("s-1", "s-2")), localLast)
         assertTrue(remoteCommands.isEmpty())
 
+        assertTrue(vm.uiState.value.notice?.isConfirmation == true)
+        vm.openAddToPlaylist(t1)
+        assertNull(vm.uiState.value.notice)
+        vm.dismissAddToPlaylist()
+
         // Remote Connect control mode
         val remoteDev = FfiConnectDevice(
             deviceId = "web-1",
@@ -256,6 +261,40 @@ class ShareNotificationsViewModelTest {
         assertEquals(2, remoteCommands.size)
         assertEquals(FfiConnectCommand.EnqueueNext(listOf("s-1", "s-2")), remoteCommands[0])
         assertEquals(FfiConnectCommand.EnqueueLast(listOf("s-1", "s-2")), remoteCommands[1])
+
+        assertNull("A pending remote command has not succeeded yet", vm.uiState.value.notice)
+    }
+
+    @Test
+    fun sharedSongPickerUsesTheLibraryIdAndClearsOnANewShare() = runTest(testDispatcher) {
+        val track = FfiShareBatchTrack(
+            "share-1", "Angel", "Massive Attack", "Mezzanine", 378u,
+            "song-1", "album-1", null, FfiShareBatchTrackStatus.READY,
+        )
+        val core = ShareBatchFakeCoreClient()
+        val (vm, _) = newViewModel(core)
+        vm.updateUiStateForTest {
+            it.copy(config = configuredCfg(), sharedBatch = SharedBatchUiState(isOpen = true, batchId = "first"))
+        }
+        vm.openSharedTrackPlaylistPicker(track.copy(status = FfiShareBatchTrackStatus.INDEXING))
+        assertNull(vm.uiState.value.addToPlaylistTrack)
+        vm.openSharedTrackPlaylistPicker(track.copy(status = FfiShareBatchTrackStatus.REMOVED))
+        assertNull(vm.uiState.value.addToPlaylistTrack)
+        vm.openSharedTrackPlaylistPicker(track.copy(songId = " "))
+        assertNull(vm.uiState.value.addToPlaylistTrack)
+
+        vm.openSharedTrackPlaylistPicker(track)
+        val selected = requireNotNull(vm.uiState.value.addToPlaylistTrack)
+        assertEquals("song-1", selected.id)
+        assertEquals("Angel", selected.title)
+        assertEquals("Massive Attack", selected.artistName)
+        assertTrue(core.syncedSongIds.isEmpty())
+        assertTrue(vm.uiState.value.sharedBatch.isOpen)
+
+        vm.openSharedBatch("second")
+        assertNull(vm.uiState.value.addToPlaylistTrack)
+        assertEquals("second", vm.uiState.value.sharedBatch.batchId)
+        vm.closeSharedBatch()
     }
 
     @Test

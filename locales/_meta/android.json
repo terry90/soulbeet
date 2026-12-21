@@ -4962,22 +4962,15 @@
     "context": "Household protection callout heading",
     "android": "app"
   },
-  "android_guard_protected_listeners_body": {
-    "slot": "android_subtitle",
-    "max_chars": 160,
-    "context": "Household protection explanation",
-    "android": "app"
-  },
   "android_guard_active_upper": {
     "slot": "android_eyebrow",
     "max_chars": 32,
     "context": "Deletion guard callout heading",
     "android": "app"
   },
-  "android_guard_active_body": {
-    "slot": "android_subtitle",
-    "max_chars": 136,
-    "context": "Deletion guard fallback explanation",
+  "android_guard_check_failed": {
+    "slot": "body",
+    "context": "Reason deletion is unavailable when the listener check fails. The effects of hiding are explained separately.",
     "android": "app"
   },
   "android_guard_drop_track_btn": {
@@ -4990,12 +4983,6 @@
     "slot": "android_button",
     "max_chars": 24,
     "context": "Confirm hard delete track button",
-    "android": "app"
-  },
-  "android_guard_hide_mixes_btn": {
-    "slot": "android_button",
-    "max_chars": 28,
-    "context": "Confirm unstar & hide button",
     "android": "app"
   },
   "android_guard_album_delete_all_title": {
@@ -5039,12 +5026,6 @@
     "protected_terms": [
       "Beets"
     ]
-  },
-  "android_guard_album_protect_body": {
-    "slot": "android_dialog_body",
-    "max_chars": 188,
-    "context": "Album all-protected explanation",
-    "android": "app"
   },
   "android_guard_album_blocked_body": {
     "slot": "android_dialog_body",

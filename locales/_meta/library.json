@@ -224,9 +224,7 @@
     ]
   },
   "care.retag_mb_hint": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
+    "protected_terms": ["MusicBrainz"]
   },
   "dashboard.empty_body": {
     "protected_terms": [
@@ -254,54 +252,34 @@
     "context": "Localized names of the fields that differ from the downloaded file"
   },
   "downloads.picker_mb_recording": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
+    "protected_terms": ["MusicBrainz"]
   },
   "downloads.picker_mb_release": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
+    "protected_terms": ["MusicBrainz"]
   },
   "downloads.picker_album_stamp_tags": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
+    "protected_terms": ["MusicBrainz"]
   },
   "downloads.picker_track_stamp_tags": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
+    "protected_terms": ["MusicBrainz"]
   },
   "search.no_releases_mb": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
+    "protected_terms": ["MusicBrainz"]
   },
   "search.no_artist_mb": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
+    "protected_terms": ["MusicBrainz"]
   },
   "search.deeper_mb_active": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
+    "protected_terms": ["MusicBrainz"]
   },
   "search.deeper_mb_btn": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
+    "protected_terms": ["MusicBrainz"]
   },
   "search.no_editions_body": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
+    "protected_terms": ["MusicBrainz"]
   },
   "search.desktop_niche_btn": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
+    "protected_terms": ["MusicBrainz"]
   },
   "activity.subtitle": {
     "protected_terms": [
@@ -325,14 +303,10 @@
     "max_chars": 16
   },
   "activity.reason_no_mb_match": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
+    "protected_terms": ["MusicBrainz"]
   },
   "activity.reason_invalid_mb": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
+    "protected_terms": ["MusicBrainz"]
   },
   "activity.no_playlist_imports": {
     "protected_terms": [
@@ -545,5 +519,56 @@
     "slot": "status",
     "max_chars": 64,
     "context": "Account service status"
+  },
+  "share.playing_next_single": {
+    "slot": "status",
+    "context": "Brief confirmation after a queue or playlist action",
+    "android": "app"
+  },
+  "share.added_n_up_next": {
+    "slot": "status",
+    "context": "Brief confirmation after a queue or playlist action",
+    "android": "app"
+  },
+  "share.added_queue_single": {
+    "slot": "status",
+    "context": "Brief confirmation after a queue or playlist action",
+    "android": "app"
+  },
+  "share.added_n_queue": {
+    "slot": "status",
+    "context": "Brief confirmation after a queue or playlist action",
+    "android": "app"
+  },
+  "library.added_to_playlist_toast": {
+    "slot": "status",
+    "context": "Brief confirmation after a queue or playlist action",
+    "android": "app"
+  },
+  "library.created_playlist_toast": {
+    "slot": "status",
+    "context": "Brief confirmation after a queue or playlist action",
+    "android": "app"
+  },
+  "guard.hide_from_mixes": {
+    "slot": "button",
+    "max_chars": 28,
+    "context": "Hide a song or album from the current listener’s mixes, keeping the files in the library",
+    "android": "app"
+  },
+  "guard.protected_body": {
+    "slot": "body",
+    "context": "Explain the favorite and rating changes before hiding a song",
+    "android": "app"
+  },
+  "guard.album_protected_body": {
+    "slot": "body",
+    "context": "Explain that hiding an album affects every song on it",
+    "android": "app"
+  },
+  "modal.applying": {
+    "slot": "status",
+    "context": "Saving a non-destructive change",
+    "android": "app"
   }
 }

@@ -188,24 +188,21 @@
     <string name="android_endless_refresh_cd">Actualizar sugerencias</string>
     <string name="android_endless_title">Sin fin</string>
     <string name="android_endless_title_count">Sin fin · %1$d</string>
-    <string name="android_guard_active_body">El archivo sigue seguro en disco: confirmar quitará el favorito y pondrá 1★ para ocultarlo de tus mix.</string>
     <string name="android_guard_active_upper">PROTECCIÓN ACTIVA</string>
     <string name="android_guard_album_blocked_body">Este álbum no se puede eliminar ahora. Todos los archivos permanecen intactos.</string>
     <string name="android_guard_album_delete_all_body">Confirmar eliminará permanentemente %1$s de %2$s canciones%3$s del disco y de Beets. Esto no se puede deshacer.</string>
     <string name="android_guard_album_delete_all_title">¿Eliminar álbum permanentemente?</string>
     <string name="android_guard_album_delete_partial_body">Confirmar eliminará %1$s de %2$s canciones%3$s del disco y de Beets. Las compartidas o no disponibles quedarán intactas.</string>
     <string name="android_guard_album_delete_partial_title">¿Eliminar canciones del álbum?</string>
-    <string name="android_guard_album_protect_body">Todas las canciones de este álbum las usan otros usuarios y seguirán en disco. Confirmar quitará favoritos y ocultará las %1$s canciones de tus mix.</string>
     <string name="android_guard_album_shared_title">Álbum compartido</string>
     <string name="android_guard_album_unavailable_title">Eliminación no disponible</string>
+    <string name="android_guard_check_failed">No se pudo comprobar si otros oyentes usan esta canción.</string>
     <string name="android_guard_delete_track_btn">Eliminar canción</string>
     <string name="android_guard_drop_body">Esta canción aún está en Descubrir. Descartarla la quita tras 5 segundos para deshacer.</string>
     <string name="android_guard_drop_title">¿Descartar descubrimiento?</string>
     <string name="android_guard_drop_track_btn">Descartar canción</string>
     <string name="android_guard_hard_delete_body">Confirmar eliminará esta canción del disco y de tu biblioteca Beets tras 5 segundos para deshacer.</string>
-    <string name="android_guard_hide_mixes_btn">Ocultar de mis mix</string>
     <string name="android_guard_in_playlists">También en tus playlists: %1$s</string>
-    <string name="android_guard_protected_listeners_body">El archivo sigue en disco para otros usuarios: confirmar quitará el favorito y pondrá 1★ para ocultarlo de tus mix.</string>
     <string name="android_guard_protected_listeners_upper">PROTEGIDO POR OTROS USUARIOS</string>
     <string name="android_guard_protected_title">Canción protegida</string>
     <string name="android_guard_remove_title">¿Eliminar de la biblioteca?</string>
@@ -978,6 +975,15 @@
     <string name="android_widget_tap_play_resume">Toca Reproducir para continuar</string>
     <string name="android_widget_your_library">Tu biblioteca</string>
     <string name="app_name">Soulbeet</string>
+    <plurals name="guard_album_protected_body">
+        <item quantity="one">El álbum seguirá en la biblioteca. Quitarás %1$d canción de tus favoritos y le darás 1 estrella.</item>
+        <item quantity="other">El álbum seguirá en la biblioteca. Quitarás las %1$d canciones de tus favoritos y darás 1 estrella a cada una.</item>
+    </plurals>
+    <string name="guard_hide_from_mixes">Ocultar de mis mixes</string>
+    <string name="guard_protected_body">La canción seguirá en la biblioteca. La quitarás de tus favoritos y le darás 1 estrella.</string>
+    <string name="library_added_to_playlist_toast">Añadido a \"%1$s\"</string>
+    <string name="library_created_playlist_toast">Playlist \"%1$s\" creada</string>
+    <string name="modal_applying">Aplicando...</string>
     <string name="settings_advanced_changed">Mostrar ajustes modificados</string>
     <string name="settings_advanced_mixes">Mixes de Descubrimiento</string>
     <string name="settings_advanced_queue">Cola y radio</string>
@@ -1019,6 +1025,16 @@
     <string name="settings_tab_general">General</string>
     <string name="settings_tab_library">Mi biblioteca</string>
     <string name="settings_tab_system">Sistema</string>
+    <plurals name="share_added_n_queue">
+        <item quantity="one">%1$d canción añadida a la cola</item>
+        <item quantity="other">%1$d canciones añadidas a la cola</item>
+    </plurals>
+    <plurals name="share_added_n_up_next">
+        <item quantity="one">%1$d canción añadida a continuación</item>
+        <item quantity="other">%1$d canciones añadidas a continuación</item>
+    </plurals>
+    <string name="share_added_queue_single">Añadido a la cola</string>
+    <string name="share_playing_next_single">A continuación</string>
     <string name="share_target_label">Importar a Soulbeet</string>
     <plurals name="vibe_modal_song_count">
         <item quantity="one">%1$d canción</item>
