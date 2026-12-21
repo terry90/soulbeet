@@ -57,10 +57,13 @@ dependencies {
 
     api(libs.androidx.work.runtime.ktx)
     implementation(libs.guava)
+    implementation(libs.androidx.media3.okhttp)
+    implementation(libs.conscrypt.android)
     implementation(libs.okhttp)
 
     testImplementation(libs.jna)
     testImplementation(libs.junit4)
+    testImplementation(libs.okhttp.tls)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)

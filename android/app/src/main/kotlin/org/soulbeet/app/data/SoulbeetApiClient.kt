@@ -12,6 +12,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import org.soulbeet.core.FfiNavidromeCredentials
+import org.soulbeet.media.SoulbeetHttp
 import org.soulbeet.media.isSoulbeetProxyUrl
 import java.io.IOException
 import java.util.Calendar
@@ -388,7 +389,7 @@ data class CommitPlaylistImportResult(
  * and Taste DNA culture profile.
  */
 class SoulbeetApiClient(
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+    private val httpClient: OkHttpClient = SoulbeetHttp.default.newBuilder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS)

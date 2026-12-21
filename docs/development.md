@@ -19,6 +19,12 @@ Start with the tests closest to the change, then cover the clients and services 
 
 For changes to Android seeking, buffering or stream reuse, run the [seek checks](#verifying-android-seeks). For Android player UI changes, [check the layout](#checking-the-android-player-layout) on the candidate build.
 
+### Testing native HTTPS
+
+The shared Rust HTTP and WebSocket clients use rustls with AWS-LC. Android uses bundled Conscrypt for OkHttp and keeps the platform trust manager. Run `cargo test --locked -p client-core --test tls` and `(cd android && ./gradlew :android-media:testDebugUnitTest --tests '*SoulbeetHttpTest' --tests '*SameOriginHttpDataSourceTest')`. The loopback servers test TLS 1.3 with only `X25519MLKEM768`, conventional TLS 1.3, TLS 1.2 and rejection of an untrusted certificate.
+
+For a device check, use a test server with a trusted certificate. Check the negotiated group in the proxy log for sign-in, library refresh, artwork, direct and proxied streams, and a Connect reconnect. Seek on both streams, reopen with the saved account and repeat on a conventional HTTPS server. Keep request bodies, cookies and signed URLs out of the logs.
+
 ### Testing upgrades
 
 Keep committed SQL files in `api/migrations/` and `lib/client-core/migrations/` unchanged. SQLx checks the entire file, including comments. Give each new migration a version higher than the last one in its directory. A preview APK can already have applied a migration before a release is tagged.
