@@ -15,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -95,6 +96,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
@@ -102,6 +104,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -1705,6 +1708,52 @@ fun OfflineDownloadActionButton(
                 )
             }
         }
+    }
+}
+
+@Composable
+internal fun EqualWidthActions(fillWidth: Boolean = false, content: @Composable () -> Unit) {
+    Layout(content = content) { buttons, constraints ->
+        val gap = 8.dp.roundToPx()
+        val widest = buttons.maxOf { it.maxIntrinsicWidth(Constraints.Infinity) }
+        val rowWidth = widest * buttons.size + gap * (buttons.size - 1)
+        val stacked = rowWidth > constraints.maxWidth
+        val width = when {
+            stacked -> constraints.maxWidth
+            fillWidth -> (constraints.maxWidth - gap * (buttons.size - 1)) / buttons.size
+            else -> widest
+        }
+        // A label that wraps even at full width sets the height of both buttons.
+        val wraps = widest > width
+        val minHeight = if (wraps) buttons.maxOf { it.maxIntrinsicHeight(width) } else 0
+        val cell = Constraints(minWidth = width, maxWidth = width, minHeight = minHeight)
+        val items = buttons.map { it.measure(cell) }
+        val height = items.maxOf { it.height }
+        val step = if (wraps || fillWidth) height + gap else height
+        val totalHeight = if (stacked) step * (items.size - 1) + height else height
+        layout(if (stacked || fillWidth) constraints.maxWidth else rowWidth, totalHeight) {
+            items.forEachIndexed { index, item ->
+                if (stacked) {
+                    item.placeRelative(0, index * step)
+                } else {
+                    item.placeRelative(index * (width + gap), 0)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun InlineSheetNotice(notice: UiNotice?, onDismiss: () -> Unit) {
+    if (notice == null || notice.message.isBlank()) return
+    BoxWithConstraints {
+        SheetNoticeBanner(
+            notice = notice,
+            onDismiss = onDismiss,
+            modifier = Modifier
+                .heightIn(max = maxHeight * 0.4f)
+                .verticalScroll(rememberScrollState()),
+        )
     }
 }
 

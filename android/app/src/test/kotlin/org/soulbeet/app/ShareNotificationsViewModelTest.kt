@@ -259,6 +259,38 @@ class ShareNotificationsViewModelTest {
     }
 
     @Test
+    fun sharedSongPickerUsesTheLibraryIdAndClearsOnANewShare() = runTest(testDispatcher) {
+        val track = FfiShareBatchTrack(
+            "share-1", "Angel", "Massive Attack", "Mezzanine", 378u,
+            "song-1", "album-1", null, FfiShareBatchTrackStatus.READY,
+        )
+        val core = ShareBatchFakeCoreClient()
+        val (vm, _) = newViewModel(core)
+        vm.updateUiStateForTest {
+            it.copy(config = configuredCfg(), sharedBatch = SharedBatchUiState(isOpen = true, batchId = "first"))
+        }
+        vm.openSharedTrackPlaylistPicker(track.copy(status = FfiShareBatchTrackStatus.INDEXING))
+        assertNull(vm.uiState.value.addToPlaylistTrack)
+        vm.openSharedTrackPlaylistPicker(track.copy(status = FfiShareBatchTrackStatus.REMOVED))
+        assertNull(vm.uiState.value.addToPlaylistTrack)
+        vm.openSharedTrackPlaylistPicker(track.copy(songId = " "))
+        assertNull(vm.uiState.value.addToPlaylistTrack)
+
+        vm.openSharedTrackPlaylistPicker(track)
+        val selected = requireNotNull(vm.uiState.value.addToPlaylistTrack)
+        assertEquals("song-1", selected.id)
+        assertEquals("Angel", selected.title)
+        assertEquals("Massive Attack", selected.artistName)
+        assertTrue(core.syncedSongIds.isEmpty())
+        assertTrue(vm.uiState.value.sharedBatch.isOpen)
+
+        vm.openSharedBatch("second")
+        assertNull(vm.uiState.value.addToPlaylistTrack)
+        assertEquals("second", vm.uiState.value.sharedBatch.batchId)
+        vm.closeSharedBatch()
+    }
+
+    @Test
     fun resolveShareTracksDeduplicatesMissingAlbumSyncCalls() = runTest(testDispatcher) {
         val t1 = sampleTrack("s-1", albumId = "al-shared")
         val t2 = sampleTrack("s-2", albumId = "al-shared")

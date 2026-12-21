@@ -135,6 +135,7 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.DiscoveryCurationRow
+import org.soulbeet.app.ui.components.EqualWidthActions
 import org.soulbeet.app.ui.components.PlaybackDeviceLabel
 import org.soulbeet.app.ui.components.PlaybackSeekBar
 import org.soulbeet.app.ui.components.devicePlatformIcon
@@ -2323,34 +2324,6 @@ private fun EndlessQueueTrackRow(
 }
 
 @Composable
-private fun ConnectActions(content: @Composable () -> Unit) {
-    Layout(content = content) { buttons, constraints ->
-        val gap = 8.dp.roundToPx()
-        val widest = buttons.maxOf { it.maxIntrinsicWidth(Constraints.Infinity) }
-        val rowWidth = widest * buttons.size + gap * (buttons.size - 1)
-        val stacked = rowWidth > constraints.maxWidth
-        val width = if (stacked) constraints.maxWidth else widest
-        // A label that wraps even at full width sets the height of both buttons.
-        val wraps = widest > width
-        val minHeight = if (wraps) buttons.maxOf { it.maxIntrinsicHeight(width) } else 0
-        val cell = Constraints(minWidth = width, maxWidth = width, minHeight = minHeight)
-        val items = buttons.map { it.measure(cell) }
-        val height = items.maxOf { it.height }
-        val step = if (wraps) height + gap else height
-        val totalHeight = if (stacked) step * (items.size - 1) + height else height
-        layout(if (stacked) width else rowWidth, totalHeight) {
-            items.forEachIndexed { index, item ->
-                if (stacked) {
-                    item.placeRelative(0, index * step)
-                } else {
-                    item.placeRelative(index * (width + gap), 0)
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun ConnectAction(
     label: String,
     onClick: () -> Unit,
@@ -2574,7 +2547,7 @@ fun ConnectDevicesSheet(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
-                                        ConnectActions {
+                                        EqualWidthActions {
                                             ConnectAction(
                                                 label = stringResource(R.string.android_connect_play_phone),
                                                 onClick = onClaimActive,
@@ -2806,7 +2779,7 @@ fun ConnectDevicesSheet(
                                             )
                                         }
                                     } else if (isSelf) {
-                                        ConnectActions {
+                                        EqualWidthActions {
                                             ConnectAction(
                                                 label = stringResource(R.string.android_player_play_here),
                                                 onClick = onClaimActive,
@@ -2824,7 +2797,7 @@ fun ConnectDevicesSheet(
                                             }
                                         }
                                     } else {
-                                        ConnectActions {
+                                        EqualWidthActions {
                                             ConnectAction(
                                                 label = stringResource(
                                                     if (isControlled) {

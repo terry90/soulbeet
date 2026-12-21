@@ -72,6 +72,7 @@ import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.InlineSheetNotice
 import org.soulbeet.app.ui.components.MixSleeveBackdrop
 import org.soulbeet.app.ui.components.OfflineDownloadActionButton
 import org.soulbeet.app.ui.components.PlaylistArtwork
@@ -594,133 +595,77 @@ internal fun AddToPlaylistSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding(),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+            InlineSheetNotice(notice, onDismissNotice)
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = stringResource(R.string.android_common_add_to_playlist),
-                    style = type.titleMd,
-                    color = colors.textPrimary,
-                )
-                Text(
-                    text = "${track.title} · ${track.artistName}",
-                    style = type.bodySm,
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            Surface(
-                onClick = { showCreateDialog = true },
-                enabled = !isBusy,
-                color = colors.leafSurface,
-                shape = SoulbeetShapes.md,
-                border = BorderStroke(1.dp, colors.leafText.copy(alpha = 0.45f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Add,
-                        contentDescription = null,
-                        tint = colors.leafText,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Text(
-                        text = stringResource(R.string.android_common_new_playlist),
-                        style = type.body,
-                        color = colors.leafText,
-                    )
+                item {
+                    PlaylistPickerHeader(track, isBusy, onCreate = { showCreateDialog = true })
                 }
-            }
-
-            if (playlists.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.android_mix_no_custom_playlists),
-                    style = type.bodySm,
-                    color = colors.textMuted,
-                    modifier = Modifier.padding(vertical = 12.dp),
-                )
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 360.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    items(playlists, key = { "add_pl_${it.id}" }) { pl ->
-                        Surface(
-                            onClick = { onSelectPlaylist(pl) },
-                            enabled = !isBusy,
-                            color = colors.surface,
-                            shape = SoulbeetShapes.md,
-                            border = BorderStroke(1.dp, colors.borderSubtle),
+                if (playlists.isEmpty()) {
+                    item {
+                        Text(
+                            text = stringResource(R.string.android_mix_no_custom_playlists),
+                            style = type.bodySm,
+                            color = colors.textMuted,
+                            modifier = Modifier.padding(vertical = 12.dp),
+                        )
+                    }
+                }
+                items(playlists, key = { "add_pl_${it.id}" }) { pl ->
+                    Surface(
+                        onClick = { onSelectPlaylist(pl) },
+                        enabled = !isBusy,
+                        color = colors.surface,
+                        shape = SoulbeetShapes.md,
+                        border = BorderStroke(1.dp, colors.borderSubtle),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp),
+                    ) {
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 56.dp),
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                PlaylistArtwork(
-                                    name = pl.name,
-                                    coverArtId = pl.coverArtId,
-                                    artAuthority = artAuthority,
-                                    size = 40.dp,
-                                    slug = pl.slug,
-                                    kind = pl.kind,
-                                    shape = SoulbeetShapes.xs,
+                            PlaylistArtwork(
+                                name = pl.name,
+                                coverArtId = pl.coverArtId,
+                                artAuthority = artAuthority,
+                                size = 40.dp,
+                                slug = pl.slug,
+                                kind = pl.kind,
+                                shape = SoulbeetShapes.xs,
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = pl.name,
+                                    style = type.body,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = pl.name,
-                                        style = type.body,
-                                        color = colors.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    val countInt = pl.songCount.toInt()
-                                    Text(
-                                        text = pluralStringResource(R.plurals.android_plural_tracks, countInt, countInt),
-                                        style = type.monoXs,
-                                        color = colors.textMuted,
-                                    )
-                                }
+                                val countInt = pl.songCount.toInt()
+                                Text(
+                                    text = pluralStringResource(R.plurals.android_plural_tracks, countInt, countInt),
+                                    style = type.monoXs,
+                                    color = colors.textMuted,
+                                )
                             }
                         }
                     }
                 }
             }
-            }
-
-            SheetNoticeBanner(
-                notice = notice,
-                onDismiss = onDismissNotice,
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
         }
     }
 
@@ -737,6 +682,62 @@ internal fun AddToPlaylistSheet(
                 onCreatePlaylistWithTrack(name, comment)
             },
         )
+    }
+}
+
+@Composable
+private fun PlaylistPickerHeader(track: FfiTrack, isBusy: Boolean, onCreate: () -> Unit) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    Column(
+        modifier = Modifier.padding(bottom = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = stringResource(R.string.android_common_add_to_playlist),
+                style = type.titleMd,
+                color = colors.textPrimary,
+            )
+            Text(
+                text = "${track.title} · ${track.artistName}",
+                style = type.bodySm,
+                color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Surface(
+            onClick = onCreate,
+            enabled = !isBusy,
+            color = colors.leafSurface,
+            shape = SoulbeetShapes.md,
+            border = BorderStroke(1.dp, colors.leafText.copy(alpha = 0.45f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = null,
+                    tint = colors.leafText,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = stringResource(R.string.android_common_new_playlist),
+                    style = type.body,
+                    color = colors.leafText,
+                )
+            }
+        }
     }
 }
 

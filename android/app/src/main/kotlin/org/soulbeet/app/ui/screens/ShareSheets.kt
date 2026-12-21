@@ -18,7 +18,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
@@ -61,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -86,6 +89,8 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ArtworkFallbackKind
+import org.soulbeet.app.ui.components.EqualWidthActions
+import org.soulbeet.app.ui.components.InlineSheetNotice
 import org.soulbeet.app.ui.components.SheetNoticeBanner
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.core.FfiShareBatchDetail
@@ -1731,12 +1736,12 @@ internal fun SharedBatchSheet(
     onPlayTrack: (FfiShareBatchTrack) -> Unit,
     onPlayTrackNext: (FfiShareBatchTrack) -> Unit,
     onAddTrackToQueue: (FfiShareBatchTrack) -> Unit,
+    onAddToPlaylist: (FfiShareBatchTrack) -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val detail = sharedState.detail
-    val isMultiTrack = detail != null && detail.tracks.size > 1
     val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.88f).dp
 
     ModalBottomSheet(
@@ -1746,15 +1751,17 @@ internal fun SharedBatchSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = maxSheetHeight)
                 .navigationBarsPadding()
                 .imePadding(),
         ) {
+            InlineSheetNotice(notice, onDismissNotice)
+            val scrolling = if (detail == null) Modifier.verticalScroll(rememberScrollState()) else Modifier
             Column(
-                modifier = Modifier
+                modifier = scrolling
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 20.dp),
@@ -1789,7 +1796,6 @@ internal fun SharedBatchSheet(
                             isHydratingAction = sharedState.isHydratingAction,
                             indexingPollActive = sharedState.indexingPollActive,
                             artAuthority = artAuthority,
-                            isMultiTrack = isMultiTrack,
                             onDismiss = onDismiss,
                             onRefresh = onRefresh,
                             onPlayAll = onPlayAll,
@@ -1799,6 +1805,7 @@ internal fun SharedBatchSheet(
                             onPlayTrack = onPlayTrack,
                             onPlayTrackNext = onPlayTrackNext,
                             onAddTrackToQueue = onAddTrackToQueue,
+                            onAddToPlaylist = onAddToPlaylist,
                         )
                     }
 
@@ -1942,23 +1949,16 @@ internal fun SharedBatchSheet(
                     }
                 }
             }
-
-            SheetNoticeBanner(
-                notice = notice,
-                onDismiss = onDismissNotice,
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
         }
     }
 }
 
 @Composable
-private fun androidx.compose.foundation.layout.ColumnScope.SharedBatchDetailContent(
+private fun SharedBatchDetailContent(
     detail: FfiShareBatchDetail,
     isHydratingAction: Boolean,
     indexingPollActive: Boolean,
     artAuthority: String,
-    isMultiTrack: Boolean,
     onDismiss: () -> Unit,
     onRefresh: () -> Unit,
     onPlayAll: () -> Unit,
@@ -1968,6 +1968,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.SharedBatchDetailCont
     onPlayTrack: (FfiShareBatchTrack) -> Unit,
     onPlayTrackNext: (FfiShareBatchTrack) -> Unit,
     onAddTrackToQueue: (FfiShareBatchTrack) -> Unit,
+    onAddToPlaylist: (FfiShareBatchTrack) -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -1977,6 +1978,84 @@ private fun androidx.compose.foundation.layout.ColumnScope.SharedBatchDetailCont
     val hasAlbumLink = remember(detail) {
         !detail.albumId.isNullOrBlank() || detail.tracks.any { !it.albumId.isNullOrBlank() }
     }
+    val showTrackList = detail.isAlbum || detail.tracks.size > 1 ||
+        detail.tracks.singleOrNull()?.status == FfiShareBatchTrackStatus.REMOVED
+    val single = readyTracks.singleOrNull()?.takeUnless { showTrackList }
+    val primaryLabel = when {
+        readyTracks.size <= 1 -> stringResource(R.string.android_common_play_now)
+        detail.alreadyOwnedCount > 0u -> pluralStringResource(
+            R.plurals.android_plural_play_new_tracks,
+            readyTracks.size,
+            readyTracks.size,
+        )
+        else -> stringResource(R.string.android_common_play_all)
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SharedBatchHeader(detail, artAuthority, indexingPollActive, onRefresh)
+                HorizontalDivider(color = colors.borderSubtle)
+                if (readyTracks.isEmpty() && detail.indexingCount == 0u) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = SoulbeetShapes.full,
+                        border = BorderStroke(1.dp, colors.borderDefault),
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.android_common_close),
+                            style = type.body,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                } else {
+                    SharedBatchBulkActionBar(
+                        primaryLabel = primaryLabel,
+                        enabled = readyTracks.isNotEmpty() && !isHydratingAction,
+                        isHydrating = isHydratingAction,
+                        showOpenAlbum = hasAlbumLink,
+                        onPlayAll = onPlayAll,
+                        onPlayNextAll = onPlayNextAll,
+                        onAddAllToQueue = onAddAllToQueue,
+                        onOpenAlbum = onOpenAlbum,
+                        onAddToPlaylist = single?.let { track -> { onAddToPlaylist(track) } },
+                    )
+                }
+            }
+        }
+        if (showTrackList) {
+            items(detail.tracks, key = { "sbt_${it.shareId}" }) { track ->
+                SharedBatchTrackRow(
+                    track = track,
+                    enabled = !isHydratingAction,
+                    onPlay = { onPlayTrack(track) },
+                    onPlayNext = { onPlayTrackNext(track) },
+                    onAddToQueue = { onAddTrackToQueue(track) },
+                    onAddToPlaylist = { onAddToPlaylist(track) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SharedBatchHeader(
+    detail: FfiShareBatchDetail,
+    artAuthority: String,
+    indexingPollActive: Boolean,
+    onRefresh: () -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
     val someoneLabel = stringResource(R.string.android_share_someone)
     val householdLabel = stringResource(R.string.android_share_your_household)
     val eyebrow = if (detail.isRecipient) {
@@ -2018,7 +2097,6 @@ private fun androidx.compose.foundation.layout.ColumnScope.SharedBatchDetailCont
         }.joinToString(" · ")
     }
 
-    // Header
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -2123,85 +2201,6 @@ private fun androidx.compose.foundation.layout.ColumnScope.SharedBatchDetailCont
             }
         }
     }
-
-    HorizontalDivider(color = colors.borderSubtle)
-
-    val showTrackList = (isMultiTrack || detail.isAlbum) && detail.tracks.isNotEmpty()
-
-    if (showTrackList) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f, fill = false),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            items(detail.tracks, key = { "sbt_${it.shareId}" }) { track ->
-                SharedBatchTrackRow(
-                    track = track,
-                    enabled = !isHydratingAction,
-                    onPlay = { onPlayTrack(track) },
-                    onPlayNext = { onPlayTrackNext(track) },
-                    onAddToQueue = { onAddTrackToQueue(track) },
-                )
-            }
-        }
-    } else if (!detail.isAlbum && detail.tracks.size == 1) {
-        val single = detail.tracks.first()
-        if (single.status == FfiShareBatchTrackStatus.REMOVED) {
-            SharedBatchTrackRow(
-                track = single,
-                enabled = !isHydratingAction,
-                onPlay = { onPlayTrack(single) },
-                onPlayNext = { onPlayTrackNext(single) },
-                onAddToQueue = { onAddTrackToQueue(single) },
-            )
-        }
-    }
-
-    if (showTrackList) {
-        HorizontalDivider(color = colors.borderSubtle)
-    }
-
-    val primaryLabel = when {
-        readyTracks.size <= 1 -> stringResource(R.string.android_common_play_now)
-        detail.alreadyOwnedCount > 0u -> pluralStringResource(
-            R.plurals.android_plural_play_new_tracks,
-            readyTracks.size,
-            readyTracks.size,
-        )
-        else -> stringResource(R.string.android_common_play_all)
-    }
-
-    if (readyTracks.isEmpty() && detail.indexingCount == 0u) {
-        OutlinedButton(
-            onClick = onDismiss,
-            shape = SoulbeetShapes.full,
-            border = BorderStroke(1.dp, colors.borderDefault),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.android_common_close),
-                style = type.body,
-                color = colors.textPrimary,
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
-    } else {
-        SharedBatchBulkActionBar(
-            primaryLabel = primaryLabel,
-            enabled = readyTracks.isNotEmpty() && !isHydratingAction,
-            isHydrating = isHydratingAction,
-            showOpenAlbum = hasAlbumLink,
-            onPlayAll = onPlayAll,
-            onPlayNextAll = onPlayNextAll,
-            onAddAllToQueue = onAddAllToQueue,
-            onOpenAlbum = onOpenAlbum,
-        )
-    }
 }
 
 @Composable
@@ -2211,6 +2210,7 @@ private fun SharedBatchTrackRow(
     onPlay: () -> Unit,
     onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
+    onAddToPlaylist: () -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -2329,7 +2329,7 @@ private fun SharedBatchTrackRow(
                             text = { Text(stringResource(R.string.android_common_add_to_queue), style = type.bodySm, color = colors.textPrimary) },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
+                                    imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                                     contentDescription = null,
                                     tint = colors.textSecondary,
                                     modifier = Modifier.size(18.dp),
@@ -2338,6 +2338,21 @@ private fun SharedBatchTrackRow(
                             onClick = {
                                 menuExpanded = false
                                 onAddToQueue()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.android_common_add_to_playlist), style = type.bodySm, color = colors.textPrimary) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
+                                    contentDescription = null,
+                                    tint = colors.leafText,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onAddToPlaylist()
                             },
                         )
                     }
@@ -2357,6 +2372,7 @@ private fun SharedBatchBulkActionBar(
     onPlayNextAll: () -> Unit,
     onAddAllToQueue: () -> Unit,
     onOpenAlbum: () -> Unit,
+    onAddToPlaylist: (() -> Unit)? = null,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -2398,62 +2414,30 @@ private fun SharedBatchBulkActionBar(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedButton(
+        EqualWidthActions(fillWidth = true) {
+            SharedSongAction(
+                label = stringResource(R.string.android_common_play_next),
+                icon = Icons.Filled.QueuePlayNext,
+                enabled = enabled,
                 onClick = onPlayNextAll,
+            )
+            SharedSongAction(
+                label = stringResource(R.string.android_common_add_to_queue),
+                icon = Icons.AutoMirrored.Filled.QueueMusic,
                 enabled = enabled,
-                shape = SoulbeetShapes.full,
-                border = BorderStroke(1.dp, if (enabled) colors.borderDefault else colors.borderSubtle),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.QueuePlayNext,
-                    contentDescription = null,
-                    tint = if (enabled) colors.textPrimary else colors.textDisabled,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = stringResource(R.string.android_common_play_next),
-                    style = type.bodySm,
-                    color = if (enabled) colors.textPrimary else colors.textDisabled,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            OutlinedButton(
                 onClick = onAddAllToQueue,
+            )
+        }
+
+        if (onAddToPlaylist != null) {
+            SharedSongAction(
+                label = stringResource(R.string.android_common_add_to_playlist),
+                icon = Icons.AutoMirrored.Filled.PlaylistAdd,
                 enabled = enabled,
-                shape = SoulbeetShapes.full,
-                border = BorderStroke(1.dp, if (enabled) colors.borderDefault else colors.borderSubtle),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.QueueMusic,
-                    contentDescription = null,
-                    tint = if (enabled) colors.textPrimary else colors.textDisabled,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = stringResource(R.string.android_common_add_to_queue),
-                    style = type.bodySm,
-                    color = if (enabled) colors.textPrimary else colors.textDisabled,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+                onClick = onAddToPlaylist,
+                modifier = Modifier.fillMaxWidth(),
+                iconTint = colors.leafText,
+            )
         }
 
         if (showOpenAlbum) {
@@ -2480,5 +2464,39 @@ private fun SharedBatchBulkActionBar(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SharedSongAction(
+    label: String,
+    icon: ImageVector,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    iconTint: Color = LocalSoulbeetColors.current.textPrimary,
+) {
+    val colors = LocalSoulbeetColors.current
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        shape = SoulbeetShapes.full,
+        border = BorderStroke(1.dp, if (enabled) colors.borderDefault else colors.borderSubtle),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        modifier = modifier.heightIn(min = 48.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (enabled) iconTint else colors.textDisabled,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = label,
+            style = LocalSoulbeetTypography.current.bodySm,
+            color = if (enabled) colors.textPrimary else colors.textDisabled,
+            textAlign = TextAlign.Center,
+        )
     }
 }

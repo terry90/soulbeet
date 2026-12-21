@@ -342,6 +342,7 @@ private fun MainStudioShell(
             vibeStudioState.soundSheetSeed != null -> viewModel.dismissTrackSoundSheet()
             vibeStudioState.showSaveMixSheet || vibeStudioState.editingMix != null -> viewModel.dismissLivingMixEditor()
             state.activeSourcePicker != null -> if (!state.activeSourcePicker.isSubmitting) viewModel.dismissManualSourcePicker()
+            state.addToPlaylistTrack != null -> viewModel.dismissAddToPlaylist()
             state.sharedBatch.isOpen -> viewModel.closeSharedBatch()
             state.notificationsInbox.isOpen -> viewModel.closeNotificationsInbox()
             state.shareHistory.isOpen -> viewModel.closeShareHistory()
@@ -350,7 +351,6 @@ private fun MainStudioShell(
             state.guardSheetPreview != null -> viewModel.dismissGuardSheet()
             state.remoteAlbumDetail != null -> viewModel.closeRemoteAlbum()
             state.remoteArtistDetail != null -> viewModel.closeRemoteArtist()
-            state.addToPlaylistTrack != null -> viewModel.dismissAddToPlaylist()
             state.selectedContainer != null -> viewModel.closeContainerDetail()
             state.selectedMixDetail != null -> viewModel.closeMixDetail()
             state.showChangePasswordDialog -> if (!state.passwordChangeInFlight) viewModel.dismissChangePasswordDialog()
@@ -962,22 +962,6 @@ private fun MainStudioShell(
         )
     }
 
-    state.addToPlaylistTrack?.let { track ->
-        AddToPlaylistSheet(
-            track = track,
-            playlists = state.editableUserPlaylists,
-            artAuthority = viewModel.artAuthority,
-            isBusy = state.playlistMutationInFlight,
-            notice = state.notice,
-            onDismissNotice = viewModel::dismissNotice,
-            onDismiss = viewModel::dismissAddToPlaylist,
-            onSelectPlaylist = { playlist -> viewModel.addTrackToPlaylist(playlist, track) },
-            onCreatePlaylistWithTrack = { name, comment ->
-                viewModel.createPlaylist(name = name, comment = comment, initialTrack = track)
-            },
-        )
-    }
-
     vibeStudioState.soundSheetSeed?.let { seed ->
         TrackSoundSheet(
             seed = seed,
@@ -1110,6 +1094,23 @@ private fun MainStudioShell(
             onPlayTrack = viewModel::playSharedBatchTrack,
             onPlayTrackNext = viewModel::enqueueSharedBatchTrackNext,
             onAddTrackToQueue = viewModel::enqueueSharedBatchTrackLast,
+            onAddToPlaylist = viewModel::openSharedTrackPlaylistPicker,
+        )
+    }
+
+    state.addToPlaylistTrack?.let { track ->
+        AddToPlaylistSheet(
+            track = track,
+            playlists = state.editableUserPlaylists,
+            artAuthority = viewModel.artAuthority,
+            isBusy = state.playlistMutationInFlight,
+            notice = state.notice,
+            onDismissNotice = viewModel::dismissNotice,
+            onDismiss = viewModel::dismissAddToPlaylist,
+            onSelectPlaylist = { playlist -> viewModel.addTrackToPlaylist(playlist, track) },
+            onCreatePlaylistWithTrack = { name, comment ->
+                viewModel.createPlaylist(name = name, comment = comment, initialTrack = track)
+            },
         )
     }
 

@@ -3590,6 +3590,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     state.foregroundShareBanner
                 },
+                addToPlaylistTrack = null,
                 sharedBatch = SharedBatchUiState(
                     isOpen = true,
                     batchId = cleanBatchId,
@@ -3996,6 +3997,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    fun openSharedTrackPlaylistPicker(track: FfiShareBatchTrack) {
+        if (track.status != FfiShareBatchTrackStatus.READY || track.songId.isNullOrBlank()) return
+        openAddToPlaylist(shareTrackToFallbackFfiTrack(track))
     }
 
     fun playSharedBatchTrack(track: FfiShareBatchTrack) {
