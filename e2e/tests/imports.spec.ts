@@ -387,6 +387,15 @@ test('playlist decisions use the kept download even without the Transfers socket
   await page.getByRole('link', { name: /^Activity/ }).click();
   await page.getByRole('tab', { name: /^Imports/ }).click();
   const imports = page.getByRole('tabpanel');
+  const importRow = (title: string) => imports.getByRole('group', { name: title, exact: true });
+  // Earlier transfer failures can require a source choice across accounts, even after resetStubs.
+  for (const { title } of tracks) {
+    const row = importRow(title);
+    const source = row.getByRole('button', { name: 'collector_01 FLAC', exact: true });
+    const decision = row.getByText('Needs decision', { exact: true });
+    await expect(source.or(decision)).toBeVisible({ timeout: 120_000 });
+    if (await source.isVisible()) await source.click();
+  }
   await expect(imports.getByText('Needs decision', { exact: true })).toHaveCount(2, { timeout: 120_000 });
   await expect(imports.getByRole('button', { name: 'Import as-is', exact: true })).toHaveCount(2);
   expect(choices).toEqual([]);
@@ -396,8 +405,8 @@ test('playlist decisions use the kept download even without the Transfers socket
   expect(jobs).toHaveLength(2);
   const first = jobs[0]!;
   const second = jobs[1]!;
-  const pick = imports.getByRole('group', { name: second.title, exact: true });
-  const skip = imports.getByRole('group', { name: first.title, exact: true });
+  const pick = importRow(second.title);
+  const skip = importRow(first.title);
   const release = second.title === cinderPsalm.title ? cinderPsalm : ashLullaby;
   const title = weakTitle(release.tracks[0]!.title);
   const option = `${release.artist} - ${title}`;
