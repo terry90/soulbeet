@@ -28,10 +28,6 @@ android {
             all {
                 it.inputs.file(rootProject.file("../lib/client-core/src/fixtures/soulbeet_proxy_url_cases.tsv"))
                     .withPathSensitivity(PathSensitivity.RELATIVE)
-                it.systemProperty(
-                    "robolectric.dependency.repo.url",
-                    "https://maven-central.storage-download.googleapis.com/maven2",
-                )
             }
         }
     }
