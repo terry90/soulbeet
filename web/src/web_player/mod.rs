@@ -33,7 +33,7 @@ use shared::vibe::{TrackSoundProfile, VibeFilter};
 use ui::PlaybackStatus;
 use ui::{
     use_offline_only_memo, AutoDownloadSignal, ConnectHubStatus, DrawerTab, PendingDropQueue,
-    PlayerCommand, PlayerContext, PlayerProvider, PlayerState, PlayerTrack, ShareModalTarget,
+    PlayerCommand, PlayerContext, PlayerState, PlayerTrack, ShareModalTarget,
 };
 
 use crate::auth::use_auth;
@@ -186,8 +186,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let shortcuts_modal_open = use_signal(|| false);
     let retag_modal_song_id = use_signal(|| None::<String>);
     let library_care_backfill = use_signal(|| None::<shared::library_care::BackfillJobStatus>);
-    let toast_notice = use_signal(|| None::<String>);
-    let toast_gen = use_signal(|| 0u64);
+    let notices = ui::use_notices();
     let playlists = use_signal(Vec::<SubsonicPlaylistSummary>::new);
     let playlists_refresh_tick = use_signal(|| 0u64);
     let selected_playlist_id = use_signal(|| None::<String>);
@@ -311,8 +310,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         shortcuts_modal_open,
         retag_modal_song_id,
         library_care_backfill,
-        toast_notice,
-        toast_gen,
+        notices,
         playlists,
         playlists_refresh_tick,
         selected_playlist_id,
@@ -442,7 +440,8 @@ pub fn WebStudioProvider(children: Element) -> Element {
         duration_secs,
         offline_only,
         dispatcher,
-    );
+    )
+    .with_queue_notices(notices, controlled_device_id);
 
     resume::use_recorder(auth, studio, player_ctx);
     player_host::use_endless_effects(auth, studio, playback, connect, dispatcher);
@@ -832,13 +831,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         });
     }
 
-    rsx! {
-        PlayerProvider {
-            state: player_state,
-            position_secs,
-            duration_secs,
-            on_command: dispatcher,
-            {children}
-        }
-    }
+    // Publish the configured player, including the listener's queue feedback.
+    use_context_provider(|| player_ctx);
+    rsx! { {children} }
 }

@@ -842,11 +842,9 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                 },
                                                 on_play_next: move |_| {
                                                     player.enqueue_next(t_next.clone());
-                                                    studio.show_toast(t.mix_detail_playing_next_toast(&t_next.title));
                                                 },
                                                 on_add_to_queue: move |_| {
                                                     player.enqueue_last(t_queue.clone());
-                                                    studio.show_toast(t.mix_detail_added_queue_toast(&t_queue.title));
                                                 },
                                                 on_add_to_playlist: move |_| {
                                                     studio.open_add_to_playlist(

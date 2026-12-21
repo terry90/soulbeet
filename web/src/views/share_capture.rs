@@ -610,7 +610,7 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                                     let title = title_q.clone();
                                                     let artist = artist_q.clone();
                                                     let album = album_q.clone();
-                                                    let mut st = studio;
+                                                    let st = studio;
                                                     spawn(async move {
                                                         let mut pt = resolve_owned_track(
                                                             st.navidrome_info().as_ref(),
@@ -623,7 +623,6 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                                         .await;
                                                         st.apply_curation_overrides(&mut pt);
                                                         player.enqueue_next(pt);
-                                                        st.show_toast(t.share_capture_added_up_next(&title));
                                                     });
                                                 },
                                                 IconListPlus { size: 16 }

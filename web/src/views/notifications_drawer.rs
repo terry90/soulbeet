@@ -448,7 +448,7 @@ pub fn NotificationsDrawer() -> Element {
 }
 
 /// Top-right clickable live notification toast mounted at `StudioShellContent` root
-/// so it never collides with the bottom `UndoSnackbar` or status `toast_notice`.
+/// separate from the passive confirmations and the bottom Undo action.
 #[component]
 pub fn LiveNotificationToast() -> Element {
     let t = use_i18n();

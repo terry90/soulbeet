@@ -1728,11 +1728,9 @@ pub fn LibraryView() -> Element {
                                                                 },
                                                                 on_play_next: move |_| {
                                                                     player.enqueue_next(t_next.clone());
-                                                                    studio.status_toast.set(Some(t.library_playing_next_toast(&t_next.title)));
                                                                 },
                                                                 on_add_to_queue: move |_| {
                                                                     player.enqueue_last(t_queue.clone());
-                                                                    studio.status_toast.set(Some(t.library_added_queue_toast(&t_queue.title)));
                                                                 },
                                                                 on_artist_click: move |name: String| studio.open_artist_by_name(name),
                                                                 on_album_click: move |name: String| studio.open_album_by_name(name),
@@ -1907,13 +1905,11 @@ pub fn LibraryView() -> Element {
                                                 let on_play_next = can_enqueue.then(|| {
                                                     EventHandler::new(move |()| {
                                                         player.enqueue_next(t_next.clone());
-                                                        studio.status_toast.set(Some(t.library_playing_next_toast(&t_next.title)));
                                                     })
                                                 });
                                                 let on_add_to_queue = can_enqueue.then(|| {
                                                     EventHandler::new(move |()| {
                                                         player.enqueue_last(t_queue.clone());
-                                                        studio.status_toast.set(Some(t.library_added_queue_toast(&t_queue.title)));
                                                     })
                                                 });
                                                 let row_playing = current_id.as_deref() == Some(track.id.as_str()) && is_playing;

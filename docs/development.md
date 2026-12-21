@@ -19,6 +19,12 @@ Start with the tests closest to the change, then cover the clients and services 
 
 For changes to Android seeking, buffering or stream reuse, run the [seek checks](#verifying-android-seeks). For Android player UI changes, [check the layout](#checking-the-android-player-layout) on the candidate build.
 
+### Verifying queue and playlist confirmations
+
+On Android, web and desktop, add a track to the queue and immediately open **Add to Playlist**. Check that the first message clears, only one confirmation appears after saving, and the last row stays reachable. Try two actions in quick succession. Check that the second message replaces the first and gets its own timeout. Taps and clicks should reach the controls underneath. Try the same flow with a shared song and while controlling another device.
+
+Web and desktop share `ui::FloatingNotice`. Use the player’s enqueue methods for listener actions. The player supplies feedback once, so menus should just dispatch the action. Connect replays dispatch silently. For a native dialog, check that only its live region announces the message. Keep actions such as Undo accessible separately.
+
 ### Testing upgrades
 
 Keep committed SQL files in `api/migrations/` and `lib/client-core/migrations/` unchanged. SQLx checks the entire file, including comments. Give each new migration a version higher than the last one in its directory. A preview APK can already have applied a migration before a release is tagged.

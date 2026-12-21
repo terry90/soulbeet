@@ -10,7 +10,7 @@ use soulbeet_i18n::{use_i18n, Locale, Translator};
 use ui::{
     format_mix_title, friendly_error, use_is_overlay_viewport, use_player, AcquireStageBadge,
     AcquireTransferRow, AddToPlaylistModal, AlbumDeleteGuardModal, CommandPalette,
-    CreateEditPlaylistModal, Downloads, DrawerTab, IconDownload, IconLoader, IconX, Modal,
+    CreateEditPlaylistModal, Downloads, DrawerTab, IconDownload, IconLoader, Modal,
     MultiListenerGuardModal, PaletteCategory, PaletteCommand, SearchPrefill, SearchReset,
     ShareModal, ShortcutsModal, SidebarPlaylistItem, StatusAction, StatusBanner, StudioMobileNav,
     StudioNavSection, StudioPlayerBar, StudioRightDrawer, StudioSidebar, StudioTopBar,
@@ -273,20 +273,6 @@ fn StudioShellContent() -> Element {
         }
     }));
 
-    // Shell-scoped 3.5s auto-dismiss for status toasts so route transitions never orphan a toast.
-    use_effect(move || {
-        let gen = (studio.toast_gen)();
-        if studio.toast_notice.peek().is_none() {
-            return;
-        }
-        spawn(async move {
-            ui::sleep_ms(3500).await;
-            if *studio.toast_gen.peek() == gen {
-                studio.toast_notice.set(None);
-            }
-        });
-    });
-
     // Shell-scoped playlist refresh so child route unmounts (e.g. deleting a playlist then
     // navigating to Library) never cancel the spawned fetch.
     let mut playlists_refresh_req_id = use_signal(|| 0u64);
@@ -487,7 +473,6 @@ fn StudioShellContent() -> Element {
     let current_share_modal = studio.share_modal.read().clone();
     let current_shared_batch_modal = studio.shared_batch_modal.read().clone();
     let current_manual_modal = studio.manual_choice_modal.read().clone();
-    let current_toast = studio.toast_notice.read().clone();
     let current_retag_song_id = (studio.retag_modal_song_id)();
     let hide_topbar_search = matches!(route, Route::SearchPage { .. });
     let page_title = route_page_title_localized(&route, t);
@@ -666,15 +651,11 @@ fn StudioShellContent() -> Element {
                         player.play_track(track);
                     })),
                     on_play_next_inspected: Some(EventHandler::new(move |track: ui::PlayerTrack| {
-                        let title = track.title.clone();
                         player.enqueue_next(track);
-                        studio.show_toast(t.library_playing_next_toast(&title));
                     })),
                     on_add_to_queue_inspected: Some(EventHandler::new(
                         move |track: ui::PlayerTrack| {
-                            let title = track.title.clone();
                             player.enqueue_last(track);
-                            studio.show_toast(t.library_added_queue_toast(&title));
                         },
                     )),
                     on_fix_metadata: Some(EventHandler::new(move |track: ui::PlayerTrack| {
@@ -699,9 +680,7 @@ fn StudioShellContent() -> Element {
                     })),
                     on_play_next_similar: Some(EventHandler::new(move |sim: shared::vibe::SimilarLibraryTrack| {
                         let pt = studio.player_track_from_similar(&sim);
-                        let title = pt.title.clone();
                         player.enqueue_next(pt);
-                        studio.show_toast(t.library_playing_next_toast(&title));
                     })),
                     on_drift_from_here: Some(EventHandler::new(move |(track, similar)| {
                         studio.drift_from_track(auth, player, track, similar);
@@ -780,56 +759,26 @@ fn StudioShellContent() -> Element {
                 needs_attention_count: needs_attention,
             }
 
-            // Floating 5-Second Undo Snackbar (Discovery Drops)
-            {
-                let has_active_drop = active_drop.is_some();
-                let toast_position_cls = if has_active_drop {
-                    "pointer-events-none fixed bottom-[calc(var(--beet-bottom-chrome-h)+var(--beet-snackbar-stack-h)+env(safe-area-inset-bottom,0px))] inset-x-0 z-50 flex justify-center px-4"
-                } else {
-                    "pointer-events-none fixed bottom-[calc(var(--beet-bottom-chrome-h)+env(safe-area-inset-bottom,0px))] inset-x-0 z-50 flex justify-center px-4"
-                };
-                rsx! {
-                    if let Some(drop_item) = active_drop {
-                        {
-                            let drop_key = drop_item.key.clone();
-                            rsx! {
-                                div { class: "pointer-events-none fixed bottom-[calc(var(--beet-bottom-chrome-h)+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 px-4 w-full max-w-md",
-                                    div { class: "pointer-events-auto",
-                                        UndoSnackbar {
-                                            message: drop_item.snackbar_message(),
-                                            action_label: t.modal_undo().to_string(),
-                                            duration_ms: 5000,
-                                            key_id: Some(drop_key.clone()),
-                                            on_undo: move |_| studio.undo_pending_drop(player),
-                                            on_dismiss: move |_| studio.dismiss_and_commit_active_drop(auth, drop_key.clone()),
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Floating Subtle Toast Notice (bottom-center above player bar; offsets above UndoSnackbar when visible)
-                    if let Some(msg) = current_toast {
-                        div {
-                            class: "{toast_position_cls}",
-                            div {
-                                role: "status",
-                                aria_live: "polite",
-                                class: "pointer-events-none inline-flex items-center gap-2.5 pl-4 pr-1.5 py-1.5 rounded-full bg-beet-surface-high border border-beet-border-default shadow-xl text-[13px] font-medium text-beet-text-primary max-w-md",
-                                span { class: "truncate", "{msg}" }
-                                button {
-                                    r#type: "button",
-                                    aria_label: t.modal_dismiss_notification(),
-                                    class: "pointer-events-auto w-9 h-9 rounded-full inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer shrink-0",
-                                    onclick: move |_| studio.dismiss_toast(),
-                                    IconX { size: 13 }
+            if let Some(drop_item) = active_drop {
+                {
+                    let drop_key = drop_item.key.clone();
+                    rsx! {
+                        div { class: "pointer-events-none fixed bottom-[calc(var(--beet-bottom-chrome-h)+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 px-4 w-full max-w-md",
+                            div { class: "pointer-events-auto",
+                                UndoSnackbar {
+                                    message: drop_item.snackbar_message(),
+                                    action_label: t.modal_undo().to_string(),
+                                    duration_ms: 5000,
+                                    key_id: Some(drop_key.clone()),
+                                    on_undo: move |_| studio.undo_pending_drop(player),
+                                    on_dismiss: move |_| studio.dismiss_and_commit_active_drop(auth, drop_key.clone()),
                                 }
                             }
                         }
                     }
                 }
             }
+            ui::FloatingNotice { notices: studio.notices }
 
             // Track Delete Loading Modal (opens immediately while preview resolves)
             if let Some(loading_track) = current_guard_loading {
@@ -928,7 +877,7 @@ fn StudioShellContent() -> Element {
                             on_saved: move |saved: api::PlaylistMutationResult| {
                                 studio.playlist_modal.set(None);
                                 studio.refresh_playlists();
-                                studio.show_toast(t.library_created_playlist_toast(&saved.name));
+                                studio.notices.confirm(t.library_created_playlist_toast(&saved.name));
                                 nav.push(Route::PlaylistDetailPage { id: saved.id });
                             },
                             on_close: move |_| studio.playlist_modal.set(None),
@@ -948,7 +897,7 @@ fn StudioShellContent() -> Element {
                             on_saved: move |saved: api::PlaylistMutationResult| {
                                 studio.playlist_modal.set(None);
                                 studio.refresh_playlists();
-                                studio.show_toast(t.library_updated_playlist_toast(&saved.name));
+                                studio.notices.confirm(t.library_updated_playlist_toast(&saved.name));
                             },
                             on_close: move |_| studio.playlist_modal.set(None),
                         }
@@ -964,7 +913,7 @@ fn StudioShellContent() -> Element {
                             on_added: move |saved: api::PlaylistMutationResult| {
                                 studio.playlist_modal.set(None);
                                 studio.refresh_playlists();
-                                studio.show_toast(t.library_added_to_playlist_toast(&saved.name));
+                                studio.notices.confirm(t.library_added_to_playlist_toast(&saved.name));
                             },
                             on_close: move |_| studio.playlist_modal.set(None),
                         }

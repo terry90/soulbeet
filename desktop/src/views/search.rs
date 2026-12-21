@@ -303,12 +303,9 @@ pub fn SearchView() -> Element {
 
     // Helper closure to open Remote Album Detail View (pushes onto breadcrumb stack)
     let open_remote_album = move |album_id: String, title_hint: String, artist_hint: String| {
-        let mut studio = studio;
         let mut detail_stack = detail_stack;
         if player.offline_only() {
-            studio
-                .status_toast
-                .set(Some(t.search_offline_remote_albums().into()));
+            studio.notices.show(t.search_offline_remote_albums().into());
             return;
         }
         let Some(core) = studio.core.peek().clone() else {
@@ -331,12 +328,9 @@ pub fn SearchView() -> Element {
 
     // Helper closure to open Remote Artist Detail View (pushes onto breadcrumb stack)
     let open_remote_artist = move |artist_id: String, name: Option<String>, replace_top: bool| {
-        let mut studio = studio;
         let mut detail_stack = detail_stack;
         if player.offline_only() {
-            studio
-                .status_toast
-                .set(Some(t.search_offline_remote_artists().into()));
+            studio.notices.show(t.search_offline_remote_artists().into());
             return;
         }
         let Some(core) = studio.core.peek().clone() else {
