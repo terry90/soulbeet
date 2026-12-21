@@ -3,6 +3,7 @@ package org.soulbeet.app.ui
 import android.provider.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getBoundsInRoot
@@ -13,9 +14,12 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.text.TextLayoutResult
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -33,12 +37,14 @@ import org.soulbeet.app.ShareSheetUiState
 import org.soulbeet.app.ShareTarget
 import org.soulbeet.app.UiNotice
 import org.soulbeet.app.buildFallbackFfiTrack
+import org.soulbeet.app.data.AlbumDeleteGuardPreviewUi
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.data.DeleteGuardPreviewUi
 import org.soulbeet.app.data.ListenerProtectionUi
 import org.soulbeet.app.data.ManualSourceGroupUi
 import org.soulbeet.app.theme.SoulbeetTheme
+import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
 import org.soulbeet.app.ui.components.MultiListenerGuardSheet
 import org.soulbeet.app.ui.screens.ContainerDetailSheet
 import org.soulbeet.app.ui.screens.ManualSourcePickerSheet
@@ -76,6 +82,15 @@ class SheetScrollingTest {
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(text))
     }
 
+    private fun assertSingleLine(label: String) {
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(label, useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val text = layouts.single()
+        assertEquals(label, 1, text.lineCount)
+        assertTrue(label, !text.hasVisualOverflow && !text.isLineEllipsized(0))
+    }
+
     @Test
     @Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi")
     fun aLongListOfProtectedListenersStillAllowsCancellation() {
@@ -93,9 +108,62 @@ class SheetScrollingTest {
             )
         }
         compose.onNodeWithText("Listener 15").performScrollTo().assertIsDisplayed()
-        val confirm = compose.onNodeWithText("Hide from My Mixes").performScrollTo()
+        val cancel = compose.onNodeWithText("Cancel").performScrollTo()
+        val confirm = compose.onNodeWithText("Hide from my mixes").assertIsDisplayed()
         assertEquals(confirm.getUnclippedBoundsInRoot(), confirm.getBoundsInRoot())
+        assertTrue(confirm.getBoundsInRoot().bottom <= cancel.getBoundsInRoot().top)
+        assertSingleLine("Hide from my mixes")
+        compose.onNodeWithText("1 star", substring = true).assertIsDisplayed()
         tap("Cancel", "cancel")
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w320dp-h560dp-xhdpi")
+    fun hidingAnAlbumExplainsEveryRatingAndNeverSaysDeleting() {
+        val busy = mutableStateOf(false)
+        val album = AlbumDeleteGuardPreviewUi(
+            albumId = "album", albumName = "Night Garden", artist = "Hollow Pines",
+            totalTracks = 4, deletableTracks = 0, pendingDiscoveryTracks = 0,
+            protectedTracks = 3, hardBlockedTracks = 1, deletableBytes = 0L,
+            otherListeners = listOf(ListenerProtectionUi("other_listener_playlist", "Alex")),
+            ownPlaylists = emptyList(), blockReasons = emptyList(),
+        )
+        show {
+            AlbumDeleteGuardSheet(
+                preview = album, busy = busy.value, onDismiss = { actions += "cancel" },
+                onConfirm = {
+                    actions += "hide"
+                    busy.value = true
+                },
+            )
+        }
+        compose.onNodeWithText("all 4 songs", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("skipped", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Hide from my mixes").performScrollTo()
+        assertSingleLine("Hide from my mixes")
+        tap("Hide from my mixes", "hide")
+        compose.onNodeWithText("Applying...").assertIsDisplayed()
+        compose.onNodeWithText("Deleting...").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w320dp-h400dp-xhdpi")
+    fun aBlockReasonDoesNotReplaceTheExplanationOfHiding() {
+        val preview = DeleteGuardPreviewUi(
+            songId = "1", trackTitle = "Glass Atlas", trackArtist = "Static Harbor",
+            isPendingDiscovery = false, discoveryTrackId = null, canDelete = false, soleOwner = false,
+            otherListeners = emptyList(), ownPlaylists = emptyList(), blockReason = "Offline",
+        )
+        show {
+            MultiListenerGuardSheet(
+                preview = preview, onDismiss = { actions += "cancel" }, onConfirm = { actions += "hide" },
+            )
+        }
+        compose.onNodeWithText("Offline").assertIsDisplayed()
+        compose.onNodeWithText("1 Stern", substring = true).assertExists()
+        compose.onNodeWithText("Aus Mixen ausblenden").performScrollTo()
+        assertSingleLine("Aus Mixen ausblenden")
+        tap("Aus Mixen ausblenden", "hide")
     }
 
     @Test

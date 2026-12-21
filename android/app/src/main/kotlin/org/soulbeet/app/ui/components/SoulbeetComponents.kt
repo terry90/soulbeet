@@ -1721,7 +1721,11 @@ fun OfflineDownloadActionButton(
 }
 
 @Composable
-internal fun EqualWidthActions(fillWidth: Boolean = false, content: @Composable () -> Unit) {
+internal fun EqualWidthActions(
+    fillWidth: Boolean = false,
+    reverseWhenStacked: Boolean = false,
+    content: @Composable () -> Unit,
+) {
     Layout(content = content) { buttons, constraints ->
         val gap = 8.dp.roundToPx()
         val widest = buttons.maxOf { it.maxIntrinsicWidth(Constraints.Infinity) }
@@ -1743,7 +1747,8 @@ internal fun EqualWidthActions(fillWidth: Boolean = false, content: @Composable 
         layout(if (stacked || fillWidth) constraints.maxWidth else rowWidth, totalHeight) {
             items.forEachIndexed { index, item ->
                 if (stacked) {
-                    item.placeRelative(0, index * step)
+                    val row = if (reverseWhenStacked) items.lastIndex - index else index
+                    item.placeRelative(0, row * step)
                 } else {
                     item.placeRelative(index * (width + gap), 0)
                 }
@@ -2118,11 +2123,6 @@ fun MultiListenerGuardSheet(
                             }
                         }
                     }
-                    Text(
-                        text = stringResource(R.string.android_guard_protected_listeners_body),
-                        style = type.bodySm,
-                        color = colors.textSecondary,
-                    )
                 }
 
                 else -> {
@@ -2153,60 +2153,89 @@ fun MultiListenerGuardSheet(
                             }
                         }
                     }
-                    Text(
-                        text = preview.blockReason
-                            ?: stringResource(R.string.android_guard_active_body),
-                        style = type.bodySm,
-                        color = colors.textSecondary,
-                    )
+                    preview.blockReason?.let { reason ->
+                        Text(text = reason, style = type.bodySm, color = colors.textSecondary)
+                    }
                 }
             }
 
-            HorizontalDivider(color = colors.borderSubtle)
+            if (dropMode == PendingDropMode.UnstarAndHide) {
+                Text(
+                    text = stringResource(R.string.guard_protected_body),
+                    style = type.bodySm,
+                    color = colors.textSecondary,
+                )
+            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                OutlinedButton(
-                    onClick = onDismiss,
-                    shape = SoulbeetShapes.full,
-                    border = BorderStroke(1.dp, colors.borderDefault),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp),
-                ) {
-                    Text(text = stringResource(R.string.android_common_cancel), style = type.body, color = colors.textPrimary)
-                }
-
-                val confirmLabel = stringResource(
+            RemovalActions(
+                label = stringResource(
                     when (dropMode) {
                         PendingDropMode.DropDiscovery -> R.string.android_guard_drop_track_btn
                         PendingDropMode.DeleteFromLibrary -> R.string.android_guard_delete_track_btn
-                        PendingDropMode.UnstarAndHide -> R.string.android_guard_hide_mixes_btn
+                        PendingDropMode.UnstarAndHide -> R.string.guard_hide_from_mixes
                     },
-                )
-                Button(
-                    onClick = onConfirm,
-                    shape = SoulbeetShapes.full,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isHardDelete || isDiscoveryDrop) {
-                            colors.crimsonSolid
-                        } else {
-                            colors.accentSolid
-                        },
-                        contentColor = colors.textPrimary,
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp),
-                ) {
-                    Text(
-                        text = confirmLabel,
-                        style = type.body,
-                    )
-                }
-            }
+                ),
+                destructive = isHardDelete || isDiscoveryDrop,
+                onDismiss = onDismiss,
+                onConfirm = onConfirm,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RemovalActions(
+    label: String?,
+    destructive: Boolean,
+    busy: Boolean = false,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    HorizontalDivider(color = colors.borderSubtle)
+    if (label == null) {
+        OutlinedButton(
+            onClick = onDismiss,
+            enabled = !busy,
+            shape = SoulbeetShapes.full,
+            border = BorderStroke(1.dp, colors.borderDefault),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        ) {
+            Text(stringResource(R.string.android_common_close), style = type.body, color = colors.textPrimary)
+        }
+        return
+    }
+
+    EqualWidthActions(fillWidth = true, reverseWhenStacked = true) {
+        TextButton(
+            onClick = onDismiss,
+            enabled = !busy,
+            modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+            Text(stringResource(R.string.android_common_cancel), style = type.body, color = colors.textSecondary)
+        }
+        Button(
+            onClick = onConfirm,
+            enabled = !busy,
+            shape = SoulbeetShapes.full,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (destructive) colors.crimsonSolid else colors.accentSolid,
+                contentColor = colors.textPrimary,
+            ),
+            contentPadding = PaddingValues(10.dp),
+            modifier = Modifier.widthIn(min = 192.dp).heightIn(min = 48.dp),
+        ) {
+            Text(
+                text = when {
+                    !busy -> label
+                    destructive -> stringResource(R.string.android_common_deleting)
+                    else -> stringResource(R.string.modal_applying)
+                },
+                modifier = Modifier.fillMaxWidth(),
+                style = type.body,
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }
@@ -2325,9 +2354,10 @@ fun AlbumDeleteGuardSheet(
                     preview.totalTracks.toString(),
                     sizeSuffix,
                 )
-                preview.isProtectAll -> stringResource(
-                    R.string.android_guard_album_protect_body,
-                    preview.protectedTracks.toString(),
+                preview.isProtectAll -> pluralStringResource(
+                    R.plurals.guard_album_protected_body,
+                    preview.totalTracks,
+                    preview.totalTracks,
                 )
                 else -> stringResource(R.string.android_guard_album_blocked_body)
             }
@@ -2337,51 +2367,54 @@ fun AlbumDeleteGuardSheet(
                 color = colors.textSecondary,
             )
 
-            Surface(
-                color = colors.surface,
-                shape = SoulbeetShapes.md,
-                border = BorderStroke(1.dp, colors.borderSubtle),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+            // Hiding an album applies to every track, even those unavailable for deletion.
+            if (!preview.isProtectAll) {
+                Surface(
+                    color = colors.surface,
+                    shape = SoulbeetShapes.md,
+                    border = BorderStroke(1.dp, colors.borderSubtle),
                 ) {
-                    if (preview.deletableTracks > 0) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(stringResource(R.string.android_guard_row_perm_delete), style = type.bodySm, color = colors.crimsonText)
-                            Text("${preview.deletableTracks}$sizeSuffix", style = type.monoSm, color = colors.crimsonText)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (preview.deletableTracks > 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(stringResource(R.string.android_guard_row_perm_delete), style = type.bodySm, color = colors.crimsonText)
+                                Text("${preview.deletableTracks}$sizeSuffix", style = type.monoSm, color = colors.crimsonText)
+                            }
                         }
-                    }
-                    if (preview.pendingDiscoveryTracks > 0) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(stringResource(R.string.android_guard_row_drop_staging), style = type.bodySm, color = colors.textPrimary)
-                            Text("${preview.pendingDiscoveryTracks}", style = type.monoSm, color = colors.textPrimary)
+                        if (preview.pendingDiscoveryTracks > 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(stringResource(R.string.android_guard_row_drop_staging), style = type.bodySm, color = colors.textPrimary)
+                                Text("${preview.pendingDiscoveryTracks}", style = type.monoSm, color = colors.textPrimary)
+                            }
                         }
-                    }
-                    if (preview.protectedTracks > 0) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(stringResource(R.string.android_guard_row_kept_hide), style = type.bodySm, color = colors.leafText)
-                            Text("${preview.protectedTracks}", style = type.monoSm, color = colors.leafText)
+                        if (preview.protectedTracks > 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(stringResource(R.string.android_guard_row_kept_hide), style = type.bodySm, color = colors.leafText)
+                                Text("${preview.protectedTracks}", style = type.monoSm, color = colors.leafText)
+                            }
                         }
-                    }
-                    if (preview.hardBlockedTracks > 0) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(stringResource(R.string.android_guard_row_unavailable), style = type.bodySm, color = colors.textMuted)
-                            Text("${preview.hardBlockedTracks}", style = type.monoSm, color = colors.textMuted)
+                        if (preview.hardBlockedTracks > 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(stringResource(R.string.android_guard_row_unavailable), style = type.bodySm, color = colors.textMuted)
+                                Text("${preview.hardBlockedTracks}", style = type.monoSm, color = colors.textMuted)
+                            }
                         }
                     }
                 }
@@ -2449,63 +2482,22 @@ fun AlbumDeleteGuardSheet(
                 }
             }
 
-            HorizontalDivider(color = colors.borderSubtle)
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                if (preview.isHardBlocked) {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        enabled = !busy,
-                        shape = SoulbeetShapes.full,
-                        border = BorderStroke(1.dp, colors.borderDefault),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp),
-                    ) {
-                        Text(text = stringResource(R.string.android_common_close), style = type.body, color = colors.textPrimary)
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        enabled = !busy,
-                        shape = SoulbeetShapes.full,
-                        border = BorderStroke(1.dp, colors.borderDefault),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                    ) {
-                        Text(text = stringResource(R.string.android_common_cancel), style = type.body, color = colors.textPrimary)
-                    }
-
-                    val confirmLabel = when {
-                        busy -> stringResource(R.string.android_common_deleting)
-                        preview.isDeleteAll -> stringResource(R.string.android_library_delete_album)
-                        preview.isPartialDelete -> pluralStringResource(
-                            R.plurals.android_plural_delete_tracks,
-                            preview.removableTracks,
-                            preview.removableTracks,
-                        )
-                        else -> stringResource(R.string.android_guard_hide_mixes_btn)
-                    }
-                    Button(
-                        onClick = onConfirm,
-                        enabled = !busy,
-                        shape = SoulbeetShapes.full,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isDestructive) colors.crimsonSolid else colors.accentSolid,
-                            contentColor = colors.textPrimary,
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                    ) {
-                        Text(text = confirmLabel, style = type.body)
-                    }
-                }
-            }
+            RemovalActions(
+                label = when {
+                    preview.isHardBlocked -> null
+                    preview.isDeleteAll -> stringResource(R.string.android_library_delete_album)
+                    preview.isPartialDelete -> pluralStringResource(
+                        R.plurals.android_plural_delete_tracks,
+                        preview.removableTracks,
+                        preview.removableTracks,
+                    )
+                    else -> stringResource(R.string.guard_hide_from_mixes)
+                },
+                destructive = isDestructive,
+                busy = busy,
+                onDismiss = onDismiss,
+                onConfirm = onConfirm,
+            )
         }
     }
 }

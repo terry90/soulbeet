@@ -142,6 +142,8 @@ From Studio Search, clicking play on a track you do not yet own runs the 1-tap A
 
 On shared Navidrome servers, deleting or dropping a library track runs the Multi-Listener Deletion Guard before touching disk. Any track starred, rated above 1 star, or kept in a playlist by another household listener is protected. When a track is protected or cannot be verified safely, the UI opens a guard preview modal explaining which listeners or checks blocked deletion.
 
+When you choose **Hide from my mixes**, the music stays in the library for everyone. Soulbeet removes the song from your favorites and sets your rating to one star. If you hide an album, this applies to every song on it.
+
 ## Native Desktop App (Linux, macOS & Windows)
 
 The desktop client (`desktop/`) is a native offline-first studio player built with `dioxus-desktop` and the shared UI components, with custom frameless Midnight Studio window chrome on Linux.

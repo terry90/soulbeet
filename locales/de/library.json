@@ -98,11 +98,11 @@
   "guard.unavailable_title": "Löschen nicht verfügbar",
   "guard.drop_btn": "Titel verwerfen",
   "guard.delete_btn": "Dauerhaft löschen",
-  "guard.unstar_hide_btn": "Stern entfernen & aus Mixes ausblenden",
+  "guard.hide_from_mixes": "Aus Mixen ausblenden",
   "guard.drop_body": "Dieser Entdecken-Vorschlag wird aus deiner Entdecken-Warteschlange entfernt und als übersprungen markiert, damit er nicht erneut empfohlen wird. Deine feste Mediathek bleibt unberührt.",
   "guard.delete_body": "Durch Bestätigen wird die Audiodatei dauerhaft aus deiner Mediathek und vom Speicher gelöscht. Dies kann nicht rückgängig gemacht werden.",
   "guard.also_in_playlists": "Auch in deinen Playlists",
-  "guard.protected_body": "Diese Datei wird mit anderen Hörern geteilt und bleibt auf der Festplatte erhalten. Du kannst den Stern entfernen und den Titel aus deinen persönlichen Mixes ausblenden.",
+  "guard.protected_body": "Der Song bleibt in der Mediathek. Du entfernst ihn aus deinen Favoriten und bewertest ihn mit 1 Stern.",
   "guard.listeners_aria": "Hörer, die diesen Titel schützen",
   "guard.unavailable_body": "Dieser Titel kann derzeit nicht gelöscht werden. Die Audiodatei bleibt auf der Festplatte unberührt.",
   "guard.reasons_aria": "Gründe für den Löschschutz",
@@ -123,8 +123,8 @@
     "other": "Durch Bestätigen werden {removable} von {count} Titeln{size_suffix} dauerhaft aus deiner Mediathek und vom Speicher gelöscht. Geschützte oder nicht verfügbare Titel bleiben unberührt."
   },
   "guard.album_protected_body": {
-    "one": "Jeder Titel dieses Albums wird mit anderen Hörern geteilt und bleibt auf der Festplatte. Du kannst {count} Titel entsternen und aus deinen persönlichen Mixes ausblenden.",
-    "other": "Jeder Titel dieses Albums wird mit anderen Hörern geteilt und bleibt auf der Festplatte. Du kannst alle {count} Titel entsternen und aus deinen persönlichen Mixes ausblenden."
+    "one": "Das Album bleibt in der Mediathek. Du entfernst {count} Song aus deinen Favoriten und bewertest ihn mit 1 Stern.",
+    "other": "Das Album bleibt in der Mediathek. Du entfernst alle {count} Songs aus deinen Favoriten und bewertest jeden mit 1 Stern."
   },
   "guard.album_unavailable_body": "Dieses Album kann derzeit nicht gelöscht werden. Alle Dateien bleiben auf der Festplatte unberührt.",
   "guard.album_row_permanent": "Dauerhafte Entfernung aus Mediathek & Speicher",

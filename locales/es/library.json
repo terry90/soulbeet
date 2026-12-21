@@ -98,11 +98,11 @@
   "guard.unavailable_title": "Eliminación no disponible",
   "guard.drop_btn": "Descartar canción",
   "guard.delete_btn": "Eliminar permanentemente",
-  "guard.unstar_hide_btn": "Quitar favorito y ocultar de mis mixes",
+  "guard.hide_from_mixes": "Ocultar de mis mixes",
   "guard.drop_body": "Esta sugerencia se quitará de tu cola de Descubrir y se marcará como omitida para que no vuelva a recomendarse. Tu biblioteca permanente no se tocará.",
   "guard.delete_body": "Al confirmar, el archivo de audio se eliminará permanentemente de tu biblioteca y almacenamiento. Esta acción no se puede deshacer.",
   "guard.also_in_playlists": "También en tus playlists",
-  "guard.protected_body": "Este archivo se comparte con otros oyentes de tu biblioteca y permanecerá en el disco. Puedes quitarlo de favoritos y ocultarlo de tus mixes personales.",
+  "guard.protected_body": "La canción seguirá en la biblioteca. La quitarás de tus favoritos y le darás 1 estrella.",
   "guard.listeners_aria": "Oyentes que protegen esta canción",
   "guard.unavailable_body": "Esta canción no se puede eliminar en este momento. El archivo de audio permanece intacto en el disco.",
   "guard.reasons_aria": "Motivos de protección contra eliminación",
@@ -123,8 +123,8 @@
     "other": "Al confirmar se eliminarán permanentemente {removable} de {count} canciones{size_suffix} de tu biblioteca y almacenamiento. Las canciones protegidas o no disponibles quedarán intactas."
   },
   "guard.album_protected_body": {
-    "one": "Todas las canciones de este álbum se comparten con otros oyentes y permanecerán en el disco. Puedes quitar de favoritos y ocultar {count} canción de tus mixes personales.",
-    "other": "Todas las canciones de este álbum se comparten con otros oyentes y permanecerán en el disco. Puedes quitar de favoritos y ocultar las {count} canciones de tus mixes personales."
+    "one": "El álbum seguirá en la biblioteca. Quitarás {count} canción de tus favoritos y le darás 1 estrella.",
+    "other": "El álbum seguirá en la biblioteca. Quitarás las {count} canciones de tus favoritos y darás 1 estrella a cada una."
   },
   "guard.album_unavailable_body": "Este álbum no se puede eliminar en este momento. Todos los archivos permanecen intactos en el disco.",
   "guard.album_row_permanent": "Eliminación permanente de biblioteca y almacenamiento",

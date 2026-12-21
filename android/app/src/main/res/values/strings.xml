@@ -188,14 +188,12 @@
     <string name="android_endless_refresh_cd">Refresh Endless tracks</string>
     <string name="android_endless_title">Endless</string>
     <string name="android_endless_title_count">Endless · %1$d</string>
-    <string name="android_guard_active_body">File is kept safe on disk: confirming will unstar and rate 1★ to hide it from your mixes.</string>
     <string name="android_guard_active_upper">DELETION GUARD ACTIVE</string>
     <string name="android_guard_album_blocked_body">This album cannot be deleted right now. All files remain untouched on disk.</string>
     <string name="android_guard_album_delete_all_body">Confirming will permanently delete %1$s of %2$s tracks%3$s from disk and your Beets library. This cannot be undone.</string>
     <string name="android_guard_album_delete_all_title">Delete album permanently?</string>
     <string name="android_guard_album_delete_partial_body">Confirming will permanently delete %1$s of %2$s tracks%3$s from disk and Beets. Shared or unavailable tracks will remain untouched on disk.</string>
     <string name="android_guard_album_delete_partial_title">Delete album tracks?</string>
-    <string name="android_guard_album_protect_body">Every track on this album is used by other listeners and will remain on disk. Confirming will unstar and hide all %1$s tracks from your mixes.</string>
     <string name="android_guard_album_shared_title">Shared Library Album</string>
     <string name="android_guard_album_unavailable_title">Deletion Unavailable</string>
     <string name="android_guard_delete_track_btn">Delete Track</string>
@@ -203,9 +201,7 @@
     <string name="android_guard_drop_title">Drop Discovery Track?</string>
     <string name="android_guard_drop_track_btn">Drop Track</string>
     <string name="android_guard_hard_delete_body">Confirming will permanently delete this track from disk and your Beets library after a 5-second Undo window.</string>
-    <string name="android_guard_hide_mixes_btn">Hide from My Mixes</string>
     <string name="android_guard_in_playlists">Also in your playlists: %1$s</string>
-    <string name="android_guard_protected_listeners_body">File kept on disk for other household listeners: confirming will unstar and rate 1★ to hide it from your mixes.</string>
     <string name="android_guard_protected_listeners_upper">PROTECTED BY OTHER LISTENERS</string>
     <string name="android_guard_protected_title">Protected Library Track</string>
     <string name="android_guard_remove_title">Remove from Library?</string>
@@ -978,8 +974,15 @@
     <string name="android_widget_tap_play_resume">Tap Play to resume listening</string>
     <string name="android_widget_your_library">Your Library</string>
     <string name="app_name">Soulbeet</string>
+    <plurals name="guard_album_protected_body">
+        <item quantity="one">The album stays in the library. You’ll remove %1$d song from your favorites and rate it 1 star.</item>
+        <item quantity="other">The album stays in the library. You’ll remove all %1$d songs from your favorites and rate each one 1 star.</item>
+    </plurals>
+    <string name="guard_hide_from_mixes">Hide from my mixes</string>
+    <string name="guard_protected_body">The song stays in the library. You’ll remove it from your favorites and set your rating to 1 star.</string>
     <string name="library_added_to_playlist_toast">Added to \"%1$s\"</string>
     <string name="library_created_playlist_toast">Created playlist \"%1$s\"</string>
+    <string name="modal_applying">Applying...</string>
     <string name="settings_advanced_changed">Show changed settings</string>
     <string name="settings_advanced_mixes">Discovery mixes</string>
     <string name="settings_advanced_queue">Queue and radio</string>

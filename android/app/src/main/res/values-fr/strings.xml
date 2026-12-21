@@ -188,14 +188,12 @@
     <string name="android_endless_refresh_cd">Actualiser la sélection</string>
     <string name="android_endless_title">Lecture infinie</string>
     <string name="android_endless_title_count">Lecture infinie · %1$d</string>
-    <string name="android_guard_active_body">Fichier protégé sur disque : confirmer retirera le favori et le notera 1★ pour le masquer de vos mix.</string>
     <string name="android_guard_active_upper">PROTECTION ACTIVE</string>
     <string name="android_guard_album_blocked_body">Cet album ne peut pas être supprimé pour le moment. Tous les fichiers restent intacts.</string>
     <string name="android_guard_album_delete_all_body">Confirmer supprimera définitivement %1$s sur %2$s titres%3$s du disque et de votre bibliothèque Beets. Cette action est irréversible.</string>
     <string name="android_guard_album_delete_all_title">Supprimer définitivement l\'album ?</string>
     <string name="android_guard_album_delete_partial_body">Confirmer supprimera définitivement %1$s sur %2$s titres%3$s du disque et de Beets. Les titres partagés ou indisponibles resteront intacts.</string>
     <string name="android_guard_album_delete_partial_title">Supprimer des titres de l\'album ?</string>
-    <string name="android_guard_album_protect_body">Chaque titre de cet album est utilisé par d\'autres membres et restera sur disque. Confirmer retirera les favoris et masquera les %1$s titres de vos mix.</string>
     <string name="android_guard_album_shared_title">Album partagé du foyer</string>
     <string name="android_guard_album_unavailable_title">Suppression indisponible</string>
     <string name="android_guard_delete_track_btn">Supprimer le titre</string>
@@ -203,9 +201,7 @@
     <string name="android_guard_drop_title">Ignorer ce titre Découverte ?</string>
     <string name="android_guard_drop_track_btn">Ignorer le titre</string>
     <string name="android_guard_hard_delete_body">Confirmer supprimera définitivement ce titre du disque et de votre bibliothèque Beets après 5 secondes d\'annulation.</string>
-    <string name="android_guard_hide_mixes_btn">Masquer de mes mix</string>
     <string name="android_guard_in_playlists">Également dans vos playlists : %1$s</string>
-    <string name="android_guard_protected_listeners_body">Fichier conservé sur disque pour les autres membres : confirmer retirera le favori et le notera 1★ pour le masquer de vos mix.</string>
     <string name="android_guard_protected_listeners_upper">PROTÉGÉ PAR D\'AUTRES MEMBRES</string>
     <string name="android_guard_protected_title">Titre protégé de la bibliothèque</string>
     <string name="android_guard_remove_title">Retirer de la bibliothèque ?</string>
@@ -978,8 +974,15 @@
     <string name="android_widget_tap_play_resume">Touchez Lecture pour reprendre</string>
     <string name="android_widget_your_library">Votre bibliothèque</string>
     <string name="app_name">Soulbeet</string>
+    <plurals name="guard_album_protected_body">
+        <item quantity="one">L’album reste dans la bibliothèque. Vous retirerez %1$d titre de vos favoris et lui donnerez 1 étoile.</item>
+        <item quantity="other">L’album reste dans la bibliothèque. Vous retirerez les %1$d titres de vos favoris et donnerez 1 étoile à chacun.</item>
+    </plurals>
+    <string name="guard_hide_from_mixes">Masquer de mes mix</string>
+    <string name="guard_protected_body">Le titre reste dans la bibliothèque. Vous le retirerez de vos favoris et lui donnerez 1 étoile.</string>
     <string name="library_added_to_playlist_toast">Ajouté à « %1$s »</string>
     <string name="library_created_playlist_toast">Playlist « %1$s » créée</string>
+    <string name="modal_applying">Application...</string>
     <string name="settings_advanced_changed">Afficher les paramètres modifiés</string>
     <string name="settings_advanced_mixes">Mix Découverte</string>
     <string name="settings_advanced_queue">File d\'attente et radio</string>
