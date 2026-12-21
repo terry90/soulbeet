@@ -4968,6 +4968,11 @@
     "context": "Deletion guard callout heading",
     "android": "app"
   },
+  "android_guard_check_failed": {
+    "slot": "body",
+    "context": "Reason deletion is unavailable when the listener check fails. The effects of hiding are explained separately.",
+    "android": "app"
+  },
   "android_guard_drop_track_btn": {
     "slot": "android_button",
     "max_chars": 24,

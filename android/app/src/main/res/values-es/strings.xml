@@ -196,6 +196,7 @@
     <string name="android_guard_album_delete_partial_title">¿Eliminar canciones del álbum?</string>
     <string name="android_guard_album_shared_title">Álbum compartido</string>
     <string name="android_guard_album_unavailable_title">Eliminación no disponible</string>
+    <string name="android_guard_check_failed">No se pudo comprobar si otros oyentes usan esta canción.</string>
     <string name="android_guard_delete_track_btn">Eliminar canción</string>
     <string name="android_guard_drop_body">Esta canción aún está en Descubrir. Descartarla la quita tras 5 segundos para deshacer.</string>
     <string name="android_guard_drop_title">¿Descartar descubrimiento?</string>

@@ -196,6 +196,7 @@
     <string name="android_guard_album_delete_partial_title">Supprimer des titres de l\'album ?</string>
     <string name="android_guard_album_shared_title">Album partagé du foyer</string>
     <string name="android_guard_album_unavailable_title">Suppression indisponible</string>
+    <string name="android_guard_check_failed">Impossible de vérifier si d’autres personnes écoutent ce titre.</string>
     <string name="android_guard_delete_track_btn">Supprimer le titre</string>
     <string name="android_guard_drop_body">Ce titre est encore en attente dans Découverte. L\'ignorer le retire de votre file après 5 secondes d\'annulation.</string>
     <string name="android_guard_drop_title">Ignorer ce titre Découverte ?</string>

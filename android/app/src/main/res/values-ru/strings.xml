@@ -196,6 +196,7 @@
     <string name="android_guard_album_delete_partial_title">Удалить треки альбома?</string>
     <string name="android_guard_album_shared_title">Общий альбом медиатеки</string>
     <string name="android_guard_album_unavailable_title">Удаление недоступно</string>
+    <string name="android_guard_check_failed">Не удалось проверить, слушает ли этот трек кто-то ещё.</string>
     <string name="android_guard_delete_track_btn">Удалить трек</string>
     <string name="android_guard_drop_body">Этот трек ещё на оценке в Обзоре. Если убрать его, он исчезнет из очереди на оценку через 5 секунд (можно отменить).</string>
     <string name="android_guard_drop_title">Убрать трек из обзора?</string>

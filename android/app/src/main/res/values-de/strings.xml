@@ -196,6 +196,7 @@
     <string name="android_guard_album_delete_partial_title">Albumtitel löschen?</string>
     <string name="android_guard_album_shared_title">Geteiltes Mediathek-Album</string>
     <string name="android_guard_album_unavailable_title">Löschen nicht verfügbar</string>
+    <string name="android_guard_check_failed">Es konnte nicht geprüft werden, ob andere diesen Song nutzen.</string>
     <string name="android_guard_delete_track_btn">Titel löschen</string>
     <string name="android_guard_drop_body">Dieser Titel ist noch in Entdecken bereitgestellt. Verwerfen entfernt ihn nach 5 Sekunden Rückgängig-Frist.</string>
     <string name="android_guard_drop_title">Entdecken-Titel verwerfen?</string>

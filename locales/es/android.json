@@ -892,6 +892,7 @@
   "android_guard_in_playlists": "También en tus playlists: {playlists}",
   "android_guard_protected_listeners_upper": "PROTEGIDO POR OTROS USUARIOS",
   "android_guard_active_upper": "PROTECCIÓN ACTIVA",
+  "android_guard_check_failed": "No se pudo comprobar si otros oyentes usan esta canción.",
   "android_guard_drop_track_btn": "Descartar canción",
   "android_guard_delete_track_btn": "Eliminar canción",
   "android_guard_album_delete_all_title": "¿Eliminar álbum permanentemente?",

@@ -940,6 +940,7 @@
   "android_guard_in_playlists": "Также в ваших плейлистах: {playlists}",
   "android_guard_protected_listeners_upper": "ЗАЩИЩЕНО ДРУГИМИ СЛУШАТЕЛЯМИ",
   "android_guard_active_upper": "ЗАЩИТА ОТ УДАЛЕНИЯ",
+  "android_guard_check_failed": "Не удалось проверить, слушает ли этот трек кто-то ещё.",
   "android_guard_drop_track_btn": "Убрать трек",
   "android_guard_delete_track_btn": "Удалить трек",
   "android_guard_album_delete_all_title": "Удалить альбом навсегда?",

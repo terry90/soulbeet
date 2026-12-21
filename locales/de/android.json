@@ -892,6 +892,7 @@
   "android_guard_in_playlists": "Auch in deinen Playlists: {playlists}",
   "android_guard_protected_listeners_upper": "DURCH ANDERE HÖRER GESCHÜTZT",
   "android_guard_active_upper": "LÖSCHSCHUTZ AKTIV",
+  "android_guard_check_failed": "Es konnte nicht geprüft werden, ob andere diesen Song nutzen.",
   "android_guard_drop_track_btn": "Titel verwerfen",
   "android_guard_delete_track_btn": "Titel löschen",
   "android_guard_album_delete_all_title": "Album dauerhaft löschen?",

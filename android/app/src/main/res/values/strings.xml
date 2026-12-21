@@ -196,6 +196,7 @@
     <string name="android_guard_album_delete_partial_title">Delete album tracks?</string>
     <string name="android_guard_album_shared_title">Shared Library Album</string>
     <string name="android_guard_album_unavailable_title">Deletion Unavailable</string>
+    <string name="android_guard_check_failed">Couldn’t check whether other listeners use this song.</string>
     <string name="android_guard_delete_track_btn">Delete Track</string>
     <string name="android_guard_drop_body">This track is still staged in Discovery. Dropping removes it from your triage queue after a 5-second Undo window.</string>
     <string name="android_guard_drop_title">Drop Discovery Track?</string>

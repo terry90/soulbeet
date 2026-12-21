@@ -6508,35 +6508,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingGuard = true) }
             val cfg = _uiState.value.config
+            fun fallback(reason: Int) = DeleteGuardPreviewUi(
+                songId = songId,
+                trackTitle = title,
+                trackArtist = artist,
+                isPendingDiscovery = false,
+                discoveryTrackId = null,
+                canDelete = false,
+                soleOwner = false,
+                otherListeners = emptyList(),
+                ownPlaylists = emptyList(),
+                blockReason = LocalizedContext.wrapSaved(appContext).getString(reason),
+                offlineFallback = true,
+            )
+
             val preview = if (cfg.offlineOnly || !cfg.isConfigured) {
-                DeleteGuardPreviewUi(
-                    songId = songId,
-                    trackTitle = title,
-                    trackArtist = artist,
-                    isPendingDiscovery = false,
-                    discoveryTrackId = null,
-                    canDelete = false,
-                    soleOwner = false,
-                    otherListeners = emptyList(),
-                    ownPlaylists = emptyList(),
-                    blockReason = "Offline mode active: confirming will unstar and rate 1★ to hide from your mixes without deleting files.",
-                    offlineFallback = true,
-                )
+                fallback(R.string.android_sound_offline_title)
             } else {
                 apiClient.fetchGuardPreview(cfg, songId, title, artist).getOrElse {
-                    DeleteGuardPreviewUi(
-                        songId = songId,
-                        trackTitle = title,
-                        trackArtist = artist,
-                        isPendingDiscovery = false,
-                        discoveryTrackId = null,
-                        canDelete = false,
-                        soleOwner = false,
-                        otherListeners = emptyList(),
-                        ownPlaylists = emptyList(),
-                        blockReason = "Could not verify household listeners right now. Confirming will unstar and hide from your mixes safely.",
-                        offlineFallback = true,
-                    )
+                    fallback(R.string.android_guard_check_failed)
                 }
             }
             _uiState.update { it.copy(isLoadingGuard = false, guardSheetPreview = preview) }
