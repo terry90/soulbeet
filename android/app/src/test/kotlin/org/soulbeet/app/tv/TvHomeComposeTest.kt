@@ -1,0 +1,160 @@
+package org.soulbeet.app.tv
+
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.unit.dp
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.soulbeet.app.AppUiState
+import org.soulbeet.app.PlaybackOrigin
+import org.soulbeet.app.buildPlaybackSnapshotFromState
+import org.soulbeet.app.theme.SoulbeetTheme
+import org.soulbeet.core.FfiConnectRepeatMode
+import org.soulbeet.media.MediaPlaybackUiState
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "en-w960dp-h540dp-land-xhdpi")
+@OptIn(ExperimentalTestApi::class, ExperimentalComposeUiApi::class)
+class TvHomeComposeTest {
+    @get:Rule val compose = createComposeRule()
+
+    private val track = MediaPlaybackUiState(
+        currentTrackId = "song", title = "Paper Lanterns", artist = "Static Harbor",
+        durationMs = 274_000L, positionMs = 104_000L, isPlaying = true,
+    )
+    private val phone = TvHandoff(
+        "phone", "Pixel",
+        buildPlaybackSnapshotFromState(track, 104_000L, emptyList(), 0.7f, false, false, FfiConnectRepeatMode.OFF),
+    )
+    private val playback = mutableStateOf(MediaPlaybackUiState())
+    private val remote = mutableStateOf<TvHandoff?>(null)
+    private val playlists = mutableStateOf(List(30) { TvCard("p$it", "Playlist $it", null, null) })
+    private val mixes = mutableStateOf(List(18) { TvCard("m$it", "Mix $it", null, null) })
+    private val browsing = mutableStateOf(true)
+    private val actions = mutableListOf<String>()
+
+    private fun showHome(origin: PlaybackOrigin = PlaybackOrigin.UnknownExternal) {
+        compose.setContent {
+            val holder = rememberSaveableStateHolder()
+            val input = LocalInputModeManager.current
+            LaunchedEffect(Unit) { input.requestInputMode(InputMode.Keyboard) }
+            SoulbeetTheme {
+                if (browsing.value) holder.SaveableStateProvider("home") {
+                    TvHome(
+                        AppUiState(isBooting = false, playback = playback.value, playbackOrigin = origin),
+                        playlists.value, mixes.value, remote.value,
+                        onTransfer = { actions += "transfer" },
+                        onNowPlaying = { actions += "player" },
+                        onPlay = { actions += it.id },
+                        onRetry = { actions += "retry" },
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+    }
+
+    private fun press(label: String, key: Key) {
+        compose.onNodeWithText(label).assertIsDisplayed().assertIsFocused().performKeyInput {
+            pressKey(key)
+        }
+    }
+
+    @Test
+    fun firstOkTransfersOnlyWhenRequestedAndRightGoesToPlaylists() {
+        remote.value = phone
+        showHome()
+        assertTrue(actions.isEmpty())
+        press("Play on this TV", Key.DirectionCenter)
+        press("Play on this TV", Key.DirectionRight)
+        press("Playlist 0", Key.DirectionDown)
+        press("Mix 0", Key.DirectionCenter)
+        compose.runOnIdle { assertEquals(listOf("transfer", "m0"), actions) }
+    }
+
+    @Test
+    fun reselectingThePlayingPlaylistOpensThePlayerWithoutRestartingIt() {
+        playback.value = track
+        mixes.value = listOf(TvCard("drive", "Drive Mix", null, "drive"))
+        showHome(PlaybackOrigin.Playlist("p0", sleeveSlug = "drive"))
+        press("Now Playing", Key.DirectionRight)
+        press("Playlist 0", Key.DirectionCenter)
+        press("Playlist 0", Key.DirectionDown)
+        press("Drive Mix", Key.DirectionCenter)
+        compose.runOnIdle { assertEquals(listOf("player", "drive"), actions) }
+    }
+
+    @Test
+    fun controlsFromThePhoneKeepFocusOnTheChosenCard() {
+        showHome()
+        press("Playlist 0", Key.DirectionRight)
+        compose.runOnIdle { remote.value = phone }
+        press("Playlist 1", Key.DirectionLeft)
+        compose.runOnIdle {
+            remote.value = null
+            playback.value = track
+        }
+        press("Playlist 0", Key.DirectionLeft)
+        press("Now Playing", Key.DirectionCenter)
+        compose.runOnIdle { assertEquals(listOf("player"), actions) }
+    }
+
+    @Test
+    fun backFromPlayerRestoresTheCardAfterReorderingAndChangingShelfWidth() {
+        showHome()
+        repeat(8) { press("Playlist $it", Key.DirectionRight) }
+        press("Playlist 8", Key.DirectionCenter)
+        compose.runOnIdle { browsing.value = false }
+        compose.runOnIdle {
+            playlists.value = playlists.value.reversed()
+            playback.value = track
+            browsing.value = true
+        }
+        press("Playlist 8", Key.DirectionCenter)
+        compose.runOnIdle { assertEquals(listOf("p8", "p8"), actions) }
+    }
+
+    @Test
+    fun emptyRowsDisappearAndRetryGivesFocusToTheFirstNewItem() {
+        playlists.value = emptyList()
+        mixes.value = emptyList()
+        showHome()
+        press("Retry", Key.DirectionCenter)
+        compose.runOnIdle { mixes.value = listOf(TvCard("fresh", "Fresh Picks", null, "weekly_radar")) }
+        press("Fresh Picks", Key.DirectionCenter)
+        compose.runOnIdle { assertEquals(listOf("retry", "fresh"), actions) }
+    }
+
+    @Test
+    @Config(qualifiers = "en-w640dp-h360dp-land-mdpi")
+    fun largeTextAndLongNamesKeepTransferAndBothShelvesVisible() {
+        RuntimeEnvironment.setFontScale(1.5f)
+        remote.value = phone.copy(deviceName = "Long device name ".repeat(10))
+        showHome()
+        for (text in listOf("Play on this TV", "Playlist 0", "Mix 0")) {
+            val bounds = compose.onNodeWithText(text).assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue("$text is clipped at $bounds", bounds.top >= 0.dp && bounds.bottom <= 360.dp)
+        }
+    }
+}

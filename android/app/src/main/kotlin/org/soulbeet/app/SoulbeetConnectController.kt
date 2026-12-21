@@ -25,6 +25,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -34,6 +36,8 @@ import org.soulbeet.app.data.ShareNotificationManager
 import org.soulbeet.app.data.ShareNotificationStateStore
 import org.soulbeet.app.data.parseNotificationEpochSec
 import org.soulbeet.app.data.toCachedSharePayload
+import org.soulbeet.app.tv.TvConnect
+import org.soulbeet.app.tv.tvPlaybackActive
 import org.soulbeet.core.CoreEventListener
 import org.soulbeet.core.FfiAcquireAndPlayEvent
 import org.soulbeet.core.FfiAutoDownloadEvent
@@ -266,10 +270,14 @@ class SoulbeetConnectController internal constructor(
     private data class QueuedConnectCommand(
         val command: FfiConnectCommand,
         val generation: Long,
+        val sender: String,
+        val tvWasIdle: Boolean,
     )
 
     private val audioManager: AudioManager? =
         appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+
+    internal val tvConnect = appContext?.takeIf { it.isTelevision }?.let(::TvConnect)
 
     private val _connectState = MutableStateFlow<FfiConnectState?>(null)
     val connectState: StateFlow<FfiConnectState?> = _connectState.asStateFlow()
@@ -362,6 +370,36 @@ class SoulbeetConnectController internal constructor(
     init {
         registerVolumeObserver()
         observeLocalPlaybackForConnect()
+        if (tvConnect != null) observeTvPresence()
+    }
+
+    private fun tvIdle() = tvConnect != null && !isAppInForegroundProvider() &&
+        !mediaRepository.playbackState.value.tvPlaybackActive
+
+    private fun observeTvPresence() {
+        appScope.launch(ioDispatcher) {
+            combine(SoulbeetApplication.isAppInForeground, mediaRepository.playbackState) { visible, playback ->
+                visible || playback.tvPlaybackActive
+            }.distinctUntilChanged().collect { available ->
+                if (available || !tvIdle() || !attached.get()) return@collect
+                // A queue still loading when the listener leaves must not start audio later.
+                supersedeQueueCommand()
+                tvConnect?.cancelClaim()
+                val core = coreGetProvider() ?: return@collect
+                val gen = connectWsGen.incrementAndGet()
+                cancelJob(connectWsJob)
+                _isConnectingConnectWs.value = false
+                _connectState.value = null
+                runCatching { core.disconnectWs() }
+
+                // Reopening during disconnect can race the foreground connection check.
+                if (tvIdle()) return@collect
+                val cfg = runCatching { configProvider?.invoke() }.getOrNull() ?: return@collect
+                if (attached.get() && gen == connectWsGen.get() && core === coreGetProvider()) {
+                    launchConnectWsDial(core, cfg)
+                }
+            }
+        }
     }
 
     private fun replaceJob(ref: AtomicReference<Job?>, newJob: Job?) {
@@ -392,7 +430,7 @@ class SoulbeetConnectController internal constructor(
         val task = synchronized(commandWorkerLock) {
             if (queued.generation != commandGeneration.get()) return@coroutineScope
             launch(start = CoroutineStart.LAZY) {
-                handleConnectCommand(queued.command, queued.generation)
+                handleConnectCommand(queued)
             }.also { activeQueueCommand = it }
         }
         try {
@@ -416,7 +454,7 @@ class SoulbeetConnectController internal constructor(
                         is FfiConnectCommand.LoadQueue,
                         is FfiConnectCommand.TransferPlayback,
                         -> runQueueCommand(queued)
-                        else -> handleConnectCommand(queued.command, queued.generation)
+                        else -> handleConnectCommand(queued)
                     }
                 }
             }
@@ -426,21 +464,24 @@ class SoulbeetConnectController internal constructor(
         }
     }
 
-    internal fun enqueueConnectCommand(command: FfiConnectCommand) {
+    private fun supersedeQueueCommand(): Long = synchronized(commandWorkerLock) {
+        val next = commandGeneration.incrementAndGet()
+        activeQueueCommand?.cancel()
+        next
+    }
+
+    internal fun enqueueConnectCommand(command: FfiConnectCommand, sender: String = "") {
         val gen = when (command) {
             is FfiConnectCommand.Pause,
             is FfiConnectCommand.LoadQueue,
             is FfiConnectCommand.TransferPlayback,
             is FfiConnectCommand.ReplaceUpcoming,
-            -> synchronized(commandWorkerLock) {
-                val next = commandGeneration.incrementAndGet()
-                activeQueueCommand?.cancel()
-                next
-            }
+            -> supersedeQueueCommand()
             else -> commandGeneration.get()
         }
         ensureCommandWorkerRunning()
-        commandChannel.trySend(QueuedConnectCommand(command, gen))
+        val tvWasIdle = tvConnect != null && !mediaRepository.playbackState.value.tvPlaybackActive
+        commandChannel.trySend(QueuedConnectCommand(command, gen, sender, tvWasIdle))
     }
 
     private fun registerVolumeObserver() {
@@ -615,8 +656,8 @@ class SoulbeetConnectController internal constructor(
 
                 override fun onConnectEvent(event: FfiConnectEvent) {
                     if (!attached.get()) return
-                    if (event is FfiConnectEvent.Command) {
-                        enqueueConnectCommand(event.command)
+                    if (event is FfiConnectEvent.Command && !tvIdle()) {
+                        enqueueConnectCommand(event.command, event.fromDeviceId)
                     }
                 }
 
@@ -720,6 +761,7 @@ class SoulbeetConnectController internal constructor(
      */
     fun detachAndDisconnect(core: CoreClient? = null) {
         attached.set(false)
+        tvConnect?.cancelClaim()
         commandGeneration.incrementAndGet()
         cancelDialJobs()
         stopPeriodicSnapshotPublisher()
@@ -878,7 +920,7 @@ class SoulbeetConnectController internal constructor(
         force: Boolean = false,
     ) {
         attachCore(core)
-        if (core.isOfflineOnly() || cfg.offlineOnly || !cfg.isConfigured) {
+        if (core.isOfflineOnly() || cfg.offlineOnly || !cfg.isConfigured || tvIdle()) {
             _isConnectingConnectWs.value = false
             return
         }
@@ -891,6 +933,7 @@ class SoulbeetConnectController internal constructor(
         _isConnectingConnectWs.value = true
         val job = appScope.launch(start = CoroutineStart.LAZY) {
             try {
+                if (tvIdle()) return@launch
                 val result = runCatching { core.connectWs(heartbeatIntervalSecs = 30uL) }
                 if (connectWsGen.get() != gen || !attached.get()) return@launch
                 result.onFailure { err ->
@@ -1082,7 +1125,10 @@ class SoulbeetConnectController internal constructor(
     // Incoming Connect Command Handling (Background-Resilient)
     // =========================================================================
 
-    private suspend fun handleConnectCommand(cmd: FfiConnectCommand, generation: Long) {
+    private suspend fun handleConnectCommand(queued: QueuedConnectCommand) {
+        if (tvIdle()) return
+        val cmd = queued.command
+        val generation = queued.generation
         try {
             when (cmd) {
                 is FfiConnectCommand.Play -> {
@@ -1151,8 +1197,7 @@ class SoulbeetConnectController internal constructor(
                         startPositionMs = cmd.startPositionMs.toLong(),
                         autoPlay = cmd.autoplay,
                         sourceLabel = "Connect",
-                        expectedGeneration = generation,
-                        isTransfer = false,
+                        queued = queued,
                     )
                 }
                 is FfiConnectCommand.TransferPlayback -> {
@@ -1177,10 +1222,16 @@ class SoulbeetConnectController internal constructor(
                         shuffle = snap.shuffle,
                         repeatMode = connectToMedia3RepeatMode(snap.repeatMode),
                         endless = snap.endless,
-                        expectedGeneration = generation,
-                        isTransfer = true,
+                        queued = queued,
                     )
                 }
+            }
+            // The server also sends Pause to an already paused TV when another device starts.
+            // Queue replacements provide their own feedback only after they reach the player.
+            if (cmd !is FfiConnectCommand.TransferPlayback && cmd !is FfiConnectCommand.LoadQueue &&
+                !(cmd is FfiConnectCommand.Pause && queued.tvWasIdle)
+            ) {
+                tvConnect?.remoteAction(queued.sender, _connectState.value, transfer = false)
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -1290,7 +1341,7 @@ class SoulbeetConnectController internal constructor(
         if (commandGeneration.get() != expectedGeneration) return
         var applied = false
         withContext(mainDispatcher) {
-            if (commandGeneration.get() != expectedGeneration) return@withContext
+            if (tvIdle() || commandGeneration.get() != expectedGeneration) return@withContext
             edit(tracks, offlineIds, "Connect")
             applied = true
         }
@@ -1311,9 +1362,10 @@ class SoulbeetConnectController internal constructor(
         shuffle: Boolean? = null,
         repeatMode: Int? = null,
         endless: Boolean? = null,
-        expectedGeneration: Long,
-        isTransfer: Boolean,
+        queued: QueuedConnectCommand,
     ) {
+        val expectedGeneration = queued.generation
+        val transferredFrom = (queued.command as? FfiConnectCommand.TransferPlayback)?.fromDeviceId
         if (commandGeneration.get() != expectedGeneration) return
         val resolved = resolveCleanedQueueAndStartIndex(
             rawIds = songIds,
@@ -1359,7 +1411,7 @@ class SoulbeetConnectController internal constructor(
 
         var applied = false
         withContext(mainDispatcher) {
-            if (commandGeneration.get() != expectedGeneration) return@withContext
+            if (tvIdle() || commandGeneration.get() != expectedGeneration) return@withContext
             if (endless == false) {
                 playbackBridge.setEndlessEnabled(false)
             }
@@ -1374,7 +1426,7 @@ class SoulbeetConnectController internal constructor(
                 repeatMode = repeatMode,
                 isAlbumContext = AutoBrowseTree.inferAlbumContext(tracks),
                 queueEndless = resolved.queueEndless,
-                continuation = if (isTransfer && tracks[resolvedTrackIndex].id == (activeSongId ?: resolved.targetSongId)) {
+                continuation = if (transferredFrom != null && tracks[resolvedTrackIndex].id == (activeSongId ?: resolved.targetSongId)) {
                     PlaybackContinuation(fallbackSnapshot?.activePlay, activeIsPendingDiscovery)
                 } else null,
             )
@@ -1390,12 +1442,18 @@ class SoulbeetConnectController internal constructor(
                 sourceLabel = sourceLabel,
             ),
         )
-        val noticeMessage = if (isTransfer) {
-            "Playback handed off to this phone"
+        if (tvConnect == null) {
+            val notice = if (transferredFrom != null) "Playback handed off to this phone" else "Queue loaded from Connect"
+            _events.tryEmit(ConnectControllerEvent.Notice(notice))
         } else {
-            "Queue loaded from Connect"
+            tvConnect.remoteAction(
+                sender = transferredFrom ?: queued.sender,
+                state = _connectState.value,
+                transfer = transferredFrom != null,
+                started = queued.tvWasIdle && autoPlay,
+                loadedQueue = true,
+            )
         }
-        _events.tryEmit(ConnectControllerEvent.Notice(noticeMessage))
         scheduleSnapshotPublish()
     }
 

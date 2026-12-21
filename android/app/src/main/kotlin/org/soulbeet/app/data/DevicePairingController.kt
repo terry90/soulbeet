@@ -158,8 +158,8 @@ class DevicePairingController(
     }
 
     companion object {
-        private const val CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-        private const val MANUAL_CODE_LEN = 8
+        internal const val CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+        internal const val MANUAL_CODE_LEN = 8
 
         /**
          * Normalizes a human-typed Crockford Base32 pairing code by stripping spaces and hyphens,

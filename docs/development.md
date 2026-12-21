@@ -173,6 +173,15 @@ Prerequisites: `cargo-ndk` (`cargo install cargo-ndk`), Rust Android targets (`a
    ./gradlew testDebugUnitTest :app:assembleDebug
    ```
 
+### Checking Android TV
+
+Build the usual APK with the ABI of the test device. For the Android TV x86_64 emulator use `./scripts/build-android-core.sh --profile debug --abis x86_64` before assembling. The phone launcher and the Leanback launcher use the same activity. Check a landscape phone separately to confirm it still shows the phone UI.
+
+1. Upgrade a paired TV in place and reopen it twice. Check the existing account, device name and paused queue. Also try a fresh install from the TV launcher. Use the remote to enter the server address, retry an expired code and pair with a new one.
+2. With no second player, play a playlist and a mix. Try Previous, Play or Pause, Next and the remote's media keys. Press Back, confirm the same card has focus, then reopen the player without restarting the song. Check a long row, large text and a long translation.
+3. Start playback elsewhere on the same account. Verify that the TV waits for **Play on this TV** and picks up the queue and position. From **Devices**, control the TV, load an individual track and change the queue. Disconnect and reconnect the controller.
+4. Leave the app during playback, then while paused. Check that playback continues in the first case and the idle TV drops out of Devices in the second. Reopen, select the device name, cancel sign-out, then confirm sign-out on a disposable account.
+
 ### Verifying Android seeks
 
 The Android CI job runs `SameOriginHttpDataSourceTest` against a loopback HTTP server. The tests count requests and check the returned audio bytes, offsets, session changes and Offline Only behavior. Run them from `android/` with `./gradlew :android-media:testDebugUnitTest --tests '*SameOriginHttpDataSourceTest'`.

@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.soulbeet.app.R
+import org.soulbeet.app.isTelevision
 import org.soulbeet.core.FfiAudioQualityProfile
 import org.soulbeet.core.FfiClientConfig
 import org.soulbeet.core.FfiDevicePlatform
@@ -145,6 +147,11 @@ class AppPreferencesStore internal constructor(
 ) {
     constructor(context: Context) : this(context, SecretCipher::encrypt, SecretCipher::decrypt)
 
+    private val television by lazy { context.isTelevision }
+
+    private fun defaultDeviceName(): String =
+        if (television) context.getString(R.string.android_tv_name) else phoneDeviceName()
+
     // Called on the core's blocking I/O pool at the start of each transfer.
     internal val audioStorage = DeviceAudioStorage(context) {
         runBlocking { dataStore.data.first()[KEY_DOWNLOAD_TREE] }
@@ -231,8 +238,8 @@ class AppPreferencesStore internal constructor(
             endlessIncludeDiscovery = prefs[KEY_ENDLESS_INCLUDE_DISCOVERY] ?: false,
             downloadTreeUri = prefs[KEY_DOWNLOAD_TREE],
             cacheMaxAudioBytes = prefs[KEY_CACHE_MAX_AUDIO_BYTES]?.takeIf { it > 0L },
-            autoPinDriveMix = prefs[KEY_AUTO_PIN_DRIVE_MIX] ?: true,
-            autoPinStarred = prefs[KEY_AUTO_PIN_STARRED] ?: true,
+            autoPinDriveMix = prefs[KEY_AUTO_PIN_DRIVE_MIX] ?: !television,
+            autoPinStarred = prefs[KEY_AUTO_PIN_STARRED] ?: !television,
             autoPinWeeklyRadar = prefs[KEY_AUTO_PIN_WEEKLY_RADAR] ?: false,
             autoPinActiveSeasonal = prefs[KEY_AUTO_PIN_ACTIVE_SEASONAL] ?: false,
             wifiOnlyAutoCache = prefs[KEY_WIFI_ONLY_AUTO_CACHE] ?: true,
@@ -593,7 +600,7 @@ class AppPreferencesStore internal constructor(
             override suspend fun cleanUp() = Unit
         }
 
-        private fun defaultDeviceName(): String {
+        private fun phoneDeviceName(): String {
             val brand = Build.MANUFACTURER.orEmpty().trim()
             val model = Build.MODEL.orEmpty().trim()
             return when {

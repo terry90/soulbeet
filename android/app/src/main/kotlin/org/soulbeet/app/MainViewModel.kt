@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -86,6 +87,7 @@ import org.soulbeet.app.data.parseAudioQualityProfile
 import org.soulbeet.app.data.parseNotificationEpochSec
 import org.soulbeet.app.data.sameDisplayMixes
 import org.soulbeet.app.data.toCachedSharePayload
+import org.soulbeet.app.tv.TvHandoff
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.normalizeMixSlug
@@ -1077,6 +1079,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             mediaBridge = mediaBridge,
             mediaRepository = SoulbeetMediaRepository.shared,
         )
+    internal val tvConnectEvents = connectController.tvConnect?.events ?: emptyFlow()
     val artAuthority: String = CoverArtContentProvider.authorityFor(appContext)
 
     private val _uiState = MutableStateFlow(
@@ -5630,73 +5633,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        viewModelScope.launch {
-            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
-            apiClient.fetchContextualMixPlaylist(cfg, mix.slug).fold(
-                onSuccess = { mixTracks ->
-                    if (mixTracks.isEmpty()) {
-                        showNotice("${mix.title} has no playable tracks yet")
-                        return@fold
-                    }
-                    val ids = mixTracks.map { it.songId }
-                    val localById = withContext(Dispatchers.IO) {
-                        runCatching { core.getTracksByIds(ids) }
-                            .getOrDefault(emptyList())
-                            .associateBy { it.id }
-                    }
-                    val resolved = mixTracks.map { mt ->
-                        localById[mt.songId]?.let { local ->
-                            if (!mt.owned && !local.isDiscovery && !local.starred) {
-                                local.copy(isDiscovery = true)
-                            } else {
-                                local
-                            }
-                        } ?: FfiTrack(
-                            id = mt.songId,
-                            title = mt.title,
-                            artistId = null,
-                            artistName = mt.artist,
-                            albumId = null,
-                            albumName = mt.album.orEmpty(),
-                            trackNumber = null,
-                            discNumber = null,
-                            durationSecs = mt.durationSecs ?: 0L,
-                            year = null,
-                            genre = null,
-                            bitRate = null,
-                            suffix = null,
-                            contentType = null,
-                            sizeBytes = null,
-                            coverArtId = mt.songId.takeIf { it.isNotBlank() },
-                            path = null,
-                            starred = mt.starred,
-                            userRating = mt.rating.toLong(),
-                            playCount = 0L,
-                            lastPlayedAt = null,
-                            musicbrainzId = null,
-                            isDiscovery = !mt.owned,
-                            rgTrackGain = null,
-                            rgAlbumGain = null,
-                            rgTrackPeak = null,
-                            rgAlbumPeak = null,
-                            updatedAt = 0L,
-                        )
-                    }
-                    playQueue(
-                        tracks = resolved,
-                        startIndex = 0,
-                        sourceLabel = mix.title,
-                        origin = PlaybackOrigin.Mix(
-                            slug = mix.slug,
-                            playlistId = mix.navidromePlaylistId,
-                        ),
+        viewModelScope.launch { playFetchedMix(mix, cfg, ::showNotice) }
+    }
+
+    // On TV this runs in the player's scope so leaving before the fetch completes cancels playback.
+    internal suspend fun playFetchedMix(
+        mix: ContextualMixUi,
+        cfg: PersistedAppConfig,
+        onFailure: (String, Boolean) -> Unit,
+    ) {
+        val core = SoulbeetCoreProvider.getOrNull() ?: return onFailure("Failed to load ${mix.title}", true)
+        apiClient.fetchContextualMixPlaylist(cfg, mix.slug).fold(
+            onSuccess = { mixTracks ->
+                if (mixTracks.isEmpty()) {
+                    onFailure("${mix.title} has no playable tracks yet", false)
+                    return@fold
+                }
+                val ids = mixTracks.map { it.songId }
+                val localById = withContext(Dispatchers.IO) {
+                    runCatching { core.getTracksByIds(ids) }
+                        .getOrDefault(emptyList())
+                        .associateBy { it.id }
+                }
+                val resolved = mixTracks.map { mt ->
+                    localById[mt.songId]?.let { local ->
+                        if (!mt.owned && !local.isDiscovery && !local.starred) {
+                            local.copy(isDiscovery = true)
+                        } else {
+                            local
+                        }
+                    } ?: FfiTrack(
+                        id = mt.songId,
+                        title = mt.title,
+                        artistId = null,
+                        artistName = mt.artist,
+                        albumId = null,
+                        albumName = mt.album.orEmpty(),
+                        trackNumber = null,
+                        discNumber = null,
+                        durationSecs = mt.durationSecs ?: 0L,
+                        year = null,
+                        genre = null,
+                        bitRate = null,
+                        suffix = null,
+                        contentType = null,
+                        sizeBytes = null,
+                        coverArtId = mt.songId.takeIf { it.isNotBlank() },
+                        path = null,
+                        starred = mt.starred,
+                        userRating = mt.rating.toLong(),
+                        playCount = 0L,
+                        lastPlayedAt = null,
+                        musicbrainzId = null,
+                        isDiscovery = !mt.owned,
+                        rgTrackGain = null,
+                        rgAlbumGain = null,
+                        rgTrackPeak = null,
+                        rgAlbumPeak = null,
+                        updatedAt = 0L,
                     )
-                },
-                onFailure = { err ->
-                    showNotice(err.localizedMessage ?: "Failed to load ${mix.title}", isError = true)
-                },
-            )
-        }
+                }
+                playQueue(
+                    tracks = resolved,
+                    startIndex = 0,
+                    sourceLabel = mix.title,
+                    origin = PlaybackOrigin.Mix(
+                        slug = mix.slug,
+                        playlistId = mix.navidromePlaylistId,
+                    ),
+                )
+            },
+            onFailure = { err ->
+                onFailure(err.localizedMessage ?: "Failed to load ${mix.title}", true)
+            },
+        )
     }
 
     fun togglePlayPause() {
@@ -9647,6 +9657,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(showConnectSheet = false) }
     }
 
+    internal fun playOnTv(handoff: TvHandoff) {
+        val tv = connectController.tvConnect ?: return
+        viewModelScope.launch {
+            tv.claim(handoff, coreClientProvider()) { _uiState.value }
+        }
+    }
+
     /**
      * Claims active playback on this phone (pausing any other active device and transferring its
      * queue here) and switches controls back to local mode.
@@ -9859,7 +9876,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val prevControlled = _controlledDeviceId.value
         val prevEffectiveTrackId = _uiState.value.effectivePlayback.currentTrackId
         val nextControlled = resolveRemoteControlTarget(
-            connectState = state?.takeUnless { config.offlineOnly },
+            connectState = state?.takeUnless { config.offlineOnly || connectController.tvConnect != null },
             selfDeviceId = selfId,
             currentControlledId = prevControlled,
             localPlayback = SoulbeetMediaRepository.shared.playbackState.value.takeIf {

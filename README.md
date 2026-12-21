@@ -13,7 +13,7 @@ Soulbeet is a mobile-first, self-hosted music player powered by Navidrome and be
   <sub>Home and Now Playing on Android</sub>
 </p>
 
-Discover new music and listen on Android, Android Auto, desktop, or the web. You can also ask your [AI assistant](docs/mcp.md) to build a playlist from your library.
+Discover new music and listen on Android, [Android TV](docs/clients.md#android-tv), Android Auto, desktop, or the web. You can also ask your [AI assistant](docs/mcp.md) to build a playlist from your library.
 
 [![Docker Pulls](https://img.shields.io/docker/pulls/docccccc/soulbeet)](https://hub.docker.com/r/docccccc/soulbeet)
 [![Docker Image Size](https://img.shields.io/docker/image-size/docccccc/soulbeet)](https://hub.docker.com/r/docccccc/soulbeet/tags)
@@ -138,7 +138,7 @@ Read the [changelog](CHANGELOG.md) for recent changes. See [localization](docs/l
 | **Setup & Ops** | [Health Check](docs/health-check.md) | `/healthz` probes, Service status, Library Care Studio overview, and `:full` audio analysis diagnostics |
 | **Setup & Ops** | [Single Sign-On](docs/sso.md) | OpenID Connect login, zero-reconfig native Browser SSO (Android & Desktop), QR Device Pairing, and reverse-proxy header auth |
 | **Setup & Ops** | [Upgrading](docs/upgrading.md) | Upgrade notes, legacy folder migration, and breaking changes |
-| **Listening** | [Clients](docs/clients.md) | Web Studio Player, Soulbeet Connect, Linux, Windows and macOS desktop apps, and Android / Android Auto |
+| **Listening** | [Clients](docs/clients.md) | Web Studio Player, Soulbeet Connect, Linux, Windows and macOS desktop apps, Android, Android TV and Android Auto |
 | **Listening** | [Endless](docs/endless.md) | Endless continuous playback, local audio analysis (`:full`), offline neighbor sync, and unified Start Radio |
 | **Listening** | [Discovery](docs/discovery.md) | Play a Mood, Living Mixes, Daily Mixes, Weather Moment Mixes, Track Sound Profile, Your Sound, Seasonal Packs, and Triage Mode |
 | **Tagging** | [Beets](docs/beets.md) | Existing library import, import flags, skipped matches, album mode, and library databases |
