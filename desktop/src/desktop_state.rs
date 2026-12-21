@@ -118,9 +118,7 @@ pub struct PasswordLoginResult {
 /// Builds a configured HTTP client with strict connect (10s) and request (20s) timeouts
 /// so unreachable hosts never hang desktop interactions indefinitely.
 pub fn try_build_desktop_http_client() -> Result<reqwest::Client, reqwest::Error> {
-    reqwest::Client::builder()
-        .referer(false)
-        .redirect(reqwest::redirect::Policy::none())
+    client_core::api_http_client_builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(20))
         .build()

@@ -746,6 +746,7 @@ async fn dial_transfers_ws(
         request.headers_mut().insert(header_name, header_value);
     }
 
+    crate::ensure_tls_provider();
     let (ws_stream, _) = tokio::time::timeout(
         DIAL_TIMEOUT,
         tokio_tungstenite::connect_async(request),
@@ -1530,7 +1531,7 @@ mod tests {
             "initial-jwt".into(),
         ))));
         let client = TransfersClient::new(
-            Client::new(),
+            crate::test_http_client(),
             Some(format!("http://{addr}")),
             auth.clone(),
         );
@@ -1618,7 +1619,7 @@ mod tests {
             "old-revoked-jwt".into(),
         ))));
         let client = TransfersClient::new(
-            Client::new(),
+            crate::test_http_client(),
             Some(format!("http://{addr}")),
             auth.clone(),
         );
@@ -1679,7 +1680,8 @@ mod tests {
         let auth = Arc::new(RwLock::new(Some(SoulbeetAuth::SessionCookie(
             "jwt-1".into(),
         ))));
-        let client = TransfersClient::new(Client::new(), Some(format!("http://{addr}")), auth);
+        let client =
+            TransfersClient::new(crate::test_http_client(), Some(format!("http://{addr}")), auth);
         {
             let mut st = client.inner.write().await;
             let mut s1 =
@@ -1852,7 +1854,8 @@ mod tests {
         let auth = Arc::new(RwLock::new(Some(SoulbeetAuth::SessionCookie(
             "jwt-test".into(),
         ))));
-        let client = TransfersClient::new(Client::new(), Some(format!("http://{addr}")), auth);
+        let client =
+            TransfersClient::new(crate::test_http_client(), Some(format!("http://{addr}")), auth);
         let mut events = client.subscribe_events();
         let mut snap_rx = client.subscribe_snapshot();
         client.connect().await.unwrap();

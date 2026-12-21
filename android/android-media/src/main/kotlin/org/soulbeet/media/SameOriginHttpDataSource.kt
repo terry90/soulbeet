@@ -302,7 +302,7 @@ internal class SameOriginHttpDataSource(
     ) : HttpDataSource.Factory {
 
         private val defaultRequestProperties = HttpDataSource.RequestProperties()
-        private val client: OkHttpClient = (baseClient?.newBuilder() ?: OkHttpClient.Builder())
+        private val client: OkHttpClient = (baseClient?.newBuilder() ?: SoulbeetHttp.default.newBuilder())
             .connectTimeout(connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
             .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
             .followRedirects(false)

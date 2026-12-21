@@ -4,7 +4,7 @@
 
 ### Build your library and discover new music
 
-Start with a playlist or a folder of music, then listen on the web, desktop, Android or Android Auto in English, French, German, Spanish or Russian. Jump Back In on Home now remembers the song and position you left in each recent album, playlist or mix across your players.
+Start with a playlist or a folder of music, then listen on the web, desktop, Android or Android Auto in English, French, German, Spanish or Russian. Jump Back In on Home now remembers the song and position you left in each recent album, playlist or mix across your players. Android and desktop can now connect to servers that require hybrid post-quantum key exchange (`X25519MLKEM768`).
 
 - **Simpler settings**: Find everyday controls in General and fine-tune volume and the queue in Advanced. In Discovery, choose how many songs go into each mix and how long to keep them for review. Your existing choices carry over.
 - **Discovery**: New listeners get three weekly mixes once there’s enough listening history. Previews stay out of your history unless you choose to count them, even if you drop the song later.

@@ -6,6 +6,12 @@ Desktop and Android use `lib/client-core` to mirror your library in SQLite, cach
 
 If the server cannot refresh the mix list, Desktop and Android keep the last synced mixes, their pins and songs downloaded just for those mixes. A successful refresh removes mixes that are no longer active.
 
+## HTTPS connections
+
+Android and desktop can connect to reverse proxies that require TLS 1.3 with the hybrid post-quantum key exchange `X25519MLKEM768`. The app chooses a group supported by both sides automatically. Servers using ordinary TLS 1.3 or TLS 1.2 still work. Certificate and hostname checks still apply.
+
+If the connection fails before sign-in, check the proxy's TLS log for a shared key exchange group and use the full hostname on the certificate. A browser can offer different groups from the app. Browser sign-in also requires a browser compatible with the proxy.
+
 ## Starred songs
 
 Open **Library > Starred** to see your most recently starred songs first. **Play All** starts at the top and turns off shuffle. **Shuffle** picks a random starting song. Both use the full list of playable songs, even when only the first page is visible. Rating a song keeps it in place.

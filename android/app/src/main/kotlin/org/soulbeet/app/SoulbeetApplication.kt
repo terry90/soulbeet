@@ -5,6 +5,8 @@ import android.app.Application
 import android.content.res.Configuration
 import android.os.Bundle
 import androidx.glance.appwidget.updateAll
+import coil.ImageLoader
+import coil.ImageLoaderFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +25,7 @@ import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.LocalizedContext
 import org.soulbeet.media.ReplayGainMode
+import org.soulbeet.media.SoulbeetHttp
 import org.soulbeet.media.SoulbeetMediaRepository
 import org.soulbeet.media.ManualPinDownloads
 import org.soulbeet.media.DiscoveryPlayWorker
@@ -35,7 +38,10 @@ import java.util.concurrent.atomic.AtomicInteger
  * repository preferences, application-scoped IO work, and periodic WorkManager sync across the
  * Compose phone UI, Android Auto, and background sync workers.
  */
-class SoulbeetApplication : Application() {
+class SoulbeetApplication : Application(), ImageLoaderFactory {
+    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+        .okHttpClient { SoulbeetHttp.default.newBuilder().build() }
+        .build()
 
     /**
      * Process-wide IO scope surviving individual Activity/ViewModel lifecycles so deferred outbox

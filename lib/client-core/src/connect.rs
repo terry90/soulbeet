@@ -486,6 +486,7 @@ async fn dial_connect_ws(
         request.headers_mut().insert(header_name, header_val);
     }
 
+    crate::ensure_tls_provider();
     let (ws_stream, _) = tokio::time::timeout(
         CONNECT_DIAL_TIMEOUT,
         tokio_tungstenite::connect_async(request),
