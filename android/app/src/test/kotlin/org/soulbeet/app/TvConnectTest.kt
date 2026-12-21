@@ -1,0 +1,297 @@
+package org.soulbeet.app
+
+import android.app.Application
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.soulbeet.app.data.PersistedAppConfig
+import org.soulbeet.app.data.StoredAuthKind
+import org.soulbeet.app.tv.TvConnectEvent
+import org.soulbeet.app.tv.tvHandoff
+import org.soulbeet.core.FfiConnectCommand
+import org.soulbeet.core.FfiConnectDevice
+import org.soulbeet.core.FfiConnectEvent
+import org.soulbeet.core.FfiConnectRepeatMode
+import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.corebindings.CoreClient
+import org.soulbeet.media.MediaPlaybackUiState
+import org.soulbeet.media.SoulbeetMediaRepository
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class, qualifiers = "television")
+@OptIn(ExperimentalCoroutinesApi::class)
+class TvConnectTest {
+    private val config = PersistedAppConfig(
+        serverUrl = "https://music.test", authKind = StoredAuthKind.BEARER, authToken = "test", deviceId = "tv",
+    )
+    private val snapshot = buildPlaybackSnapshotFromState(
+        MediaPlaybackUiState(
+            currentTrackId = "song", queueTrackIds = listOf("song"), isPlaying = true,
+            title = "Song", artist = "Artist", coverArtId = "cover",
+        ),
+        0L, emptyList(), 1f, false, false, FfiConnectRepeatMode.OFF,
+    )
+    private val pc = FfiConnectDevice("web", "Studio PC", FfiDevicePlatform.WEB, true, 1L, snapshot)
+    private val online = FfiConnectState(true, listOf(pc), pc.deviceId, mapOf(pc.deviceId to snapshot))
+    private val screen = AppUiState(config = config, connectState = online)
+    private val load = FfiConnectCommand.LoadQueue(listOf("song"), 0u, 0uL, true)
+    private var hydration: CompletableDeferred<Unit>? = null
+    private var hydrationCancelled = false
+    private val stub = ConnectRemoteControlTest.StubCoreClient(
+        tracks = mapOf("song" to sampleTrack("song", "Song", "Artist")),
+        onGetTracksByIds = {
+            hydration?.let { gate ->
+                try {
+                    gate.await()
+                } finally {
+                    hydrationCancelled = !gate.isCompleted
+                }
+            }
+        },
+    )
+    private val bridge = ConnectRemoteControlTest.FakeConnectPlaybackBridge()
+    private val repository = SoulbeetMediaRepository()
+    private var live = online
+    private var claims = 0
+    private var dials = 0
+    private var disconnects = 0
+    private val core = object : CoreClient by stub {
+        override suspend fun connectState() = live
+        override suspend fun connectClaimActive() { claims++ }
+        override suspend fun connectWs(heartbeatIntervalSecs: ULong) { dials++ }
+        override suspend fun disconnectWs() { disconnects++ }
+    }
+
+    private fun withTv(block: suspend TestScope.(SoulbeetConnectController) -> Unit) = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        SoulbeetApplication.setForegroundForTesting(true)
+        val controller = SoulbeetConnectController(
+            appContext = ApplicationProvider.getApplicationContext<Application>(),
+            appScope = backgroundScope,
+            playbackBridge = bridge,
+            mediaRepository = repository,
+            ioDispatcher = dispatcher,
+            mainDispatcher = dispatcher,
+            coreAwaitProvider = { core },
+            coreGetProvider = { core },
+            configProvider = { config },
+        )
+        try {
+            controller.attachCore(core)
+            runCurrent()
+            block(controller)
+        } finally {
+            controller.detachAndDisconnect(core)
+            SoulbeetApplication.setForegroundForTesting(false)
+        }
+    }
+
+    @Test
+    fun onlyOffersLiveRemoteMusicWhileTvIsIdle() {
+        val offer = requireNotNull(screen.tvHandoff)
+        assertEquals(pc.name, offer.deviceName)
+        assertEquals("Song", offer.title)
+        assertEquals("Artist", offer.artist)
+        assertEquals("cover", offer.coverArtId)
+        assertEquals(offer, screen.copy(playback = MediaPlaybackUiState(currentTrackId = "paused")).tvHandoff)
+        assertNull(screen.copy(config = config.copy(offlineOnly = true)).tvHandoff)
+        assertNull(screen.copy(config = config.copy(deviceId = pc.deviceId)).tvHandoff)
+        assertNull(screen.copy(playback = MediaPlaybackUiState(isPlaying = true)).tvHandoff)
+        val ended = MediaPlaybackUiState(currentTrackId = "done", playWhenReady = true, endlessEnabled = false)
+        assertEquals(offer, screen.copy(playback = ended).tvHandoff)
+        assertNull(screen.copy(playback = ended.copy(isBuffering = true)).tvHandoff)
+        assertNull(screen.copy(playback = ended.copy(isSeekPending = true)).tvHandoff)
+        assertNull(screen.copy(playback = ended.copy(endlessEnabled = true, endlessLoading = true)).tvHandoff)
+        assertNull(screen.copy(connectState = online.copy(connected = false)).tvHandoff)
+        assertNull(screen.copy(connectState = online.copy(devices = emptyList())).tvHandoff)
+        val paused = online.copy(snapshots = mapOf(pc.deviceId to snapshot.copy(isPlaying = false)))
+        assertNull(screen.copy(connectState = paused).tvHandoff)
+    }
+
+    @Test
+    fun explicitClaimChecksTheSourceOnceAndReportsTheDeviceAfterLoadingItsQueue() = withTv { controller ->
+        val tv = requireNotNull(controller.tvConnect)
+        val events = mutableListOf<TvConnectEvent>()
+        backgroundScope.launch { tv.events.collect { events.add(it) } }
+        val listener = requireNotNull(stub.capturedEventListener)
+        listener.onConnectStateChanged(online)
+        runCurrent()
+        assertTrue(bridge.playQueueCalls.isEmpty())
+        assertEquals(0, claims)
+
+        val offer = requireNotNull(screen.tvHandoff)
+        live = online.copy(snapshots = mapOf(pc.deviceId to snapshot.copy(songId = "changed")))
+        tv.claim(offer, core) { screen }
+        runCurrent()
+        assertEquals(0, claims)
+        assertTrue(events.single().failed)
+        events.clear()
+
+        live = online
+        val claim = launch { tv.claim(offer, core) { screen } }
+        launch { tv.claim(offer, core) { screen } }
+        runCurrent()
+        assertEquals(1, claims)
+        assertTrue(claim.isActive)
+        assertTrue(events.isEmpty())
+        listener.onConnectEvent(FfiConnectEvent.Command("web", FfiConnectCommand.TransferPlayback("web", snapshot)))
+        runCurrent()
+        assertTrue(claim.isCompleted)
+        assertEquals("song", bridge.playQueueCalls.single().tracks.single().id)
+        assertTrue(events.single().transfer)
+        assertTrue(events.single().started)
+        assertTrue(events.single().message.contains(pc.name))
+        repository.updatePlaybackStatus(true, false, 0, 100_000)
+        listener.onConnectEvent(FfiConnectEvent.Command("web", FfiConnectCommand.Pause))
+        runCurrent()
+        assertEquals(1, bridge.pauseCount)
+        assertEquals(2, events.size)
+        assertFalse(events.last().transfer)
+        assertTrue(events.last().message.contains(pc.name))
+    }
+
+    @Test
+    fun idlePauseIsSilentAndOnlyTheFirstAutoplayOpensThePlayer() = withTv { controller ->
+        val tv = requireNotNull(controller.tvConnect)
+        val events = mutableListOf<TvConnectEvent>()
+        backgroundScope.launch { tv.events.collect { events.add(it) } }
+        val listener = requireNotNull(stub.capturedEventListener)
+        listener.onConnectStateChanged(online)
+        listener.onConnectEvent(FfiConnectEvent.Command("web", FfiConnectCommand.Pause))
+        runCurrent()
+        assertTrue(events.isEmpty())
+        assertEquals(1, bridge.pauseCount)
+
+        val gate = CompletableDeferred<Unit>()
+        hydration = gate
+        listener.onConnectEvent(FfiConnectEvent.Command("web", load))
+        runCurrent()
+        assertTrue(events.isEmpty())
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(bridge.playQueueCalls.single().autoPlay)
+        assertTrue(events.single().started)
+        assertFalse(events.single().transfer)
+        assertTrue(events.single().message.contains(pc.name))
+
+        repository.updatePlaybackStatus(true, false, 0, 100_000)
+        listener.onConnectEvent(FfiConnectEvent.Command("web", load))
+        runCurrent()
+        assertEquals(2, events.size)
+        assertFalse(events.last().started)
+        repository.updatePlaybackStatus(false, false, 0, 100_000)
+        listener.onConnectEvent(FfiConnectEvent.Command("web", load.copy(autoplay = false)))
+        runCurrent()
+        assertEquals(3, events.size)
+        assertFalse(events.last().started)
+    }
+
+    private fun leaveWhileLoading(command: FfiConnectCommand) = withTv { controller ->
+        val gate = CompletableDeferred<Unit>()
+        hydration = gate
+        controller.launchConnectWsDial(core, config)
+        runCurrent()
+        val claim = if (command is FfiConnectCommand.TransferPlayback) {
+            launch { requireNotNull(controller.tvConnect).claim(requireNotNull(screen.tvHandoff), core) { screen } }
+        } else null
+        runCurrent()
+        val listener = requireNotNull(stub.capturedEventListener)
+        listener.onConnectEvent(FfiConnectEvent.Command("web", command))
+        runCurrent()
+        assertEquals(1, stub.getTracksByIdsCalls)
+        assertTrue(bridge.playQueueCalls.isEmpty())
+        SoulbeetApplication.setForegroundForTesting(false)
+        runCurrent()
+        assertTrue(hydrationCancelled)
+        if (claim != null) assertTrue(claim.isCancelled)
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(bridge.playQueueCalls.isEmpty())
+        assertEquals(1, disconnects)
+        assertEquals(1, dials)
+        assertNull(controller.connectState.value)
+    }
+
+    @Test
+    fun idleExitCancelsIncomingQueue() = leaveWhileLoading(load)
+
+    @Test
+    fun idleExitCancelsIncomingTransfer() =
+        leaveWhileLoading(FfiConnectCommand.TransferPlayback("web", snapshot))
+
+    @Test
+    fun readyToPlayOnlyKeepsAnActiveBufferSeekOrRefillConnectedInBackground() = withTv { controller ->
+        controller.launchConnectWsDial(core, config)
+        repository.updatePlaybackStatus(false, true, 0, 100_000, playWhenReady = true)
+        runCurrent()
+        SoulbeetApplication.setForegroundForTesting(false)
+        runCurrent()
+        assertEquals(0, disconnects)
+        repository.updatePlaybackStatus(false, false, 0, 100_000, isSeekPending = true)
+        runCurrent()
+        assertEquals(0, disconnects)
+        repository.updateEndlessLoading(true)
+        repository.updatePlaybackStatus(false, false, 100_000, 100_000, isSeekPending = false)
+        runCurrent()
+        assertEquals(0, disconnects)
+        repository.updateEndlessLoading(false)
+        runCurrent()
+        assertEquals(1, disconnects)
+        assertNull(controller.connectState.value)
+    }
+
+    @Test
+    fun aLostTransferTimesOutAndReleasesTheClaim() = withTv { controller ->
+        val tv = requireNotNull(controller.tvConnect)
+        val offer = requireNotNull(screen.tvHandoff)
+        val events = mutableListOf<TvConnectEvent>()
+        backgroundScope.launch { tv.events.collect { events.add(it) } }
+        tv.claim(offer, core) { screen }
+        runCurrent()
+        assertTrue(events.single().failed)
+        val retry = launch { tv.claim(offer, core) { screen } }
+        runCurrent()
+        assertEquals(2, claims)
+        retry.cancel()
+    }
+
+    @Test
+    fun backgroundPlaybackStaysConnectedUntilTheTvBecomesIdle() = withTv { controller ->
+        controller.launchConnectWsDial(core, config)
+        runCurrent()
+        assertEquals(1, dials)
+        repository.updatePlaybackStatus(true, false, 0, 100_000)
+        runCurrent()
+        SoulbeetApplication.setForegroundForTesting(false)
+        runCurrent()
+        assertEquals(0, disconnects)
+
+        repository.updatePlaybackStatus(false, false, 0, 100_000)
+        runCurrent()
+        assertEquals(1, disconnects)
+        assertNull(controller.connectState.value)
+        controller.launchConnectWsDial(core, config, force = true)
+        stub.capturedEventListener?.onConnectEvent(FfiConnectEvent.Command("web", FfiConnectCommand.Play))
+        runCurrent()
+        assertEquals(1, dials)
+        assertEquals(0, bridge.playCount)
+        SoulbeetApplication.setForegroundForTesting(true)
+        controller.launchConnectWsDial(core, config)
+        runCurrent()
+        assertEquals(2, dials)
+    }
+}

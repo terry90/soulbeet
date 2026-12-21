@@ -21,6 +21,8 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.soulbeet.app.data.StoredAuthKind
+import org.soulbeet.app.tv.tvHandoff
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
@@ -106,6 +108,25 @@ class PhoneQueueConnectTest {
             assertFalse(vm.uiState.value.isRemoteControlling)
             assertEquals("second", vm.uiState.value.effectivePlayback.currentTrackId)
             assertEquals(32_000L, vm.playbackPositionMs.value)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "television")
+    fun emptyTvOffersTheOtherQueueWithoutTakingControlOnReconnect() {
+        val saved = FfiPersistedPlaybackSession(phoneIds, 1u, 32_000uL, false, "TV", 1L)
+        withDelayedQueue(saved) { vm, online ->
+            awaitMain { vm.uiState.value.queueTracks.size == 2 }
+            SoulbeetMediaRepository.shared.reset()
+            vm.updateUiStateForTest {
+                it.copy(config = it.config.copy(
+                    serverUrl = "https://music.test", authKind = StoredAuthKind.BEARER, authToken = "test", deviceId = "tv",
+                ))
+            }
+            vm.onConnectStateUpdated(null)
+            vm.onConnectStateUpdated(online)
+            assertFalse(vm.uiState.value.isRemoteControlling)
+            assertEquals("web", vm.uiState.value.tvHandoff?.deviceId)
         }
     }
 

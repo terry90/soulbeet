@@ -1467,7 +1467,7 @@ class ConnectRemoteControlTest {
         endless = endless,
     )
 
-    private data class PlayQueueCall(
+    internal data class PlayQueueCall(
         val tracks: List<FfiTrack>,
         val startIndex: Int,
         val startPositionMs: Long,
@@ -1477,7 +1477,7 @@ class ConnectRemoteControlTest {
         val continuation: PlaybackContinuation?,
     )
 
-    private class FakeConnectPlaybackBridge : ConnectPlaybackBridge {
+    internal class FakeConnectPlaybackBridge : ConnectPlaybackBridge {
         override val isConnected: StateFlow<Boolean> = MutableStateFlow(true).asStateFlow()
         override val playbackPositionMs: StateFlow<Long> = MutableStateFlow(0L).asStateFlow()
         override val shuffleEnabled: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()

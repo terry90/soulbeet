@@ -1,0 +1,151 @@
+package org.soulbeet.app.tv
+
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.pressKey
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.soulbeet.app.R
+import org.soulbeet.app.theme.SoulbeetTheme
+
+@OptIn(ExperimentalTestApi::class, ExperimentalComposeUiApi::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "en-w960dp-h540dp-land-xhdpi")
+class TvPairingTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun supportsSelfHostedAddressesWithoutAcceptingSecretsOrInvalidSchemes() {
+        assertEquals("https://music.example.com/beets", tvServerAddress(" music.example.com/beets/ "))
+        assertEquals("http://[::1]:9765", tvServerAddress("http://[::1]:9765/"))
+        assertEquals("https://music.lan:9765", tvServerAddress("music.lan:9765///"))
+        for (invalid in listOf(" ", "/", " /// ", "/path", "https://", "https:///path", "https:/path", "music.lan:65536")) {
+            assertNull(invalid, tvServerAddress(invalid))
+        }
+        assertNull(tvServerAddress("bad host"))
+        assertNull(tvServerAddress("ftp://music.example.com"))
+        assertNull(tvServerAddress("https://name:password@music.example.com"))
+        assertNull(tvServerAddress("https://music.example.com/?auth=private"))
+    }
+
+    private fun key(key: Key) = compose.onRoot().performKeyInput { pressKey(key) }
+
+    private val busy = mutableStateOf(false)
+    private val failed = mutableStateOf(false)
+    private val attempts = mutableListOf<Pair<String, String>>()
+    private val server get() = compose.onNodeWithContentDescription(compose.activity.getString(R.string.android_qr_server_label))
+
+    private fun showPairing() {
+        compose.setContent {
+            val input = LocalInputModeManager.current
+            LaunchedEffect(Unit) { input.requestInputMode(InputMode.Keyboard) }
+            SoulbeetTheme {
+                TvPairingContent(busy.value, failed.value) { address, code ->
+                    attempts.add(address to code)
+                    busy.value = true
+                }
+            }
+        }
+    }
+
+    @Test
+    fun slashOnlyAddressKeepsFocusForCorrectionBeforePairing() {
+        showPairing()
+        server.performTextInput("///")
+        key(Key.DirectionDown)
+        key(Key.DirectionCenter)
+        compose.onNodeWithText(compose.activity.getString(R.string.android_tv_invalid_address)).assertIsDisplayed()
+        server.assertIsFocused().performTextReplacement("music.lan:9765")
+        server.performImeAction()
+        compose.onNodeWithText("0").assertIsFocused()
+    }
+
+    @Test
+    fun remoteCanRetryARejectedCodeWithoutRetypingTheServer() {
+        showPairing()
+        server.performTextInput("music.example.com/base")
+        key(Key.DirectionDown)
+        compose.onNodeWithText("Continue").assertIsFocused()
+        key(Key.DirectionCenter)
+        compose.onNodeWithText("0").assertIsFocused()
+        key(Key.DirectionRight)
+        key(Key.DirectionDown)
+        compose.onNodeWithText("9").assertIsFocused()
+        val link = compose.onNodeWithText("Link TV")
+        repeat(7) { key(Key.DirectionCenter) }
+        link.assertIsNotEnabled()
+        key(Key.DirectionCenter)
+        link.assertIsFocused()
+        compose.onNodeWithContentDescription("Delete last character").performClick()
+        link.assertIsNotEnabled()
+        key(Key.DirectionCenter)
+        link.assertIsFocused()
+        key(Key.DirectionCenter)
+        compose.onNodeWithText("Loading...").assertIsDisplayed()
+        val url = "https://music.example.com/base"
+        compose.runOnIdle {
+            assertEquals(listOf(url to "99999990"), attempts)
+            failed.value = true
+            busy.value = false
+        }
+        compose.onNodeWithText(compose.activity.getString(R.string.android_tv_link_error)).assertIsDisplayed()
+        compose.onNodeWithText("0").assertIsFocused()
+        link.assertIsNotEnabled()
+        "K7P4M9X2".forEach { compose.onNodeWithText(it.toString()).performClick() }
+        link.performClick()
+        compose.runOnIdle { assertEquals(listOf(url to "99999990", url to "K7P4M9X2"), attempts) }
+    }
+
+    @Test
+    fun backFromCodeRestoresAddressAndDiscardsThePartialCode() {
+        showPairing()
+        server.performTextInput("music.example.com")
+        server.performImeAction()
+        compose.onNodeWithText("K").performClick()
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        server.assertTextContains("https://music.example.com")
+        server.performImeAction()
+        "7P4M9X2".forEach { compose.onNodeWithText(it.toString()).performClick() }
+        compose.onNodeWithText("Link TV").assertIsNotEnabled()
+    }
+
+    @Test
+    @Config(qualifiers = "de-w760dp-h440dp-land-mdpi")
+    fun narrowTvAndLargeTextKeepFirstKeyAndLinkReachable() {
+        RuntimeEnvironment.setFontScale(1.5f)
+        showPairing()
+        server.performTextInput("music.example.com")
+        server.performImeAction()
+        compose.onNodeWithText("0").assertIsFocused().assertIsDisplayed()
+        repeat(8) { key(Key.DirectionCenter) }
+        compose.onNodeWithText(compose.activity.getString(R.string.android_tv_link))
+            .assertIsFocused().assertIsDisplayed()
+    }
+}

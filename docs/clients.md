@@ -1,6 +1,6 @@
 # Clients
 
-Soulbeet ships three client surfaces backed by your Soulbeet server and Navidrome library: the Web Studio Player, the native Desktop app (Linux, macOS, and Windows), and the Android + Android Auto app.
+Soulbeet connects your server and Navidrome library to the Web Studio Player, the native desktop app (Linux, macOS and Windows) and one Android app for phones, [TVs](#android-tv) and Android Auto.
 
 Desktop and Android use `lib/client-core` to mirror your library in SQLite, cache audio and artwork and connect to other players. The apps queue offline ratings and ordinary plays together. They keep preview reports separate so a pending report cannot delay a change to the song.
 
@@ -258,6 +258,16 @@ On first play, Navidrome can send audio before it knows the byte length. Android
 - **Offline storage** defaults to 4 GB of audio, including pinned songs, plus a separate 256 MB artwork cache. Lowering the limit can immediately remove temporary songs, then automatic downloads, including those Soulbeet saved in a shared folder. If manual downloads, inaccessible files or active transfers prevent the reduction, the previous limit stays in effect. **Clear temporary music** keeps pinned songs. See [offline storage limits](#offline-storage-limits).
 - **Background sync** sends queued changes and refreshes the local library. Use **Retry Failed** in Settings to retry failed edits. Reconnect and finish syncing before signing out. On Android, signing out discards unsent edits and private downloads. Files in shared folders remain.
 - **Encrypted credentials:** Session secrets (`auth_token`, `subsonic_token`, `subsonic_salt`) are encrypted with an Android Keystore AES-256-GCM key (`SecretCipher`) before being stored in DataStore Preferences.
+
+### Android TV
+
+Install the same Android APK on Android TV or Google TV. Open Soulbeet from the TV launcher and enter the server address you use in your browser, including any path after the hostname. In a signed-in browser, open **Settings > Account > Link a Device**. Enter the eight characters on the TV within 90 seconds and select **Link TV**. You can get a new code without typing the address again.
+
+Use the arrow keys to browse playlists and mixes. Press **OK** to play one. In **Now Playing**, use Previous, Play or Pause, and Next. Press **Back** to return to the same selection while the music continues. Select **Now Playing** or the playing card to reopen the player without restarting the music.
+
+If another device on your account is playing, choose **Play on this TV** to bring its queue and position to the TV. To pick an individual song, search, seek or change the queue, open **Devices** on your phone and choose **Control** for the TV. The TV plays the audio. You can still start a playlist or mix with the remote when the phone is away.
+
+New TV installs leave automatic downloads off. To disconnect a shared TV, move up to the device name on the browse screen and confirm that you want to disconnect. You can then pair a different account or server.
 
 ### Android Auto
 
