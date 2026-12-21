@@ -355,7 +355,7 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let cache = CacheManager::new(
             crate::db::open_pool(Path::new(":memory:")).await.unwrap(),
-            Client::new(),
+            crate::test_http_client(),
             temp.path().join("audio"),
             temp.path().join("art"),
             CachePolicy {

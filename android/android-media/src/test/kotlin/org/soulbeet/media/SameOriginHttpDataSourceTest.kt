@@ -445,6 +445,35 @@ class SameOriginHttpDataSourceTest {
     }
 
     @Test
+    fun directSeekUsesContentRangeWhenChunkedResponseOmitsContentLength() {
+        TinyHttpServer { request ->
+            if (request.headers["range"] == "bytes=4-") {
+                ("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-5/6\r\n" +
+                    "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n2\r\nef\r\n0\r\n\r\n").toByteArray()
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nabcdef".toByteArray()
+            }
+        }.use { server ->
+            val core = FakeCoreClient().apply {
+                playbackSourceHandler = { _, _ ->
+                    FfiPlaybackSource.StreamUrl("http://127.0.0.1:${server.port}/rest/stream", "opus", 160u, emptyList())
+                }
+            }
+            val factory = SoulbeetDataSourceFactory(ApplicationProvider.getApplicationContext(), { core })
+            val spec = DataSpec(SoulbeetDataSourceFactory.trackUri("song-1"))
+            val stream = factory.createDataSource()
+            try {
+                assertEquals(6L, stream.open(spec))
+                DataSourceUtil.readExactly(stream, 2)
+            } finally {
+                stream.close()
+            }
+            stream.assertRead(spec.subrange(4L), "ef")
+            assertEquals(listOf(null, "bytes=4-"), server.requests.map { it.headers["range"] })
+        }
+    }
+
+    @Test
     fun aShortRangeCannotSilentlyCutOffTheBufferedEndOfTheSong() {
         TinyHttpServer { request ->
             val (range, data) = when (request.headers["range"]) {

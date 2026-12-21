@@ -3996,7 +3996,7 @@ mod tests {
 
         let tmp = TempDir::new().unwrap();
         let pool = db::open_pool(Path::new(":memory:")).await.unwrap();
-        let http = reqwest::Client::new();
+        let http = crate::test_http_client();
         let auth = Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer("tok".into()))));
         let navi = Arc::new(RwLock::new(None));
         let cache = CacheManager::new(
@@ -4416,7 +4416,7 @@ mod tests {
 
         let tmp = TempDir::new().unwrap();
         let pool = db::open_pool(Path::new(":memory:")).await.unwrap();
-        let http = reqwest::Client::new();
+        let http = crate::test_http_client();
         let auth = Arc::new(RwLock::new(None));
         let navi = Arc::new(RwLock::new(Some(NavidromeCredentials {
             base_url: format!("http://{addr}"),
@@ -4736,7 +4736,7 @@ mod tests {
 
         let tmp = TempDir::new().unwrap();
         let pool = db::open_pool(Path::new(":memory:")).await.unwrap();
-        let http = reqwest::Client::new();
+        let http = crate::test_http_client();
         let auth = Arc::new(RwLock::new(None));
         let navi = Arc::new(RwLock::new(Some(NavidromeCredentials {
             base_url: format!("http://{addr}"),
@@ -4969,7 +4969,7 @@ mod tests {
 
         let tmp = TempDir::new().unwrap();
         let pool = db::open_pool(Path::new(":memory:")).await.unwrap();
-        let http = reqwest::Client::new();
+        let http = crate::test_http_client();
         let auth = Arc::new(RwLock::new(None));
         let navi = Arc::new(RwLock::new(Some(NavidromeCredentials {
             base_url: format!("http://{addr}"),
@@ -5167,7 +5167,7 @@ mod tests {
 
         let tmp = TempDir::new().unwrap();
         let pool = db::open_pool(Path::new(":memory:")).await.unwrap();
-        let http = reqwest::Client::new();
+        let http = crate::test_http_client();
         let auth = Arc::new(RwLock::new(None));
         let navi = Arc::new(RwLock::new(Some(NavidromeCredentials {
             base_url: format!("http://{addr}"),
@@ -5380,7 +5380,7 @@ mod tests {
         });
 
         let tmp = TempDir::new().unwrap();
-        let http = reqwest::Client::new();
+        let http = crate::test_http_client();
         let auth = Arc::new(RwLock::new(None));
         let navi = Arc::new(RwLock::new(Some(NavidromeCredentials {
             base_url: format!("http://{addr}"),
@@ -5710,7 +5710,7 @@ mod tests {
             .unwrap();
         }
 
-        let http = reqwest::Client::new();
+        let http = crate::test_http_client();
         let auth = Arc::new(RwLock::new(None));
         let navi = Arc::new(RwLock::new(Some(NavidromeCredentials {
             base_url: format!("http://{addr}"),

@@ -103,13 +103,27 @@ pub(crate) fn normalize_base_url(url: Option<String>) -> Option<String> {
         .map(str::to_string)
 }
 
-// Never replay a session or request body such as a password change through a redirect.
-fn api_http_client_builder() -> reqwest::ClientBuilder {
+// Desktop also links ring via Dioxus. Select one provider for reqwest and WebSockets.
+fn ensure_tls_provider() {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    }
+}
+
+/// Shared native API client. Never replay a session or request body through a redirect.
+pub fn api_http_client_builder() -> reqwest::ClientBuilder {
+    ensure_tls_provider();
     Client::builder()
+        .use_rustls_tls()
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(30))
         .referer(false)
         .redirect(reqwest::redirect::Policy::none())
+}
+
+#[cfg(test)]
+fn test_http_client() -> Client {
+    api_http_client_builder().build().unwrap()
 }
 
 impl SoulbeetCore {

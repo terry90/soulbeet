@@ -2425,7 +2425,7 @@ mod tests {
         });
         let engine = EndlessEngine::new(
             pool,
-            Client::new(),
+            crate::test_http_client(),
             Some(format!("http://{addr}")),
             Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer("tok".into())))),
         );
@@ -2462,7 +2462,7 @@ mod tests {
 
         let engine = EndlessEngine::new(
             pool.clone(),
-            Client::new(),
+            crate::test_http_client(),
             None,
             Arc::new(RwLock::new(None)),
         );
@@ -2608,7 +2608,7 @@ mod tests {
 
         let engine = EndlessEngine::new(
             pool.clone(),
-            Client::new(),
+            crate::test_http_client(),
             Some(format!("http://{addr}")),
             Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer("tok".into())))),
         );
@@ -2687,7 +2687,7 @@ mod tests {
 
         let engine = EndlessEngine::new(
             pool.clone(),
-            Client::new(),
+            crate::test_http_client(),
             Some(format!("http://{addr}")),
             Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer("tok".into())))),
         );
@@ -2726,7 +2726,12 @@ mod tests {
     #[tokio::test]
     async fn endless_settings_direct_connection_keeps_desktop_config_without_a_cursor() {
         let pool = setup_pool().await;
-        let engine = EndlessEngine::new(pool.clone(), Client::new(), None, Arc::new(RwLock::new(None)));
+        let engine = EndlessEngine::new(
+            pool.clone(),
+            crate::test_http_client(),
+            None,
+            Arc::new(RwLock::new(None)),
+        );
         let config = EndlessSettings {
             batch_size: 13,
             trigger_remaining: 6,
@@ -2752,7 +2757,12 @@ mod tests {
         db::set_cursor(&pool, CURSOR_ENDLESS_SETTINGS_JSON, raw)
             .await
             .unwrap();
-        let engine = EndlessEngine::new(pool, Client::new(), None, Arc::new(RwLock::new(None)));
+        let engine = EndlessEngine::new(
+            pool,
+            crate::test_http_client(),
+            None,
+            Arc::new(RwLock::new(None)),
+        );
         let before = EndlessSettings::default();
         let edit = EndlessSettings {
             batch_size: 99,
@@ -2778,7 +2788,7 @@ mod tests {
         let auth = Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer("first".into()))));
         let engine = EndlessEngine::new(
             pool,
-            Client::new(),
+            crate::test_http_client(),
             Some("https://music.example".into()),
             auth.clone(),
         );
@@ -2850,7 +2860,7 @@ mod tests {
         let open = |token: &str| {
             EndlessEngine::new(
                 pool.clone(),
-                Client::new(),
+                crate::test_http_client(),
                 Some(format!("http://{addr}")),
                 Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer(token.to_owned())))),
             )
@@ -3006,7 +3016,7 @@ mod tests {
             let locale_state = Arc::new(LocaleState::new(Some(locale.bcp47().into()), locale));
             let engine = EndlessEngine::new(
                 pool.clone(),
-                Client::new(),
+                crate::test_http_client(),
                 None,
                 Arc::new(RwLock::new(None)),
             )

@@ -3644,7 +3644,7 @@ async fn hardening_outbox_concurrency_dead_letter_retry_after_and_url_redaction(
     let closed_port = closed_listener.local_addr().unwrap().port();
     drop(closed_listener);
     let sub = client_core::subsonic::SubsonicClient::new(
-        reqwest::Client::new(),
+        client_core::api_http_client_builder().build().unwrap(),
         NavidromeCredentials {
             base_url: format!("http://127.0.0.1:{closed_port}"),
             username: "alice".into(),

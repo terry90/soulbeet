@@ -313,7 +313,7 @@ mod tests {
     async fn notifications_client_matches_server_wire_contracts() {
         let base = spawn_mock_server().await;
         let client = NotificationsClient::new(
-            Client::new(),
+            crate::test_http_client(),
             Some(base),
             Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer("tok".into())))),
         );
