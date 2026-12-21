@@ -251,8 +251,9 @@ pub(crate) async fn active_playlist_import_ids(
     Ok((ids, has_direct))
 }
 
-/// Import activity: source choices first, then other active jobs, then recent results
-/// the user has not cleared. Retrying a job advances user_seq and shows its new result.
+/// List kept downloads before source choices so a large playlist cannot push them
+/// past the limit. Other active jobs precede recent results the user has not cleared.
+/// Retrying a job advances user_seq and shows its new result.
 pub(crate) async fn visible_import_jobs(
     db: &SqlitePool,
     user: &UserId,
@@ -263,8 +264,8 @@ pub(crate) async fn visible_import_jobs(
         "{JOB_SELECT} WHERE j.user_id = ? AND b.origin = 'import' \
          AND (j.state NOT IN {TERMINAL_SQL} \
               OR (j.updated_at >= ? AND j.import_cleared_seq IS NOT j.user_seq)) \
-         ORDER BY j.state = 'needs_source_choice' DESC, j.state IN {TERMINAL_SQL}, \
-                  j.updated_at DESC, j.created_at, j.rowid LIMIT ?"
+         ORDER BY j.state = 'needs_decision' DESC, j.state = 'needs_source_choice' DESC, \
+                  j.state IN {TERMINAL_SQL}, j.updated_at DESC, j.created_at, j.rowid LIMIT ?"
     ))
     .bind(user.to_string())
     .bind(cutoff)

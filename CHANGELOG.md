@@ -8,7 +8,7 @@ Start with a playlist or a folder of music, then listen on the web, desktop, And
 
 - **Simpler settings**: Find everyday controls in General and fine-tune volume and the queue in Advanced. In Discovery, choose how many songs go into each mix and how long to keep them for review. Your existing choices carry over.
 - **Discovery**: New listeners get three weekly mixes once there’s enough listening history. Previews stay out of your history unless you choose to count them, even if you drop the song later.
-- **Your library**: Start with a public playlist or scan a folder. Imports leave existing files and tags untouched by default. Library care can find duplicates, fill in missing covers and improve audio quality.
+- **Your library**: Start with a public playlist or scan a folder. In Activity > Imports, compare recordings for a playlist track, enter a MusicBrainz link or edit the tags yourself. Folder imports leave existing files and tags untouched by default. Library care can find duplicates, fill in missing covers and improve audio quality.
 - **Desktop listening**: Open a synced mix from the sidebar, browse albums while the music plays and control playback from the macOS menu bar.
 - **Android listening**: Take favorites and your Drive Mix offline within your download limit. Your phone keeps your queue and place when you reconnect. On Android TV, start a playlist or mix with the remote or pick a song on your phone with Soulbeet Connect.
 

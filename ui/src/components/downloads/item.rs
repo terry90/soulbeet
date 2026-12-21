@@ -178,9 +178,7 @@ pub type ImportHandler =
     Callback<(String, ImportChoice), Pin<Box<dyn Future<Output = Result<(), Failure>>>>>;
 
 /// Discards a kept skipped/failed import and deletes its staged files.
-/// Second element is `true` when triggered from inside MatchPicker.
-pub type DiscardHandler =
-    Callback<(String, bool), Pin<Box<dyn Future<Output = Result<(), Failure>>>>>;
+pub type DiscardHandler = Callback<String, Pin<Box<dyn Future<Output = Result<(), Failure>>>>>;
 
 fn waiting_text_t(t: Translator, ahead: u32) -> String {
     t.downloads_state_waiting_ahead(ahead)
@@ -401,54 +399,90 @@ fn queue_status_text_t(t: Translator, file: &DownloadProgress) -> Option<String>
     }
 }
 
+/// Confirmation is scoped to the open actions. Closing them cancels it.
 #[component]
-fn DiscardControl(
-    item: String,
-    mut busy: Signal<bool>,
-    mut confirming: Signal<bool>,
-    mut picker_notice: Signal<Option<String>>,
-    on_discard: DiscardHandler,
-) -> Element {
+fn DiscardDownload(busy: bool, on_confirm: Callback<()>) -> Element {
     let t = use_i18n();
+    let mut confirming = use_signal(|| false);
     rsx! {
-        div { class: "flex items-center gap-2 ml-auto",
-            if confirming() {
+        if confirming() {
+            div { class: "basis-full flex flex-wrap items-center gap-2 text-[13px] text-beet-text-secondary",
+                span { "{t.downloads_picker_discard_hint()}" }
                 RowAction {
-                    busy: busy(),
+                    busy,
                     variant: RowActionVariant::Danger,
                     onclick: move |_| {
-                        if busy() {
-                            return;
-                        }
-                        busy.set(true);
                         confirming.set(false);
-                        picker_notice.set(None);
-                        let item = item.clone();
-                        spawn(async move {
-                            if let Err(failure) = on_discard.call((item, false)).await {
-                                busy.set(false);
-                                if let Failure::InPicker(message) = failure {
-                                    picker_notice.set(Some(message));
-                                }
-                            }
-                        });
+                        on_confirm.call(());
                     },
                     "{t.downloads_confirm_delete()}"
                 }
-                RowAction {
-                    busy: busy(),
-                    variant: RowActionVariant::Secondary,
-                    onclick: move |_| confirming.set(false),
-                    "{t.modal_cancel()}"
-                }
-            } else {
-                RowAction {
-                    busy: busy(),
-                    variant: RowActionVariant::Danger,
-                    onclick: move |_| confirming.set(true),
-                    "{t.downloads_discard()}"
+                RowAction { busy, onclick: move |_| confirming.set(false), "{t.modal_cancel()}" }
+            }
+        } else {
+            RowAction {
+                busy,
+                variant: RowActionVariant::Danger,
+                onclick: move |_| confirming.set(true),
+                "{t.downloads_discard()}"
+            }
+        }
+    }
+}
+
+/// A kept download, keyed by its transfer item or playlist job. An accepted
+/// decision stays busy until the parent replaces the waiting row.
+#[component]
+pub fn ImportActions(
+    item: String,
+    #[props(default)] batch_label: Option<String>,
+    on_load_choices: ChoicesLoader,
+    on_import: ImportHandler,
+    #[props(default)] on_discard: Option<DiscardHandler>,
+    summary: Option<Element>,
+    details: Option<Element>,
+) -> Element {
+    let mut busy = use_signal(|| false);
+    let mut notice = use_signal(|| None::<String>);
+    let target = item.clone();
+    let submit = use_callback(move |choice: Option<ImportChoice>| {
+        if *busy.peek() {
+            return;
+        }
+        let request = match choice {
+            Some(choice) => on_import.call((target.clone(), choice)),
+            None => {
+                let Some(discard) = on_discard else { return };
+                discard.call(target.clone())
+            }
+        };
+        busy.set(true);
+        notice.set(None);
+        spawn(async move {
+            if let Err(failure) = request.await {
+                busy.set(false);
+                if let Failure::InPicker(message) = failure {
+                    notice.set(Some(message));
                 }
             }
+        });
+    });
+
+    rsx! {
+        MatchPicker {
+            item,
+            busy: busy(),
+            on_load: on_load_choices,
+            on_choose: move |choice| submit.call(Some(choice)),
+            notice,
+            batch_label,
+            summary,
+            details,
+            more: Some(rsx! {
+                if on_discard.is_some() {
+                    DiscardDownload { busy: busy(), on_confirm: move |_| submit.call(None) }
+                }
+            }),
         }
     }
 }
@@ -539,10 +573,7 @@ pub fn DownloadAlbumCard(
 ) -> Element {
     let t = use_i18n();
     let mut expanded = use_signal(|| false);
-    let mut busy = use_signal(|| false);
-    let mut picker_notice = use_signal(|| None::<String>);
     let mut cancel_refusal = use_signal(|| None::<String>);
-    let mut confirm_row_discard = use_signal(|| false);
 
     let summary = AlbumBatchSummary::from_rows(&rows);
     let Badge {
@@ -560,16 +591,6 @@ pub fn DownloadAlbumCard(
         .or_else(|| rows.iter().find(|r| shows_retry(r)))
         .cloned();
 
-    // Key retry/discard state resets on the representative retry row so unrelated
-    // sibling track transitions do not dismiss a Discard confirmation mid-click.
-    let retry_fingerprint = shared_retry_row
-        .as_ref()
-        .map(|r| (r.item.clone(), r.state.clone()));
-    use_effect(use_reactive(&retry_fingerprint, move |_| {
-        busy.set(false);
-        picker_notice.set(None);
-        confirm_row_discard.set(false);
-    }));
     let cancel_fingerprint: Vec<(String, DownloadState)> = rows
         .iter()
         .map(|r| (r.item.clone(), r.state.clone()))
@@ -577,26 +598,6 @@ pub fn DownloadAlbumCard(
     use_effect(use_reactive(&cancel_fingerprint, move |_| {
         cancel_refusal.set(None);
     }));
-
-    let shared_item = shared_retry_row.as_ref().map(|r| r.item.clone());
-    let import = use_callback(move |choice: ImportChoice| {
-        if busy() {
-            return;
-        }
-        let Some(item) = shared_item.clone() else {
-            return;
-        };
-        busy.set(true);
-        picker_notice.set(None);
-        spawn(async move {
-            if let Err(failure) = on_import.call((item, choice)).await {
-                busy.set(false);
-                if let Failure::InPicker(message) = failure {
-                    picker_notice.set(Some(message));
-                }
-            }
-        });
-    });
 
     // Shared album-level note (first skip/failure/notable import note)
     let shared_note = shared_retry_row
@@ -642,6 +643,18 @@ pub fn DownloadAlbumCard(
         && rows.iter().all(|r| r.index == Some(IndexState::Listed));
     let any_navidrome_waiting = summary.in_library > 0
         && rows.iter().any(|r| r.index == Some(IndexState::Waiting));
+
+    let details = rsx! {
+        TechnicalDetailsSection {
+            backend_name: rep_backend_name,
+            source: rep_source,
+            remote_path: String::new(),
+            kept_path: rep_kept,
+            import_output: rep_output,
+            job_id: rep_job_id,
+            failed: has_attention,
+        }
+    };
 
     rsx! {
         div {
@@ -758,53 +771,20 @@ pub fn DownloadAlbumCard(
                 }
 
                 // Single shared Match Picker & recovery actions for the album batch
-                if let Some(ref retry_row) = shared_retry_row {
-                    {
-                        let album_item_for_discard = retry_row.item.clone();
-                        let picker_batch_label = retry_row
-                            .batch_label
-                            .clone()
-                            .or_else(|| Some(label.clone()));
-                        rsx! {
-                            div { class: "space-y-2",
-                                for retry_item in std::iter::once(retry_row.item.clone()) {
-                                    MatchPicker {
-                                        key: "{retry_item}",
-                                        item: retry_item,
-                                        busy: busy(),
-                                        on_load: on_load_choices,
-                                        on_choose: import,
-                                        notice: picker_notice,
-                                        batch_label: picker_batch_label.clone(),
-                                        on_discard: None,
-                                    }
-                                }
-                                div { class: "flex flex-wrap items-center gap-2",
-                                    RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::Auto), "{t.downloads_retry_import()}" }
-                                    RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::AsIs), "{t.downloads_import_as_is()}" }
-                                    if let Some(handler) = on_discard {
-                                        DiscardControl {
-                                            item: album_item_for_discard,
-                                            busy,
-                                            confirming: confirm_row_discard,
-                                            picker_notice,
-                                            on_discard: handler,
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                for retry_row in shared_retry_row.iter() {
+                    ImportActions {
+                        key: "{retry_row.item}-{retry_row.state:?}",
+                        item: retry_row.item.clone(),
+                        batch_label: retry_row.batch_label.clone().or_else(|| Some(label.clone())),
+                        on_load_choices,
+                        on_import,
+                        details: Some(details.clone()),
+                        on_discard,
                     }
                 }
 
-                TechnicalDetailsSection {
-                    backend_name: rep_backend_name,
-                    source: rep_source,
-                    remote_path: String::new(),
-                    kept_path: rep_kept,
-                    import_output: rep_output,
-                    job_id: rep_job_id,
-                    failed: has_attention,
+                if shared_retry_row.is_none() {
+                    {details}
                 }
             }
 
@@ -862,39 +842,8 @@ pub fn DownloadItem(
     #[props(default)] nested: bool,
 ) -> Element {
     let t = use_i18n();
-    // Set while an import request is in flight, and kept after an accepted one
-    // until the row changes state, so a second click cannot race the first.
-    let mut busy = use_signal(|| false);
-    // Why the picker's last load or pick failed, shown in the picker.
-    let mut picker_notice = use_signal(|| None::<String>);
-    // Why the last cancel was refused, on the note line.
     let mut cancel_refusal = use_signal(|| None::<String>);
-    // Inline confirmation for the row-level Discard button.
-    let mut confirm_row_discard = use_signal(|| false);
-    use_effect(use_reactive(&file.state, move |_| {
-        busy.set(false);
-        picker_notice.set(None);
-        cancel_refusal.set(None);
-        confirm_row_discard.set(false);
-    }));
-    let item = file.item.clone();
-    let import = use_callback(move |choice: ImportChoice| {
-        if busy() {
-            return;
-        }
-        busy.set(true);
-        picker_notice.set(None);
-        let item = item.clone();
-        spawn(async move {
-            if let Err(failure) = on_import.call((item, choice)).await {
-                busy.set(false);
-                if let Failure::InPicker(message) = failure {
-                    picker_notice.set(Some(message));
-                }
-            }
-        });
-    });
-    let row_item_for_discard = file.item.clone();
+    use_effect(use_reactive(&file.state, move |_| cancel_refusal.set(None)));
 
     let state = &file.state;
     let refusal = cancel_refusal();
@@ -940,7 +889,7 @@ pub fn DownloadItem(
         None
     };
 
-    let show_import_actions = shows_retry(&file) && !suppress_shared_import_actions;
+    let retry_row = (shows_retry(&file) && !suppress_shared_import_actions).then_some(&file);
     let kept_path = (file.retryable).then(|| file.local_path.clone()).flatten();
     let import_output = note.as_ref().and_then(|_| file.import_output.clone());
     let show_technical_details = kept_path.is_some()
@@ -954,6 +903,21 @@ pub fn DownloadItem(
         format!(
             "bg-beet-surface border {border_class} rounded-[12px] p-4 transition-colors group hover:border-beet-border-default space-y-2.5"
         )
+    };
+
+    let details = rsx! {
+        if show_technical_details {
+          TechnicalDetailsSection {
+            backend_name: backend_meta.map(|m| m.name.to_string()),
+            source: file.source.clone(),
+            remote_path: file.item.clone(),
+            kept_path,
+            import_output,
+            job_id: file.job_id.clone(),
+            failed: matches!(state, DownloadState::Failed(_))
+                || (matches!(state, DownloadState::ImportSkipped) && !is_already_in_library(&file)),
+          }
+        }
     };
 
     rsx! {
@@ -1073,43 +1037,19 @@ pub fn DownloadItem(
         if let Some((index_class, index)) = index_line_t(t, &file) {
           div { class: "text-[11px] {index_class} tabular-nums-mono break-words", "{index}" }
         }
-        if show_import_actions {
-          div { class: "space-y-2",
-            MatchPicker {
-              item: file.item.clone(),
-              busy: busy(),
-              on_load: on_load_choices,
-              on_choose: import,
-              notice: picker_notice,
-              batch_label: file.batch_label.clone(),
-              on_discard: None,
-            }
-            div { class: "flex flex-wrap items-center gap-2",
-              RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::Auto), "{t.downloads_retry_import()}" }
-              RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::AsIs), "{t.downloads_import_as_is()}" }
-              if let Some(handler) = on_discard {
-                DiscardControl {
-                  item: row_item_for_discard,
-                  busy,
-                  confirming: confirm_row_discard,
-                  picker_notice,
-                  on_discard: handler,
-                }
-              }
-            }
+        for file in retry_row {
+          ImportActions {
+            key: "{file.item}-{file.state:?}",
+            item: file.item.clone(),
+            batch_label: file.batch_label.clone(),
+            on_load_choices,
+            on_import,
+            details: Some(details.clone()),
+            on_discard,
           }
         }
-        if show_technical_details {
-          TechnicalDetailsSection {
-            backend_name: backend_meta.map(|m| m.name.to_string()),
-            source: file.source.clone(),
-            remote_path: file.item.clone(),
-            kept_path,
-            import_output,
-            job_id: file.job_id.clone(),
-            failed: matches!(state, DownloadState::Failed(_))
-                || (matches!(state, DownloadState::ImportSkipped) && !is_already_in_library(&file)),
-          }
+        if retry_row.is_none() {
+            {details}
         }
       }
     }
@@ -1274,17 +1214,17 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_row_offers_every_import_action_and_tucks_paths_in_technical_details() {
+    fn a_kept_row_groups_secondary_actions_and_diagnostics_under_more() {
         for state in [
             DownloadState::ImportSkipped,
             DownloadState::Failed("Importer exited with code 1".into()),
         ] {
             let html = render(row(state.clone(), Some("/downloads/Album [12345678]")));
-            assert!(html.contains("Retry import"), "{html}");
-            assert!(html.contains("Import as-is"), "{html}");
             assert!(html.contains("Show matches"), "{html}");
-            assert!(html.contains("Technical details"), "{html}");
-            assert!(html.contains("<details"), "{html}");
+            assert!(html.contains("More actions"), "{html}");
+            assert!(!html.contains("Retry import"), "{html}");
+            assert!(!html.contains("Import as-is"), "{html}");
+            assert!(!html.contains("Technical details"), "{html}");
 
             let gone = DownloadProgress {
                 retryable: false,
@@ -1361,7 +1301,7 @@ mod tests {
                     Box::pin(async { Err(Failure::OnRow) })
                         as Pin<Box<dyn Future<Output = Result<MatchChoices, Failure>>>>
                 });
-                let on_discard: DiscardHandler = Callback::new(|_: (String, bool)| {
+                let on_discard: DiscardHandler = Callback::new(|_: String| {
                     Box::pin(async { Ok(()) }) as Pin<Box<dyn Future<Output = Result<(), Failure>>>>
                 });
                 rsx! {
@@ -1384,7 +1324,8 @@ mod tests {
         assert!(html.contains("2 needing match"), "{html}");
         assert!(html.contains("data-testid=\"album-tracks-toggle\""), "{html}");
         assert!(html.contains("Show 2 tracks"), "{html}");
-        assert!(html.contains("Discard"), "{html}");
+        assert!(!html.contains("Discard"), "{html}");
+        assert!(html.contains("More actions"), "{html}");
         assert_eq!(html.matches("Show matches").count(), 1, "{html}");
         assert!(!html.contains("01 - One.flac"), "{html}");
     }

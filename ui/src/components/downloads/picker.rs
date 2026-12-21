@@ -1,11 +1,12 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use dioxus::html::{ScrollBehavior, ScrollLogicalPosition, ScrollToOptions};
 use dioxus::prelude::*;
 use shared::download::{AsIsTagOverrides, ImportChoice, MatchCandidate, MatchChoices, MatchKind};
-use soulbeet_i18n::{use_i18n, Translator};
 #[cfg(test)]
 use soulbeet_i18n::Locale;
+use soulbeet_i18n::{use_i18n, Translator};
 
 use super::MatchPickerFailure;
 use crate::{
@@ -18,16 +19,12 @@ use crate::{
 pub type ChoicesLoader =
     Callback<String, Pin<Box<dyn Future<Output = Result<MatchChoices, MatchPickerFailure>>>>>;
 
-/// "71.4%" for 714 per mille.
-fn percent(per_mille: u16) -> String {
-    format!("{}.{}%", per_mille / 10, per_mille % 10)
-}
-
 /// How a candidate reads in the list. The source is named only when the
 /// list mixes sources.
 fn choice_t(t: Translator, candidate: &MatchCandidate, name_source: bool) -> Choice {
     let c = candidate;
     let mut detail: Vec<String> = [
+        Some(c.artist.clone()),
         c.album.clone(),
         c.year.map(|y| y.to_string()),
         c.country.clone(),
@@ -35,10 +32,8 @@ fn choice_t(t: Translator, candidate: &MatchCandidate, name_source: bool) -> Cho
     ]
     .into_iter()
     .flatten()
+    .filter(|value| !value.trim().is_empty())
     .collect();
-    if let Some(secs) = c.length_secs {
-        detail.push(format!("{}:{:02}", secs / 60, secs % 60));
-    }
     if let Some(fit) = c.tracks {
         detail.push(match fit.matched == fit.total {
             true => t.player_track_count(fit.total as u64),
@@ -51,11 +46,32 @@ fn choice_t(t: Translator, candidate: &MatchCandidate, name_source: bool) -> Cho
     if name_source {
         detail.push(c.data_source.clone());
     }
+    // Beets also reports internal scoring keys. Only show differences we
+    // can name in the listener's language.
+    let mut fields = Vec::new();
+    for field in &c.differs {
+        let label = match field.as_str() {
+            "length" | "track_length" => t.library_sort_duration(),
+            "title" | "track_title" => t.care_field_title(),
+            "artist" | "track_artist" => t.care_field_artist(),
+            "album" => t.care_field_album(),
+            "year" => t.care_field_year(),
+            "index" | "track_index" => t.care_field_track_num(),
+            "tracks" | "missing tracks" | "unmatched tracks" => t.library_tracks(),
+            "media" => t.player_format_label(),
+            _ => continue,
+        };
+        if !fields.contains(&label) {
+            fields.push(label);
+        }
+    }
     Choice {
-        title: format!("{} - {}", c.artist, c.title),
-        aside: Some(percent(c.per_mille)),
+        title: c.title.clone(),
+        aside: c
+            .length_secs
+            .map(|secs| format!("{}:{:02}", secs / 60, secs % 60)),
         detail: (!detail.is_empty()).then(|| detail.join(" · ")),
-        note: (!c.differs.is_empty()).then(|| t.downloads_picker_differs(c.differs.join(", "))),
+        note: (!fields.is_empty()).then(|| t.downloads_picker_differences(fields.join(", "))),
     }
 }
 
@@ -64,16 +80,17 @@ fn choice(candidate: &MatchCandidate, name_source: bool) -> Choice {
     choice_t(Translator(Locale::En), candidate, name_source)
 }
 
-/// What "Import with this match" imports: a typed link or ID, else the
-/// picked candidate.
-fn chosen(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Method {
+    Suggestions,
+    MusicBrainz,
+    Tags,
+}
+
+fn suggested_choice(
     candidates: &[MatchCandidate],
     picked: Option<&(String, String)>,
-    typed: &str,
 ) -> Option<ImportChoice> {
-    if !typed.trim().is_empty() {
-        return Some(ImportChoice::MusicBrainz(typed.to_string()));
-    }
     let (data_source, id) = picked?;
     candidates
         .iter()
@@ -82,6 +99,37 @@ fn chosen(
             data_source: data_source.clone(),
             id: id.clone(),
         })
+}
+
+fn tag_choice(kind: MatchKind, tags: &AsIsTagOverrides) -> Option<ImportChoice> {
+    let artist = tags.artist.trim().to_owned();
+    let album = tags
+        .album
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .map(str::to_owned);
+    let is_album = kind == MatchKind::Album;
+    let title = if is_album {
+        String::new()
+    } else {
+        tags.title.trim().to_owned()
+    };
+    if artist.is_empty() || (is_album && album.is_none()) || (!is_album && title.is_empty()) {
+        return None;
+    }
+    Some(ImportChoice::AsIsWithTags(AsIsTagOverrides {
+        album_artist: is_album.then(|| artist.clone()),
+        artist,
+        title,
+        album,
+        year: tags
+            .year
+            .as_deref()
+            .map(str::trim)
+            .filter(|y| !y.is_empty())
+            .map(str::to_owned),
+    }))
 }
 
 fn id_label(t: Translator, kind: MatchKind) -> &'static str {
@@ -135,75 +183,142 @@ pub struct MatchPickerProps {
     /// Optional human-readable batch label (album name) used to pre-fill album tags.
     #[props(default)]
     pub batch_label: Option<String>,
-    /// Optional destructive discard handler for download recovery (never set on
-    /// existing-library imports, which use non-destructive Dismiss instead).
-    #[props(default)]
-    pub on_discard: Option<Callback<String>>,
+    pub summary: Option<Element>,
+    pub more: Option<Element>,
+    pub details: Option<Element>,
 }
 
-/// The matches beets weighed for a skipped import, loaded on open, plus
-/// recovery escape hatches (MusicBrainz link/ID, Tag & Import As-Is for both
-/// tracks and albums, Import as singletons for albums, and Discard).
+// Keep a newly revealed editor in view when the track is near the bottom
+// of the list. Leave the scroll position alone if it already fits.
+async fn reveal(event: MountedEvent) {
+    let _ = event
+        .data()
+        .scroll_to_with_options(ScrollToOptions {
+            behavior: ScrollBehavior::Instant,
+            vertical: ScrollLogicalPosition::Nearest,
+            horizontal: ScrollLogicalPosition::Nearest,
+        })
+        .await;
+}
+
+#[component]
+fn TagFields(
+    kind: MatchKind,
+    missing: bool,
+    mut tags: Signal<AsIsTagOverrides>,
+    submit: Callback<()>,
+) -> Element {
+    let t = use_i18n();
+    let is_album = kind == MatchKind::Album;
+    let hint = match (kind, missing) {
+        (MatchKind::Album, true) => t.downloads_picker_album_missing_tags(),
+        (MatchKind::Album, false) => t.downloads_picker_album_stamp_tags(),
+        (MatchKind::Track, true) => t.downloads_picker_track_missing_tags(),
+        (MatchKind::Track, false) => t.downloads_picker_track_stamp_tags(),
+    };
+    let artist = if is_album {
+        t.downloads_picker_artist_album_artist_req()
+    } else {
+        t.downloads_picker_artist_req()
+    };
+    let album = if is_album {
+        t.downloads_picker_album_title_req()
+    } else {
+        t.downloads_picker_album_opt()
+    };
+    rsx! {
+        p { class: "text-[13px] text-beet-text-secondary leading-relaxed", "{hint}" }
+        div {
+            class: "grid grid-cols-1 sm:grid-cols-2 gap-3 text-[13px] text-beet-text-secondary scroll-mb-16",
+            onmounted: reveal,
+            label { class: "space-y-1.5",
+                span { "{artist}" }
+                TextInput {
+                    placeholder: "",
+                    value: tags.read().artist.clone(),
+                    oninput: move |v| tags.write().artist = v,
+                    on_enter: move |_| submit.call(()),
+                }
+            }
+            if !is_album {
+                label { class: "space-y-1.5",
+                    span { "{t.downloads_picker_title_req()}" }
+                    TextInput {
+                        placeholder: "",
+                        value: tags.read().title.clone(),
+                        oninput: move |v| tags.write().title = v,
+                        on_enter: move |_| submit.call(()),
+                    }
+                }
+            }
+            label { class: "space-y-1.5",
+                span { "{album}" }
+                TextInput {
+                    placeholder: "",
+                    value: tags.read().album.clone().unwrap_or_default(),
+                    oninput: move |v| tags.write().album = Some(v),
+                    on_enter: move |_| submit.call(()),
+                }
+            }
+            label { class: "space-y-1.5",
+                span { "{t.downloads_picker_year_opt()}" }
+                TextInput {
+                    placeholder: "",
+                    value: tags.read().year.clone().unwrap_or_default(),
+                    oninput: move |v| tags.write().year = Some(v),
+                    on_enter: move |_| submit.call(()),
+                }
+            }
+        }
+    }
+}
+
+/// Each method keeps its own draft. Only the visible one can submit.
 #[component]
 pub fn MatchPicker(props: MatchPickerProps) -> Element {
     let t = use_i18n();
     let mut found = use_signal(|| None::<MatchChoices>);
-    // (data_source, id) of the picked candidate, so a reload keeps the pick.
+    let mut method = use_signal(|| Method::Suggestions);
     let mut picked = use_signal(|| None::<(String, String)>);
     let mut typed = use_signal(String::new);
-    // Inline "Tag & Import As-Is" escape hatch state.
-    let mut tag_form_open = use_signal(|| false);
-    let mut tag_artist = use_signal(String::new);
-    let mut tag_title = use_signal(String::new);
-    let mut tag_album = use_signal(String::new);
-    let mut tag_year = use_signal(String::new);
-    let mut confirm_discard = use_signal(|| false);
+    let mut tags = use_signal(AsIsTagOverrides::default);
+    // The drawer and Activity can show the same download at once.
+    let group = dioxus::core::current_scope_id().0;
 
     let on_load = props.on_load;
     let mut notice = props.notice;
-    let item = props.item.clone();
-    let batch_label = props.batch_label.clone();
+    let item = props.item;
+    let batch_label = props.batch_label;
     let load = use_open_handler(move || {
         let item = item.clone();
         let batch_label = batch_label.clone();
         async move {
             match on_load.call(item.clone()).await {
                 Ok(choices) => {
-                    if choices.missing_tags {
-                        tag_form_open.set(true);
-                    }
-                    // Pre-fill tag fields once from best candidate or batch label/path.
-                    if tag_artist.peek().trim().is_empty() && tag_album.peek().trim().is_empty() {
+                    let first_load = found.peek().is_none();
+                    if first_load {
+                        let mut draft = tags.write();
                         if let Some(best) = choices.candidates.first() {
-                            tag_artist.set(best.artist.clone());
-                            match choices.kind {
-                                MatchKind::Album => {
-                                    tag_album.set(best.title.clone());
-                                }
-                                MatchKind::Track => {
-                                    if tag_title.peek().trim().is_empty() {
-                                        tag_title.set(best.title.clone());
-                                    }
-                                    if let Some(alb) = &best.album {
-                                        tag_album.set(alb.clone());
-                                    }
-                                }
+                            draft.artist.clone_from(&best.artist);
+                            if choices.kind == MatchKind::Album {
+                                draft.album = Some(best.title.clone());
+                            } else {
+                                draft.title.clone_from(&best.title);
+                                draft.album.clone_from(&best.album);
                             }
-                            if let Some(year) = best.year {
-                                if tag_year.peek().trim().is_empty() {
-                                    tag_year.set(year.to_string());
-                                }
-                            }
+                            draft.year = best.year.map(|year| year.to_string());
                         } else {
-                            let (inferred_artist, inferred_album) =
+                            let (artist, album) =
                                 infer_artist_and_album(batch_label.as_deref(), &item);
-                            if !inferred_artist.is_empty() {
-                                tag_artist.set(inferred_artist);
-                            }
-                            if !inferred_album.is_empty() {
-                                tag_album.set(inferred_album);
-                            }
+                            draft.artist = artist;
+                            draft.album = Some(album);
                         }
+                    }
+                    if first_load && choices.missing_tags {
+                        method.set(Method::Tags);
+                    } else if choices.candidates.is_empty() && *method.peek() == Method::Suggestions
+                    {
+                        method.set(Method::MusicBrainz);
                     }
                     found.set(Some(choices));
                     notice.set(None);
@@ -214,303 +329,150 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                     notice.set(Some(message));
                     found.read().is_some()
                 }
-                // The row took the picker away and says why.
                 Err(MatchPickerFailure::OnRow) => false,
             }
         }
     });
 
+    let busy = props.busy;
+    let on_choose = props.on_choose;
+    let current_choice = move || {
+        found.read().as_ref().and_then(|choices| match method() {
+            Method::Suggestions => suggested_choice(&choices.candidates, picked.read().as_ref()),
+            Method::MusicBrainz => {
+                let link = typed.read();
+                (!link.trim().is_empty()).then(|| ImportChoice::MusicBrainz(link.trim().to_owned()))
+            }
+            Method::Tags => tag_choice(choices.kind, &tags.read()),
+        })
+    };
+    let disabled = current_choice().is_none();
+    let submit = use_callback(move |()| {
+        if !busy {
+            if let Some(choice) = current_choice() {
+                on_choose.call(choice);
+            }
+        }
+    });
     let label = match &*found.read() {
         Some(choices) => t.downloads_picker_matches_n(choices.candidates.len()),
         None => t.downloads_picker_matches().to_string(),
     };
-    let on_choose = props.on_choose;
-    let on_discard = props.on_discard;
-    let item_for_discard = props.item.clone();
 
     rsx! {
-        div { class: "mt-2.5",
-            Disclosure { label, on_open: load, look: DisclosureLook::Prominent,
-                if let Some(choices) = found() {
-                    {
-                        let keys: Vec<(String, String)> = choices
-                            .candidates
-                            .iter()
-                            .map(|c| (c.data_source.clone(), c.id.clone()))
-                            .collect();
-                        let selected = picked.read().as_ref().and_then(|p| keys.iter().position(|k| k == p));
-                        let name_source = keys.windows(2).any(|pair| pair[0].0 != pair[1].0);
-                        let list: Vec<Choice> = choices
-                            .candidates
-                            .iter()
-                            .map(|c| choice_t(t, c, name_source))
-                            .collect();
-                        let choice = chosen(&choices.candidates, picked.read().as_ref(), &typed.read());
-                        let on_enter = choice.clone();
-                        let id_label = id_label(t, choices.kind);
-                        let busy = props.busy;
-                        let is_album = choices.kind == MatchKind::Album;
-                        rsx! {
-                            div { class: "mt-2.5 rounded-[12px] bg-beet-surface-low border border-beet-border-default p-3.5 space-y-3",
-                                if list.is_empty() {
-                                    p { class: "text-[12px] text-beet-text-tertiary", "{t.downloads_picker_no_matches()}" }
-                                } else {
-                                    ChoiceList {
-                                        class: "max-h-80 overflow-y-auto studio-scrollbar",
-                                        name: "matches-{props.item}",
-                                        label: t.downloads_picker_suggested(),
-                                        choices: list,
-                                        selected,
-                                        on_select: move |i: usize| {
-                                            picked.set(keys.get(i).cloned());
-                                            typed.set(String::new());
-                                        },
+        Disclosure {
+            label, on_open: load, look: DisclosureLook::Prominent, busy,
+            summary: props.summary,
+            more: props.more.map(|extra| rsx! {
+                div { class: "mt-2 border-t border-beet-border-subtle pt-2",
+                    div { class: "flex flex-wrap gap-2 items-center",
+                        RowAction { busy, onclick: move |_| on_choose.call(ImportChoice::Auto), "{t.downloads_retry_import()}" }
+                        RowAction { busy, onclick: move |_| on_choose.call(ImportChoice::AsIs), "{t.downloads_import_as_is()}" }
+                        {extra}
+                    }
+                    {props.details}
+                }
+            }),
+            if let Some(choices) = found() {
+                fieldset {
+                    class: "mt-3 space-y-3 min-w-0 scroll-mb-4",
+                    disabled: busy,
+                    onmounted: reveal,
+                    div {
+                        class: "flex flex-wrap gap-x-4 border-b border-beet-border-default",
+                        role: "radiogroup",
+                        aria_label: t.downloads_picker_method(),
+                        for (mode, name) in [
+                            (Method::Suggestions, t.downloads_picker_suggestions()),
+                            (Method::MusicBrainz, t.downloads_picker_musicbrainz()),
+                            (Method::Tags, t.downloads_picker_edit_tags()),
+                        ] {
+                            if mode != Method::Suggestions || !choices.candidates.is_empty() {
+                                label {
+                                    class: "relative flex items-center min-h-10 py-1 text-[13px] font-medium cursor-pointer border-b-2 border-transparent text-beet-text-secondary hover:text-beet-text-primary has-checked:text-beet-accent-text has-checked:border-beet-accent-text has-focus-visible:outline-2 has-focus-visible:outline-beet-accent-text",
+                                    input {
+                                        class: "sr-only",
+                                        r#type: "radio",
+                                        name: "method-{group}",
+                                        checked: method() == mode,
+                                        onchange: move |_| {
+                                            method.set(mode);
+                                            notice.set(None);
+                                        }
                                     }
+                                    "{name}"
                                 }
+                            }
+                        }
+                    }
+                    if choices.candidates.is_empty() && !choices.missing_tags {
+                        p { class: "text-[13px] text-beet-text-secondary", "{t.downloads_picker_no_matches()}" }
+                    }
+                    match method() {
+                        Method::Suggestions => {
+                            let candidates = &choices.candidates;
+                            let mixed = candidates.windows(2).any(|p| p[0].data_source != p[1].data_source);
+                            let keys: Vec<_> = candidates.iter().map(|c| (c.data_source.clone(), c.id.clone())).collect();
+                            let selected = picked.read().as_ref().and_then(|p| keys.iter().position(|k| k == p));
+                            rsx! {
+                                ChoiceList {
+                                    class: "max-h-80 overflow-y-auto studio-scrollbar rounded-[8px] bg-beet-surface",
+                                    name: "matches-{group}",
+                                    label: t.downloads_picker_suggested(),
+                                    choices: candidates.iter().map(|c| choice_t(t, c, mixed)).collect(),
+                                    selected,
+                                    on_select: move |i: usize| {
+                                        picked.set(keys.get(i).cloned());
+                                        notice.set(None);
+                                    },
+                                }
+                            }
+                        },
+                        Method::MusicBrainz => rsx! {
+                            label { class: "block text-[13px] text-beet-text-secondary space-y-1.5",
+                                span { "{id_label(t, choices.kind)}" }
                                 TextInput {
-                                    class: "tabular-nums-mono",
-                                    placeholder: id_label,
-                                    aria_label: id_label,
+                                    no_autocorrect: true,
+                                    placeholder: "",
+                                    aria_label: id_label(t, choices.kind),
                                     value: typed(),
-                                    oninput: move |text: String| {
-                                        if !text.trim().is_empty() {
-                                            picked.set(None);
-                                        }
-                                        typed.set(text);
-                                    },
-                                    on_enter: move |_| {
-                                        if !busy {
-                                            if let Some(choice) = on_enter.clone() {
-                                                on_choose.call(choice);
-                                            }
-                                        }
-                                    },
+                                    oninput: move |text| typed.set(text),
+                                    on_enter: move |_| submit.call(()),
                                 }
-                                div { class: "flex flex-wrap items-center justify-between gap-2.5",
-                                    div { class: "flex flex-wrap items-center gap-2",
-                                        RowAction {
-                                            busy,
-                                            disabled: choice.is_none(),
-                                            variant: RowActionVariant::Primary,
-                                            onclick: move |_| {
-                                                if !busy {
-                                                    if let Some(choice) = choice.clone() {
-                                                        on_choose.call(choice);
-                                                    }
-                                                }
-                                            },
-                                            "{t.downloads_picker_import_match()}"
-                                        }
-                                        if is_album {
-                                            RowAction {
-                                                busy,
-                                                variant: RowActionVariant::Secondary,
-                                                onclick: move |_| {
-                                                    if !busy {
-                                                        on_choose.call(ImportChoice::AsSingletons);
-                                                    }
-                                                },
-                                                "{t.downloads_picker_import_singletons()}"
-                                            }
-                                        }
-                                    }
-                                    button {
-                                        r#type: "button",
-                                        class: "inline-flex items-center justify-center min-h-[36px] h-9 px-3 rounded-[10px] border border-beet-accent/30 bg-beet-accent-surface/60 text-beet-accent-text text-[12px] font-medium hover:bg-beet-accent-surface transition-colors cursor-pointer",
-                                        onclick: move |_| {
-                                            let next = !*tag_form_open.peek();
-                                            tag_form_open.set(next);
-                                        },
-                                        if tag_form_open() { "{t.downloads_picker_hide_tag_form()}" } else { "{t.downloads_picker_tag_import()}" }
-                                    }
-                                }
-                                if tag_form_open() {
-                                    {
-                                        let can_stamp = if is_album {
-                                            !tag_artist.read().trim().is_empty()
-                                                && !tag_album.read().trim().is_empty()
-                                        } else {
-                                            !tag_artist.read().trim().is_empty()
-                                                && !tag_title.read().trim().is_empty()
-                                        };
-                                        let submit_tags = move || {
-                                            if busy {
-                                                return;
-                                            }
-                                            let artist = tag_artist.read().trim().to_string();
-                                            let title = tag_title.read().trim().to_string();
-                                            let album = {
-                                                let a = tag_album.read().trim().to_string();
-                                                (!a.is_empty()).then_some(a)
-                                            };
-                                            let year = {
-                                                let y = tag_year.read().trim().to_string();
-                                                (!y.is_empty()).then_some(y)
-                                            };
-                                            if is_album {
-                                                if artist.is_empty() || album.is_none() {
-                                                    return;
-                                                }
-                                                on_choose.call(ImportChoice::AsIsWithTags(
-                                                    AsIsTagOverrides {
-                                                        artist: artist.clone(),
-                                                        title: String::new(),
-                                                        album,
-                                                        album_artist: Some(artist),
-                                                        year,
-                                                    },
-                                                ));
-                                            } else {
-                                                if artist.is_empty() || title.is_empty() {
-                                                    return;
-                                                }
-                                                on_choose.call(ImportChoice::AsIsWithTags(
-                                                    AsIsTagOverrides {
-                                                        artist,
-                                                        title,
-                                                        album,
-                                                        album_artist: None,
-                                                        year,
-                                                    },
-                                                ));
-                                            }
-                                        };
-                                        rsx! {
-                                            div { class: "pt-3 border-t border-beet-border-subtle space-y-2.5",
-                                                p { class: "text-[12px] text-beet-text-secondary leading-relaxed",
-                                                    if is_album {
-                                                        if choices.missing_tags {
-                                                            "{t.downloads_picker_album_missing_tags()}"
-                                                        } else {
-                                                            "{t.downloads_picker_album_stamp_tags()}"
-                                                        }
-                                                    } else if choices.missing_tags {
-                                                        "{t.downloads_picker_track_missing_tags()}"
-                                                    } else {
-                                                        "{t.downloads_picker_track_stamp_tags()}"
-                                                    }
-                                                }
-                                                if is_album {
-                                                    div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2",
-                                                        TextInput {
-                                                            placeholder: t.downloads_picker_artist_album_artist_req(),
-                                                            aria_label: t.downloads_picker_artist_album_artist(),
-                                                            value: tag_artist(),
-                                                            oninput: move |v: String| tag_artist.set(v),
-                                                            on_enter: move |_| submit_tags(),
-                                                        }
-                                                        TextInput {
-                                                            placeholder: t.downloads_picker_album_title_req(),
-                                                            aria_label: t.downloads_picker_album_title(),
-                                                            value: tag_album(),
-                                                            oninput: move |v: String| tag_album.set(v),
-                                                            on_enter: move |_| submit_tags(),
-                                                        }
-                                                    }
-                                                    TextInput {
-                                                        placeholder: t.downloads_picker_year_opt(),
-                                                        aria_label: t.care_field_year(),
-                                                        value: tag_year(),
-                                                        oninput: move |v: String| tag_year.set(v),
-                                                        on_enter: move |_| submit_tags(),
-                                                    }
-                                                } else {
-                                                    div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2",
-                                                        TextInput {
-                                                            placeholder: t.downloads_picker_artist_req(),
-                                                            aria_label: t.care_field_artist(),
-                                                            value: tag_artist(),
-                                                            oninput: move |v: String| tag_artist.set(v),
-                                                            on_enter: move |_| submit_tags(),
-                                                        }
-                                                        TextInput {
-                                                            placeholder: t.downloads_picker_title_req(),
-                                                            aria_label: t.care_field_title(),
-                                                            value: tag_title(),
-                                                            oninput: move |v: String| tag_title.set(v),
-                                                            on_enter: move |_| submit_tags(),
-                                                        }
-                                                    }
-                                                    div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2",
-                                                        TextInput {
-                                                            placeholder: t.downloads_picker_album_opt(),
-                                                            aria_label: t.care_field_album(),
-                                                            value: tag_album(),
-                                                            oninput: move |v: String| tag_album.set(v),
-                                                            on_enter: move |_| submit_tags(),
-                                                        }
-                                                        TextInput {
-                                                            placeholder: t.downloads_picker_year_opt(),
-                                                            aria_label: t.care_field_year(),
-                                                            value: tag_year(),
-                                                            oninput: move |v: String| tag_year.set(v),
-                                                            on_enter: move |_| submit_tags(),
-                                                        }
-                                                    }
-                                                }
-                                                RowAction {
-                                                    busy: props.busy,
-                                                    disabled: !can_stamp,
-                                                    variant: RowActionVariant::Primary,
-                                                    onclick: move |_| submit_tags(),
-                                                    "{t.downloads_picker_tag_import()}"
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                if let Some(discard_cb) = on_discard {
-                                    div { class: "pt-3 border-t border-beet-border-subtle flex flex-wrap items-center justify-between gap-2.5",
-                                        span { class: "text-[12px] text-beet-text-tertiary",
-                                            "{t.downloads_picker_discard_hint()}"
-                                        }
-                                        if confirm_discard() {
-                                            div { class: "flex flex-wrap items-center gap-2",
-                                                button {
-                                                    r#type: "button",
-                                                    disabled: busy,
-                                                    class: "inline-flex items-center justify-center min-h-[36px] h-9 px-3.5 rounded-[10px] text-[12px] font-semibold bg-beet-crimson-surface border border-beet-crimson-text/45 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white hover:border-beet-crimson-solid transition-colors cursor-pointer disabled:opacity-50",
-                                                    onclick: move |_| {
-                                                        if !busy {
-                                                            confirm_discard.set(false);
-                                                            discard_cb.call(item_for_discard.clone());
-                                                        }
-                                                    },
-                                                    if busy { "{t.modal_deleting()}" } else { "{t.downloads_confirm_delete()}" }
-                                                }
-                                                button {
-                                                    r#type: "button",
-                                                    disabled: busy,
-                                                    class: "inline-flex items-center justify-center min-h-[36px] h-9 px-3.5 rounded-[10px] text-[12px] font-medium bg-beet-surface-high/80 border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-50",
-                                                    onclick: move |_| confirm_discard.set(false),
-                                                    "{t.modal_cancel()}"
-                                                }
-                                            }
-                                        } else {
-                                            button {
-                                                r#type: "button",
-                                                disabled: busy,
-                                                class: "inline-flex items-center justify-center min-h-[36px] h-9 px-3.5 rounded-[10px] text-[12px] font-medium bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white hover:border-beet-crimson-solid transition-colors cursor-pointer disabled:opacity-50",
-                                                onclick: move |_| confirm_discard.set(true),
-                                                "{t.downloads_picker_discard_files()}"
-                                            }
-                                        }
-                                    }
-                                }
+                            }
+                        },
+                        Method::Tags => rsx! {
+                            TagFields { kind: choices.kind, missing: choices.missing_tags, tags, submit }
+                        },
+                    }
+                    div { class: "flex flex-wrap items-center justify-end gap-2 max-sm:[&>button]:flex-1 max-sm:[&>button]:basis-full",
+                        if choices.kind == MatchKind::Album {
+                            RowAction {
+                                busy,
+                                onclick: move |_| on_choose.call(ImportChoice::AsSingletons),
+                                "{t.downloads_picker_import_singletons()}"
+                            }
+                        }
+                        RowAction {
+                            busy,
+                            disabled,
+                            variant: RowActionVariant::Primary,
+                            onclick: move |_| submit.call(()),
+                            if method() == Method::Tags {
+                                "{t.downloads_picker_tag_import()}"
+                            } else {
+                                "{t.downloads_picker_import_match()}"
                             }
                         }
                     }
                 }
             }
-            // Always present, so a screen reader announces the text it gets.
-            p {
-                class: if notice.read().is_some() { "mt-2 text-[12px] tabular-nums-mono text-beet-crimson-text break-words" },
-                role: "status",
-                aria_live: "polite",
-                if let Some(text) = notice() {
-                    "{text}"
-                }
-            }
+        }
+        p {
+            class: if notice.read().is_some() { "mt-2 text-[13px] text-beet-crimson-text break-words" } else { "sr-only" },
+            role: "status",
+            aria_live: "polite",
+            if let Some(text) = notice() { "{text}" }
         }
     }
 }
@@ -598,10 +560,7 @@ mod tests {
         let html = picker.html();
         assert!(html.contains(LOAD_FAILED), "{html}");
         assert!(html.contains("Hide matches (1)"), "{html}");
-        assert!(
-            html.contains("Marrow Choir - Vesper Bells (Live)"),
-            "{html}"
-        );
+        assert!(html.contains("Vesper Bells (Live)"), "{html}");
         assert!(html.contains("Import with this match"), "{html}");
     }
 
@@ -619,23 +578,19 @@ mod tests {
     }
 
     #[test]
-    fn percent_keeps_one_decimal() {
-        assert_eq!(percent(714), "71.4%");
-        assert_eq!(percent(1000), "100.0%");
-        assert_eq!(percent(5), "0.5%");
-        assert_eq!(percent(0), "0.0%");
-    }
-
-    #[test]
-    fn a_track_reads_artist_title_then_album_year_country_disambig_length() {
-        let c = choice(&track("MusicBrainz", "r1"), false);
-        assert_eq!(c.title, "Marrow Choir - Vesper Bells (Live)");
-        assert_eq!(c.aside.as_deref(), Some("71.4%"));
+    fn versions_are_title_first_with_duration_and_localized_differences() {
+        let mut candidate = track("MusicBrainz", "r1");
+        candidate
+            .differs
+            .extend(["track_length".into(), "unrecognized_key".into()]);
+        let c = choice(&candidate, false);
+        assert_eq!(c.title, "Vesper Bells (Live)");
+        assert_eq!(c.aside.as_deref(), Some("3:42"));
         assert_eq!(
             c.detail.as_deref(),
-            Some("Live at Somewhere · 2019 · GB · choir version · 3:42")
+            Some("Marrow Choir · Live at Somewhere · 2019 · GB · choir version")
         );
-        assert_eq!(c.note.as_deref(), Some("differs: length, title"));
+        assert_eq!(c.note.as_deref(), Some("Differences · Duration, Title"));
     }
 
     #[test]
@@ -651,15 +606,16 @@ mod tests {
             ..track("MusicBrainz", "r1")
         };
         let c = choice(&bare, false);
-        assert_eq!(c.detail, None);
+        assert_eq!(c.detail.as_deref(), Some("Marrow Choir"));
         assert_eq!(c.note, None);
-        assert_eq!(c.aside.as_deref(), Some("100.0%"));
+        assert_eq!(c.aside, None);
     }
 
     #[test]
     fn an_album_shows_how_the_files_fit_and_the_source_when_mixed() {
         let album = MatchCandidate {
             title: "Live at Somewhere".to_string(),
+            differs: vec!["index".to_owned(), "tracks".to_owned()],
             album: None,
             disambig: None,
             length_secs: None,
@@ -671,10 +627,11 @@ mod tests {
             ..track("Discogs", "123")
         };
         let c = choice(&album, true);
-        assert_eq!(c.title, "Marrow Choir - Live at Somewhere");
+        assert_eq!(c.title, "Live at Somewhere");
+        assert_eq!(c.note.as_deref(), Some("Differences · Track #, Tracks"));
         assert_eq!(
             c.detail.as_deref(),
-            Some("2019 · GB · 9 of 10 tracks · 1 file left behind · Discogs")
+            Some("Marrow Choir · 2019 · GB · 9 of 10 tracks · 1 file left behind · Discogs")
         );
         let whole = MatchCandidate {
             tracks: Some(TrackFit {
@@ -688,42 +645,64 @@ mod tests {
         };
         assert_eq!(
             choice(&whole, false).detail.as_deref(),
-            Some("10 tracks · 2 files left behind")
+            Some("Marrow Choir · 10 tracks · 2 files left behind")
         );
     }
 
     #[test]
-    fn a_typed_id_wins_over_the_picked_candidate() {
+    fn picking_is_explicit_and_uses_the_source_and_id_after_reordering() {
         let list = [track("MusicBrainz", "r1"), track("MusicBrainz", "r2")];
         let picked = ("MusicBrainz".to_string(), "r2".to_string());
-        assert_eq!(chosen(&list, None, ""), None);
-        assert_eq!(chosen(&list, None, "   "), None);
+        assert_eq!(suggested_choice(&list, None), None);
+        let choice = suggested_choice(&list, Some(&picked));
         assert_eq!(
-            chosen(&list, Some(&picked), " "),
+            choice,
             Some(ImportChoice::Candidate {
                 data_source: "MusicBrainz".to_string(),
                 id: "r2".to_string(),
             })
         );
+        assert_eq!(suggested_choice(&[list[1].clone()], Some(&picked)), choice);
+    }
+
+    #[test]
+    fn tags_require_an_artist_and_the_right_title_for_the_import() {
+        let mut tags = AsIsTagOverrides {
+            artist: " Duo ".into(),
+            title: " Solo ".into(),
+            ..Default::default()
+        };
+        assert_eq!(tag_choice(MatchKind::Album, &tags), None);
         assert_eq!(
-            chosen(
-                &list,
-                Some(&picked),
-                " https://musicbrainz.org/recording/x "
-            ),
-            Some(ImportChoice::MusicBrainz(
-                " https://musicbrainz.org/recording/x ".to_string()
-            ))
+            tag_choice(MatchKind::Track, &tags),
+            Some(ImportChoice::AsIsWithTags(AsIsTagOverrides {
+                artist: "Duo".into(),
+                title: "Solo".into(),
+                ..Default::default()
+            }))
         );
+        tags.album = Some(" Live ".into());
+        assert_eq!(
+            tag_choice(MatchKind::Album, &tags),
+            Some(ImportChoice::AsIsWithTags(AsIsTagOverrides {
+                artist: "Duo".into(),
+                album_artist: Some("Duo".into()),
+                album: Some("Live".into()),
+                ..Default::default()
+            }))
+        );
+        tags.artist = " ".into();
+        assert_eq!(tag_choice(MatchKind::Track, &tags), None);
+        assert_eq!(tag_choice(MatchKind::Album, &tags), None);
     }
 
     #[test]
     fn a_pick_no_longer_listed_is_no_choice() {
         let list = [track("MusicBrainz", "r1")];
         let gone = ("MusicBrainz".to_string(), "r9".to_string());
-        assert_eq!(chosen(&list, Some(&gone), ""), None);
+        assert_eq!(suggested_choice(&list, Some(&gone)), None);
         let other_source = ("Discogs".to_string(), "r1".to_string());
-        assert_eq!(chosen(&list, Some(&other_source), ""), None);
+        assert_eq!(suggested_choice(&list, Some(&other_source)), None);
     }
 
     #[test]
@@ -752,7 +731,7 @@ mod tests {
     }
 
     #[test]
-    fn album_imports_show_album_tag_form_singletons_and_discard_controls() {
+    fn album_imports_show_prefilled_tag_form_and_allow_separate_tracks() {
         let mut picker = ToggleDriver::new(VirtualDom::new(|| {
             let notice = use_signal(|| None::<String>);
             let on_load: ChoicesLoader = Callback::new(move |_: String| {
@@ -772,7 +751,6 @@ mod tests {
                     on_choose: |_| {},
                     notice,
                     batch_label: Some("Burial - Untrue".to_string()),
-                    on_discard: Some(Callback::new(|_| {})),
                 }
             }
         }));
@@ -780,8 +758,8 @@ mod tests {
         let html = picker.html();
         assert!(html.contains("Artist / Album Artist (required)"), "{html}");
         assert!(html.contains("Album title (required)"), "{html}");
-        assert!(html.contains("Import as singletons"), "{html}");
-        assert!(html.contains("Discard &#38; delete files"), "{html}");
+        assert!(html.contains("Import tracks separately"), "{html}");
+        assert!(!html.contains("Discard"), "{html}");
         assert!(html.contains("Tag &#38; Import As-Is"), "{html}");
         assert!(html.contains("inferred from filenames"), "{html}");
         assert!(html.contains("Burial"), "{html}");

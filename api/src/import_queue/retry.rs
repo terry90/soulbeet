@@ -104,6 +104,25 @@ pub(super) struct Recorded {
     pub(super) evicted: Vec<Arc<ImportJob>>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum RetryKey<'a> {
+    Item(&'a str),
+    TrackJob(&'a str),
+}
+
+impl RetryKey<'_> {
+    fn find(self, user: &HashMap<String, Kept>) -> Option<&Kept> {
+        match self {
+            Self::Item(item) => user.get(item),
+            // Resolve under the same lock as the take. An item name can be reused by a later job.
+            Self::TrackJob(id) => user.values().find(|kept| {
+                let Some(owner) = &kept.job.owner else { return false };
+                matches!(owner.rows.as_slice(), [row] if row.job.as_ref().is_some_and(|s| s.job == id))
+            }),
+        }
+    }
+}
+
 impl Kept {
     /// The ledger slot of the job's row for `item`.
     fn slot(&self, item: &str) -> Option<JobSlot> {
@@ -252,19 +271,19 @@ impl RetryStore {
         paths
     }
 
-    /// Removes and returns the job of `item` once `accept` takes it, along
+    /// Removes and returns the job for `key` once `accept` takes it, along
     /// with every entry of its sources, so no row of it can resubmit it a
     /// second time. A job `accept` refuses stays kept. Also returns the slots
     /// of other jobs' rows whose entries went with it.
     fn take<T>(
         &self,
         owner: &UserId,
-        item: &str,
+        key: RetryKey<'_>,
         accept: impl FnOnce(&ImportJob) -> Result<T, ImportRefusal>,
     ) -> Result<(Arc<ImportJob>, T, Vec<JobSlot>), ImportRefusal> {
         let mut store = self.store();
         let user = store.users.get_mut(owner).ok_or_else(nothing_to_retry)?;
-        let kept = user.get(item).ok_or_else(nothing_to_retry)?;
+        let kept = key.find(user).ok_or_else(nothing_to_retry)?;
         let accepted = accept(&kept.job)?;
         let job = kept.job.clone();
         let mut dropped = vec![];
@@ -284,9 +303,9 @@ impl RetryStore {
         Ok((job, accepted, dropped))
     }
 
-    fn peek(&self, owner: &UserId, item: &str) -> Option<Arc<ImportJob>> {
+    fn peek(&self, owner: &UserId, key: RetryKey<'_>) -> Option<Arc<ImportJob>> {
         let store = self.store();
-        Some(store.users.get(owner)?.get(item)?.job.clone())
+        Some(key.find(store.users.get(owner)?)?.job.clone())
     }
 
     /// Drops the kept jobs of `items` and returns the slots of their rows.
@@ -369,7 +388,16 @@ impl ImportQueue {
         item: &str,
         choice: ImportChoice,
     ) -> Result<(), ImportRefusal> {
-        self.retry_with(user, item, choice, |duplicates| duplicates)
+        self.retry_by(user, RetryKey::Item(item), choice).await
+    }
+
+    pub(crate) async fn retry_by(
+        &self,
+        user: &UserId,
+        key: RetryKey<'_>,
+        choice: ImportChoice,
+    ) -> Result<(), ImportRefusal> {
+        self.retry_with(user, key, choice, |duplicates| duplicates)
             .await
     }
 
@@ -382,20 +410,22 @@ impl ImportQueue {
         choice: ImportChoice,
         replace: Replace,
     ) -> Result<(), ImportRefusal> {
-        self.retry_with(user, item, choice, |duplicates| duplicates.for_app(replace))
-            .await
+        self.retry_with(user, RetryKey::Item(item), choice, |duplicates| {
+            duplicates.for_app(replace)
+        })
+        .await
     }
 
     /// `retry`, the kept import's duplicates rule passed through `rule`.
     async fn retry_with(
         &self,
         user: &UserId,
-        item: &str,
+        key: RetryKey<'_>,
         choice: ImportChoice,
         rule: impl FnOnce(Duplicates) -> Duplicates,
     ) -> Result<(), ImportRefusal> {
         if matches!(choice, ImportChoice::AsSingletons) {
-            return self.resubmit_as_singletons(user, item, rule).await;
+            return self.resubmit_as_singletons(user, key, rule).await;
         }
         let raw_overrides = match &choice {
             ImportChoice::AsIsWithTags(overrides) => Some(overrides.clone()),
@@ -405,7 +435,7 @@ impl ImportQueue {
             // A finish recording what it kept cannot be split by the take.
             let _emit = self.shared.emit_lock.lock().await;
             let (original, (job, validated), dropped) =
-                self.shared.retries.take(user, item, |kept| {
+                self.shared.retries.take(user, key, |kept| {
                     let driver_choice = resolve(&choice, kept)?;
                     let validated = match &raw_overrides {
                         Some(ov) => Some(validate_tag_overrides_for_mode(ov, kept.mode)?),
@@ -435,16 +465,15 @@ impl ImportQueue {
     async fn resubmit_as_singletons(
         &self,
         user: &UserId,
-        item: &str,
+        key: RetryKey<'_>,
         rule: impl FnOnce(Duplicates) -> Duplicates,
     ) -> Result<(), ImportRefusal> {
         let (kept_original, duplicates) = {
             let _emit = self.shared.emit_lock.lock().await;
-            let (original, duplicates, dropped) =
-                self.shared.retries.take(user, item, |kept| {
-                    let _ = resolve(&ImportChoice::AsSingletons, kept)?;
-                    Ok(rule(kept.duplicates.clone()))
-                })?;
+            let (original, duplicates, dropped) = self.shared.retries.take(user, key, |kept| {
+                let _ = resolve(&ImportChoice::AsSingletons, kept)?;
+                Ok(rule(kept.duplicates.clone()))
+            })?;
             self.shared.dismiss(dropped);
             (original, duplicates)
         };
@@ -564,7 +593,8 @@ impl ImportQueue {
         let (kept_original, job) = {
             // A finish recording what it kept cannot be split by the take.
             let _emit = self.shared.emit_lock.lock().await;
-            let (original, job, dropped) = self.shared.retries.take(user, item, next)?;
+            let (original, job, dropped) =
+                self.shared.retries.take(user, RetryKey::Item(item), next)?;
             self.shared.dismiss(dropped);
             (original, job)
         };
@@ -658,15 +688,27 @@ impl ImportQueue {
 
     /// The kept job of `item`, left kept: its sources, mode, matches and last run.
     pub fn kept(&self, user: &UserId, item: &str) -> Result<Arc<ImportJob>, ImportRefusal> {
+        self.kept_by(user, RetryKey::Item(item))
+    }
+
+    fn kept_by(&self, user: &UserId, key: RetryKey<'_>) -> Result<Arc<ImportJob>, ImportRefusal> {
         self.shared
             .retries
-            .peek(user, item)
+            .peek(user, key)
             .ok_or_else(nothing_to_retry)
     }
 
     /// What the kept job of `item` can pick from, leaving it kept.
     pub fn import_choices(&self, user: &UserId, item: &str) -> Result<MatchChoices, ImportRefusal> {
-        let job = self.kept(user, item)?;
+        self.choices_by(user, RetryKey::Item(item))
+    }
+
+    pub(crate) fn choices_by(
+        &self,
+        user: &UserId,
+        key: RetryKey<'_>,
+    ) -> Result<MatchChoices, ImportRefusal> {
+        let job = self.kept_by(user, key)?;
         Ok(job.choices.as_deref().cloned().unwrap_or(MatchChoices {
             kind: match job.mode {
                 ImportMode::Album => MatchKind::Album,
@@ -683,9 +725,17 @@ impl ImportQueue {
     /// delete, so a deleted file was never also resubmitted. The job with the
     /// files it could not delete, which stay on disk, or nothing_to_retry().
     pub async fn discard(&self, user: &UserId, item: &str) -> Result<Discarded, ImportRefusal> {
+        self.discard_by(user, RetryKey::Item(item)).await
+    }
+
+    pub(crate) async fn discard_by(
+        &self,
+        user: &UserId,
+        key: RetryKey<'_>,
+    ) -> Result<Discarded, ImportRefusal> {
         let job = {
             let _emit = self.shared.emit_lock.lock().await;
-            let (job, (), dropped) = self.shared.retries.take(user, item, |_| Ok(()))?;
+            let (job, (), dropped) = self.shared.retries.take(user, key, |_| Ok(()))?;
             let own = job.owner.iter().flat_map(|owner| &owner.rows);
             let mut slots: Vec<JobSlot> = own.filter_map(|row| row.job.clone()).collect();
             slots.extend(dropped);
@@ -1854,6 +1904,23 @@ mod tests {
         assert_eq!(stub.calls(), 1);
     }
 
+    #[test]
+    fn playlist_decision_cannot_take_a_replacement_with_the_same_item_name() {
+        let store = super::RetryStore::default();
+        let user = alice();
+        let key = super::RetryKey::TrackJob;
+        for id in ["first", "replacement"] {
+            let slot = JobSlot {
+                job: id.into(),
+                slot: 0,
+            };
+            store.record(&single(&user, "song.flac", slot), true);
+        }
+        assert!(store.peek(&user, key("first")).is_none());
+        assert!(store.take(&user, key("first"), |_| Ok(())).is_err());
+        assert!(store.take(&user, key("replacement"), |_| Ok(())).is_ok());
+    }
+
     /// A singleton job of `user` for `item`, its row the ledger's `slot`.
     fn single(user: &UserId, item: &str, slot: JobSlot) -> Arc<ImportJob> {
         use crate::import_queue::test_support::row;
@@ -2039,7 +2106,8 @@ mod tests {
         assert!(Arc::ptr_eq(&rec.evicted[0], &album_job));
         assert!(record(&bob(), "0").dropped.is_empty());
 
-        let take = |user: &UserId, item: &str| store.take(user, item, |_| Ok(()));
+        let take =
+            |user: &UserId, item: &str| store.take(user, super::RetryKey::Item(item), |_| Ok(()));
         for k in ["alb-0", "alb-1", "alb-2"] {
             assert_eq!(take(&alice(), k).unwrap_err(), nothing_to_retry());
         }

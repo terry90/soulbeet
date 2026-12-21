@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use shared::backends::{delivery, Delivery};
+use shared::download::MatchChoices;
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::playlist_import::{
     CommitPlaylistImportRequest, CommitPlaylistImportResponse, ExternalPlaylist,
@@ -32,9 +33,13 @@ use crate::core::jobs::{
 };
 use crate::core::library::{find, navidrome_for, MatchKind, Reference};
 use crate::core::sources::{candidate_id, parse_candidate_id};
+use crate::import_queue::RetryKey;
 use crate::ledger::store;
-use crate::ledger::{BatchOrigin, JobOptions, JobState, Pick, SourceFilters, TERMINAL_SQL};
+use crate::ledger::{
+    BatchOrigin, JobKind, JobOptions, JobState, Pick, SourceFilters, TERMINAL_SQL,
+};
 use crate::server_fns::download::failover::MAX_SOURCES_PER_TRACK;
+use crate::server_fns::{PlaylistImportDecision, PlaylistImportOutcome};
 use crate::services::NavidromeLookupError;
 
 const PREVIEW_LOOKUP_CONCURRENCY: usize = 8;
@@ -571,13 +576,21 @@ pub(crate) async fn list_import_jobs(
             Vec::new()
         };
 
+        let error = if view.job.state == JobState::NeedsDecision {
+            view.slots
+                .iter()
+                .find(|slot| slot.state == JobState::NeedsDecision)
+                .and_then(|slot| slot.row.as_ref()?.error.clone())
+        } else {
+            job_failure(&view).map(|f| f.message)
+        };
         summaries.push(ImportJobSummary {
             job_id: view.job.id.clone(),
             batch_id: view.job.batch_id.clone(),
             artist,
             title,
             state: view.job.state.as_str().to_string(),
-            error: job_failure(&view).map(|f| f.message),
+            error,
             candidates,
         });
     }
@@ -626,6 +639,64 @@ pub(crate) async fn resolve_import_job_choice(
             format!("Invalid {field}: {expected}"),
         )),
     }
+}
+
+async fn waiting_track<'a>(
+    acquire: &Acquire,
+    ctx: &UserCtx,
+    job_id: &'a str,
+) -> Result<RetryKey<'a>, Failure> {
+    let job = store::job_record(&acquire.db, job_id, &ctx.id())
+        .await
+        .map_err(|e| database_failure(Stage::Import, e))?
+        .filter(|j| j.origin == BatchOrigin::Import && j.kind == JobKind::Track)
+        .ok_or_else(job_not_found)?;
+    if job.state != JobState::NeedsDecision {
+        return Err(crate::import_queue::nothing_to_retry().failure);
+    }
+    Ok(RetryKey::TrackJob(job_id))
+}
+
+pub(crate) async fn playlist_import_choices(
+    acquire: &Acquire,
+    ctx: &UserCtx,
+    job_id: &str,
+) -> Result<MatchChoices, Failure> {
+    let key = waiting_track(acquire, ctx, job_id).await?;
+    acquire
+        .queue
+        .choices_by(&ctx.id(), key)
+        .map_err(|e| e.failure)
+}
+
+pub(crate) async fn decide_playlist_import(
+    acquire: &Acquire,
+    ctx: &UserCtx,
+    job_id: &str,
+    decision: PlaylistImportDecision,
+) -> Result<PlaylistImportOutcome, Failure> {
+    let key = waiting_track(acquire, ctx, job_id).await?;
+    let result = match decision {
+        PlaylistImportDecision::Import(choice) => acquire
+            .queue
+            .retry_by(&ctx.id(), key, choice)
+            .await
+            .map(|()| PlaylistImportOutcome::Importing),
+        PlaylistImportDecision::Discard => {
+            acquire.queue.discard_by(&ctx.id(), key).await.map(|d| {
+                PlaylistImportOutcome::Dismissed {
+                    files_left: d.files_left.len(),
+                }
+            })
+        }
+    };
+    // A refusal can also change the job when the staged file has disappeared.
+    acquire
+        .ledger
+        .applied()
+        .await
+        .map_err(|e| database_failure(Stage::Import, e))?;
+    result.map_err(|e| e.failure)
 }
 
 /// Hides the current revision of each finished import. A playlist may still need the job's
@@ -1116,6 +1187,125 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn playlist_decisions_require_the_owners_waiting_import_and_take_it_once() {
+        use crate::core::jobs::test_support::{kept_track_job_with, no_match_with_files, view_of};
+        use shared::download::ImportChoice;
+        use PlaylistImportDecision::{Discard, Import};
+
+        let (acq, effects) = Acquire::for_alice().await;
+        let alice = test_ctx("alice");
+        let bob = test_ctx("bob");
+        let job = kept_track_job_with(&acq, &effects, no_match_with_files(2)).await;
+        let view = view_of(&acq, &job).await;
+        assert!(playlist_import_choices(&acq, &alice, &job).await.is_err());
+        assert!(decide_playlist_import(&acq, &alice, &job, Discard)
+            .await
+            .is_err());
+        sqlx::query("UPDATE batches SET origin = 'import' WHERE id = ?")
+            .bind(&view.job.batch_id)
+            .execute(&acq.db)
+            .await
+            .unwrap();
+        assert!(playlist_import_choices(&acq, &bob, &job).await.is_err());
+        assert!(decide_playlist_import(&acq, &bob, &job, Discard)
+            .await
+            .is_err());
+        let listed = list_import_jobs(&acq, &alice).await.unwrap();
+        assert_eq!(listed[0].state, "needs_decision");
+        assert_eq!(
+            listed[0].error.as_deref(),
+            Some("No close match (2 candidates)")
+        );
+        assert!(listed[0].candidates.is_empty());
+
+        let invalid = Import(ImportChoice::MusicBrainz("bad link".into()));
+        let failure = decide_playlist_import(&acq, &alice, &job, invalid)
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code, FailureCode::InvalidInput);
+        let matches = playlist_import_choices(&acq, &alice, &job).await.unwrap();
+        assert_eq!(matches.candidates.len(), 2);
+
+        let file = crate::core::jobs::test_support::undeletable_kept_file(&acq);
+        let (a, b) = tokio::join!(
+            decide_playlist_import(&acq, &alice, &job, Discard),
+            decide_playlist_import(&acq, &alice, &job, Discard),
+        );
+        assert_ne!(a.is_ok(), b.is_ok());
+        assert_eq!(
+            a.or(b).unwrap(),
+            PlaylistImportOutcome::Dismissed { files_left: 1 }
+        );
+        assert!(acq.download_base.join(file).exists());
+        assert_eq!(
+            store::job_state(&acq.db, &job).await,
+            Some(JobState::Dismissed)
+        );
+        assert!(playlist_import_choices(&acq, &alice, &job).await.is_err());
+        let retry = Import(ImportChoice::Auto);
+        assert!(decide_playlist_import(&acq, &alice, &job, retry)
+            .await
+            .is_err());
+        assert_eq!(effects.importer().calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn playlist_decision_reports_a_missing_download_before_the_list_is_refreshed() {
+        use crate::core::jobs::test_support::{kept_track_job_with, no_match_with_files, view_of};
+        use shared::download::ImportChoice;
+
+        let (acq, effects) = Acquire::for_alice().await;
+        let alice = test_ctx("alice");
+        let job = kept_track_job_with(&acq, &effects, no_match_with_files(0)).await;
+        let view = view_of(&acq, &job).await;
+        sqlx::query("UPDATE batches SET origin = 'import' WHERE id = ?")
+            .bind(&view.job.batch_id)
+            .execute(&acq.db)
+            .await
+            .unwrap();
+
+        let matches = playlist_import_choices(&acq, &alice, &job).await.unwrap();
+        assert!(matches.candidates.is_empty());
+        let kept = view.slots[0].kept.as_ref().unwrap();
+        std::fs::remove_file(&kept.files[0]).unwrap();
+        let decision = PlaylistImportDecision::Import(ImportChoice::AsIs);
+        let err = decide_playlist_import(&acq, &alice, &job, decision)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, FailureCode::ImportFilesGone);
+        assert_eq!(
+            list_import_jobs(&acq, &alice).await.unwrap()[0].state,
+            "failed"
+        );
+        assert_eq!(effects.importer().calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn playlist_decisions_stay_visible_ahead_of_newer_source_choices() {
+        use crate::core::jobs::test_support::{
+            choosing_track_job, kept_track_job_with, no_match_with_files,
+        };
+
+        let (acq, effects) = Acquire::for_alice().await;
+        let job = kept_track_job_with(&acq, &effects, no_match_with_files(1)).await;
+        let source = choosing_track_job(&acq).await;
+        sqlx::query("UPDATE batches SET origin = 'import'")
+            .execute(&acq.db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE jobs SET updated_at = updated_at + 1000 WHERE id = ?")
+            .bind(&source)
+            .execute(&acq.db)
+            .await
+            .unwrap();
+
+        let listed = store::visible_import_jobs(&acq.db, &test_ctx("alice").id(), 0, 1)
+            .await
+            .unwrap();
+        assert_eq!(listed[0].id, job);
     }
 
     #[tokio::test]
