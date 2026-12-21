@@ -64,6 +64,11 @@ and platform (Web, Desktop, Android).
 A configurable value in the code does not automatically justify
 a user-facing setting. Every exposed choice must serve a real need.
 
+### Consistency across clients
+
+- When a UI element changes, check every client that offers the same interaction. Apply the change to all eligible clients in the same work. Keep the appearance, wording and behavior consistent while respecting platform conventions.
+- Reuse shared components and logic. Keep separate implementations only when sharing would add more complexity than it removes. For example, web and desktop can share a Dioxus component while Android uses native Compose with the same behavior.
+
 ### Mandatory design review
 
 Before implementing or modifying any user-facing feature, ask:
