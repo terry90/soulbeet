@@ -1716,6 +1716,9 @@
   .flex-wrap {
     flex-wrap: wrap;
   }
+  .flex-wrap-reverse {
+    flex-wrap: wrap-reverse;
+  }
   .items-baseline {
     align-items: baseline;
   }
@@ -4866,6 +4869,9 @@
     .sm\:min-h-0 {
       min-height: 0px;
     }
+    .sm\:min-h-9 {
+      min-height: calc(var(--spacing) * 9);
+    }
     .sm\:min-h-\[30px\] {
       min-height: 30px;
     }
@@ -4985,6 +4991,9 @@
     }
     .sm\:flex-initial {
       flex: 0 auto;
+    }
+    .sm\:grow-0 {
+      flex-grow: 0;
     }
     .sm\:grid-cols-2 {
       grid-template-columns: repeat(2, minmax(0, 1fr));
