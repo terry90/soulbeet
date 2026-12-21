@@ -37,6 +37,7 @@ import org.soulbeet.app.data.ShareNotificationStateStore
 import org.soulbeet.app.data.parseNotificationEpochSec
 import org.soulbeet.app.data.toCachedSharePayload
 import org.soulbeet.app.tv.TvConnect
+import org.soulbeet.app.tv.TvConnectAction
 import org.soulbeet.app.tv.tvPlaybackActive
 import org.soulbeet.core.CoreEventListener
 import org.soulbeet.core.FfiAcquireAndPlayEvent
@@ -1231,7 +1232,7 @@ class SoulbeetConnectController internal constructor(
             if (cmd !is FfiConnectCommand.TransferPlayback && cmd !is FfiConnectCommand.LoadQueue &&
                 !(cmd is FfiConnectCommand.Pause && queued.tvWasIdle)
             ) {
-                tvConnect?.remoteAction(queued.sender, _connectState.value, transfer = false)
+                tvConnect?.remoteAction(queued.sender, _connectState.value)
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -1449,9 +1450,8 @@ class SoulbeetConnectController internal constructor(
             tvConnect.remoteAction(
                 sender = transferredFrom ?: queued.sender,
                 state = _connectState.value,
-                transfer = transferredFrom != null,
+                action = if (transferredFrom != null) TvConnectAction.TRANSFER else TvConnectAction.LOAD_QUEUE,
                 started = queued.tvWasIdle && autoPlay,
-                loadedQueue = true,
             )
         }
         scheduleSnapshotPublish()

@@ -50,13 +50,17 @@ private fun AppUiState.handoffFrom(state: FfiConnectState?): TvHandoff? {
     return TvHandoff(id, device.name, snapshot)
 }
 
-internal data class TvConnectEvent(
-    val message: String,
-    val transfer: Boolean = false,
-    val started: Boolean = false,
-    val failed: Boolean = false,
-    val loadedQueue: Boolean = transfer || started,
-)
+internal enum class TvConnectAction { CONTROL, LOAD_QUEUE, TRANSFER, FAILED }
+
+internal data class TvConnectEvent(val message: String, val action: TvConnectAction, val started: Boolean = false) {
+    val transfer get() = action == TvConnectAction.TRANSFER
+    val failed get() = action == TvConnectAction.FAILED
+    val loadedQueue get() = transfer || action == TvConnectAction.LOAD_QUEUE
+
+    // Nothing from the phone should interrupt someone choosing a playlist on the TV.
+    fun opensPlayer(browsing: Boolean, transferring: Boolean) =
+        (transfer && transferring) || (started && !browsing)
+}
 
 internal class TvConnect(private val context: Context) {
     private class Claim(val deviceId: String, val received: CompletableDeferred<Unit> = CompletableDeferred())
@@ -70,16 +74,16 @@ internal class TvConnect(private val context: Context) {
     fun remoteAction(
         sender: String,
         state: FfiConnectState?,
-        transfer: Boolean,
+        action: TvConnectAction = TvConnectAction.CONTROL,
         started: Boolean = false,
-        loadedQueue: Boolean = transfer || started,
     ) {
+        val transfer = action == TvConnectAction.TRANSFER
         if (transfer) pending.get()?.takeIf { it.deviceId == sender }?.received?.complete(Unit)
         val name = state?.devices?.firstOrNull { it.deviceId == sender }?.name.orEmpty()
             .ifBlank { "Soulbeet Connect" }
         val text = if (transfer) R.string.android_tv_transferred_from else R.string.android_tv_controlled_from
         val message = LocalizedContext.wrapSaved(context).getString(text, name)
-        feedback.tryEmit(TvConnectEvent(message, transfer, started, loadedQueue = loadedQueue))
+        feedback.tryEmit(TvConnectEvent(message, action, started))
     }
 
     fun cancelClaim() {
@@ -112,6 +116,6 @@ internal class TvConnect(private val context: Context) {
             pending.compareAndSet(request, null)
         }
         val message = LocalizedContext.wrapSaved(context).getString(R.string.android_tv_transfer_failed)
-        feedback.emit(TvConnectEvent(message, failed = true))
+        feedback.emit(TvConnectEvent(message, TvConnectAction.FAILED))
     }
 }

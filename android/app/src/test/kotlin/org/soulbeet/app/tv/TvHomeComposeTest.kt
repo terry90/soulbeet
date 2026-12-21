@@ -17,6 +17,7 @@ import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -52,6 +53,7 @@ class TvHomeComposeTest {
     private val playlists = mutableStateOf(List(30) { TvCard("p$it", "Playlist $it", null, null) })
     private val mixes = mutableStateOf(List(18) { TvCard("m$it", "Mix $it", null, null) })
     private val browsing = mutableStateOf(true)
+    private val interacted = mutableStateOf(false)
     private val actions = mutableListOf<String>()
 
     private fun showHome(origin: PlaybackOrigin = PlaybackOrigin.UnknownExternal) {
@@ -64,6 +66,8 @@ class TvHomeComposeTest {
                     TvHome(
                         AppUiState(isBooting = false, playback = playback.value, playbackOrigin = origin),
                         playlists.value, mixes.value, remote.value,
+                        interacted = interacted.value,
+                        onInteract = { interacted.value = true },
                         onTransfer = { actions += "transfer" },
                         onNowPlaying = { actions += "player" },
                         onPlay = { actions += it.id },
@@ -108,7 +112,13 @@ class TvHomeComposeTest {
     @Test
     fun controlsFromThePhoneKeepFocusOnTheChosenCard() {
         showHome()
+        val load = TvConnectEvent("Pixel", TvConnectAction.LOAD_QUEUE, started = true)
+        assertTrue(load.opensPlayer(interacted.value, transferring = false))
         press("Playlist 0", Key.DirectionRight)
+        assertFalse(load.opensPlayer(interacted.value, transferring = false))
+        val handoff = load.copy(action = TvConnectAction.TRANSFER)
+        assertFalse(handoff.opensPlayer(interacted.value, transferring = false))
+        assertTrue(handoff.opensPlayer(interacted.value, transferring = true))
         compose.runOnIdle { remote.value = phone }
         press("Playlist 1", Key.DirectionLeft)
         compose.runOnIdle {

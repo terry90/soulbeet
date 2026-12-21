@@ -76,6 +76,8 @@ internal fun TvHome(
     playlists: List<TvCard>,
     mixes: List<TvCard>,
     remote: TvHandoff?,
+    interacted: Boolean,
+    onInteract: () -> Unit,
     onTransfer: () -> Unit,
     onNowPlaying: () -> Unit,
     onPlay: (TvCard) -> Unit,
@@ -85,7 +87,6 @@ internal fun TvHome(
     val first = playlists.firstOrNull() ?: mixes.firstOrNull()
     val side = remember { FocusRequester() }
     val topRow = remember { FocusRequester() }
-    var interacted by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     // Restore by ID even if sync reordered a shelf while Now Playing was open.
     val target = remember(selected, playlists, mixes, split, remote != null, interacted) {
@@ -99,7 +100,7 @@ internal fun TvHome(
 
     BoxWithConstraints(
         Modifier.fillMaxSize().onPreviewKeyEvent {
-            interacted = true
+            onInteract()
             false
         },
     ) {
@@ -121,7 +122,7 @@ internal fun TvHome(
                         state.playback,
                         remote,
                         onClick = {
-                            interacted = true
+                            onInteract()
                             selected = null
                             if (remote != null) onTransfer() else onNowPlaying()
                         },
@@ -164,7 +165,7 @@ internal fun TvHome(
                                     onFocus = { selected = it.id },
                                     activeId = current,
                                     onClick = { card, playing ->
-                                        interacted = true
+                                        onInteract()
                                         selected = card.id
                                         if (playing) onNowPlaying() else onPlay(card)
                                     },

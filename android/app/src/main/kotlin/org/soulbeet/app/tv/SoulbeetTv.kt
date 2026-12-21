@@ -19,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -159,6 +160,7 @@ private fun TvSession(viewModel: MainViewModel, state: AppUiState, remote: TvHan
     val failed = stringResource(R.string.android_tv_play_failed)
     var feedback by remember { mutableStateOf<String?>(null) }
     var transferring by remember { mutableStateOf(false) }
+    var browsing by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val player = remember(scope) { TvCardPlayer(scope) }
     fun playbackFailed() {
@@ -171,7 +173,7 @@ private fun TvSession(viewModel: MainViewModel, state: AppUiState, remote: TvHan
                 viewModel.tvConnectEvents.collect { event ->
                     feedback = event.message
                     if (event.loadedQueue) player.cancel()
-                    if (event.started || (event.transfer && transferring)) {
+                    if (event.opensPlayer(browsing, transferring)) {
                         viewModel.setShowNowPlayingSheet(true)
                     }
                     if (event.transfer || event.failed) transferring = false
@@ -206,6 +208,7 @@ private fun TvSession(viewModel: MainViewModel, state: AppUiState, remote: TvHan
         }
     }
     BackHandler(enabled = state.showNowPlayingSheet || transferring) {
+        browsing = true
         player.cancel()
         transferring = false
         viewModel.setShowNowPlayingSheet(false)
@@ -228,6 +231,8 @@ private fun TvSession(viewModel: MainViewModel, state: AppUiState, remote: TvHan
                     playlists = library.playlists,
                     mixes = library.mixes,
                     remote = remote,
+                    interacted = browsing,
+                    onInteract = { browsing = true },
                     onTransfer = {
                         if (remote != null && !transferring) {
                             transferring = true
