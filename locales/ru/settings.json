@@ -433,7 +433,7 @@
   "settings.users.reset_password_for": "Сбросить пароль для {username}",
   "settings.users.new_password_for_aria": "Новый пароль для {username}",
   "settings.users.reset_sso_note": "Установка пароля также снимет привязку единого входа для этого аккаунта.",
-  "settings.users.delete_confirm": "Удалить {username}? Будет удалён аккаунт и все данные. Музыка в его папках сохранится.",
+  "settings.users.delete_confirm": "Удалить {username}? Аккаунт будет удалён вместе с записями о папках медиатеки, настройками, загрузками и подключёнными приложениями; несохранённые треки из рекомендаций будут удалены с диска. Музыка в папках медиатеки останется.",
   "settings.users.required_fields": "Требуются имя пользователя и пароль",
   "settings.users.created": "Пользователь «{username}» успешно создан",
   "settings.users.deleted": "Пользователь успешно удалён",

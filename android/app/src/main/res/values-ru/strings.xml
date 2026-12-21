@@ -3,9 +3,9 @@
 <resources>
     <string name="android_app_metadata_loading">Метаданные трека ещё загружаются</string>
     <string name="android_app_tap_play_remote">Нажмите на трек для воспроизведения на %1$s</string>
-    <string name="android_app_transfers_active_cd">Загрузки сервера: %1$s активных</string>
-    <string name="android_app_transfers_attention_cd">Загрузки сервера: %1$s требуют внимания</string>
-    <string name="android_app_transfers_both_cd">Загрузки сервера: %1$s активных, %2$s требуют внимания</string>
+    <string name="android_app_transfers_active_cd">Загрузки сервера: активных %1$s</string>
+    <string name="android_app_transfers_attention_cd">Загрузки сервера: требуют внимания %1$s</string>
+    <string name="android_app_transfers_both_cd">Загрузки сервера: активных %1$s, требуют внимания %2$s</string>
     <string name="android_common_add_to_playlist">Добавить в плейлист</string>
     <string name="android_common_add_to_queue">В очередь</string>
     <string name="android_common_all_caught_up">Всё разобрано</string>
@@ -17,16 +17,16 @@
     <string name="android_common_delete">Удалить</string>
     <string name="android_common_deleting">Удаление...</string>
     <string name="android_common_description_optional">Описание (необязательно)</string>
-    <string name="android_common_discard">Убрать</string>
+    <string name="android_common_discard">Удалить</string>
     <string name="android_common_done">Готово</string>
-    <string name="android_common_download">Скачать</string>
-    <string name="android_common_downloaded">Загружено</string>
+    <string name="android_common_download">Загрузить</string>
+    <string name="android_common_downloaded">Загружен</string>
     <string name="android_common_edit">Изменить</string>
     <string name="android_common_get">Скачать</string>
     <string name="android_common_in_library">В медиатеке</string>
     <string name="android_common_in_library_upper">В МЕДИАТЕКЕ</string>
     <string name="android_common_in_your_library">В вашей медиатеке</string>
-    <string name="android_common_incomplete">Неполная</string>
+    <string name="android_common_incomplete">Не загружен</string>
     <string name="android_common_loading">Загрузка...</string>
     <string name="android_common_loading_tracks">Загрузка треков...</string>
     <string name="android_common_more_options_item_cd">Другие действия: %1$s</string>
@@ -41,7 +41,7 @@
     <string name="android_common_play_now">Слушать сейчас</string>
     <string name="android_common_playlist_name">Название плейлиста</string>
     <string name="android_common_preparing">Подготовка...</string>
-    <string name="android_common_queued">В очереди</string>
+    <string name="android_common_queued">Ожидает загрузки</string>
     <string name="android_common_refresh">Обновить</string>
     <string name="android_common_reset">Сбросить</string>
     <string name="android_common_retry">Повторить</string>
@@ -140,7 +140,7 @@
     <string name="android_discover_mode_for_you">Для вас</string>
     <string name="android_discover_mode_living_mixes">Живые миксы</string>
     <string name="android_discover_mode_play_mood">Под настроение</string>
-    <string name="android_discover_mode_your_sound">Музыкальный портрет</string>
+    <string name="android_discover_mode_your_sound">Ваш звук</string>
     <string name="android_discover_music_origins">Ваша география музыки</string>
     <string name="android_discover_no_tracks_era">Для этой эпохи пока нет доступных треков.</string>
     <string name="android_discover_no_tracks_mix">В этом миксе пока нет доступных треков.</string>
@@ -195,7 +195,7 @@
     <string name="android_guard_album_delete_all_title">Удалить альбом навсегда?</string>
     <string name="android_guard_album_delete_partial_body">Подтверждение навсегда удалит %1$s из %2$s треков%3$s с диска и из Beets. Общие и недоступные треки останутся нетронутыми.</string>
     <string name="android_guard_album_delete_partial_title">Удалить треки альбома?</string>
-    <string name="android_guard_album_protect_body">Все треки этого альбома используются другими слушателями и останутся на диске. Подтверждение уберёт из избранного и рекомендаций (%1$s) треков.</string>
+    <string name="android_guard_album_protect_body">Все треки этого альбома используются другими слушателями и останутся на диске. Подтверждение уберёт их из избранного и скроет из рекомендаций (всего: %1$s).</string>
     <string name="android_guard_album_shared_title">Общий альбом медиатеки</string>
     <string name="android_guard_album_unavailable_title">Удаление недоступно</string>
     <string name="android_guard_delete_track_btn">Удалить трек</string>
@@ -228,7 +228,7 @@
     <string name="android_home_sync_now_cta">Синхронизировать</string>
     <string name="android_home_syncing_library">Синхронизация медиатеки...</string>
     <string name="android_home_your_playlists">Ваши плейлисты</string>
-    <string name="android_home_your_sound_upper">МУЗЫКАЛЬНЫЙ ПОРТРЕТ</string>
+    <string name="android_home_your_sound_upper">ВАШ ЗВУК</string>
     <string name="android_library_album_actions_cd">Действия с альбомом</string>
     <string name="android_library_albums_count_upper">АЛЬБОМЫ (%1$d)</string>
     <string name="android_library_all_tracks_count_upper">ВСЕ ТРЕКИ (%1$d)</string>
@@ -274,7 +274,7 @@
     <string name="android_library_refresh_failed">Не удалось обновить медиатеку. Попробуйте ещё раз.</string>
     <string name="android_library_refresh_offline">Чтобы обновить медиатеку, выключите режим офлайн.</string>
     <string name="android_library_remove_from_playlist">Убрать из плейлиста</string>
-    <string name="android_library_rename_edit">Переименовать</string>
+    <string name="android_library_rename_edit">Переименовать / изменить</string>
     <string name="android_library_show_all_tracks">Показать все треки (%1$d)</string>
     <string name="android_library_show_top_tracks">Показать популярные</string>
     <string name="android_library_sort_album">Альбом</string>
@@ -926,7 +926,7 @@
     <string name="android_sound_exploration_pct">%1$s%% Открытия</string>
     <string name="android_sound_favorite_eras">Любимые эпохи</string>
     <string name="android_sound_listening_style">Стиль прослушивания</string>
-    <string name="android_sound_loading">Собираем ваш музыкальный портрет...</string>
+    <string name="android_sound_loading">Собираем «Ваш звук»...</string>
     <string name="android_sound_mix_btn">Микс</string>
     <string name="android_sound_offline_body">Подключитесь к серверу, чтобы увидеть портрет прослушиваний, растущих исполнителей и любимые эпохи.</string>
     <string name="android_sound_offline_title">Включён режим офлайн</string>

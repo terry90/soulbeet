@@ -552,7 +552,7 @@ class LocalizationOverflowComposeTest {
             "fr" to listOf("ADN musical", "Mixer", "62% Confort", "38% Exploration", "Époques favorites", "Toucher pour mixer", "1990s", "42% · 410"),
             "de" to listOf("Musik-DNA", "Mixen", "62% Komfort", "38% Entdeckung", "Lieblingsären", "Tippen zum Mixen", "1990s", "42% · 410"),
             "es" to listOf("ADN musical", "Mezclar", "62% Confort", "38% Exploración", "Épocas favoritas", "Toca para mezclar", "1990s", "42% · 410"),
-            "ru" to listOf("Музыкальная ДНК", "Микс", "62% Привычное", "38% Открытия", "Любимые эпохи", "Нажмите для микса", "1990s", "42% · 410"),
+            "ru" to listOf("Ваш звук", "Микс", "62% Привычное", "38% Открытия", "Любимые эпохи", "Нажмите для микса", "1990s", "42% · 410"),
         )
 
         for ((locale, labels) in expectedByLocale) {
