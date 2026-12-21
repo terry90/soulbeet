@@ -1088,16 +1088,7 @@ fn SessionHome(user_id: String) -> Element {
 
     let recent_albums = studio.recent_albums.read().clone();
     let playlists = studio.playlists.read().clone();
-    let starred: Vec<_> = studio
-        .starred_tracks
-        .read()
-        .iter()
-        .cloned()
-        .map(|mut t| {
-            studio.apply_curation_overrides(&mut t);
-            t
-        })
-        .collect();
+    let starred = studio.use_starred_tracks();
 
     let points = crate::web_player::resume::use_home_history(auth, player);
     let mut resume_request = use_signal(|| 0u64);
@@ -1604,7 +1595,7 @@ fn SessionHome(user_id: String) -> Element {
                                         codec_badge: track.codec_badge.clone(),
                                         is_playing,
                                         state: row_state,
-                                        on_play: move |_| player.play_queue(all_tracks.clone(), idx),
+                                        on_play: move |_| player.play_queue(all_tracks.to_vec(), idx),
                                         on_play_next: move |_| {
                                             player.enqueue_next(t_next.clone());
                                             studio.show_toast(

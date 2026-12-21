@@ -1755,16 +1755,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         .filter(|m| !(m.kind == ContextualMixKind::Seasonal && m.track_count == 0))
         .cloned()
         .collect();
-    let starred: Vec<_> = studio
-        .starred_tracks
-        .read()
-        .iter()
-        .cloned()
-        .map(|mut t| {
-            studio.apply_curation_overrides(&mut t);
-            t
-        })
-        .collect();
+    let starred = studio.use_starred_tracks();
     let detail_snapshot = active_detail.read().clone();
 
     rsx! {
@@ -2956,7 +2947,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                         duration_secs: track.duration_secs,
                                                         is_playing: player.is_track_playing(&track.id),
                                                         state: row_state,
-                                                        on_play: move |_| player.play_queue(queue.clone(), idx),
+                                                        on_play: move |_| player.play_queue(queue.to_vec(), idx),
                                                         on_play_next: move |_| {
                                                             player.enqueue_next(t_next.clone());
                                                             studio.show_toast(t.library_playing_next_toast(&t_next.title));

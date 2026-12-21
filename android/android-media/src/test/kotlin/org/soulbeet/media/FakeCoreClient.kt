@@ -168,9 +168,16 @@ open class FakeCoreClient : CoreClient {
 
     override suspend fun coverArtLocalPath(coverArtId: String): String? = coverArtPaths[coverArtId]
 
-    override suspend fun getTrack(trackId: String): FfiTrack? = tracksById[trackId]
+    var getTrackCalls = 0
+    var getTracksByIdsCalls = 0
+
+    override suspend fun getTrack(trackId: String): FfiTrack? {
+        getTrackCalls++
+        return tracksById[trackId]
+    }
 
     override suspend fun getTracksByIds(ids: List<String>): List<FfiTrack> {
+        getTracksByIdsCalls++
         val found = ids.mapNotNull { tracksById[it] }
         return if (returnTracksOutOfOrder) found.reversed() else found
     }

@@ -395,6 +395,15 @@ class AcquireAndSyncLifecycleTest {
         assertEquals(true, patched.queueTracks.first().starred)
         assertTrue(patched.triageDeck.isEmpty())
 
+        val restored = restoreStarToggle(patched, initial, "s-1", wasStarred = false)
+        assertEquals(initial.triageDeck, restored.triageDeck)
+        assertEquals(initial.currentDiscoveryInfo, restored.currentDiscoveryInfo)
+        assertEquals(true, restored.currentTrackDetails?.isDiscovery)
+        assertEquals(true, restored.queueTracks.first().isDiscovery)
+        assertEquals(true, restored.selectedMixDetail?.tracks?.first()?.isDiscovery)
+        assertEquals(false, restored.currentTrackDetails?.starred)
+        assertTrue(restored.starredTracks.isEmpty())
+
         // Drop removes track from open container, mix, inline preview, search, and queue
         val dropped = patchTrackAcrossUiState(
             state = patched,

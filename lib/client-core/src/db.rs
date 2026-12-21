@@ -119,10 +119,7 @@ pub(crate) fn parse_subsonic_timestamp_ms(raw: Option<&str>) -> Option<i64> {
 }
 
 /// Canonical newest-starred-first ordering shared by Desktop, Android, and Android Auto.
-pub const STARRED_TRACKS_ORDER_BY: &str =
-    "COALESCE(starred_at, 0) DESC, updated_at DESC, title COLLATE NOCASE ASC, id ASC";
-pub const STARRED_TRACKS_ORDER_BY_ALIASED: &str =
-    "COALESCE(t.starred_at, 0) DESC, t.updated_at DESC, t.title COLLATE NOCASE ASC, t.id ASC";
+pub const STARRED_TRACKS_ORDER_BY: &str = "t.starred_at DESC, t.id ASC";
 
 pub async fn get_cursor(pool: &SqlitePool, key: &str) -> CoreResult<Option<String>> {
     let value = sqlx::query_scalar::<_, String>("SELECT value FROM sync_cursor WHERE key = ?")
@@ -1586,54 +1583,15 @@ pub async fn list_starred_tracks_filtered(
     offline_only: bool,
     limit: Option<i64>,
 ) -> CoreResult<Vec<LocalTrack>> {
-    let mut rows = match (offline_only, limit) {
-        (true, Some(limit)) => {
-            let sql = format!(
-                "SELECT t.* FROM tracks t \
-                 INNER JOIN offline_downloads od ON od.track_id = t.id \
-                 WHERE t.starred = 1 \
-                 ORDER BY {STARRED_TRACKS_ORDER_BY_ALIASED} \
-                 LIMIT ?"
-            );
-            sqlx::query_as::<_, LocalTrack>(&sql)
-                .bind(limit)
-                .fetch_all(pool)
-                .await?
-        }
-        (true, None) => {
-            let sql = format!(
-                "SELECT t.* FROM tracks t \
-                 INNER JOIN offline_downloads od ON od.track_id = t.id \
-                 WHERE t.starred = 1 \
-                 ORDER BY {STARRED_TRACKS_ORDER_BY_ALIASED}"
-            );
-            sqlx::query_as::<_, LocalTrack>(&sql)
-                .fetch_all(pool)
-                .await?
-        }
-        (false, Some(limit)) => {
-            let sql = format!(
-                "SELECT * FROM tracks \
-                 WHERE starred = 1 \
-                 ORDER BY {STARRED_TRACKS_ORDER_BY} \
-                 LIMIT ?"
-            );
-            sqlx::query_as::<_, LocalTrack>(&sql)
-                .bind(limit)
-                .fetch_all(pool)
-                .await?
-        }
-        (false, None) => {
-            let sql = format!(
-                "SELECT * FROM tracks \
-                 WHERE starred = 1 \
-                 ORDER BY {STARRED_TRACKS_ORDER_BY}"
-            );
-            sqlx::query_as::<_, LocalTrack>(&sql)
-                .fetch_all(pool)
-                .await?
-        }
-    };
+    let mut query = QueryBuilder::<Sqlite>::new("SELECT t.* FROM tracks t ");
+    if offline_only {
+        query.push("JOIN offline_downloads od ON od.track_id = t.id ");
+    }
+    query.push("WHERE t.starred = 1 ORDER BY ").push(STARRED_TRACKS_ORDER_BY);
+    if let Some(limit) = limit {
+        query.push(" LIMIT ").push_bind(limit);
+    }
+    let mut rows = query.build_query_as::<LocalTrack>().fetch_all(pool).await?;
     hydrate_tracks_discovery_flags(pool, &mut rows).await?;
     Ok(rows)
 }
@@ -2273,6 +2231,16 @@ mod tests {
             ordered.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
             vec!["new", "mid", "old"]
         );
+
+        // Rating or playing one track cannot break a tie from a batch star.
+        let mut tied = make("mid-2", "A", t_middle.starred_at, 0, 9_000);
+        upsert_track(&pool, &tied, false).await.unwrap();
+        for updated in [0, 10_000] {
+            tied.updated_at = updated;
+            upsert_track(&pool, &tied, false).await.unwrap();
+            let top = list_starred_tracks_filtered(&pool, false, Some(3)).await.unwrap();
+            assert_eq!(top.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["new", "mid", "mid-2"]);
+        }
 
         // Partial upsert (missing starred_at) preserves existing starred_at via COALESCE.
         let mut partial = t_newest.clone();

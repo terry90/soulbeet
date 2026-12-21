@@ -28,6 +28,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.LibraryCategory
 import org.soulbeet.app.patchTrackAcrossUiState
+import org.soulbeet.app.restoreStarToggle
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.LibraryScreen
@@ -243,6 +244,23 @@ class StarredLibraryScreenComposeTest {
     }
 
     @Test
+    fun failedTogglePreservesConcurrentStarsUnstarsAndRatings() {
+        val (a, b, c, d) = listOf("a", "b", "c", "d").map { track(it, it, "Artist") }
+        val rated = c.copy(userRating = 2L)
+        val before = AppUiState(starredTracks = listOf(a, b, c))
+        val current = AppUiState(starredTracks = listOf(d, rated))
+        val restored = restoreStarToggle(current, before, "b", wasStarred = true)
+        assertEquals(listOf(d, b, rated), restored.starredTracks)
+        val undone = restoreStarToggle(
+            current.copy(starredTracks = listOf(d, a, rated)),
+            before.copy(starredTracks = listOf(b, c)),
+            "a",
+            wasStarred = false,
+        )
+        assertEquals(listOf(d, rated), undone.starredTracks)
+    }
+
+    @Test
     fun patchTrackAcrossUiStatePrependsNewlyStarredTrackAndKeepsOrderOnRating() {
         val existing = track("t-1", "Alpha", "Artist A", starred = true)
         val unstarred = track("t-2", "Zebra", "Artist B", starred = false)
@@ -273,6 +291,16 @@ class StarredLibraryScreenComposeTest {
         )
         assertEquals(listOf("t-2", "t-1"), afterRate.starredTracks.map { it.id })
         assertEquals(4L, afterRate.starredTracks[1].userRating)
+
+        val remoteRating = patchTrackAcrossUiState(
+            state = afterStar,
+            songId = "t-1",
+            starred = true,
+            rating = 4,
+            kept = null,
+            dropped = false,
+        )
+        assertEquals(afterRate.starredTracks, remoteRating.starredTracks)
 
         // Unstarring removes the track immediately.
         val afterUnstar = patchTrackAcrossUiState(

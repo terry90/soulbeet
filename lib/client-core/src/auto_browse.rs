@@ -467,24 +467,18 @@ impl AutoBrowseEngine {
                 "SELECT t.* FROM tracks t \
                  WHERE t.id IN (SELECT value FROM json_each(?)) \
                  ORDER BY {}",
-                crate::db::STARRED_TRACKS_ORDER_BY_ALIASED,
+                crate::db::STARRED_TRACKS_ORDER_BY,
             );
             sqlx::query_as::<_, LocalTrack>(&sql)
                 .bind(self.downloaded_json("t.starred = 1", None).await?)
                 .fetch_all(&self.pool)
                 .await?
         } else {
-            let sql = format!(
-                "SELECT * FROM tracks \
-                 WHERE starred = 1 \
-                 ORDER BY {}",
-                crate::db::STARRED_TRACKS_ORDER_BY,
-            );
-            sqlx::query_as::<_, LocalTrack>(&sql)
-                .fetch_all(&self.pool)
-                .await?
+            crate::db::list_starred_tracks(&self.pool).await?
         };
-        hydrate_tracks_discovery_flags(&self.pool, &mut tracks).await?;
+        if offline_only {
+            hydrate_tracks_discovery_flags(&self.pool, &mut tracks).await?;
+        }
         let art_map = self
             .cover_art_map_for(tracks.iter().filter_map(|t| t.cover_art_id.as_deref()))
             .await?;

@@ -3,10 +3,13 @@
 <resources>
     <string name="auto_action_keep">Behalten</string>
     <string name="auto_action_one_star_skip">1★ &amp; weiter</string>
+    <string name="auto_action_play_all">Alle abspielen</string>
+    <string name="auto_action_shuffle">Zufall</string>
     <string name="auto_action_skip">Überspringen</string>
     <string name="auto_action_star">Favorit</string>
     <string name="auto_action_track_radio">Titel-Radio</string>
     <string name="auto_action_unstar">Kein Favorit</string>
+    <string name="auto_browse_starred_favorites">Favoriten</string>
     <string name="auto_continue_listening">Weiterhören</string>
     <string name="auto_radio_no_similar">Keine ähnlichen Titel gefunden. Probier einen anderen.</string>
 </resources>

@@ -1930,8 +1930,9 @@ fn non_superseding_queue_mutations_wake_snapshots_without_invalidating_connect_h
             start_position_ms: 0,
             autoplay: false,
         },
-        PlayerCommand::PlayQueueShuffled {
+        PlayerCommand::PlayCollection {
             tracks: vec![track("p1")],
+            shuffle: true,
         },
         PlayerCommand::ReplaceUpcoming {
             tracks: vec![track("p1")],

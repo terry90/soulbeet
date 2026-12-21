@@ -40,7 +40,7 @@ use crate::desktop_state::{
     desktop_cover_art_url, load_all_matching_library_tracks, load_artist_detail,
     load_library_albums, load_library_artists, load_library_starred_tracks,
     load_library_tracks_page, load_library_tracks_window, load_tracks_for_playlist,
-    use_desktop_studio, DesktopLibraryTab, DesktopPlaylist,
+    use_desktop_studio, DesktopLibraryTab, DesktopPlaylist, StarredPlay,
 };
 use crate::local_album::{play_local_album, LocalAlbumCard, LocalAlbumDetail};
 
@@ -192,13 +192,17 @@ pub fn LibraryView() -> Element {
         }
     });
 
+    let starred_limit = use_signal(|| TRACKS_PAGE_SIZE as usize);
     let starred_res = use_resource(move || {
+        let visible = active_tab() == LibraryTab::Starred;
         let core = studio.core.read().clone();
         let _rev = (studio.library_revision)();
         async move {
             match core {
-                Some(c) => load_library_starred_tracks(&c).await,
-                None => Vec::new(),
+                Some(c) if visible => Some(std::rc::Rc::<[PlayerTrack]>::from(
+                    load_library_starred_tracks(&c).await,
+                )),
+                _ => None,
             }
         }
     });
@@ -1833,7 +1837,7 @@ pub fn LibraryView() -> Element {
                     }
                 },
                 LibraryTab::Starred => {
-                    let starred_opt = starred_res.read().clone();
+                    let starred_opt = starred_res.read().clone().flatten();
                     match starred_opt {
                         None => rsx! {
                             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-tertiary",
@@ -1859,11 +1863,11 @@ pub fn LibraryView() -> Element {
                                                 r#type: "button",
                                                 class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold hover:brightness-105 cursor-pointer",
                                                 onclick: move |_| {
-                                                    studio.play_collection(
+                                                    studio.play_starred(
                                                         player,
-                                                        starred_play.clone(),
-                                                        0,
-                                                        t.library_tab_starred(),
+                                                        starred_play.to_vec(),
+                                                        StarredPlay::All,
+                                                        t,
                                                     );
                                                 },
                                                 IconPlay { size: 12, filled: true }
@@ -1873,10 +1877,11 @@ pub fn LibraryView() -> Element {
                                                 r#type: "button",
                                                 class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 text-[12px] font-medium cursor-pointer",
                                                 onclick: move |_| {
-                                                    studio.shuffle_collection(
+                                                    studio.play_starred(
                                                         player,
-                                                        starred_shuffle.clone(),
-                                                        t.library_tab_starred(),
+                                                        starred_shuffle.to_vec(),
+                                                        StarredPlay::Shuffle,
+                                                        t,
                                                     );
                                                 },
                                                 IconShuffle { size: 12 }
@@ -1885,7 +1890,7 @@ pub fn LibraryView() -> Element {
                                         }
                                     }
                                     div { class: "space-y-1", role: "list", aria_label: t.library_starred_tracks_aria(),
-                                        for (idx, track) in starred.iter().enumerate() {
+                                        for (idx, track) in starred.iter().take(starred_limit()).enumerate() {
                                             {
                                                 let all = starred.clone();
                                                 let t_star = track.clone();
@@ -1944,7 +1949,7 @@ pub fn LibraryView() -> Element {
                                                                 on_play: move |_| {
                                                                     studio.play_collection(
                                                                         player,
-                                                                        all.clone(),
+                                                                        all.to_vec(),
                                                                         idx,
                                                                         t.library_tab_starred(),
                                                                     );
@@ -1976,6 +1981,7 @@ pub fn LibraryView() -> Element {
                                                 }
                                             }
                                         }
+                                        ui::TrackPageEnd { limit: starred_limit, total: starred.len(), page_size: TRACKS_PAGE_SIZE as usize }
                                     }
                                 }
                             }

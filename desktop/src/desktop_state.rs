@@ -1196,6 +1196,14 @@ pub async fn load_local_top_genres(core: &SoulbeetCore) -> Vec<String> {
     .unwrap_or_default()
 }
 
+const HOME_STARRED_PREVIEW: i64 = 10;
+
+pub enum StarredPlay {
+    All,
+    Shuffle,
+    Track(String),
+}
+
 pub async fn load_library_starred_tracks(core: &SoulbeetCore) -> Vec<PlayerTrack> {
     let cached_ids = load_cached_track_ids(core).await;
     let disc_map = load_pending_discovery_map(core).await;
@@ -1234,7 +1242,8 @@ pub async fn load_home_snapshot(core: &SoulbeetCore, offline_only: bool) -> Home
         .unwrap_or_default()
     };
 
-    let starred_rows = client_core::db::list_starred_tracks_filtered(core.pool(), offline_only, None)
+    let starred_rows = core
+        .list_starred_tracks_filtered(offline_only, Some(HOME_STARRED_PREVIEW))
         .await
         .unwrap_or_default();
 
@@ -3318,6 +3327,31 @@ impl DesktopStudio {
         self.active_drawer.set(Some(DrawerTab::Inspector));
     }
 
+    pub fn play_starred(
+        &mut self,
+        player: PlayerContext,
+        tracks: Vec<PlayerTrack>,
+        action: StarredPlay,
+        t: ui::Translator,
+    ) {
+        let playable = filter_tracks_for_offline_play(tracks, player.offline_only());
+        if playable.is_empty() {
+            self.status_toast.set(Some(t.home_no_playable_playlist_toast(t.library_tab_starred())));
+            return;
+        }
+        match action {
+            StarredPlay::All => player.play_all(playable),
+            StarredPlay::Shuffle => player.play_queue_shuffled(playable),
+            StarredPlay::Track(id) => {
+                let Some(idx) = playable.iter().position(|t| t.id == id) else {
+                    return;
+                };
+                player.play_queue(playable, idx);
+            }
+        }
+        player.set_playback_source(None, None);
+    }
+
     /// Plays `tracks` respecting `player.offline_only()` so album/playlist Play buttons never
     /// attempt to stream uncached tracks while offline.
     pub fn play_collection(
@@ -3751,15 +3785,15 @@ impl DesktopStudio {
                     );
                 }
             }
-            PlayerCommand::PlayQueueShuffled { tracks } => {
+            PlayerCommand::PlayCollection { tracks, shuffle } => {
                 let (song_ids, _) = collect_playable_song_ids(&tracks, 0);
                 if song_ids.is_empty() {
                     return;
                 }
-                let start_index = (uuid::Uuid::new_v4().as_u128() as usize) % song_ids.len();
+                let start_index = if shuffle { (uuid::Uuid::new_v4().as_u128() as usize) % song_ids.len() } else { 0 };
                 self.send_remote_connect_command(
                     target_id.clone(),
-                    ConnectCommandDto::SetShuffle { enabled: true },
+                    ConnectCommandDto::SetShuffle { enabled: shuffle },
                 );
                 self.send_remote_connect_command(
                     target_id,
@@ -3770,7 +3804,8 @@ impl DesktopStudio {
                         autoplay: true,
                     },
                 );
-                self.show_notice(format!("Shuffling on {remote_name}"));
+                let action = if shuffle { "Shuffling" } else { "Playing" };
+                self.show_notice(format!("{action} on {remote_name}"));
             }
             PlayerCommand::ReplaceUpcoming { tracks } => {
                 let song_ids: Vec<String> = tracks
@@ -4140,7 +4175,7 @@ impl DesktopStudio {
         match cmd {
             PlayerCommand::PlayTrack(_)
             | PlayerCommand::PlayQueue { .. }
-            | PlayerCommand::PlayQueueShuffled { .. } => {
+            | PlayerCommand::PlayCollection { .. } => {
                 self.resume_on_endless_append.set(false);
                 self.endless_empty_key.set(None);
                 self.endless_retry_after.set(None);
@@ -9379,7 +9414,7 @@ fn supersedes_connect_hydration(cmd: &PlayerCommand) -> bool {
         cmd,
         PlayerCommand::PlayTrack(_)
             | PlayerCommand::PlayQueue { .. }
-            | PlayerCommand::PlayQueueShuffled { .. }
+            | PlayerCommand::PlayCollection { .. }
             | PlayerCommand::LoadQueue { .. }
             | PlayerCommand::SelectQueueIndex(_)
             | PlayerCommand::ClearQueue
@@ -12745,7 +12780,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn desktop_starred_loads_full_list_newest_first_on_home_and_library() {
+    async fn desktop_starred_home_previews_ten_and_playback_loads_the_full_list() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = test_client_config(tmp.path());
         let core = SoulbeetCore::init(cfg).await.unwrap();
@@ -12812,9 +12847,9 @@ mod tests {
         assert_eq!(library_starred.last().unwrap().id, "star-00");
 
         let home_online = load_home_snapshot(&core, false).await;
-        assert_eq!(home_online.starred_tracks.len(), 30);
+        assert_eq!(home_online.starred_tracks.len(), 10);
         assert_eq!(home_online.starred_tracks.first().unwrap().id, "star-29");
-        assert_eq!(home_online.starred_tracks.last().unwrap().id, "star-00");
+        assert_eq!(home_online.starred_tracks.last().unwrap().id, "star-20");
 
         let home_offline = load_home_snapshot(&core, true).await;
         assert_eq!(

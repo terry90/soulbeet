@@ -153,9 +153,10 @@ pub enum PlayerCommand {
     /// Jumps directly to an existing linear queue slot without reshuffling or clearing
     /// the originating playback source.
     SelectQueueIndex(usize),
-    /// Starts a queue in original linear order with shuffle enabled and a random starting track.
-    PlayQueueShuffled {
+    /// An explicit Play All or Shuffle choice overrides the previous queue's mode.
+    PlayCollection {
         tracks: Vec<PlayerTrack>,
+        shuffle: bool,
     },
     /// Replaces all upcoming tracks after the currently active track without interrupting playback.
     ReplaceUpcoming {
@@ -771,28 +772,17 @@ impl PlayerState {
                 self.status = PlaybackStatus::Loading;
                 self.sync_shuffle_order();
             }
-            PlayerCommand::PlayQueue {
-                tracks,
-                start_index,
-            } => {
-                self.autoplay_blocked = false;
-                if tracks.is_empty() {
-                    self.clear_playback(position_secs, duration_secs);
-                    return;
-                }
-                self.bump_queue_generation();
-                self.endless_loading = false;
-                if !self.queue_ids_match(tracks) {
-                    self.clear_playback_source();
-                }
-                let idx = (*start_index).min(tracks.len() - 1);
-                self.queue = tracks.clone();
-                for t in tracks {
-                    self.record_session_id(&t.id);
-                }
-                self.record_session_id(&tracks[idx].id);
-                self.select_queue_index(idx, PlaybackStatus::Loading, position_secs, duration_secs);
-                self.sync_shuffle_order();
+            PlayerCommand::PlayQueue { tracks, start_index } => {
+                self.start_queue(tracks, *start_index, position_secs, duration_secs);
+            }
+            PlayerCommand::PlayCollection { tracks, shuffle } => {
+                self.shuffle = *shuffle;
+                let start = if *shuffle && !tracks.is_empty() {
+                    self.shuffled_start(tracks)
+                } else {
+                    0
+                };
+                self.start_queue(tracks, start, position_secs, duration_secs);
             }
             PlayerCommand::LoadQueue {
                 tracks,
@@ -842,48 +832,6 @@ impl PlayerState {
                 if self.is_shuffle_order_active() {
                     self.shuffle_cursor = self.shuffle_order.iter().position(|&i| i == *idx);
                 }
-            }
-            PlayerCommand::PlayQueueShuffled { tracks } => {
-                self.autoplay_blocked = false;
-                if tracks.is_empty() {
-                    self.clear_playback(position_secs, duration_secs);
-                    return;
-                }
-                self.bump_queue_generation();
-                self.endless_loading = false;
-                if !self.queue_ids_match(tracks) {
-                    self.clear_playback_source();
-                }
-                self.queue = tracks.clone();
-                for t in tracks {
-                    self.record_session_id(&t.id);
-                }
-                let eligible: Vec<usize> = self
-                    .queue
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, t)| (t.origin != QueueItemOrigin::Endless).then_some(i))
-                    .collect();
-                let pick_seed = splitmix64(
-                    shuffle_entropy_u64()
-                        ^ self.shuffle_nonce.wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                        ^ (self.queue.len() as u64),
-                );
-                let start_idx = if !eligible.is_empty() {
-                    eligible[(pick_seed as usize) % eligible.len()]
-                } else {
-                    (pick_seed as usize) % self.queue.len()
-                };
-                let start_id = self.queue[start_idx].id.clone();
-                self.record_session_id(&start_id);
-                self.shuffle = true;
-                self.select_queue_index(
-                    start_idx,
-                    PlaybackStatus::Loading,
-                    position_secs,
-                    duration_secs,
-                );
-                self.sync_shuffle_order();
             }
             PlayerCommand::ReplaceUpcoming { tracks } => {
                 let Some(cur_idx) = self.queue_index.filter(|&i| i < self.queue.len()) else {
@@ -1837,6 +1785,51 @@ impl PlayerState {
         }
     }
 
+    fn start_queue(
+        &mut self,
+        tracks: &[PlayerTrack],
+        start_index: usize,
+        position_secs: &mut f64,
+        duration_secs: &mut f64,
+    ) {
+        self.autoplay_blocked = false;
+        if tracks.is_empty() {
+            self.clear_playback(position_secs, duration_secs);
+            return;
+        }
+        self.bump_queue_generation();
+        self.endless_loading = false;
+        if !self.queue_ids_match(tracks) {
+            self.clear_playback_source();
+        }
+        let idx = start_index.min(tracks.len() - 1);
+        self.queue = tracks.to_vec();
+        for t in tracks {
+            self.record_session_id(&t.id);
+        }
+        self.record_session_id(&tracks[idx].id);
+        self.select_queue_index(idx, PlaybackStatus::Loading, position_secs, duration_secs);
+        self.sync_shuffle_order();
+    }
+
+    fn shuffled_start(&self, tracks: &[PlayerTrack]) -> usize {
+        let eligible: Vec<usize> = tracks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| (t.origin != QueueItemOrigin::Endless).then_some(i))
+            .collect();
+        let pick_seed = splitmix64(
+            shuffle_entropy_u64()
+                ^ self.shuffle_nonce.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                ^ (tracks.len() as u64),
+        );
+        if eligible.is_empty() {
+            (pick_seed as usize) % tracks.len()
+        } else {
+            eligible[(pick_seed as usize) % eligible.len()]
+        }
+    }
+
     fn sync_shuffle_order(&mut self) {
         if self.queue.is_empty() {
             self.shuffle_order.clear();
@@ -2375,9 +2368,13 @@ impl PlayerContext {
         self.dispatch(PlayerCommand::SelectQueueIndex(index));
     }
 
+    pub fn play_all(&self, tracks: Vec<PlayerTrack>) {
+        self.dispatch(PlayerCommand::PlayCollection { tracks, shuffle: false });
+    }
+
     /// Starts `tracks` in shuffled mode while preserving the original linear collection order.
     pub fn play_queue_shuffled(&self, tracks: Vec<PlayerTrack>) {
-        self.dispatch(PlayerCommand::PlayQueueShuffled { tracks });
+        self.dispatch(PlayerCommand::PlayCollection { tracks, shuffle: true });
     }
 
     /// Replaces upcoming tracks after the currently active track without restarting playback.
@@ -4158,6 +4155,26 @@ mod tests {
     }
 
     #[test]
+    fn play_all_after_shuffle_plays_every_track_in_display_order() {
+        let mut state = PlayerState::default();
+        let tracks: Vec<_> = (0..1000).map(|i| track(&i.to_string(), 180)).collect();
+        let (mut pos, mut dur) = (0.0, 0.0);
+        for shuffle in [true, false] {
+            state.apply_local_command(
+                &PlayerCommand::PlayCollection { tracks: tracks.clone(), shuffle },
+                &mut pos,
+                &mut dur,
+            );
+            assert_eq!(state.shuffle, shuffle);
+            assert_eq!(state.is_shuffle_order_active(), shuffle);
+        }
+        for song in &tracks {
+            assert_eq!(state.current_track.as_ref(), Some(song));
+            state.apply_local_command(&PlayerCommand::Next, &mut pos, &mut dur);
+        }
+    }
+
+    #[test]
     fn play_queue_shuffled_preserves_linear_order_and_reshuffle_changes_order() {
         let mut state = PlayerState::default();
         let (mut pos, mut dur) = (0.0, 0.0);
@@ -4169,8 +4186,9 @@ mod tests {
             track("t4", 180),
         ];
         state.apply_local_command(
-            &PlayerCommand::PlayQueueShuffled {
+            &PlayerCommand::PlayCollection {
                 tracks: original.clone(),
+                shuffle: true,
             },
             &mut pos,
             &mut dur,

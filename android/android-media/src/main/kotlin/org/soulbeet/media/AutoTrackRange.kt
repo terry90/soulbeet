@@ -35,9 +35,9 @@ internal data class AutoTrackRange(val parent: String, val start: Int, val endEx
         }
 
         /** Bound each level even for very large collections. */
-        fun folders(parent: String, start: Int, count: Int): List<MediaItem> {
+        fun folders(parent: String, start: Int, count: Int, slots: Int = PAGE_SIZE): List<MediaItem> {
             var width = PAGE_SIZE
-            while (count.toLong() > width.toLong() * PAGE_SIZE) width *= PAGE_SIZE
+            while (count.toLong() > width.toLong() * slots) width *= PAGE_SIZE
             return (0 until count step width).map { offset ->
                 AutoTrackRange(parent, start + offset, start + offset + minOf(width, count - offset)).item()
             }

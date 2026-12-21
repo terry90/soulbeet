@@ -1152,7 +1152,7 @@ pub(super) fn dispatch_local_player_command(
         }
         PlayerCommand::PlayQueue { tracks, .. }
         | PlayerCommand::LoadQueue { tracks, .. }
-        | PlayerCommand::PlayQueueShuffled { tracks }
+        | PlayerCommand::PlayCollection { tracks, .. }
         | PlayerCommand::ReplaceUpcoming { tracks }
         | PlayerCommand::EnqueueNextBatch(tracks)
         | PlayerCommand::EnqueueLastBatch(tracks) => {
@@ -1242,7 +1242,7 @@ pub(super) fn dispatch_local_player_command(
         | PlayerCommand::PlayQueue { .. }
         | PlayerCommand::LoadQueue { .. }
         | PlayerCommand::SelectQueueIndex(_)
-        | PlayerCommand::PlayQueueShuffled { .. }
+        | PlayerCommand::PlayCollection { .. }
         | PlayerCommand::TogglePlayPause
         | PlayerCommand::Previous
         | PlayerCommand::ClearQueue
@@ -1294,7 +1294,7 @@ pub(super) fn dispatch_local_player_command(
                 PlayerCommand::PlayTrack(_)
                     | PlayerCommand::PlayQueue { .. }
                     | PlayerCommand::LoadQueue { .. }
-                    | PlayerCommand::PlayQueueShuffled { .. }
+                    | PlayerCommand::PlayCollection { .. }
             )
             || ((matches!(
                 &cmd,
@@ -1311,7 +1311,7 @@ pub(super) fn dispatch_local_player_command(
             PlayerCommand::SetVolume(_)
                 | PlayerCommand::ToggleMute
                 | PlayerCommand::ToggleShuffle
-                | PlayerCommand::PlayQueueShuffled { .. }
+                | PlayerCommand::PlayCollection { .. }
                 | PlayerCommand::CycleRepeat
                 | PlayerCommand::SetReplayGainMode(_)
                 | PlayerCommand::SetReplayGainPreampDb(_)
@@ -1361,7 +1361,7 @@ pub(super) fn dispatch_local_player_command(
                 | PlayerCommand::PlayQueue { .. }
                 | PlayerCommand::LoadQueue { .. }
                 | PlayerCommand::SelectQueueIndex(_)
-                | PlayerCommand::PlayQueueShuffled { .. }
+                | PlayerCommand::PlayCollection { .. }
                 | PlayerCommand::TogglePlayPause
                 | PlayerCommand::Next
                 | PlayerCommand::TrackEnded
@@ -1625,7 +1625,7 @@ pub(super) fn dispatch_local_player_command(
                 | PlayerCommand::PlayQueue { .. }
                 | PlayerCommand::LoadQueue { .. }
                 | PlayerCommand::SelectQueueIndex(_)
-                | PlayerCommand::PlayQueueShuffled { .. }
+                | PlayerCommand::PlayCollection { .. }
                 | PlayerCommand::ReplaceUpcoming { .. }
                 | PlayerCommand::TogglePlayPause
                 | PlayerCommand::ToggleShuffle

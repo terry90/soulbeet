@@ -700,7 +700,7 @@ pub(super) fn mutates_connect_queue(cmd: &PlayerCommand) -> bool {
             | PlayerCommand::PlayQueue { .. }
             | PlayerCommand::LoadQueue { .. }
             | PlayerCommand::SelectQueueIndex(_)
-            | PlayerCommand::PlayQueueShuffled { .. }
+            | PlayerCommand::PlayCollection { .. }
             | PlayerCommand::ReplaceUpcoming { .. }
             | PlayerCommand::ClearQueue
             | PlayerCommand::RemoveFromQueue(_)
@@ -727,7 +727,7 @@ pub(super) fn supersedes_connect_hydration(cmd: &PlayerCommand) -> bool {
         PlayerCommand::PlayTrack(_)
             | PlayerCommand::PlayQueue { .. }
             | PlayerCommand::LoadQueue { .. }
-            | PlayerCommand::PlayQueueShuffled { .. }
+            | PlayerCommand::PlayCollection { .. }
             | PlayerCommand::ReplaceUpcoming { .. }
             | PlayerCommand::ClearQueue
     )
@@ -1365,13 +1365,13 @@ pub(super) fn dispatch_remote_player_command(
                 });
             }
         }
-        PlayerCommand::PlayQueueShuffled { tracks } => {
+        PlayerCommand::PlayCollection { tracks, shuffle } => {
             let (song_ids, _) = collect_playable_song_ids(&tracks, 0);
             if !song_ids.is_empty() {
-                let start_index = (now_epoch_ms().unsigned_abs() as usize) % song_ids.len();
+                let start_index = if shuffle { (now_epoch_ms().unsigned_abs() as usize) % song_ids.len() } else { 0 };
                 studio.send_connect(ConnectClientMessage::SendCommand {
                     target_device_id: target_id.clone(),
-                    command: ConnectCommand::SetShuffle { enabled: true },
+                    command: ConnectCommand::SetShuffle { enabled: shuffle },
                 });
                 studio.send_connect(ConnectClientMessage::SendCommand {
                     target_device_id: target_id,
@@ -1382,7 +1382,8 @@ pub(super) fn dispatch_remote_player_command(
                         autoplay: true,
                     },
                 });
-                studio.show_toast(format!("Shuffling on {target_name}"));
+                let action = if shuffle { "Shuffling" } else { "Playing" };
+                studio.show_toast(format!("{action} on {target_name}"));
             }
         }
         PlayerCommand::ReplaceUpcoming { tracks } => {

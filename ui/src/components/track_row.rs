@@ -13,6 +13,27 @@ use crate::{
 
 static NEXT_TRACK_TRIGGER_ID: AtomicUsize = AtomicUsize::new(0);
 
+/// Mount one more page as scrolling reaches the end. Playback always uses the full list.
+#[component]
+pub fn TrackPageEnd(mut limit: Signal<usize>, total: usize, page_size: usize) -> Element {
+    let shown = limit();
+    if shown >= total {
+        return rsx! {};
+    }
+    rsx! {
+        div {
+            key: "{shown}",
+            style: "height: 1px",
+            aria_hidden: "true",
+            onvisible: move |event| {
+                if event.is_intersecting().unwrap_or(false) {
+                    limit.set(shown + page_size);
+                }
+            },
+        }
+    }
+}
+
 /// Visual acquisition stage badge for an unowned catalog track undergoing
 /// 1-tap `Acquire & Play`.
 #[derive(Debug, Clone, PartialEq, Eq)]
