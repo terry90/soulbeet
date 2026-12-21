@@ -205,3 +205,52 @@ async fn unknown_migration_checksum_is_still_rejected() {
         ))
     ));
 }
+
+#[tokio::test]
+async fn tracks_starred_at_upgrade_preserves_starred_and_orders_new_stars_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("client_core.db");
+    let mut conn = old_connection(&path).await;
+    conn.ensure_migrations_table().await.unwrap();
+    for migration in MIGRATOR.iter().take_while(|m| m.version < 20261230000003) {
+        conn.apply(migration).await.unwrap();
+    }
+    seed_library(conn).await;
+    verify_library(&path).await;
+
+    // Pre-upgrade starred track keeps starred = true with starred_at = None until synced.
+    let pool = open_pool(&path).await.unwrap();
+    let initial = list_starred_tracks(&pool).await.unwrap();
+    assert_eq!(initial.len(), 1);
+    assert_eq!(initial[0].id, "t");
+    assert_eq!(initial[0].starred_at, None);
+
+    // Backfill server timestamp on old track and add a newer starred track.
+    let mut old_backfilled = initial[0].clone();
+    old_backfilled.starred_at = Some(1_700_000_000_000);
+    old_backfilled.updated_at = 9_999_999_999;
+    upsert_track(&pool, &old_backfilled, false).await.unwrap();
+    // Clear the seeded pending outbox row so the backfill applies cleanly.
+    pool.execute("DELETE FROM mutation_outbox").await.unwrap();
+    upsert_track(&pool, &old_backfilled, false).await.unwrap();
+
+    let mut newer = old_backfilled.clone();
+    newer.id = "t-newer".into();
+    newer.title = "Zebra Song".into();
+    newer.starred = true;
+    newer.starred_at = Some(1_700_000_500_000);
+    newer.updated_at = 9_999_999_999;
+    upsert_track(&pool, &newer, false).await.unwrap();
+    pool.close().await;
+
+    // Second restart preserves starred_at and newest-first order.
+    let pool = open_pool(&path).await.unwrap();
+    let after_restart = list_starred_tracks(&pool).await.unwrap();
+    assert_eq!(
+        after_restart.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        vec!["t-newer", "t"]
+    );
+    assert_eq!(after_restart[0].starred_at, Some(1_700_000_500_000));
+    assert_eq!(after_restart[1].starred_at, Some(1_700_000_000_000));
+    pool.close().await;
+}

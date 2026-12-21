@@ -90,6 +90,37 @@ pub fn now_unix() -> i64 {
     Utc::now().timestamp()
 }
 
+pub fn now_unix_millis() -> i64 {
+    Utc::now().timestamp_millis()
+}
+
+/// Parses a Subsonic/Navidrome timestamp (RFC 3339 or UTC SQLite format) into UTC epoch ms.
+pub(crate) fn parse_subsonic_timestamp_ms(raw: Option<&str>) -> Option<i64> {
+    let raw = raw?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
+        return Some(dt.timestamp_millis());
+    }
+    for fmt in [
+        "%Y-%m-%d %H:%M:%S%.f%#z",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S%.f",
+    ] {
+        if let Ok(dt) = chrono::DateTime::parse_from_str(raw, fmt) {
+            return Some(dt.timestamp_millis());
+        }
+        if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(raw, fmt) {
+            return Some(naive.and_utc().timestamp_millis());
+        }
+    }
+    None
+}
+
+/// Canonical newest-starred-first ordering shared by Desktop, Android, and Android Auto.
+pub const STARRED_TRACKS_ORDER_BY: &str = "t.starred_at DESC, t.id ASC";
+
 pub async fn get_cursor(pool: &SqlitePool, key: &str) -> CoreResult<Option<String>> {
     let value = sqlx::query_scalar::<_, String>("SELECT value FROM sync_cursor WHERE key = ?")
         .bind(key)
@@ -225,12 +256,12 @@ where
             id, title, artist_id, artist_name, album_id, album_name,
             track_number, disc_number, duration_secs, year, genre,
             bit_rate, suffix, content_type, size_bytes, cover_art_id, path,
-            starred, user_rating, play_count, last_played_at, musicbrainz_id,
+            starred, starred_at, user_rating, play_count, last_played_at, musicbrainz_id,
             is_discovery, created_at, rg_track_gain, rg_album_gain, rg_track_peak, rg_album_peak,
             updated_at
         )
         SELECT
-            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
             CASE
                 WHEN ? OR EXISTS (
                     SELECT 1 FROM discovery_tracks
@@ -276,6 +307,16 @@ where
                 )
                 THEN tracks.starred
                 ELSE excluded.starred
+            END,
+            starred_at = CASE
+                WHEN ? OR EXISTS (
+                    SELECT 1 FROM mutation_outbox
+                    WHERE song_id = tracks.id AND dead_letter = 0
+                )
+                THEN tracks.starred_at
+                WHEN excluded.starred = 1
+                THEN COALESCE(excluded.starred_at, tracks.starred_at)
+                ELSE NULL
             END,
             user_rating = CASE
                 WHEN ? OR EXISTS (
@@ -328,6 +369,7 @@ where
     .bind(&track.cover_art_id)
     .bind(&track.path)
     .bind(track.starred)
+    .bind(track.starred_at)
     .bind(track.user_rating)
     .bind(track.play_count)
     .bind(track.last_played_at)
@@ -343,6 +385,7 @@ where
     .bind(&track.id)
     .bind(&track.id)
     .bind(&track.id)
+    .bind(preserve_pending_curation)
     .bind(preserve_pending_curation)
     .bind(preserve_pending_curation)
     .bind(preserve_pending_curation)
@@ -1532,11 +1575,23 @@ pub async fn list_playlists(pool: &SqlitePool) -> CoreResult<Vec<LocalPlaylist>>
 }
 
 pub async fn list_starred_tracks(pool: &SqlitePool) -> CoreResult<Vec<LocalTrack>> {
-    let mut rows = sqlx::query_as::<_, LocalTrack>(
-        "SELECT * FROM tracks WHERE starred = 1 ORDER BY updated_at DESC, title COLLATE NOCASE ASC",
-    )
-    .fetch_all(pool)
-    .await?;
+    list_starred_tracks_filtered(pool, false, None).await
+}
+
+pub async fn list_starred_tracks_filtered(
+    pool: &SqlitePool,
+    offline_only: bool,
+    limit: Option<i64>,
+) -> CoreResult<Vec<LocalTrack>> {
+    let mut query = QueryBuilder::<Sqlite>::new("SELECT t.* FROM tracks t ");
+    if offline_only {
+        query.push("JOIN offline_downloads od ON od.track_id = t.id ");
+    }
+    query.push("WHERE t.starred = 1 ORDER BY ").push(STARRED_TRACKS_ORDER_BY);
+    if let Some(limit) = limit {
+        query.push(" LIMIT ").push_bind(limit);
+    }
+    let mut rows = query.build_query_as::<LocalTrack>().fetch_all(pool).await?;
     hydrate_tracks_discovery_flags(pool, &mut rows).await?;
     Ok(rows)
 }
@@ -2078,6 +2133,7 @@ mod tests {
             cover_art_id: Some("rg-1".to_string()),
             path: Some("Artist/Album/01.flac".to_string()),
             starred: false,
+            starred_at: None,
             user_rating: 0,
             play_count: 0,
             last_played_at: None,
@@ -2112,5 +2168,114 @@ mod tests {
         assert_eq!(fetched_after.rg_album_gain, Some(-6.25));
         assert_eq!(fetched_after.rg_track_peak, Some(0.98));
         assert_eq!(fetched_after.rg_album_peak, Some(0.995));
+    }
+
+    #[test]
+    fn parse_subsonic_timestamp_ms_handles_rfc3339_offsets_and_invalid_values() {
+        let base = parse_subsonic_timestamp_ms(Some("2026-12-20T12:00:00Z")).unwrap();
+        let frac = parse_subsonic_timestamp_ms(Some("2026-12-20T12:00:00.250Z")).unwrap();
+        let offset = parse_subsonic_timestamp_ms(Some("2026-12-20T14:00:00+02:00")).unwrap();
+        assert_eq!(frac - base, 250);
+        assert_eq!(offset, base);
+        assert_eq!(parse_subsonic_timestamp_ms(Some("")), None);
+        assert_eq!(parse_subsonic_timestamp_ms(Some("not-a-date")), None);
+        assert_eq!(parse_subsonic_timestamp_ms(None), None);
+    }
+
+    #[tokio::test]
+    async fn list_starred_tracks_orders_newest_starred_first_across_sync_rewrites() {
+        let pool = open_pool(Path::new(":memory:")).await.unwrap();
+        let make = |id: &str, title: &str, starred_at: Option<i64>, play_count: i64, updated_at: i64| LocalTrack {
+            id: id.into(),
+            title: title.into(),
+            artist_id: None,
+            artist_name: "Artist".into(),
+            album_id: None,
+            album_name: "Album".into(),
+            track_number: Some(1),
+            disc_number: Some(1),
+            duration_secs: 200,
+            year: Some(2025),
+            genre: None,
+            bit_rate: None,
+            suffix: Some("flac".into()),
+            content_type: None,
+            size_bytes: None,
+            cover_art_id: None,
+            path: None,
+            starred: true,
+            starred_at,
+            user_rating: 0,
+            play_count,
+            last_played_at: None,
+            musicbrainz_id: None,
+            is_discovery: false,
+            created_at: None,
+            rg_track_gain: None,
+            rg_album_gain: None,
+            rg_track_peak: None,
+            rg_album_peak: None,
+            updated_at,
+        };
+
+        // Titles and play_counts oppose starred_at order; all share one sync updated_at.
+        let t_oldest = make("old", "Alpha", Some(1_700_000_000_000), 99, 5_000);
+        let t_middle = make("mid", "Middle", Some(1_700_000_100_000), 50, 5_000);
+        let t_newest = make("new", "Zebra", Some(1_700_000_200_000), 1, 5_000);
+        for t in [&t_oldest, &t_middle, &t_newest] {
+            upsert_track(&pool, t, false).await.unwrap();
+        }
+
+        let ordered = list_starred_tracks(&pool).await.unwrap();
+        assert_eq!(
+            ordered.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["new", "mid", "old"]
+        );
+
+        // Rating or playing one track cannot break a tie from a batch star.
+        let mut tied = make("mid-2", "A", t_middle.starred_at, 0, 9_000);
+        upsert_track(&pool, &tied, false).await.unwrap();
+        for updated in [0, 10_000] {
+            tied.updated_at = updated;
+            upsert_track(&pool, &tied, false).await.unwrap();
+            let top = list_starred_tracks_filtered(&pool, false, Some(3)).await.unwrap();
+            assert_eq!(top.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["new", "mid", "mid-2"]);
+        }
+
+        // Partial upsert (missing starred_at) preserves existing starred_at via COALESCE.
+        let mut partial = t_newest.clone();
+        partial.starred_at = None;
+        partial.updated_at = 6_000;
+        upsert_track(&pool, &partial, false).await.unwrap();
+        assert_eq!(
+            get_track(&pool, "new").await.unwrap().unwrap().starred_at,
+            Some(1_700_000_200_000)
+        );
+
+        // Pending outbox protects starred and starred_at from being cleared by sync.
+        sqlx::query(
+            "INSERT INTO mutation_outbox (idempotency_key, kind, song_id, payload_json, created_at) \
+             VALUES ('k1', 'star', 'new', '{}', 6000)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut unstarred = t_newest.clone();
+        unstarred.starred = false;
+        unstarred.starred_at = None;
+        upsert_track(&pool, &unstarred, false).await.unwrap();
+        let protected = get_track(&pool, "new").await.unwrap().unwrap();
+        assert!(protected.starred);
+        assert_eq!(protected.starred_at, Some(1_700_000_200_000));
+
+        // Once outbox drains, server unstar clears starred and starred_at to NULL.
+        sqlx::query("DELETE FROM mutation_outbox WHERE song_id = 'new'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        upsert_track(&pool, &unstarred, false).await.unwrap();
+        let cleared = get_track(&pool, "new").await.unwrap().unwrap();
+        assert!(!cleared.starred);
+        assert_eq!(cleared.starred_at, None);
     }
 }

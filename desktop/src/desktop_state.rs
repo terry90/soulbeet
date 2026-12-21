@@ -1196,6 +1196,25 @@ pub async fn load_local_top_genres(core: &SoulbeetCore) -> Vec<String> {
     .unwrap_or_default()
 }
 
+const HOME_STARRED_PREVIEW: i64 = 10;
+
+pub enum StarredPlay {
+    All,
+    Shuffle,
+    Track(String),
+}
+
+pub async fn load_library_starred_tracks(core: &SoulbeetCore) -> Vec<PlayerTrack> {
+    let cached_ids = load_cached_track_ids(core).await;
+    let disc_map = load_pending_discovery_map(core).await;
+    core.list_starred_tracks()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|t| local_track_to_player_track(t, &cached_ids, &disc_map))
+        .collect()
+}
+
 pub async fn load_home_snapshot(core: &SoulbeetCore, offline_only: bool) -> HomeSnapshot {
     let cached_ids = load_cached_track_ids(core).await;
     let disc_map = load_pending_discovery_map(core).await;
@@ -1223,28 +1242,10 @@ pub async fn load_home_snapshot(core: &SoulbeetCore, offline_only: bool) -> Home
         .unwrap_or_default()
     };
 
-    let mut starred_rows = if offline_only {
-        sqlx::query_as::<_, LocalTrack>(
-            r#"
-            SELECT t.* FROM tracks t
-            INNER JOIN offline_downloads od ON od.track_id = t.id
-            WHERE t.starred = 1
-            ORDER BY t.updated_at DESC
-            LIMIT 24
-            "#,
-        )
-        .fetch_all(core.pool())
+    let starred_rows = core
+        .list_starred_tracks_filtered(offline_only, Some(HOME_STARRED_PREVIEW))
         .await
-        .unwrap_or_default()
-    } else {
-        sqlx::query_as::<_, LocalTrack>(
-            "SELECT * FROM tracks WHERE starred = 1 ORDER BY updated_at DESC LIMIT 24",
-        )
-        .fetch_all(core.pool())
-        .await
-        .unwrap_or_default()
-    };
-    let _ = client_core::db::hydrate_tracks_discovery_flags(core.pool(), &mut starred_rows).await;
+        .unwrap_or_default();
 
     let mut recent_rows = if offline_only {
         sqlx::query_as::<_, LocalTrack>(
@@ -2542,6 +2543,15 @@ pub enum StorageSave {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesktopLibraryTab {
+    Playlists,
+    Tracks,
+    Albums,
+    Artists,
+    Starred,
+}
+
 /// Shared Dioxus context controlling the entire Desktop Studio app.
 #[derive(Clone, Copy)]
 pub struct DesktopStudio {
@@ -2553,6 +2563,7 @@ pub struct DesktopStudio {
     pub core_error: Signal<Option<String>>,
     pub http_client: Signal<reqwest::Client>,
     pub active_section: Signal<StudioNavSection>,
+    pub requested_library_tab: Signal<Option<DesktopLibraryTab>>,
     pub discover_panel: Signal<ui::DiscoverSubPanel>,
     pub vibe_initial_filter: Signal<Option<shared::vibe::VibeFilter>>,
     pub vibe_editing_mix: Signal<Option<shared::recommendation::ContextualMixDefinition>>,
@@ -2944,6 +2955,14 @@ impl DesktopStudio {
         self.active_section.set(StudioNavSection::Library);
     }
 
+    pub fn open_starred_library(&mut self) {
+        self.selected_playlist_id.set(None);
+        self.selected_album_id.set(None);
+        self.selected_artist_id.set(None);
+        self.requested_library_tab.set(Some(DesktopLibraryTab::Starred));
+        self.active_section.set(StudioNavSection::Library);
+    }
+
     /// Resolves an artist name in the local SQLite mirror and opens Artist Detail, falling back to Search.
     pub fn open_artist_by_name(&mut self, artist_name: String) {
         let trimmed = artist_name.trim().to_string();
@@ -3306,6 +3325,31 @@ impl DesktopStudio {
     pub fn inspect_track(&mut self, track: PlayerTrack) {
         self.inspected_track.set(Some(track));
         self.active_drawer.set(Some(DrawerTab::Inspector));
+    }
+
+    pub fn play_starred(
+        &mut self,
+        player: PlayerContext,
+        tracks: Vec<PlayerTrack>,
+        action: StarredPlay,
+        t: ui::Translator,
+    ) {
+        let playable = filter_tracks_for_offline_play(tracks, player.offline_only());
+        if playable.is_empty() {
+            self.status_toast.set(Some(t.home_no_playable_playlist_toast(t.library_tab_starred())));
+            return;
+        }
+        match action {
+            StarredPlay::All => player.play_all(playable),
+            StarredPlay::Shuffle => player.play_queue_shuffled(playable),
+            StarredPlay::Track(id) => {
+                let Some(idx) = playable.iter().position(|t| t.id == id) else {
+                    return;
+                };
+                player.play_queue(playable, idx);
+            }
+        }
+        player.set_playback_source(None, None);
     }
 
     /// Plays `tracks` respecting `player.offline_only()` so album/playlist Play buttons never
@@ -3741,15 +3785,15 @@ impl DesktopStudio {
                     );
                 }
             }
-            PlayerCommand::PlayQueueShuffled { tracks } => {
+            PlayerCommand::PlayCollection { tracks, shuffle } => {
                 let (song_ids, _) = collect_playable_song_ids(&tracks, 0);
                 if song_ids.is_empty() {
                     return;
                 }
-                let start_index = (uuid::Uuid::new_v4().as_u128() as usize) % song_ids.len();
+                let start_index = if shuffle { (uuid::Uuid::new_v4().as_u128() as usize) % song_ids.len() } else { 0 };
                 self.send_remote_connect_command(
                     target_id.clone(),
-                    ConnectCommandDto::SetShuffle { enabled: true },
+                    ConnectCommandDto::SetShuffle { enabled: shuffle },
                 );
                 self.send_remote_connect_command(
                     target_id,
@@ -3760,7 +3804,8 @@ impl DesktopStudio {
                         autoplay: true,
                     },
                 );
-                self.show_notice(format!("Shuffling on {remote_name}"));
+                let action = if shuffle { "Shuffling" } else { "Playing" };
+                self.show_notice(format!("{action} on {remote_name}"));
             }
             PlayerCommand::ReplaceUpcoming { tracks } => {
                 let song_ids: Vec<String> = tracks
@@ -4130,7 +4175,7 @@ impl DesktopStudio {
         match cmd {
             PlayerCommand::PlayTrack(_)
             | PlayerCommand::PlayQueue { .. }
-            | PlayerCommand::PlayQueueShuffled { .. } => {
+            | PlayerCommand::PlayCollection { .. } => {
                 self.resume_on_endless_append.set(false);
                 self.endless_empty_key.set(None);
                 self.endless_retry_after.set(None);
@@ -9369,7 +9414,7 @@ fn supersedes_connect_hydration(cmd: &PlayerCommand) -> bool {
         cmd,
         PlayerCommand::PlayTrack(_)
             | PlayerCommand::PlayQueue { .. }
-            | PlayerCommand::PlayQueueShuffled { .. }
+            | PlayerCommand::PlayCollection { .. }
             | PlayerCommand::LoadQueue { .. }
             | PlayerCommand::SelectQueueIndex(_)
             | PlayerCommand::ClearQueue
@@ -9878,6 +9923,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let core_error = use_signal(|| None::<String>);
     let http_client = use_signal(build_desktop_http_client);
     let active_section = use_signal(|| StudioNavSection::Home);
+    let requested_library_tab = use_signal(|| None::<DesktopLibraryTab>);
     let selected_playlist_id = use_signal(|| None::<String>);
     let selected_album_id = use_signal(|| None::<String>);
     let selected_artist_id = use_signal(|| None::<String>);
@@ -10053,6 +10099,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         core_error,
         http_client,
         active_section,
+        requested_library_tab,
         discover_panel,
         vibe_initial_filter,
         vibe_editing_mix,
@@ -10718,6 +10765,7 @@ mod tests {
             cover_art_id: None,
             path: None,
             starred: false,
+            starred_at: None,
             user_rating: 0,
             play_count: 0,
             last_played_at: None,
@@ -10818,6 +10866,7 @@ mod tests {
             cover_art_id: None,
             path: None,
             starred: false,
+            starred_at: None,
             user_rating: 0,
             play_count: 0,
             last_played_at: None,
@@ -12728,6 +12777,89 @@ mod tests {
         let triage_tracks = load_pending_discovery_tracks(&core, false).await;
         assert_eq!(triage_tracks.len(), 1, "discover triage queue must exclude seasonal rows");
         assert_eq!(triage_tracks[0].id, "song-roll");
+    }
+
+    #[tokio::test]
+    async fn desktop_starred_home_previews_ten_and_playback_loads_the_full_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = test_client_config(tmp.path());
+        let core = SoulbeetCore::init(cfg).await.unwrap();
+
+        // Insert 30 starred tracks (exceeding the old LIMIT 24 cap) with one shared updated_at.
+        for i in 0..30i64 {
+            let id = format!("star-{i:02}");
+            let track = LocalTrack {
+                id: id.clone(),
+                title: format!("Track {:02}", 30 - i),
+                artist_id: Some("ar-1".into()),
+                artist_name: "Artist".into(),
+                album_id: Some("al-1".into()),
+                album_name: "Album".into(),
+                track_number: Some(i + 1),
+                disc_number: Some(1),
+                duration_secs: 180,
+                year: Some(2025),
+                genre: None,
+                bit_rate: None,
+                suffix: Some("flac".into()),
+                content_type: None,
+                size_bytes: None,
+                cover_art_id: None,
+                path: None,
+                starred: true,
+                starred_at: Some(1_700_000_000_000 + i * 1_000),
+                user_rating: 0,
+                play_count: 30 - i,
+                last_played_at: None,
+                musicbrainz_id: None,
+                is_discovery: false,
+                created_at: None,
+                rg_track_gain: None,
+                rg_album_gain: None,
+                rg_track_peak: None,
+                rg_album_peak: None,
+                updated_at: 9_999,
+            };
+            client_core::db::upsert_track(core.pool(), &track, false)
+                .await
+                .unwrap();
+        }
+
+        // Cache only two tracks offline (one older, one newer).
+        for id in ["star-05", "star-27"] {
+            let file_path = tmp.path().join(format!("{id}.flac"));
+            tokio::fs::write(&file_path, b"audio").await.unwrap();
+            sqlx::query(
+                "INSERT INTO offline_downloads \
+                    (track_id, local_path, format, size_bytes, downloaded_at, last_accessed_at) \
+                 VALUES (?, ?, 'flac', 5, 100, 100)",
+            )
+            .bind(id)
+            .bind(file_path.to_string_lossy().to_string())
+            .execute(core.pool())
+            .await
+            .unwrap();
+        }
+
+        let library_starred = load_library_starred_tracks(&core).await;
+        assert_eq!(library_starred.len(), 30);
+        assert_eq!(library_starred.first().unwrap().id, "star-29");
+        assert_eq!(library_starred.last().unwrap().id, "star-00");
+
+        let home_online = load_home_snapshot(&core, false).await;
+        assert_eq!(home_online.starred_tracks.len(), 10);
+        assert_eq!(home_online.starred_tracks.first().unwrap().id, "star-29");
+        assert_eq!(home_online.starred_tracks.last().unwrap().id, "star-20");
+
+        let home_offline = load_home_snapshot(&core, true).await;
+        assert_eq!(
+            home_offline
+                .starred_tracks
+                .iter()
+                .map(|t| t.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["star-27", "star-05"]
+        );
     }
 
     #[test]

@@ -7,6 +7,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -160,6 +162,8 @@ fun LibraryScreen(
     onRetryLibraryTracks: () -> Unit,
     onPlayAllLibraryTracks: () -> Unit,
     onPlayShuffledLibraryTracks: () -> Unit,
+    onPlayAllStarredTracks: (sourceLabel: String) -> Unit = {},
+    onPlayShuffledStarredTracks: (sourceLabel: String) -> Unit = {},
     onOpenMix: (ContextualMixUi) -> Unit = {},
     onTriggerSync: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -942,6 +946,14 @@ fun LibraryScreen(
                 } else if (state.starredTracks.isEmpty()) {
                     item(key = "empty_starred") { EmptyLibraryNotice(stringResource(R.string.android_library_empty_starred)) }
                 } else {
+                    item(key = "starred_action_bar") {
+                        val starredSourceLabel = stringResource(R.string.android_library_cat_starred)
+                        StarredActionBar(
+                            trackCount = state.starredTracks.size,
+                            onPlayAll = { onPlayAllStarredTracks(starredSourceLabel) },
+                            onShuffle = { onPlayShuffledStarredTracks(starredSourceLabel) },
+                        )
+                    }
                     itemsIndexed(state.starredTracks, key = { _, t -> "star_${t.id}" }) { index, track ->
                         val isCached = state.offlineTrackIds.contains(track.id)
                         val starredSourceLabel = stringResource(R.string.android_library_cat_starred)
@@ -2106,5 +2118,88 @@ internal fun ContainerDetailSheet(
                 }
             },
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun StarredActionBar(
+    trackCount: Int,
+    onPlayAll: () -> Unit,
+    onShuffle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    val locale = java.util.Locale.getDefault()
+    val formattedCount = remember(trackCount, locale) {
+        NumberFormat.getIntegerInstance(locale).format(trackCount)
+    }
+    val countText = pluralStringResource(
+        R.plurals.android_plural_formatted_tracks,
+        trackCount,
+        formattedCount,
+    )
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = countText,
+            style = type.monoXs,
+            color = colors.textMuted,
+            modifier = Modifier
+                .align(Alignment.CenterVertically)
+                .padding(end = 8.dp),
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = onPlayAll,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.leafSolid,
+                    contentColor = colors.leafInk,
+                ),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                shape = SoulbeetShapes.full,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = stringResource(R.string.android_common_play_all),
+                    style = type.bodySm,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            OutlinedButton(
+                onClick = onShuffle,
+                border = BorderStroke(1.dp, colors.borderDefault),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                shape = SoulbeetShapes.full,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Shuffle,
+                    contentDescription = null,
+                    tint = colors.textPrimary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = stringResource(R.string.android_common_shuffle),
+                    style = type.bodySm,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
     }
 }

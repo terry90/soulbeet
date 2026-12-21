@@ -4,12 +4,12 @@ use client_core::models::PinTarget;
 use dioxus::prelude::*;
 use ui::{
     use_i18n, use_player, IconCloudCheck, IconDiscover, IconDownload, IconLibrary, IconListPlus,
-    IconPlay, IconRefreshCw, StudioNavSection, TrackRow, TrackRowState,
+    IconPlay, IconRefreshCw, IconShuffle, StudioNavSection, TrackRow, TrackRowState,
 };
 
 use crate::desktop_state::{
     desktop_cover_art_url, filter_tracks_for_offline_play, load_home_snapshot, load_tracks_for_album,
-    load_tracks_for_playlist, use_desktop_studio, DesktopStudio, HomeSnapshot,
+    load_tracks_for_playlist, use_desktop_studio, DesktopStudio, HomeSnapshot, StarredPlay,
 };
 use ui::resume::{Card, ResumeCard};
 use ui::PlayerContext;
@@ -124,10 +124,10 @@ pub fn HomeView() -> Element {
     });
 
     let cards = use_resume_cards(studio, player);
-    let mut resume_request = use_signal(|| 0u64);
+    let mut play_request = use_signal(|| 0u64);
     let play_card = use_callback(move |card: Card| {
-        let request = resume_request.peek().wrapping_add(1);
-        resume_request.set(request);
+        let request = play_request.peek().wrapping_add(1);
+        play_request.set(request);
         if card.toggle_current(player) {
             return;
         }
@@ -143,7 +143,7 @@ pub fn HomeView() -> Element {
             } else {
                 load_tracks_for_album(&core, id).await
             };
-            if request != *resume_request.peek()
+            if request != *play_request.peek()
                 || generation != player.state_signal().peek().queue_generation
                 || device != player.remote_device_id()
             {
@@ -163,6 +163,23 @@ pub fn HomeView() -> Element {
                 player.set_playback_source(card.slug, Some(id.clone()));
             } else {
                 player.set_album_source(Some(id.clone()));
+            }
+        });
+    });
+
+    let play_starred = use_callback(move |action: StarredPlay| {
+        let Some(core) = studio.core.peek().clone() else { return };
+        let request = play_request.peek().wrapping_add(1);
+        play_request.set(request);
+        let generation = player.state_signal().peek().queue_generation;
+        let device = player.remote_device_id();
+        spawn(async move {
+            let tracks = crate::desktop_state::load_library_starred_tracks(&core).await;
+            if request == *play_request.peek()
+                && generation == player.state_signal().peek().queue_generation
+                && device == player.remote_device_id()
+            {
+                studio.play_starred(player, tracks, action, t);
             }
         });
     });
@@ -310,14 +327,19 @@ pub fn HomeView() -> Element {
                 }
             }
 
-            // Starred Favorites
+            // Starred
             if !data.starred_tracks.is_empty() {
                 section { class: "space-y-3",
-                    div { class: "flex items-center justify-between gap-2",
+                    div { class: "flex flex-wrap items-center justify-between gap-2",
                         h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                            "{t.home_starred_favorites()}"
+                            button {
+                                r#type: "button",
+                                class: "hover:text-beet-leaf-text transition-colors cursor-pointer text-left",
+                                onclick: move |_| studio.open_starred_library(),
+                                "{t.home_starred_favorites()}"
+                            }
                         }
-                        div { class: "flex items-center gap-2",
+                        div { class: "flex flex-wrap items-center gap-2",
                             button {
                                 r#type: "button",
                                 class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-leaf-text text-[12px] font-medium cursor-pointer",
@@ -325,24 +347,26 @@ pub fn HomeView() -> Element {
                                 IconCloudCheck { size: 13 }
                                 span { "{t.home_desktop_pin_starred()}" }
                             }
-                            {
-                                let tracks_play = data.starred_tracks.clone();
-                                rsx! {
-                                    button {
-                                        r#type: "button",
-                                        class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold cursor-pointer",
-                                        onclick: move |_| studio.play_collection(player, tracks_play.clone(), 0, t.home_starred_favorites()),
-                                        IconPlay { size: 12, filled: true }
-                                        span { "{t.home_desktop_play_all()}" }
-                                    }
-                                }
+                            button {
+                                r#type: "button",
+                                class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold cursor-pointer",
+                                onclick: move |_| play_starred.call(StarredPlay::All),
+                                IconPlay { size: 12, filled: true }
+                                span { "{t.home_desktop_play_all()}" }
+                            }
+                            button {
+                                r#type: "button",
+                                class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 text-[12px] font-medium cursor-pointer",
+                                onclick: move |_| play_starred.call(StarredPlay::Shuffle),
+                                IconShuffle { size: 12 }
+                                span { "{t.player_shuffle()}" }
                             }
                         }
                     }
                     div { class: "space-y-1", role: "list",
-                        for (idx, track) in data.starred_tracks.iter().take(10).enumerate() {
+                        for track in data.starred_tracks.iter() {
                             {
-                                let all = data.starred_tracks.clone();
+                                let song_id = track.id.clone();
                                 let t_star = track.clone();
                                 let t_rate = track.clone();
                                 let t_keep = track.clone();
@@ -380,7 +404,7 @@ pub fn HomeView() -> Element {
                                                 codec_badge: track.codec_badge.clone(),
                                                 is_playing: row_playing,
                                                 state: row_state,
-                                                on_play: move |_| player.play_queue(all.clone(), idx),
+                                                on_play: move |_| play_starred.call(StarredPlay::Track(song_id.clone())),
                                                 on_keep: move |_| studio.keep_track(player, t_keep.clone()),
                                                 on_drop: move |_| studio.drop_track(player, t_drop.clone()),
                                                 on_star: move |next| studio.star_track(player, t_star.clone(), next),
@@ -453,7 +477,7 @@ pub fn HomeView() -> Element {
                                                 codec_badge: track.codec_badge.clone(),
                                                 is_playing: row_playing,
                                                 state: row_state,
-                                                on_play: move |_| player.play_queue(all.clone(), idx),
+                                                on_play: move |_| studio.play_collection(player, all.clone(), idx, t.home_desktop_recently_played_added()),
                                                 on_keep: move |_| studio.keep_track(player, t_keep.clone()),
                                                 on_drop: move |_| studio.drop_track(player, t_drop.clone()),
                                                 on_star: move |next| studio.star_track(player, t_star.clone(), next),

@@ -87,6 +87,7 @@ internal data class HydratedQueueResult(
     val shuffleOrder: List<Int> = emptyList(),
     val isResumption: Boolean = false,
     val continuation: PlaybackContinuation? = null,
+    val shuffleEnabled: Boolean? = null,
 )
 
 internal data class PendingPinnedShuffle(
@@ -670,6 +671,9 @@ internal object MediaLibraryResolver {
         if (mediaId == AutoBrowseTree.ROOT_ID) return AutoBrowseTree.rootMediaItem()
         if (mediaId == AutoBrowseTree.RECENT_ROOT_ID) return AutoBrowseTree.recentRootMediaItem(context)
 
+        if (context != null) {
+            StarredAction.entries.firstOrNull { it.id == mediaId }?.let { return it.item(context) }
+        }
         core.autoRootTabs().firstOrNull { it.id == mediaId }?.let { tab ->
             return AutoBrowseTree.mapNode(tab, artAuthority, packageName = packageName)
         }
@@ -831,6 +835,7 @@ internal object MediaLibraryResolver {
         startPositionMs: Long,
         artAuthority: String,
         offlineScope: Boolean = false,
+        context: Context? = null,
     ): HydratedQueueResult {
         if (requestedItems.isEmpty()) {
             return HydratedQueueResult(emptyList(), 0, C.TIME_UNSET)
@@ -841,8 +846,25 @@ internal object MediaLibraryResolver {
             val offlineOnly = offlineScope || AutoBrowseTree.isOfflineId(single.mediaId) || core.isOfflineOnly()
             val mediaId = AutoBrowseTree.unscopedId(single.mediaId)
             if (voiceQuery(single) != null) {
-                val items = hydrateMediaItems(core, requestedItems, artAuthority, offlineScope)
-                return HydratedQueueResult(items, 0, C.TIME_UNSET)
+                var shuffle: Boolean? = null
+                val items = hydrateMediaItems(core, requestedItems, artAuthority, offlineScope) { target ->
+                    if (target == AutoBrowseTree.PLAYLIST_STARRED) shuffle = false
+                }
+                return HydratedQueueResult(items, 0, C.TIME_UNSET, shuffleEnabled = shuffle)
+            }
+
+            val action = StarredAction.entries.firstOrNull { it.id == mediaId }
+            if (action != null || mediaId == AutoBrowseTree.PLAYLIST_STARRED) {
+                val tracks = expandContainerToTracks(
+                    core,
+                    AutoBrowseTree.PLAYLIST_STARRED,
+                    context?.getString(R.string.auto_browse_starred_favorites),
+                    artAuthority,
+                    offlineOnly,
+                )
+                val shuffle = action == StarredAction.SHUFFLE
+                val start = if (shuffle && tracks.isNotEmpty()) tracks.indices.random() else 0
+                return HydratedQueueResult(tracks, start, C.TIME_UNSET, shuffleEnabled = shuffle)
             }
 
             if (mediaId.isBlank()) {
@@ -948,10 +970,24 @@ internal object MediaLibraryResolver {
         requestedItems: List<MediaItem>,
         artAuthority: String,
         offlineScope: Boolean = false,
+        onVoiceTarget: (String) -> Unit = {},
     ): List<MediaItem> {
         val offlineOnly = offlineScope || core.isOfflineOnly() ||
             requestedItems.any { AutoBrowseTree.isOfflineId(it.mediaId) }
         var cachedDiscoveryTracks: List<FfiDiscoveryTrack>? = null
+
+        // The phone submits a queue as individual media items. Resolve their metadata
+        // in one core call and replay the request to retain order, repeats and extras.
+        val directTracks = if (requestedItems.size > 1) {
+            val ids = requestedItems.mapNotNull { item ->
+                val id = AutoBrowseTree.unscopedId(item.mediaId)
+                if (id.isBlank() || voiceQuery(item) != null || isTrackContainerId(id) ||
+                    id.startsWith(AutoBrowseTree.PREFIX_RADIO_ARTIST) ||
+                    id.startsWith(AutoBrowseTree.PREFIX_ARTIST)
+                ) null else AutoBrowseTree.extractTrackId(id)
+            }
+            loadTracksById(core, ids)
+        } else null
 
         val resolvedTracks = mutableListOf<HydratedTrackSpec>()
 
@@ -961,6 +997,7 @@ internal object MediaLibraryResolver {
             if (searchQuery != null) {
                 val match = runCatching { core.voiceSearchWithOffline(searchQuery, offlineOnly) }
                     .getOrNull() ?: continue
+                onVoiceTarget(match.targetId)
                 if (!match.targetId.startsWith(AutoBrowseTree.PREFIX_RADIO_ARTIST)) {
                     appendTracksByIds(
                         core = core,
@@ -1060,7 +1097,8 @@ internal object MediaLibraryResolver {
 
                 else -> {
                     val trackId = AutoBrowseTree.extractTrackId(mediaId)
-                    val track = runCatching { core.getTrack(trackId) }.getOrNull()
+                    val track = if (directTracks != null) directTracks[trackId]
+                        else runCatching { core.getTrack(trackId) }.getOrNull()
                     if (track != null) {
                         val extras = item.mediaMetadata.extras
                         val requestedDiscovery =
@@ -1233,7 +1271,7 @@ internal object MediaLibraryResolver {
         providedTitle?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
         return when {
             containerId == AutoBrowseTree.FOR_YOU_DRIVE_MIX -> "Drive Mix"
-            containerId == AutoBrowseTree.PLAYLIST_STARRED -> "Starred Favorites"
+            containerId == AutoBrowseTree.PLAYLIST_STARRED -> "Starred"
             containerId == AutoBrowseTree.LIB_OFFLINE -> "Downloads"
             containerId == AutoBrowseTree.FOR_YOU_TRIAGE -> "New Picks"
             containerId == AutoBrowseTree.RADIO_SHUFFLE -> "Library Shuffle"
@@ -1376,6 +1414,13 @@ internal object MediaLibraryResolver {
             mediaId.startsWith(AutoBrowseTree.PREFIX_RADIO_MOOD) ||
             mediaId.startsWith(AutoBrowseTree.PREFIX_RADIO_GENRE)
 
+    private suspend fun loadTracksById(core: CoreClient, ids: List<String>): Map<String, FfiTrack> {
+        if (ids.isEmpty()) return emptyMap()
+        return runCatching { core.getTracksByIds(ids.distinct()) }
+            .getOrDefault(emptyList())
+            .associateBy { it.id }
+    }
+
     private suspend fun appendTracksByIds(
         core: CoreClient,
         trackIds: List<String>,
@@ -1383,10 +1428,7 @@ internal object MediaLibraryResolver {
         isAlbumContext: Boolean,
         out: MutableList<HydratedTrackSpec>,
     ) {
-        if (trackIds.isEmpty()) return
-        val byId = runCatching { core.getTracksByIds(trackIds.distinct()) }
-            .getOrDefault(emptyList())
-            .associateBy { it.id }
+        val byId = loadTracksById(core, trackIds)
         for (id in trackIds) {
             val track = byId[id] ?: continue
             out.add(HydratedTrackSpec(track, sourceLabel, isAlbumContext))
@@ -1965,6 +2007,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                         artAuthority = artAuthority,
                         offlineOnly = offlineOnly,
                         packageName = applicationContext.packageName,
+                        context = localizedContext(),
                     )
                 } catch (e: CancellationException) {
                     throw e
@@ -2087,6 +2130,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                             startPositionMs = startPositionMs,
                             artAuthority = artAuthority,
                             offlineScope = offline,
+                            context = localizedContext(),
                         )
                     }
                 }
@@ -2098,7 +2142,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 consecutiveEndlessFailures = 0
                 lastEndlessFailureMs = 0L
                 lastShuffleOrder = null
-                val wantPinnedShuffle = player?.shuffleModeEnabled == true || preparedPin != null
+                val wantPinnedShuffle = resolved.shuffleEnabled ?: (player?.shuffleModeEnabled == true || preparedPin != null)
                 continuation = when {
                     resolved.isResumption -> resolved.continuation
                     controller.packageName == packageName -> PlaybackContinuation.from(mediaItems.getOrNull(startIndex))
@@ -2108,7 +2152,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     prepareRestoredShuffle(resolved.items, resolved.shuffleOrder)
                 } else if (wantPinnedShuffle && resolved.items.isNotEmpty()) {
                     val pinStart = preparedPin
-                        ?.takeIf { it.expectedItemCount == resolved.items.size }
+                        ?.takeIf { resolved.shuffleEnabled == null && it.expectedItemCount == resolved.items.size }
                         ?.startIndex
                         ?.coerceIn(0, resolved.items.lastIndex)
                         ?: resolved.startIndex.coerceIn(0, resolved.items.lastIndex)
@@ -2118,6 +2162,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                         expectedItemCount = resolved.items.size,
                     )
                 }
+                resolved.shuffleEnabled?.let { player?.shuffleModeEnabled = it }
                 MediaSession.MediaItemsWithStartPosition(
                     resolved.items,
                     resolved.startIndex,

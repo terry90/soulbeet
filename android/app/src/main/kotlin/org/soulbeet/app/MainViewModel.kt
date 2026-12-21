@@ -6070,7 +6070,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             selectTab(AppTab.DISCOVER)
             return
         }
-        if (source.equals("Starred", ignoreCase = true)) {
+        val localizedStarred = runCatching {
+            LocalizedContext.wrapSaved(appContext).getString(R.string.android_library_cat_starred)
+        }.getOrNull()
+        if (source.equals("Starred", ignoreCase = true) ||
+            source.equals("Starred Favorites", ignoreCase = true) ||
+            (localizedStarred != null && source.equals(localizedStarred, ignoreCase = true))
+        ) {
             setLibraryCategory(LibraryCategory.STARRED)
             selectTab(AppTab.LIBRARY)
             return
@@ -6375,7 +6381,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 false
             }
             if (!handledBySession) {
-                val core = coreClientProvider() ?: return@launch
+                val core = coreClientProvider()
                 val mutation = if (currentlyStarred) {
                     FfiOutboxMutation.Unstar(songId = trackId, discoveryTrackId = discoveryTrackId)
                 } else {
@@ -6383,47 +6389,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val enqueueResult = withContext(ioDispatcher) {
                     runCatching {
-                        core.enqueueMutation(mutation)
-                        SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext)
+                        checkNotNull(core).enqueueMutation(mutation)
                     }
                 }
                 if (enqueueResult.isFailure) {
                     _uiState.update { state ->
-                        patchTrackAcrossUiState(
-                            state = applyOptimisticStarToRemoteState(
-                                state = state,
-                                trackId = trackId,
-                                starred = currentlyStarred,
-                            ),
-                            songId = trackId,
-                            starred = currentlyStarred,
-                            rating = null,
-                            kept = null,
-                            dropped = false,
-                        ).copy(
-                            remoteTrackDetails = if (state.remoteTrackDetails?.id == trackId) {
-                                prevState.remoteTrackDetails
-                            } else {
-                                state.remoteTrackDetails
-                            },
-                            remoteDiscoveryInfo = if (prevState.remoteDiscoveryInfo?.songId == trackId) {
-                                prevState.remoteDiscoveryInfo
-                            } else {
-                                state.remoteDiscoveryInfo
-                            },
-                            remoteQueueTracks = if (prevState.remoteQueueTracks.any { it.id == trackId }) {
-                                prevState.remoteQueueTracks
-                            } else {
-                                state.remoteQueueTracks
-                            },
-                            currentDiscoveryInfo = if (prevState.currentDiscoveryInfo?.songId == trackId) {
-                                prevState.currentDiscoveryInfo
-                            } else {
-                                state.currentDiscoveryInfo
-                            },
-                        )
+                        restoreStarToggle(state, prevState, trackId, currentlyStarred)
                     }
                     return@launch
+                }
+                withContext(ioDispatcher) {
+                    runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext) }
                 }
                 if (_uiState.value.playback.currentTrackId == trackId) {
                     _uiState.value.playback.toTrackActionContext()?.let { ctx ->
@@ -8851,6 +8827,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+    }
+
+    fun playAllStarredTracks(sourceLabel: String) {
+        val tracks = _uiState.value.starredTracks
+        if (tracks.isEmpty()) return
+        playQueue(tracks = tracks, startIndex = 0, sourceLabel = sourceLabel, shuffle = false)
+    }
+
+    fun playShuffledStarredTracks(sourceLabel: String) {
+        val state = _uiState.value
+        val tracks = state.starredTracks
+        if (tracks.isEmpty()) return
+        val startIndex = if (state.config.offlineOnly && !state.isRemoteControlling) {
+            tracks.indices.filter { tracks[it].id in state.offlineTrackIds }.randomOrNull() ?: 0
+        } else {
+            tracks.indices.random()
+        }
+        playQueue(
+            tracks = tracks,
+            startIndex = startIndex,
+            sourceLabel = sourceLabel,
+            shuffle = true,
+        )
     }
 
     fun isPinned(target: FfiPinTarget): Boolean =
@@ -12154,6 +12153,58 @@ internal class RemoteSnapshotHydrator(
     }
 }
 
+private fun AppUiState.findStarSource(songId: String): FfiTrack? =
+    currentTrackDetails?.takeIf { it.id == songId }
+        ?: remoteTrackDetails?.takeIf { it.id == songId }
+        ?: queueTracks.firstOrNull { it.id == songId }
+        ?: remoteQueueTracks.firstOrNull { it.id == songId }
+        ?: libraryTracks.firstOrNull { it.id == songId }
+        ?: recentTracks.firstOrNull { it.id == songId }
+        ?: offlineTracks.firstOrNull { it.id == songId }
+        ?: selectedContainer?.tracks?.firstOrNull { it.id == songId }
+        ?: selectedMixDetail?.tracks?.firstOrNull { it.id == songId }
+        ?: inlineMixPreview?.tracks?.firstOrNull { it.id == songId }
+        ?: searchResults?.localTracks?.firstOrNull { it.id == songId }
+        ?: triageDeck.firstNotNullOfOrNull { it.track?.takeIf { t -> t.id == songId } }
+
+// Preserve unrelated changes, including new items inserted ahead of the restored one.
+private fun <T> List<T>.restoreItem(previous: List<T>, id: String, key: (T) -> String?): List<T> {
+    val index = previous.indexOfFirst { key(it) == id }
+    if (index < 0) return filterNot { key(it) == id }
+    if (any { key(it) == id }) return this
+    val following = previous.subList(index + 1, previous.size).mapTo(HashSet(), key)
+    val before = indexOfFirst { key(it) in following }
+    return toMutableList().apply {
+        add(if (before < 0) size else before, previous[index])
+    }
+}
+
+internal fun restoreStarToggle(
+    state: AppUiState,
+    previous: AppUiState,
+    songId: String,
+    wasStarred: Boolean,
+): AppUiState {
+    val patched = patchTrackAcrossUiState(
+        state, songId, starred = wasStarred, rating = null, kept = null, dropped = false,
+        restoreDiscovery = previous.findStarSource(songId)?.isDiscovery,
+    )
+    return patched.copy(
+        starredTracks = state.starredTracks.restoreItem(previous.starredTracks, songId) { it.id },
+        triageDeck = state.triageDeck.restoreItem(previous.triageDeck, songId) { it.discovery.songId },
+        currentDiscoveryInfo = if (state.currentTrackDetails?.id == songId) {
+            previous.currentDiscoveryInfo?.takeIf { it.songId == songId }
+        } else {
+            state.currentDiscoveryInfo
+        },
+        remoteDiscoveryInfo = if (state.remoteTrackDetails?.id == songId) {
+            previous.remoteDiscoveryInfo?.takeIf { it.songId == songId }
+        } else {
+            state.remoteDiscoveryInfo
+        },
+    )
+}
+
 internal fun applyOptimisticStarToRemoteState(
     state: AppUiState,
     trackId: String,
@@ -12604,6 +12655,7 @@ internal fun patchTrackAcrossUiState(
     rating: Int?,
     kept: Boolean?,
     dropped: Boolean,
+    restoreDiscovery: Boolean? = null,
 ): AppUiState {
     if (songId.isBlank()) return state
     val ratingLong = rating?.coerceIn(0, 5)?.toLong()
@@ -12614,7 +12666,7 @@ internal fun patchTrackAcrossUiState(
         return t.copy(
             starred = starred ?: t.starred,
             userRating = ratingLong ?: t.userRating,
-            isDiscovery = if (clearDiscovery) false else t.isDiscovery,
+            isDiscovery = restoreDiscovery ?: (if (clearDiscovery) false else t.isDiscovery),
         )
     }
 
@@ -12648,7 +12700,16 @@ internal fun patchTrackAcrossUiState(
     val updatedLibraryTracks = patchTrackList(state.libraryTracks)
     val updatedStarredTracks = when {
         dropped || starred == false -> state.starredTracks.filterNot { it.id == songId }
-        ratingLong != null || starred == true -> state.starredTracks.map(::patchSingleTrack)
+        // Rating patches can repeat the existing star flag.
+        starred == true && state.starredTracks.none { it.id == songId } -> {
+            val sourceTrack = state.findStarSource(songId)
+            if (sourceTrack != null) {
+                listOf(patchSingleTrack(sourceTrack)) + state.starredTracks
+            } else {
+                state.starredTracks
+            }
+        }
+        starred == true || ratingLong != null -> patchTrackList(state.starredTracks)
         else -> state.starredTracks
     }
     val updatedRecentTracks = patchTrackList(state.recentTracks)

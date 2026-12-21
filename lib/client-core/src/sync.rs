@@ -13,9 +13,10 @@ use crate::cache::CacheManager;
 use crate::db::{
     clear_dropped_song_tombstones, clear_dropped_song_tombstones_tx, delete_cursor,
     delete_tracks_local_tx, get_cursor, get_track, has_any_sonic_meta, has_any_sonic_neighbors,
-    is_song_locally_dropped_exec, now_unix, replace_playlist_tracks_tx, replace_sonic_neighbors_tx,
-    set_cursor, upsert_album_exec, upsert_artist_exec, upsert_discovery_track_tx,
-    upsert_playlist_authoritative_exec, upsert_playlist_exec, upsert_track_exec,
+    is_song_locally_dropped_exec, now_unix, parse_subsonic_timestamp_ms,
+    replace_playlist_tracks_tx, replace_sonic_neighbors_tx, set_cursor, upsert_album_exec,
+    upsert_artist_exec, upsert_discovery_track_tx, upsert_playlist_authoritative_exec,
+    upsert_playlist_exec, upsert_track_exec,
 };
 use crate::error::{CoreError, CoreResult};
 use crate::locale::{normalize_preference_input, LocaleState, CURSOR_UI_LOCALE_DIRTY};
@@ -1095,7 +1096,7 @@ impl SyncEngine {
                     sqlx::query(
                         r#"
                         UPDATE tracks
-                        SET starred = 0, updated_at = ?
+                        SET starred = 0, starred_at = NULL, updated_at = ?
                         WHERE id = ?
                           AND NOT EXISTS (
                               SELECT 1 FROM mutation_outbox
@@ -1604,6 +1605,7 @@ impl SyncEngine {
             is_discovery: bool,
             user_rating: i64,
             starred: bool,
+            starred_at: Option<i64>,
             play_count: i64,
             rg_track_gain: Option<f32>,
             rg_album_gain: Option<f32>,
@@ -1622,7 +1624,7 @@ impl SyncEngine {
                     id, title, artist_id, artist_name, album_id, album_name,
                     track_number, disc_number, duration_secs, year, genre,
                     bit_rate, suffix, content_type, size_bytes, cover_art_id, path,
-                    is_discovery, user_rating, starred, play_count,
+                    is_discovery, user_rating, starred, starred_at, play_count,
                     rg_track_gain, rg_album_gain, rg_track_peak, rg_album_peak
                 FROM tracks
                 "#,
@@ -1682,6 +1684,8 @@ impl SyncEngine {
                             || local.is_discovery != existing.is_discovery
                             || local.user_rating != existing.user_rating
                             || local.starred != existing.starred
+                            || (local.starred_at.is_some()
+                                && local.starred_at != existing.starred_at)
                             || local.play_count > existing.play_count
                             || opt_f32_changed(local.rg_track_gain, existing.rg_track_gain)
                             || opt_f32_changed(local.rg_album_gain, existing.rg_album_gain)
@@ -3154,6 +3158,7 @@ impl SyncEngine {
                             cover_art_id: (!mt.song_id.trim().is_empty()).then(|| mt.song_id.clone()),
                             path: None,
                             starred: mt.starred,
+                            starred_at: None,
                             user_rating: i64::from(mt.rating.unwrap_or(0)),
                             play_count: 0,
                             last_played_at: None,
@@ -3570,6 +3575,7 @@ fn song_to_local(song: SubsonicSong, now: i64) -> LocalTrack {
         cover_art_id: song.cover_art,
         path: song.path,
         starred: song.starred.is_some(),
+        starred_at: parse_subsonic_timestamp_ms(song.starred.as_deref()),
         user_rating: song.user_rating.unwrap_or(0),
         play_count: song.play_count.unwrap_or(0),
         last_played_at: song.played.as_deref()
@@ -4161,6 +4167,7 @@ mod tests {
                     cover_art_id: None,
                     path: None,
                     starred: false,
+                    starred_at: None,
                     user_rating: 0,
                     play_count: 0,
                     last_played_at: None,
@@ -5684,6 +5691,7 @@ mod tests {
                     cover_art_id: None,
                     path: None,
                     starred: false,
+                    starred_at: None,
                     user_rating: 0,
                     play_count: 0,
                     last_played_at: None,

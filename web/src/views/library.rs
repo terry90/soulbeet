@@ -1251,17 +1251,8 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
         .filter(|a| !deleted_albums.iter().any(|d| d == &a.id))
         .cloned()
         .collect();
-    let starred: Vec<_> = studio
-        .starred_tracks
-        .read()
-        .iter()
-        .filter(|t| !deleted_songs.iter().any(|d| d == &t.id))
-        .cloned()
-        .map(|mut t| {
-            studio.apply_curation_overrides(&mut t);
-            t
-        })
-        .collect();
+    let starred = studio.use_starred_tracks();
+    let starred_limit = use_signal(|| TRACKS_PAGE_SIZE as usize);
     let triage = studio.visible_triage_tracks();
 
     // Honor any legacy Left Rail playlist selection by pushing the dedicated route.
@@ -2475,7 +2466,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                     r#type: "button",
                                                     class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold transition-[filter] cursor-pointer",
                                                     onclick: move |_| {
-                                                        player.play_queue(starred_play.clone(), 0);
+                                                        player.play_all(starred_play.to_vec());
                                                     },
                                                     IconPlay { size: 13, filled: true }
                                                     span { "{t.share_play_all()}" }
@@ -2484,7 +2475,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                     r#type: "button",
                                                     class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3.5 rounded-full bg-beet-surface border border-beet-border-default hover:bg-beet-surface-high text-[12px] font-medium text-beet-text-primary transition-colors cursor-pointer",
                                                     onclick: move |_| {
-                                                        player.play_queue_shuffled(starred_shuf.clone());
+                                                        player.play_queue_shuffled(starred_shuf.to_vec());
                                                     },
                                                     IconShuffle { size: 13 }
                                                     span { "{t.player_shuffle()}" }
@@ -2494,7 +2485,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                     }
                                 }
                                 div { class: "space-y-1", role: "list", aria_label: t.library_starred_tracks_aria(),
-                                for (idx, track) in starred.iter().enumerate() {
+                                for (idx, track) in starred.iter().take(starred_limit()).enumerate() {
                                     {
                                         let all = starred.clone();
                                         let t_next = track.clone();
@@ -2530,7 +2521,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                 codec_badge: track.codec_badge.clone(),
                                                 is_playing: player.is_track_playing(&track.id),
                                                 state,
-                                                on_play: move |_| player.play_queue(all.clone(), idx),
+                                                on_play: move |_| player.play_queue(all.to_vec(), idx),
                                                 on_play_next: move |_| {
                                                     player.enqueue_next(t_next.clone());
                                                     studio.show_toast(t.library_playing_next_toast(&t_next.title));
@@ -2553,6 +2544,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                         }
                                     }
                                 }
+                                ui::TrackPageEnd { limit: starred_limit, total: starred.len(), page_size: TRACKS_PAGE_SIZE as usize }
                                 }
                             }
                         }

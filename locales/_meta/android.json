@@ -59,6 +59,18 @@
     "context": "Android Auto custom action to start track radio from current track",
     "android": "media"
   },
+  "auto_action_play_all": {
+    "slot": "auto_action",
+    "max_chars": 20,
+    "context": "Play the complete Starred list in order in Android Auto",
+    "android": "media"
+  },
+  "auto_action_shuffle": {
+    "slot": "auto_action",
+    "max_chars": 20,
+    "context": "Shuffle the Starred list in Android Auto",
+    "android": "media"
+  },
   "auto_continue_listening": {
     "slot": "auto_browse",
     "max_chars": 24,
@@ -183,7 +195,8 @@
   "auto_browse_starred_favorites": {
     "slot": "android_auto_item",
     "max_chars": 24,
-    "context": "Android Auto playlist entry for starred favorite tracks"
+    "context": "Android Auto playlist entry for starred favorite tracks",
+    "android": "media"
   },
   "auto_browse_mood_upbeat": {
     "slot": "android_auto_item",

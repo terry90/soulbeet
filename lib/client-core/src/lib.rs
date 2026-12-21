@@ -596,6 +596,14 @@ impl SoulbeetCore {
         db::list_starred_tracks(&self.pool).await
     }
 
+    pub async fn list_starred_tracks_filtered(
+        &self,
+        offline_only: bool,
+        limit: Option<i64>,
+    ) -> CoreResult<Vec<LocalTrack>> {
+        db::list_starred_tracks_filtered(&self.pool, offline_only, limit).await
+    }
+
     pub async fn list_discovery_triage(
         &self,
         pending_only: bool,

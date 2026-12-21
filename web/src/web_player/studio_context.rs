@@ -182,6 +182,22 @@ pub(super) fn spawn_acquire_request(
 }
 
 impl WebStudioContext {
+    pub fn use_starred_tracks(self) -> Rc<[PlayerTrack]> {
+        use_memo(move || {
+            let deleted = self.deleted_song_ids.read();
+            self.starred_tracks
+                .read()
+                .iter()
+                .filter(|t| !deleted.contains(&t.id))
+                .cloned()
+                .map(|mut track| {
+                    self.apply_curation_overrides(&mut track);
+                    track
+                })
+                .collect::<Rc<[_]>>()
+        })()
+    }
+
     pub async fn refresh_pending_tracks(mut self, auth: Auth) {
         let Some(user) = auth.peek_user_id() else { return };
         let session = *self.session_gen.peek();

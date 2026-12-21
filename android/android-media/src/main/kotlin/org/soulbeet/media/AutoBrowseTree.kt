@@ -30,6 +30,23 @@ data class ContextualTrackRef(
     val position: Int? = null,
 )
 
+internal enum class StarredAction(val id: String, private val title: Int) {
+    PLAY("starred:play", R.string.auto_action_play_all),
+    SHUFFLE("starred:shuffle", R.string.auto_action_shuffle);
+
+    fun item(context: Context): MediaItem = MediaItem.Builder()
+        .setMediaId(id)
+        .setMediaMetadata(
+            MediaMetadata.Builder()
+                .setTitle(context.getString(title))
+                .setIsBrowsable(false)
+                .setIsPlayable(true)
+                .setMediaType(MediaMetadata.MEDIA_TYPE_PLAYLIST)
+                .build(),
+        )
+        .build()
+}
+
 /**
  * Pure mapper turning `lib/client-core`'s bounded Android Auto browse tree into
  * `CAR.VALIDATOR`-compliant Media3 [MediaItem] hierarchies.
@@ -569,6 +586,7 @@ object AutoBrowseTree {
         artAuthority: String,
         offlineOnly: Boolean = core.isOfflineOnly(),
         packageName: String? = null,
+        context: Context? = null,
     ): PagedChildrenResult {
         val id = unscopedId(parentId)
         val range = AutoTrackRange.parse(id)
@@ -597,19 +615,30 @@ object AutoBrowseTree {
         val nodes = if (range == null) allNodes else {
             allNodes.subList(start, minOf(range.endExclusive, allNodes.size))
         }
-        if (pageSize == Int.MAX_VALUE && AutoTrackRange.supports(parent) &&
-            nodes.size > AutoTrackRange.PAGE_SIZE
-        ) {
-            val folders = AutoTrackRange.folders(parent, start, nodes.size)
-            val items = paginate(folders, page, pageSize).map { scopedItem(it, offline) }
-            return PagedChildrenResult(items, folders.size)
-        }
         if (nodes.isEmpty()) {
             val hint = AutoLibraryState.emptyHint(core, parent, offline)
                 ?: return PagedChildrenResult(emptyList(), 0)
             return PagedChildrenResult(paginate(listOf(hint), page, pageSize), 1)
         }
-        val pagedNodes = paginate(nodes, page, pageSize)
+        val actions = if (id == PLAYLIST_STARRED && context != null) {
+            StarredAction.entries.map { it.item(context) }
+        } else {
+            emptyList()
+        }
+        val slots = AutoTrackRange.PAGE_SIZE - actions.size
+        if (pageSize == Int.MAX_VALUE && AutoTrackRange.supports(parent) && nodes.size > slots) {
+            val folders = AutoTrackRange.folders(parent, start, nodes.size, slots)
+            val items = paginate(actions + folders, page, pageSize).map { scopedItem(it, offline) }
+            return PagedChildrenResult(items, actions.size + folders.size)
+        }
+
+        // Action rows count towards the browser page, never towards a queue position.
+        val total = actions.size + nodes.size
+        val from = page.toLong() * pageSize
+        if (page < 0 || pageSize <= 0 || from >= total) return PagedChildrenResult(emptyList(), total)
+        val firstSong = (from.toInt() - actions.size).coerceAtLeast(0)
+        val endSong = (from + pageSize - actions.size).coerceIn(0L, nodes.size.toLong()).toInt()
+        val pagedNodes = nodes.subList(firstSong, endSong)
 
         val trackIds = pagedNodes
             .filter { it.kind == FfiAutoNodeKind.TRACK }
@@ -643,10 +672,11 @@ object AutoBrowseTree {
                 isArtCached = artCached,
                 // Radio is generated anew on each request. Only ordered playlists
                 // can contain more than one occurrence of the same recording.
-                trackPosition = if (parent.startsWith(PREFIX_PLAYLIST)) start + page * pageSize + pageIndex else null,
+                trackPosition = if (parent.startsWith(PREFIX_PLAYLIST)) start + firstSong + pageIndex else null,
             ).let { scopedItem(it, offline) }
         }
-        return PagedChildrenResult(mapped, nodes.size)
+        val prefix = paginate(actions, page, pageSize).map { scopedItem(it, offline) }
+        return PagedChildrenResult(prefix + mapped, total)
     }
 
     /**
