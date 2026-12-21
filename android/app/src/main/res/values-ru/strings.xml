@@ -1018,6 +1018,8 @@
     <string name="android_widget_tap_play_resume">Нажмите «Играть», чтобы продолжить</string>
     <string name="android_widget_your_library">Ваша медиатека</string>
     <string name="app_name">Soulbeet</string>
+    <string name="library_added_to_playlist_toast">Добавлено в «%1$s»</string>
+    <string name="library_created_playlist_toast">Плейлист «%1$s» создан</string>
     <string name="settings_advanced_changed">Показать изменённые настройки</string>
     <string name="settings_advanced_mixes">Миксы Обзора</string>
     <string name="settings_advanced_queue">Очередь и радио</string>
@@ -1061,6 +1063,20 @@
     <string name="settings_tab_general">Общие</string>
     <string name="settings_tab_library">Моя медиатека</string>
     <string name="settings_tab_system">Система</string>
+    <plurals name="share_added_n_queue">
+        <item quantity="one">Добавлен %1$d трек в очередь</item>
+        <item quantity="few">Добавлено %1$d трека в очередь</item>
+        <item quantity="many">Добавлено %1$d треков в очередь</item>
+        <item quantity="other">Добавлено %1$d треков в очередь</item>
+    </plurals>
+    <plurals name="share_added_n_up_next">
+        <item quantity="one">Добавлен %1$d трек следующим</item>
+        <item quantity="few">Добавлено %1$d трека следующими</item>
+        <item quantity="many">Добавлено %1$d треков следующими</item>
+        <item quantity="other">Добавлено %1$d треков следующими</item>
+    </plurals>
+    <string name="share_added_queue_single">Добавлено в очередь</string>
+    <string name="share_playing_next_single">Будет следующим</string>
     <string name="share_target_label">Импорт в Soulbeet</string>
     <plurals name="vibe_modal_song_count">
         <item quantity="one">%1$d трек</item>

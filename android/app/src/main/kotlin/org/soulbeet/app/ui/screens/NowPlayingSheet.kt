@@ -139,7 +139,7 @@ import org.soulbeet.app.ui.components.EqualWidthActions
 import org.soulbeet.app.ui.components.PlaybackDeviceLabel
 import org.soulbeet.app.ui.components.PlaybackSeekBar
 import org.soulbeet.app.ui.components.devicePlatformIcon
-import org.soulbeet.app.ui.components.SheetNoticeBanner
+import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.SoulbeetSliderThumb
 import org.soulbeet.app.ui.components.SoulbeetSliderTrack
 import org.soulbeet.app.ui.components.StarStrip
@@ -356,6 +356,13 @@ fun NowPlayingSheet(
 
     var showCodecInfo by remember(pb.currentTrackId) { mutableStateOf(false) }
     var showPreviewInfo by remember(pb.currentTrackId) { mutableStateOf(false) }
+    val togglePreviewInfo = {
+        showPreviewInfo = !showPreviewInfo
+        if (showPreviewInfo) {
+            showCodecInfo = false
+            if (state.notice != null) onDismissNotice()
+        }
+    }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
     val sleepTimer = state.playback.sleepTimer
 
@@ -412,6 +419,7 @@ fun NowPlayingSheet(
         contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
     ) {
         PlayerSheetSystemBars()
+        if (state.pendingDrop == null) FloatingNotice(state.notice, onDismissNotice)
         val glowColor = if (pb.isPendingDiscovery) {
             colors.accentGlow.copy(alpha = 0.22f)
         } else {
@@ -644,7 +652,13 @@ fun NowPlayingSheet(
                 // content, so they stay readable even after scrolling to the audio badge.
                 val infoBanner: @Composable (Modifier) -> Unit = { modifier ->
                     val preview = pb.isPendingDiscovery && showPreviewInfo
-                    if (preview || showCodecInfo) {
+                    if (state.pendingDrop != null) {
+                        UndoDropSnackbar(
+                            pending = state.pendingDrop,
+                            onUndo = onUndoPendingDrop,
+                            modifier = Modifier.padding(bottom = 6.dp),
+                        )
+                    } else if (preview || showCodecInfo) {
                         Surface(
                             onClick = {
                                 showPreviewInfo = false
@@ -732,11 +746,7 @@ fun NowPlayingSheet(
                                     if (pb.isPendingDiscovery && !showPreviewInfo) {
                                         val previewBadge = stringResource(R.string.android_player_preview).uppercase()
                                         Surface(
-                                            onClick = {
-                                                val next = !showPreviewInfo
-                                                showPreviewInfo = next
-                                                if (next) showCodecInfo = false
-                                            },
+                                            onClick = togglePreviewInfo,
                                             color = colors.accentSurface,
                                             shape = SoulbeetShapes.full,
                                             border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.45f)),
@@ -816,11 +826,7 @@ fun NowPlayingSheet(
                             }
                             if (pb.isPendingDiscovery && state.showLyricsPanel) {
                                 Surface(
-                                    onClick = {
-                                        val next = !showPreviewInfo
-                                        showPreviewInfo = next
-                                        if (next) showCodecInfo = false
-                                    },
+                                    onClick = togglePreviewInfo,
                                     color = colors.accentSurface,
                                     shape = SoulbeetShapes.full,
                                     border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.45f)),
@@ -882,7 +888,10 @@ fun NowPlayingSheet(
                             } else {
                                 val next = !showCodecInfo
                                 showCodecInfo = next
-                                if (next) showPreviewInfo = false
+                                if (next) {
+                                    showPreviewInfo = false
+                                    if (state.notice != null) onDismissNotice()
+                                }
                             }
                         },
                         onSeekTo = onSeekTo,
@@ -1224,25 +1233,6 @@ fun NowPlayingSheet(
                     }
                 }
             }
-
-            // Always render 5-second Undo snackbar / status notice ABOVE NowPlayingSheet content
-            if (state.pendingDrop != null) {
-                UndoDropSnackbar(
-                    pending = state.pendingDrop,
-                    onUndo = onUndoPendingDrop,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 16.dp),
-                )
-            } else if (state.notice != null) {
-                SheetNoticeBanner(
-                    notice = state.notice,
-                    onDismiss = onDismissNotice,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 4.dp),
-                )
-            }
         }
     }
 
@@ -1262,6 +1252,7 @@ fun NowPlayingSheet(
             state = state,
             artAuthority = artAuthority,
             onDismiss = onDismissQueue,
+            onDismissNotice = onDismissNotice,
             onPlayIndex = { idx ->
                 onPlayQueueIndex(idx)
                 onDismissQueue()
@@ -1710,6 +1701,7 @@ private fun UpNextQueueSheet(
     state: AppUiState,
     artAuthority: String,
     onDismiss: () -> Unit,
+    onDismissNotice: () -> Unit,
     onPlayIndex: (Int) -> Unit,
     onRemoveIndex: (Int) -> Unit,
     onMoveItem: (fromIndex: Int, toIndex: Int) -> Unit,
@@ -1730,6 +1722,7 @@ private fun UpNextQueueSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
+        FloatingNotice(state.notice, onDismissNotice)
         PlayerSheetSystemBars()
         Column(
             modifier = Modifier
@@ -1843,8 +1836,7 @@ private fun UpNextQueueSheet(
                         state = listState,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f, fill = false)
-                            .heightIn(max = 580.dp),
+                            .weight(1f, fill = false),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         items(
@@ -2364,6 +2356,7 @@ fun ConnectDevicesSheet(
     onClaimActive: () -> Unit,
     onTransferTo: (String) -> Unit,
     onRenameDevice: (String) -> Unit,
+    onDismissNotice: () -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -2390,6 +2383,7 @@ fun ConnectDevicesSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
+        FloatingNotice(state.notice, onDismissNotice)
         PlayerSheetSystemBars()
         Column(
             modifier = Modifier
@@ -2397,6 +2391,7 @@ fun ConnectDevicesSheet(
                 .navigationBarsPadding()
                 .displayCutoutPadding()
                 .imePadding()
+                .then(if (!isConnected) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                 .padding(horizontal = 20.dp)
                 .padding(bottom = if (shortScreen) 0.dp else 28.dp),
             verticalArrangement = Arrangement.spacedBy(if (shortScreen) 6.dp else 14.dp),
@@ -2511,8 +2506,7 @@ fun ConnectDevicesSheet(
                         state = deviceListState,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f, fill = false)
-                            .heightIn(max = 380.dp),
+                            .weight(1f, fill = false),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (controlledDevice != null) {

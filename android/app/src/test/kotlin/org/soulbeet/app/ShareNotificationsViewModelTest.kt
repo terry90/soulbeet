@@ -230,6 +230,11 @@ class ShareNotificationsViewModelTest {
         assertEquals(listOf(listOf("s-1", "s-2")), localLast)
         assertTrue(remoteCommands.isEmpty())
 
+        assertTrue(vm.uiState.value.notice?.isConfirmation == true)
+        vm.openAddToPlaylist(t1)
+        assertNull(vm.uiState.value.notice)
+        vm.dismissAddToPlaylist()
+
         // Remote Connect control mode
         val remoteDev = FfiConnectDevice(
             deviceId = "web-1",
@@ -256,6 +261,8 @@ class ShareNotificationsViewModelTest {
         assertEquals(2, remoteCommands.size)
         assertEquals(FfiConnectCommand.EnqueueNext(listOf("s-1", "s-2")), remoteCommands[0])
         assertEquals(FfiConnectCommand.EnqueueLast(listOf("s-1", "s-2")), remoteCommands[1])
+
+        assertNull("A pending remote command has not succeeded yet", vm.uiState.value.notice)
     }
 
     @Test

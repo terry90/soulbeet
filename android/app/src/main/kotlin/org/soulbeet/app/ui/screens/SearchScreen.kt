@@ -19,8 +19,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -105,11 +103,13 @@ import org.soulbeet.app.formatRemoteAlbumMeta
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.FloatingNotice
+import org.soulbeet.app.ui.components.SheetList
+import org.soulbeet.app.ui.components.sheetSection
 import org.soulbeet.app.ui.localizedLabel
 import org.soulbeet.app.ui.components.ArtworkFallbackKind
 import org.soulbeet.app.ui.components.PlaylistArtwork
 import org.soulbeet.app.ui.components.SeamLightBar
-import org.soulbeet.app.ui.components.SheetNoticeBanner
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackIndexCell
 import org.soulbeet.app.ui.components.TrackRow
@@ -1394,6 +1394,9 @@ internal fun RemoteAlbumDetailSheet(
         resolvedArtistId != null ||
         (onSearchArtist != null && detail.album.artist.isNotBlank())
 
+    val visibleNotice = state.notice?.takeUnless { n ->
+        statusBannerVisible && n.message.trim() == statusBannerMsg?.trim()
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -1401,16 +1404,9 @@ internal fun RemoteAlbumDetailSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
+        FloatingNotice(visibleNotice, onDismissNotice)
+        SheetList(rowSpacing = 2.dp, contentKey = album.provider to album.id) {
+            sheetSection(spacing = 14.dp) {
                 if (onBackToArtist != null && detail.returnToArtist != null) {
                     Row(
                         modifier = Modifier
@@ -1682,92 +1678,71 @@ internal fun RemoteAlbumDetailSheet(
                 }
 
                 HorizontalDivider(color = colors.borderSubtle)
+            }
 
-                when {
-                    detail.isLoading -> {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 24.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            CircularProgressIndicator(
-                                color = colors.leafSolid,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = stringResource(R.string.android_search_loading_tracklist),
-                                style = type.bodySm,
-                                color = colors.textSecondary,
-                            )
-                        }
-                    }
-
-                    detail.error != null -> {
-                        Surface(
-                            color = colors.crimsonSurface,
-                            shape = SoulbeetShapes.md,
-                            border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
-                        ) {
-                            Text(
-                                text = detail.error,
-                                style = type.bodySm,
-                                color = colors.crimsonText,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                            )
-                        }
-                    }
-
-                    detail.tracks.isEmpty() -> {
+            when {
+                detail.isLoading -> item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            color = colors.leafSolid,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = stringResource(R.string.android_search_no_tracks_release),
+                            text = stringResource(R.string.android_search_loading_tracklist),
                             style = type.bodySm,
-                            color = colors.textMuted,
-                            modifier = Modifier.padding(vertical = 12.dp),
+                            color = colors.textSecondary,
                         )
                     }
+                }
 
-                    else -> {
-                        LazyColumn(
+                detail.error != null -> item {
+                    Surface(
+                        color = colors.crimsonSurface,
+                        shape = SoulbeetShapes.md,
+                        border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
+                    ) {
+                        Text(
+                            text = detail.error,
+                            style = type.bodySm,
+                            color = colors.crimsonText,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .weight(1f, fill = false)
-                                .heightIn(max = 380.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            itemsIndexed(
-                                detail.tracks,
-                                key = { idx, tr -> "rad_${idx}_${acquireTrackKey(tr)}" },
-                            ) { idx, track ->
-                                RemoteTrackRow(
-                                    match = track,
-                                    acquireState = state.effectiveTrackAcquireState(track),
-                                    onClick = { onAcquireTrack(track) },
-                                    trackNumber = idx + 1,
-                                    showCoverArt = false,
-                                )
-                            }
-                        }
+                                .padding(14.dp),
+                        )
+                    }
+                }
+
+                detail.tracks.isEmpty() -> item {
+                    Text(
+                        text = stringResource(R.string.android_search_no_tracks_release),
+                        style = type.bodySm,
+                        color = colors.textMuted,
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    )
+                }
+                else -> {
+                    itemsIndexed(
+                        detail.tracks,
+                        key = { idx, tr -> "rad_${idx}_${acquireTrackKey(tr)}" },
+                    ) { idx, track ->
+                        RemoteTrackRow(
+                            match = track,
+                            acquireState = state.effectiveTrackAcquireState(track),
+                            onClick = { onAcquireTrack(track) },
+                            trackNumber = idx + 1,
+                            showCoverArt = false,
+                        )
                     }
                 }
             }
-
-            val visibleNotice = state.notice?.takeUnless { n ->
-                statusBannerVisible && n.message.trim() == statusBannerMsg?.trim()
-            }
-            SheetNoticeBanner(
-                notice = visibleNotice,
-                onDismiss = onDismissNotice,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .imePadding(),
-            )
         }
     }
 }
@@ -1801,16 +1776,9 @@ internal fun RemoteArtistDetailSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
+        FloatingNotice(state.notice, onDismissNotice)
+        SheetList(rowSpacing = 12.dp, contentKey = artist.provider to artist.id) {
+            sheetSection(spacing = 14.dp) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -1860,200 +1828,183 @@ internal fun RemoteArtistDetailSheet(
                 }
 
                 HorizontalDivider(color = colors.borderSubtle)
+            }
 
-                when {
-                    detail.isLoading -> {
-                        Row(
+            when {
+                detail.isLoading -> item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            color = colors.leafSolid,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = stringResource(R.string.android_search_loading_artist),
+                            style = type.bodySm,
+                            color = colors.textSecondary,
+                        )
+                    }
+                }
+
+                detail.error != null -> item {
+                    Surface(
+                        color = colors.crimsonSurface,
+                        shape = SoulbeetShapes.md,
+                        border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
+                    ) {
+                        Text(
+                            text = detail.error,
+                            style = type.bodySm,
+                            color = colors.crimsonText,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 24.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            CircularProgressIndicator(
-                                color = colors.leafSolid,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = stringResource(R.string.android_search_loading_artist),
-                                style = type.bodySm,
-                                color = colors.textSecondary,
-                            )
-                        }
+                                .padding(14.dp),
+                        )
                     }
+                }
 
-                    detail.error != null -> {
-                        Surface(
-                            color = colors.crimsonSurface,
-                            shape = SoulbeetShapes.md,
-                            border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
-                        ) {
-                            Text(
-                                text = detail.error,
-                                style = type.bodySm,
-                                color = colors.crimsonText,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                            )
-                        }
-                    }
-
-                    loaded != null -> {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f, fill = false)
-                                .heightIn(max = 500.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            if (loaded.others.isNotEmpty()) {
-                                item(key = "artist_disambiguation") {
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text(
-                                            text = stringResource(R.string.android_search_other_artists_upper),
-                                            style = type.monoXs,
-                                            color = colors.textMuted,
-                                        )
-                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            itemsIndexed(
-                                                loaded.others,
-                                                key = { idx, other -> "oth_${idx}_${other.id}" },
-                                            ) { _, other ->
-                                                val label = buildString {
-                                                    append(other.name)
-                                                    other.disambiguation?.trim()?.takeIf { it.isNotEmpty() }?.let { d ->
-                                                        append(" (")
-                                                        append(d)
-                                                        append(")")
-                                                    }
-                                                }
-                                                OutlinedButton(
-                                                    onClick = { onSelectDisambiguationArtist(other) },
-                                                    shape = SoulbeetShapes.full,
-                                                    border = BorderStroke(1.dp, colors.borderDefault),
-                                                    modifier = Modifier.heightIn(min = 48.dp),
-                                                ) {
-                                                    Text(
-                                                        text = label,
-                                                        style = type.bodySm,
-                                                        color = colors.textPrimary,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                }
+                loaded != null -> {
+                    if (loaded.others.isNotEmpty()) {
+                        item(key = "artist_disambiguation") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = stringResource(R.string.android_search_other_artists_upper),
+                                    style = type.monoXs,
+                                    color = colors.textMuted,
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    itemsIndexed(
+                                        loaded.others,
+                                        key = { idx, other -> "oth_${idx}_${other.id}" },
+                                    ) { _, other ->
+                                        val label = buildString {
+                                            append(other.name)
+                                            other.disambiguation?.trim()?.takeIf { it.isNotEmpty() }?.let { d ->
+                                                append(" (")
+                                                append(d)
+                                                append(")")
                                             }
                                         }
-                                    }
-                                }
-                            }
-
-                            if (loaded.topTracks.isNotEmpty()) {
-                                item(key = "artist_top_tracks_header") {
-                                    Text(
-                                        text = stringResource(R.string.android_search_top_tracks),
-                                        style = type.titleMd,
-                                        color = colors.textPrimary,
-                                    )
-                                }
-                                itemsIndexed(
-                                    loaded.topTracks,
-                                    key = { idx, tr -> "att_${idx}_${acquireTrackKey(tr)}" },
-                                ) { _, track ->
-                                    RemoteTrackRow(
-                                        match = track,
-                                        acquireState = state.effectiveTrackAcquireState(track),
-                                        onClick = { onAcquireTrack(track) },
-                                    )
-                                }
-                            }
-
-                        if (loaded.albums.isNotEmpty()) {
-                            item(key = "artist_albums_header") {
-                                Text(
-                                    text = stringResource(R.string.android_search_discography),
-                                    style = type.titleMd,
-                                    color = colors.textPrimary,
-                                )
-                            }
-                            itemsIndexed(
-                                loaded.albums,
-                                key = { idx, al -> "aal_${idx}_${al.id}" },
-                            ) { _, album ->
-                                val albumMeta = formatRemoteAlbumMeta(album)
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 60.dp)
-                                        .clip(SoulbeetShapes.sm)
-                                        .clickable { onOpenAlbum(album) }
-                                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    RemoteArtwork(
-                                        imageUrl = album.coverUrl,
-                                        fallbackTitle = album.title,
-                                        size = 48.dp,
-                                        shape = SoulbeetShapes.xs,
-                                        preferMusicIcon = true,
-                                    )
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(
-                                            text = album.title,
-                                            style = type.body,
-                                            color = colors.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (albumMeta.isNotEmpty()) {
+                                        OutlinedButton(
+                                            onClick = { onSelectDisambiguationArtist(other) },
+                                            shape = SoulbeetShapes.full,
+                                            border = BorderStroke(1.dp, colors.borderDefault),
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        ) {
                                             Text(
-                                                text = albumMeta,
-                                                style = type.monoXs,
-                                                color = colors.textMuted,
+                                                text = label,
+                                                style = type.bodySm,
+                                                color = colors.textPrimary,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
                                     }
-                                    Icon(
-                                        imageVector = Icons.Filled.ChevronRight,
-                                        contentDescription = stringResource(R.string.android_search_open_album_cd),
-                                        tint = colors.textMuted,
-                                        modifier = Modifier.size(18.dp),
-                                    )
                                 }
                             }
                         }
+                    }
 
-                        if (loaded.topTracks.isEmpty() && loaded.albums.isEmpty()) {
-                            item(key = "artist_empty_catalog") {
-                                Text(
-                                    text = stringResource(R.string.android_search_artist_empty),
-                                    style = type.bodySm,
-                                    color = colors.textMuted,
-                                    modifier = Modifier.padding(vertical = 8.dp),
+                    if (loaded.topTracks.isNotEmpty()) {
+                        item(key = "artist_top_tracks_header") {
+                            Text(
+                                text = stringResource(R.string.android_search_top_tracks),
+                                style = type.titleMd,
+                                color = colors.textPrimary,
+                            )
+                        }
+                        itemsIndexed(
+                            loaded.topTracks,
+                            key = { idx, tr -> "att_${idx}_${acquireTrackKey(tr)}" },
+                        ) { _, track ->
+                            RemoteTrackRow(
+                                match = track,
+                                acquireState = state.effectiveTrackAcquireState(track),
+                                onClick = { onAcquireTrack(track) },
+                            )
+                        }
+                    }
+
+                    if (loaded.albums.isNotEmpty()) {
+                        item(key = "artist_albums_header") {
+                            Text(
+                                text = stringResource(R.string.android_search_discography),
+                                style = type.titleMd,
+                                color = colors.textPrimary,
+                            )
+                        }
+                        itemsIndexed(
+                            loaded.albums,
+                            key = { idx, al -> "aal_${idx}_${al.id}" },
+                        ) { _, album ->
+                            val albumMeta = formatRemoteAlbumMeta(album)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 60.dp)
+                                    .clip(SoulbeetShapes.sm)
+                                    .clickable { onOpenAlbum(album) }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RemoteArtwork(
+                                    imageUrl = album.coverUrl,
+                                    fallbackTitle = album.title,
+                                    size = 48.dp,
+                                    shape = SoulbeetShapes.xs,
+                                    preferMusicIcon = true,
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = album.title,
+                                        style = type.body,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (albumMeta.isNotEmpty()) {
+                                        Text(
+                                            text = albumMeta,
+                                            style = type.monoXs,
+                                            color = colors.textMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    imageVector = Icons.Filled.ChevronRight,
+                                    contentDescription = stringResource(R.string.android_search_open_album_cd),
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                         }
                     }
+
+                    if (loaded.topTracks.isEmpty() && loaded.albums.isEmpty()) {
+                        item(key = "artist_empty_catalog") {
+                            Text(
+                                text = stringResource(R.string.android_search_artist_empty),
+                                style = type.bodySm,
+                                color = colors.textMuted,
+                                modifier = Modifier.padding(vertical = 8.dp),
+                            )
+                        }
+                    }
                 }
             }
-            }
-
-            SheetNoticeBanner(
-                notice = state.notice,
-                onDismiss = onDismissNotice,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .imePadding(),
-            )
         }
     }
 }
@@ -2073,6 +2024,9 @@ internal fun ManualSourcePickerSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val hasBottomRetryCta = !picker.isLoadingSources && picker.selectableGroups.isEmpty()
 
+    val visibleNotice = notice?.takeUnless { n ->
+        !picker.error.isNullOrBlank() && n.message.trim() == picker.error.trim()
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -2080,16 +2034,40 @@ internal fun ManualSourcePickerSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+        FloatingNotice(visibleNotice, onDismissNotice)
+        SheetList(contentKey = picker.targetKey to picker.error) {
+            sheetSection {
+                if (picker.error != null) {
+                    Surface(
+                        color = colors.crimsonSurface,
+                        shape = SoulbeetShapes.md,
+                        border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.4f)),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = picker.error,
+                                style = type.bodySm,
+                                color = colors.crimsonText,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (!hasBottomRetryCta) {
+                                TextButton(
+                                    onClick = onRetrySearch,
+                                    enabled = !picker.isLoadingSources && !picker.isSubmitting,
+                                ) {
+                                    Text(stringResource(R.string.android_search_search_again), style = type.bodySm, color = colors.crimsonText)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -2139,37 +2117,6 @@ internal fun ManualSourcePickerSheet(
                     }
                 }
 
-                if (picker.error != null) {
-                    Surface(
-                        color = colors.crimsonSurface,
-                        shape = SoulbeetShapes.md,
-                        border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.4f)),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = picker.error,
-                                style = type.bodySm,
-                                color = colors.crimsonText,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (!hasBottomRetryCta) {
-                                TextButton(
-                                    onClick = onRetrySearch,
-                                    enabled = !picker.isLoadingSources && !picker.isSubmitting,
-                                ) {
-                                    Text(stringResource(R.string.android_search_search_again), style = type.bodySm, color = colors.crimsonText)
-                                }
-                            }
-                        }
-                    }
-                }
-
                 if (picker.isLoadingSources) {
                     Row(
                         modifier = Modifier
@@ -2192,91 +2139,79 @@ internal fun ManualSourcePickerSheet(
                 }
 
                 HorizontalDivider(color = colors.borderSubtle)
+            }
 
-                when {
-                    picker.selectableGroups.isNotEmpty() -> {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f, fill = false)
-                                .heightIn(max = 400.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            itemsIndexed(
-                                picker.selectableGroups,
-                                key = { idx, g -> "msp_${idx}_${g.source}_${g.groupId}" },
-                            ) { _, group ->
-                                ManualSourceGroupCard(
-                                    group = group,
-                                    fallbackTitle = picker.title,
-                                    isSubmitting = picker.isSubmitting,
-                                    onSelect = { onSelectGroup(group) },
-                                )
-                            }
-                        }
+            when {
+                picker.selectableGroups.isNotEmpty() -> {
+                    itemsIndexed(
+                        picker.selectableGroups,
+                        key = { idx, g -> "msp_${idx}_${g.source}_${g.groupId}" },
+                    ) { _, group ->
+                        ManualSourceGroupCard(
+                            group = group,
+                            fallbackTitle = picker.title,
+                            isSubmitting = picker.isSubmitting,
+                            onSelect = { onSelectGroup(group) },
+                        )
                     }
+                }
 
-                    !picker.isLoadingSources && picker.previewCandidates.isNotEmpty() -> {
+                !picker.isLoadingSources && picker.previewCandidates.isNotEmpty() -> {
+                    item {
                         Text(
                             text = stringResource(R.string.android_search_previous_matches_upper),
                             style = type.monoXs,
                             color = colors.textMuted,
                         )
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f, fill = false)
-                                .heightIn(max = 320.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                    }
+                    itemsIndexed(
+                        picker.previewCandidates,
+                        key = { idx, c -> "mspc_${idx}_${c.source}_${c.groupId}" },
+                    ) { _, cand ->
+                        val trackCountText = formatSourceTrackCount(
+                            itemCount = cand.itemCount.toInt(),
+                            expectedCount = cand.expectedCount?.toInt(),
+                        )
+                        val sizeText = formatSourceSize(cand.totalSize.toLong())
+                        val friendlySource = formatFriendlySourceLabel(cand.source, cand.backend)
+                        val meta = listOfNotNull(
+                            normalizeQualityBadge(cand.quality),
+                            trackCountText,
+                            sizeText,
+                            friendlySource,
+                        ).joinToString(" · ")
+                        Surface(
+                            color = colors.surface,
+                            shape = SoulbeetShapes.md,
+                            border = BorderStroke(1.dp, colors.borderSubtle),
+                            modifier = Modifier.alpha(0.75f),
                         ) {
-                            itemsIndexed(
-                                picker.previewCandidates,
-                                key = { idx, c -> "mspc_${idx}_${c.source}_${c.groupId}" },
-                            ) { _, cand ->
-                                val trackCountText = formatSourceTrackCount(
-                                    itemCount = cand.itemCount.toInt(),
-                                    expectedCount = cand.expectedCount?.toInt(),
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    text = cand.title.ifBlank { picker.title },
+                                    style = type.body,
+                                    color = colors.textPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
-                                val sizeText = formatSourceSize(cand.totalSize.toLong())
-                                val friendlySource = formatFriendlySourceLabel(cand.source, cand.backend)
-                                val meta = listOfNotNull(
-                                    normalizeQualityBadge(cand.quality),
-                                    trackCountText,
-                                    sizeText,
-                                    friendlySource,
-                                ).joinToString(" · ")
-                                Surface(
-                                    color = colors.surface,
-                                    shape = SoulbeetShapes.md,
-                                    border = BorderStroke(1.dp, colors.borderSubtle),
-                                    modifier = Modifier.alpha(0.75f),
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                                    ) {
-                                        Text(
-                                            text = cand.title.ifBlank { picker.title },
-                                            style = type.body,
-                                            color = colors.textPrimary,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (meta.isNotEmpty()) {
-                                            Text(
-                                                text = meta,
-                                                style = type.monoXs,
-                                                color = colors.textMuted,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
+                                if (meta.isNotEmpty()) {
+                                    Text(
+                                        text = meta,
+                                        style = type.monoXs,
+                                        color = colors.textMuted,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
                         }
+                    }
+                    item {
                         OutlinedButton(
                             onClick = onRetrySearch,
                             enabled = !picker.isSubmitting,
@@ -2289,45 +2224,33 @@ internal fun ManualSourcePickerSheet(
                             Text(stringResource(R.string.android_search_search_sources_again), style = type.body, color = colors.textPrimary)
                         }
                     }
+                }
 
-                    !picker.isLoadingSources -> {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 16.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                !picker.isLoadingSources -> item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.android_search_no_sources),
+                            style = type.bodySm,
+                            color = colors.textMuted,
+                            textAlign = TextAlign.Center,
+                        )
+                        OutlinedButton(
+                            onClick = onRetrySearch,
+                            shape = SoulbeetShapes.full,
+                            border = BorderStroke(1.dp, colors.borderDefault),
+                            modifier = Modifier.heightIn(min = 44.dp),
                         ) {
-                            Text(
-                                text = stringResource(R.string.android_search_no_sources),
-                                style = type.bodySm,
-                                color = colors.textMuted,
-                                textAlign = TextAlign.Center,
-                            )
-                            OutlinedButton(
-                                onClick = onRetrySearch,
-                                shape = SoulbeetShapes.full,
-                                border = BorderStroke(1.dp, colors.borderDefault),
-                                modifier = Modifier.heightIn(min = 44.dp),
-                            ) {
-                                Text(stringResource(R.string.android_search_search_sources_again), style = type.bodySm, color = colors.textPrimary)
-                            }
+                            Text(stringResource(R.string.android_search_search_sources_again), style = type.bodySm, color = colors.textPrimary)
                         }
                     }
                 }
             }
-
-            val visibleNotice = notice?.takeUnless { n ->
-                !picker.error.isNullOrBlank() && n.message.trim() == picker.error.trim()
-            }
-            SheetNoticeBanner(
-                notice = visibleNotice,
-                onDismiss = onDismissNotice,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .imePadding(),
-            )
         }
     }
 }

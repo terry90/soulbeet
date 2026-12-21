@@ -78,7 +78,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -121,6 +120,7 @@ import org.soulbeet.app.ui.components.PlaybackSeekBar
 import org.soulbeet.app.ui.components.SeamLightBar
 import org.soulbeet.app.ui.components.SoulbeetPixelLogo
 import org.soulbeet.app.ui.components.TrackArtwork
+import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.UndoDropSnackbar
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.screens.AddToPlaylistSheet
@@ -310,8 +310,6 @@ private fun MainStudioShell(
     vibeStudioState: org.soulbeet.app.data.VibeStudioUiState,
     viewModel: MainViewModel,
 ) {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
     val context = LocalContext.current
     val hasMiniPlayer = state.effectivePlayback.currentTrackId != null || state.isRemoteControlling
     val hasOpenOverlay = vibeStudioState.hasOpenModal ||
@@ -394,28 +392,6 @@ private fun MainStudioShell(
                         onUndo = viewModel::undoPendingDrop,
                         modifier = Modifier.windowInsetsPadding(safeEdges).padding(bottom = 8.dp),
                     )
-                } else if (state.notice != null) {
-                    val notice = state.notice
-                    Surface(
-                        onClick = viewModel::dismissNotice,
-                        color = if (notice.isError) colors.crimsonSurface.compositeOver(colors.canvas) else colors.surfaceHigh,
-                        shape = SoulbeetShapes.md,
-                        border = BorderStroke(
-                            1.dp,
-                            if (notice.isError) colors.crimsonText.copy(alpha = 0.5f) else colors.borderDefault,
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .windowInsetsPadding(safeEdges)
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = notice.message,
-                            style = type.bodySm,
-                            color = if (notice.isError) colors.crimsonText else colors.textPrimary,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        )
-                    }
                 }
 
                 StudioBottomPanel(
@@ -731,6 +707,7 @@ private fun MainStudioShell(
             onClaimActive = viewModel::claimActiveConnectDevice,
             onTransferTo = viewModel::transferPlaybackToDevice,
             onRenameDevice = viewModel::renameConnectDevice,
+            onDismissNotice = viewModel::dismissNotice,
         )
     }
 
@@ -973,6 +950,8 @@ private fun MainStudioShell(
             isOfflineOnly = state.config.offlineOnly,
             artAuthority = viewModel.artAuthority,
             onDismiss = viewModel::dismissTrackSoundSheet,
+            notice = state.notice,
+            onDismissNotice = viewModel::dismissNotice,
             onDriftFromSeed = viewModel::driftFromTrackSound,
             onPlaySimilarTrack = viewModel::playSimilarTrack,
             onPlaySimilarNext = viewModel::playSimilarTrackNext,
@@ -1112,6 +1091,10 @@ private fun MainStudioShell(
                 viewModel.createPlaylist(name = name, comment = comment, initialTrack = track)
             },
         )
+    }
+
+    if (!hasOpenOverlay && state.pendingDrop == null && state.foregroundShareBanner == null) {
+        FloatingNotice(state.notice, viewModel::dismissNotice)
     }
 
     state.foregroundShareBanner?.let { banner ->

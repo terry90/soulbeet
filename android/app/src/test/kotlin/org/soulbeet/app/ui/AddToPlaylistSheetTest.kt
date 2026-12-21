@@ -12,8 +12,11 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -24,6 +27,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.UiNotice
 import org.soulbeet.app.buildFallbackFfiTrack
 import org.soulbeet.app.theme.SoulbeetTheme
+import org.soulbeet.app.ui.components.NoticePosition
 import org.soulbeet.app.ui.screens.AddToPlaylistSheet
 import org.soulbeet.core.FfiPlaylist
 
@@ -64,7 +68,7 @@ class AddToPlaylistSheetTest {
                 )
             }
         }
-        compose.waitForIdle()
+        compose.focusSheet()
     }
 
     private fun tapLastPlaylist() {
@@ -73,8 +77,8 @@ class AddToPlaylistSheetTest {
         val bounds = row.getBoundsInRoot()
         assertEquals(row.getUnclippedBoundsInRoot(), bounds)
         notice.value?.let {
-            val banner = compose.onNodeWithText(it.message).assertIsDisplayed().getBoundsInRoot()
-            assertFalse("Notice $banner covers last row $bounds", banner.top < bounds.bottom && bounds.top < banner.bottom)
+            compose.onNodeWithText(it.message).assertIsDisplayed()
+            compose.assertNoticeAbove(row, it.isError)
         }
         row.performTouchInput { click() }
         compose.runOnIdle { assertEquals(listOf(last.id), selected) }
@@ -105,9 +109,42 @@ class AddToPlaylistSheetTest {
     }
 
     @Test
+    fun confirmationStaysBelowTheCutoutAsTheSheetOpens() {
+        val window = IntSize(780, 1688)
+        val message = IntSize(360, 124)
+        val position = NoticePosition(topInset = 90)
+        for (top in listOf(1600, 900, 480, 90)) {
+            val anchor = IntRect(0, top, window.width, window.height)
+            assertEquals(
+                IntOffset(210, 90),
+                position.calculatePosition(anchor, window, LayoutDirection.Ltr, message),
+            )
+        }
+    }
+
+    @Test
+    fun aNoticeCannotMoveTheLastRowWhileThePickerIsOpen() {
+        RuntimeEnvironment.setFontScale(1.5f)
+        loadPlaylists(24)
+        showPicker()
+        val name = playlists.value.last().name
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(name))
+        val row = compose.onNodeWithText(name)
+        val before = row.getBoundsInRoot()
+        val message = "Could not connect to the music server. ".repeat(4).trim()
+        compose.runOnIdle { notice.value = UiNotice(message, isError = true) }
+        val banner = compose.onNodeWithText(message).assertIsDisplayed()
+        assertEquals(before, row.getBoundsInRoot())
+        banner.performTouchInput { click() }
+        banner.assertDoesNotExist()
+        assertEquals(before, row.getBoundsInRoot())
+        tapLastPlaylist()
+    }
+
+    @Test
     fun queueConfirmationCannotCoverTheLastPlaylistEvenAtTheEndOfALongList() {
         loadPlaylists(24)
-        notice.value = UiNotice("Added \"Moth Lantern\" to queue")
+        notice.value = UiNotice("Added to queue", isConfirmation = true)
         showPicker()
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Playlist 23"))
         tapLastPlaylist()

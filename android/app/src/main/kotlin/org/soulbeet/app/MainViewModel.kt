@@ -2,6 +2,8 @@ package org.soulbeet.app
 
 import android.app.Application
 import android.net.Uri
+import android.os.Build
+import android.view.accessibility.AccessibilityManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.WorkManager
@@ -230,6 +232,7 @@ enum class ContainerKind {
 data class UiNotice(
     val message: String,
     val isError: Boolean = false,
+    val isConfirmation: Boolean = false,
 )
 
 typealias PinDownloadProgress = org.soulbeet.media.PinDownloadProgress
@@ -3913,10 +3916,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.isRemoteControlling) {
             val songIds = ready.mapNotNull { it.songId?.trim()?.takeIf(String::isNotEmpty) }
             remoteCommandSender(FfiConnectCommand.EnqueueNext(songIds))
-            showNotice(
-                if (songIds.size == 1) "Playing \"${ready.first().title}\" next"
-                else "Playing ${songIds.size} tracks next",
-            )
             return
         }
         val mySessionGen = sessionGen.get()
@@ -3965,10 +3964,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.isRemoteControlling) {
             val songIds = ready.mapNotNull { it.songId?.trim()?.takeIf(String::isNotEmpty) }
             remoteCommandSender(FfiConnectCommand.EnqueueLast(songIds))
-            showNotice(
-                if (songIds.size == 1) "Added \"${ready.first().title}\" to queue"
-                else "Added ${songIds.size} tracks to queue",
-            )
             return
         }
         val mySessionGen = sessionGen.get()
@@ -4048,7 +4043,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (track.status != FfiShareBatchTrackStatus.READY) return
         if (_uiState.value.isRemoteControlling) {
             remoteCommandSender(FfiConnectCommand.EnqueueNext(listOf(songId)))
-            showNotice("Playing \"${track.title}\" next")
             return
         }
         val mySessionGen = sessionGen.get()
@@ -4086,7 +4080,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (track.status != FfiShareBatchTrackStatus.READY) return
         if (_uiState.value.isRemoteControlling) {
             remoteCommandSender(FfiConnectCommand.EnqueueLast(listOf(songId)))
-            showNotice("Added \"${track.title}\" to queue")
             return
         }
         val mySessionGen = sessionGen.get()
@@ -4611,13 +4604,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             remoteCommandSender(FfiConnectCommand.EnqueueNext(tracks.map { it.id }))
         } else {
             enqueueTracksNextLocalAction(tracks, _uiState.value.offlineTrackIds, sourceLabel)
+            confirmQueueAction(tracks.size, playNext = true)
         }
-        val message = if (tracks.size == 1) {
-            "Playing \"${tracks.first().title}\" next"
-        } else {
-            "Playing ${tracks.size} tracks next"
-        }
-        showNotice(message)
     }
 
     fun enqueueTracksLast(tracks: List<FfiTrack>, sourceLabel: String = "Queue") {
@@ -4626,13 +4614,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             remoteCommandSender(FfiConnectCommand.EnqueueLast(tracks.map { it.id }))
         } else {
             enqueueTracksLastLocalAction(tracks, _uiState.value.offlineTrackIds, sourceLabel)
+            confirmQueueAction(tracks.size, playNext = false)
         }
-        val message = if (tracks.size == 1) {
-            "Added \"${tracks.first().title}\" to queue"
+    }
+
+    private fun confirmQueueAction(count: Int, playNext: Boolean) {
+        val context = LocalizedContext.wrapSaved(appContext)
+        val message = if (count == 1) {
+            context.getString(if (playNext) R.string.share_playing_next_single else R.string.share_added_queue_single)
         } else {
-            "Added ${tracks.size} tracks to queue"
+            val label = if (playNext) R.plurals.share_added_n_up_next else R.plurals.share_added_n_queue
+            context.resources.getQuantityString(label, count, count)
         }
-        showNotice(message)
+        showConfirmation(message)
     }
 
     fun startTrackRadioForTrack(track: FfiTrack) {
@@ -9254,6 +9248,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openAddToPlaylist(track: FfiTrack) {
+        if (_uiState.value.notice?.isConfirmation == true) dismissNotice()
         _uiState.update { it.copy(addToPlaylistTrack = track) }
     }
 
@@ -9293,13 +9288,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 addToPlaylistTrack = if (initialTrack != null) null else it.addToPlaylistTrack,
                             )
                         }
+                        showConfirmation(
+                            LocalizedContext.wrapSaved(appContext).getString(R.string.library_created_playlist_toast, created.name),
+                        )
                         syncAndRefreshPlaylists()
-                        val msg = if (initialTrack != null) {
-                            "Created \"${created.name}\" with \"${initialTrack.title}\""
-                        } else {
-                            "Created playlist \"${created.name}\""
-                        }
-                        showNotice(msg)
                     },
                     onFailure = { err ->
                         showNotice(err.localizedMessage ?: "Failed to create playlist", isError = true)
@@ -9459,8 +9451,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 result.fold(
                     onSuccess = {
                         _uiState.update { it.copy(addToPlaylistTrack = null) }
+                        showConfirmation(
+                            LocalizedContext.wrapSaved(appContext).getString(R.string.library_added_to_playlist_toast, playlist.name),
+                        )
                         syncAndRefreshPlaylists(reloadContainerPlaylistId = playlist.id)
-                        showNotice("Added \"${track.title}\" to \"${playlist.name}\"")
                     },
                     onFailure = { err ->
                         showNotice(err.localizedMessage ?: "Failed to add track to playlist", isError = true)
@@ -9812,9 +9806,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
             runCatching { core.connectSendCommand(targetId, command) }
                 .onSuccess {
-                    if (successNotice != null) {
-                        withContext(Dispatchers.Main) {
-                            showNotice(successNotice.replace("{device}", deviceName))
+                    withContext(Dispatchers.Main) {
+                        when (command) {
+                            is FfiConnectCommand.EnqueueNext -> confirmQueueAction(command.songIds.size, playNext = true)
+                            is FfiConnectCommand.EnqueueLast -> confirmQueueAction(command.songIds.size, playNext = false)
+                            else -> successNotice?.let { showNotice(it.replace("{device}", deviceName)) }
                         }
                     }
                 }
@@ -11431,13 +11427,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(notice = null) }
     }
 
+    private fun showConfirmation(message: String) {
+        postNotice(UiNotice(message, isConfirmation = true), CONFIRMATION_DURATION_MS)
+    }
+
     private fun showNotice(message: String, isError: Boolean = false) {
+        postNotice(UiNotice(message, isError = isError), if (isError) ERROR_NOTICE_DURATION_MS else INFO_NOTICE_DURATION_MS)
+    }
+
+    private fun postNotice(next: UiNotice, durationMs: Long) {
         bannerClearJob?.cancel()
-        val next = UiNotice(message = message, isError = isError)
         _uiState.update { it.copy(notice = next) }
-        val durationMs = if (isError) ERROR_NOTICE_DURATION_MS else INFO_NOTICE_DURATION_MS
+        val timeout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appContext.getSystemService(AccessibilityManager::class.java)
+                ?.getRecommendedTimeoutMillis(durationMs.toInt(), AccessibilityManager.FLAG_CONTENT_TEXT)
+                ?.toLong() ?: durationMs
+        } else {
+            durationMs
+        }
         bannerClearJob = viewModelScope.launch {
-            delay(durationMs)
+            delay(timeout)
             _uiState.update { if (it.notice == next) it.copy(notice = null) else it }
         }
     }
@@ -11578,6 +11587,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
+        private const val CONFIRMATION_DURATION_MS = 1_800L
         private const val INFO_NOTICE_DURATION_MS = 3_000L
         private const val ERROR_NOTICE_DURATION_MS = 4_500L
         private const val LOCAL_SEARCH_DEBOUNCE_MS = 60L

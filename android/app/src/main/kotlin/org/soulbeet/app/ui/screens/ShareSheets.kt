@@ -10,14 +10,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -55,6 +54,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -90,9 +90,11 @@ import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ArtworkFallbackKind
 import org.soulbeet.app.ui.components.EqualWidthActions
-import org.soulbeet.app.ui.components.InlineSheetNotice
-import org.soulbeet.app.ui.components.SheetNoticeBanner
+import org.soulbeet.app.ui.components.FloatingNotice
+import org.soulbeet.app.ui.components.SheetContent
+import org.soulbeet.app.ui.components.SheetList
 import org.soulbeet.app.ui.components.TrackArtwork
+import org.soulbeet.app.ui.components.sheetSection
 import org.soulbeet.core.FfiShareBatchDetail
 import org.soulbeet.core.FfiShareBatchTrack
 import org.soulbeet.core.FfiShareBatchTrackStatus
@@ -177,34 +179,33 @@ internal fun ShareBottomSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding(),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+        FloatingNotice(notice, onDismissNotice)
+        val result = shareState.result
+        val chooseRecipients = result == null && !shareState.isLoadingRecipients &&
+            shareState.recipientsError == null && shareState.shareableTrackCount != 0 && shareState.recipients.isNotEmpty()
+        val shareableRecipients = shareState.recipients.filter { !it.alreadyHasAll() }
+        val summaries = remember(result) { result?.let { groupEntriesByRecipient(it.entries) }.orEmpty() }
+        // A completed share opens at the summary even if the last listener was selected.
+        val listState = key(shareState.target, result != null) { rememberLazyListState() }
+        SheetContent {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                // Header
-                ShareTargetHeader(target = shareState.target)
-
-                HorizontalDivider(color = colors.borderSubtle)
-
-                val result = shareState.result
+                sheetSection {
+                    ShareTargetHeader(target = shareState.target)
+                    HorizontalDivider(color = colors.borderSubtle)
+                }
                 when {
                     result != null -> {
-                        ShareResultContent(
-                            result = result,
-                            onDone = onDismiss,
-                        )
+                        item { ShareResultBanner(result) }
+                        items(summaries, key = { "res_${it.recipientUserId}" }) { summary ->
+                            ShareRecipientResult(summary)
+                        }
                     }
-
-                    shareState.isLoadingRecipients -> {
+                    shareState.isLoadingRecipients -> sheetSection {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -226,7 +227,7 @@ internal fun ShareBottomSheet(
                         }
                     }
 
-                    shareState.recipientsError != null -> {
+                    shareState.recipientsError != null -> sheetSection {
                         Surface(
                             color = colors.crimsonSurface,
                             shape = SoulbeetShapes.md,
@@ -260,7 +261,7 @@ internal fun ShareBottomSheet(
                         }
                     }
 
-                    shareState.shareableTrackCount == 0 -> {
+                    shareState.shareableTrackCount == 0 -> sheetSection {
                         val blockedTitle = stringResource(
                             when (shareState.target) {
                                 is ShareTarget.Album -> R.string.android_share_cannot_album
@@ -310,7 +311,7 @@ internal fun ShareBottomSheet(
                         }
                     }
 
-                    shareState.recipients.isEmpty() -> {
+                    shareState.recipients.isEmpty() -> sheetSection {
                         Surface(
                             color = colors.surface,
                             shape = SoulbeetShapes.md,
@@ -339,293 +340,236 @@ internal fun ShareBottomSheet(
                             )
                         }
                     }
-
                     else -> {
-                        val shareableRecipients = shareState.recipients.filter { !it.alreadyHasAll() }
                         val allSelected = shareableRecipients.isNotEmpty() &&
                             shareableRecipients.all { it.userId in shareState.selectedRecipientIds }
-                        val everyoneHasIt = shareableRecipients.isEmpty()
-
-                        if (shareState.unshareableTrackCount > 0) {
-                            val skipped = shareState.unshareableTrackCount
-                            val detail = shareState.blockedMessage
-                                ?.takeIf { it.isNotBlank() }
-                                ?: stringResource(R.string.android_share_skipped_fallback)
-                            Surface(
-                                color = colors.goldSurface,
-                                shape = SoulbeetShapes.md,
-                                border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.45f)),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
+                        if (shareState.submitError != null && shareState.submitError != notice?.message) {
+                            item {
                                 Text(
-                                    text = pluralStringResource(
-                                        R.plurals.android_plural_share_skipped,
-                                        skipped,
-                                        skipped,
-                                        detail,
-                                    ),
+                                    text = shareState.submitError,
                                     style = type.bodySm,
-                                    color = colors.gold,
+                                    color = colors.crimsonText,
                                     modifier = Modifier.padding(12.dp),
                                 )
                             }
                         }
-
-                        if (shareableRecipients.size > 1) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.android_share_recipients_upper),
-                                    style = type.monoXs,
-                                    color = colors.textMuted,
-                                )
-                                TextButton(
-                                    onClick = {
-                                        if (allSelected) onClearRecipients() else onSelectAllRecipients()
-                                    },
-                                    enabled = !shareState.isSubmitting,
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) {
-                                    Text(
-                                        text = stringResource(
-                                            if (allSelected) {
-                                                R.string.android_share_clear_all
-                                            } else {
-                                                R.string.android_share_select_all
-                                            },
-                                        ),
-                                        style = type.bodySm,
-                                        color = if (shareState.isSubmitting) colors.textDisabled else colors.leafText,
-                                    )
-                                }
-                            }
-                        }
-
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 320.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            items(shareState.recipients, key = { "share_rec_${it.userId}" }) { recipient ->
-                                val alreadyHas = recipient.alreadyHasAll()
-                                val partialLabel = if (recipient.hasPartial()) {
-                                    stringResource(
-                                        R.string.android_share_has_of_total,
-                                        recipient.ownedTrackCount.toString(),
-                                        recipient.totalTrackCount.toString(),
-                                    )
-                                } else {
-                                    null
-                                }
-                                val isSelected = !alreadyHas && recipient.userId in shareState.selectedRecipientIds
+                        sheetSection {
+                            if (shareState.unshareableTrackCount > 0) {
+                                val skipped = shareState.unshareableTrackCount
+                                val detail = shareState.blockedMessage
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: stringResource(R.string.android_share_skipped_fallback)
                                 Surface(
-                                    onClick = { onToggleRecipient(recipient.userId) },
-                                    enabled = !shareState.isSubmitting && !alreadyHas,
-                                    color = when {
-                                        alreadyHas -> colors.surface.copy(alpha = 0.7f)
-                                        isSelected -> colors.leafSurface
-                                        else -> colors.surface
-                                    },
+                                    color = colors.goldSurface,
                                     shape = SoulbeetShapes.md,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isSelected) colors.leafSolid else colors.borderSubtle,
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 52.dp),
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    ) {
-                                        if (alreadyHas) {
-                                            Box(
-                                                modifier = Modifier.size(24.dp),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Check,
-                                                    contentDescription = stringResource(R.string.android_share_already_in_lib_cd),
-                                                    tint = colors.leafText,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                            }
-                                        } else {
-                                            Checkbox(
-                                                checked = isSelected,
-                                                onCheckedChange = null,
-                                                enabled = !shareState.isSubmitting,
-                                                colors = CheckboxDefaults.colors(
-                                                    checkedColor = colors.leafSolid,
-                                                    checkmarkColor = colors.leafInk,
-                                                    uncheckedColor = colors.borderStrong,
-                                                ),
-                                            )
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .size(32.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (isSelected) colors.leafSolid.copy(alpha = 0.22f)
-                                                    else colors.surfaceHigh,
-                                                ),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                text = recipient.username.trim().firstOrNull()?.uppercase() ?: "?",
-                                                style = type.monoSm,
-                                                color = if (isSelected) colors.leafText else colors.textSecondary,
-                                            )
-                                        }
-                                        Text(
-                                            text = recipient.username,
-                                            style = type.body,
-                                            color = if (alreadyHas) colors.textSecondary else colors.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        if (alreadyHas) {
-                                            Surface(
-                                                color = colors.surfaceHigh,
-                                                shape = SoulbeetShapes.full,
-                                                border = BorderStroke(1.dp, colors.borderDefault),
-                                            ) {
-                                                Text(
-                                                    text = stringResource(R.string.android_common_in_library_upper),
-                                                    style = type.monoXs,
-                                                    color = colors.textSecondary,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                                )
-                                            }
-                                        } else if (partialLabel != null) {
-                                            Surface(
-                                                color = colors.goldSurface,
-                                                shape = SoulbeetShapes.full,
-                                                border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.4f)),
-                                            ) {
-                                                Text(
-                                                    text = partialLabel,
-                                                    style = type.monoXs,
-                                                    color = colors.gold,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (everyoneHasIt) {
-                            Text(
-                                text = stringResource(
-                                    when (shareState.target) {
-                                        is ShareTarget.Album -> R.string.android_share_everyone_has_album
-                                        is ShareTarget.Track -> R.string.android_share_everyone_has_track
-                                    },
-                                ),
-                                style = type.bodySm,
-                                color = colors.textSecondary,
-                            )
-                            OutlinedButton(
-                                onClick = onDismiss,
-                                shape = SoulbeetShapes.full,
-                                border = BorderStroke(1.dp, colors.borderDefault),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.android_common_close),
-                                    style = type.body,
-                                    color = colors.textPrimary,
-                                )
-                            }
-                        } else {
-                            if (shareState.submitError != null) {
-                                Surface(
-                                    color = colors.crimsonSurface,
-                                    shape = SoulbeetShapes.md,
-                                    border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
+                                    border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.45f)),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Text(
-                                        text = shareState.submitError,
+                                        text = pluralStringResource(
+                                            R.plurals.android_plural_share_skipped,
+                                            skipped,
+                                            skipped,
+                                            detail,
+                                        ),
                                         style = type.bodySm,
-                                        color = colors.crimsonText,
+                                        color = colors.gold,
                                         modifier = Modifier.padding(12.dp),
                                     )
                                 }
                             }
 
-                            val selectedCount = shareState.selectedRecipientIds.size
-                            val ctaLabel = if (selectedCount == 0) {
-                                stringResource(R.string.android_common_share)
-                            } else {
-                                pluralStringResource(
-                                    R.plurals.android_plural_share_with_users,
-                                    selectedCount,
-                                    selectedCount,
-                                )
+                            if (shareableRecipients.size > 1) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.android_share_recipients_upper),
+                                        style = type.monoXs,
+                                        color = colors.textMuted,
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            if (allSelected) onClearRecipients() else onSelectAllRecipients()
+                                        },
+                                        enabled = !shareState.isSubmitting,
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(
+                                                if (allSelected) {
+                                                    R.string.android_share_clear_all
+                                                } else {
+                                                    R.string.android_share_select_all
+                                                },
+                                            ),
+                                            style = type.bodySm,
+                                            color = if (shareState.isSubmitting) colors.textDisabled else colors.leafText,
+                                        )
+                                    }
+                                }
                             }
-
-                            Button(
-                                onClick = onSubmitShare,
-                                enabled = selectedCount > 0 && !shareState.isSubmitting,
-                                shape = SoulbeetShapes.full,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = colors.leafSolid,
-                                    contentColor = colors.leafInk,
-                                    disabledContainerColor = colors.surface,
-                                    disabledContentColor = colors.textDisabled,
+                        }
+                        items(shareState.recipients, key = { "share_rec_${it.userId}" }) { recipient ->
+                            val alreadyHas = recipient.alreadyHasAll()
+                            val partialLabel = if (recipient.hasPartial()) {
+                                stringResource(
+                                    R.string.android_share_has_of_total,
+                                    recipient.ownedTrackCount.toString(),
+                                    recipient.totalTrackCount.toString(),
+                                )
+                            } else {
+                                null
+                            }
+                            val isSelected = !alreadyHas && recipient.userId in shareState.selectedRecipientIds
+                            Surface(
+                                onClick = { onToggleRecipient(recipient.userId) },
+                                enabled = !shareState.isSubmitting && !alreadyHas,
+                                color = when {
+                                    alreadyHas -> colors.surface.copy(alpha = 0.7f)
+                                    isSelected -> colors.leafSurface
+                                    else -> colors.surface
+                                },
+                                shape = SoulbeetShapes.md,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) colors.leafSolid else colors.borderSubtle,
                                 ),
-                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 48.dp),
+                                    .heightIn(min = 52.dp),
                             ) {
-                                if (shareState.isSubmitting) {
-                                    CircularProgressIndicator(
-                                        color = colors.leafInk,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(18.dp),
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    if (alreadyHas) {
+                                        Box(
+                                            modifier = Modifier.size(24.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Check,
+                                                contentDescription = stringResource(R.string.android_share_already_in_lib_cd),
+                                                tint = colors.leafText,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    } else {
+                                        Checkbox(
+                                            checked = isSelected,
+                                            onCheckedChange = null,
+                                            enabled = !shareState.isSubmitting,
+                                            colors = CheckboxDefaults.colors(
+                                                checkedColor = colors.leafSolid,
+                                                checkmarkColor = colors.leafInk,
+                                                uncheckedColor = colors.borderStrong,
+                                            ),
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (isSelected) colors.leafSolid.copy(alpha = 0.22f)
+                                                else colors.surfaceHigh,
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = recipient.username.trim().firstOrNull()?.uppercase() ?: "?",
+                                            style = type.monoSm,
+                                            color = if (isSelected) colors.leafText else colors.textSecondary,
+                                        )
+                                    }
+                                    Text(
+                                        text = recipient.username,
+                                        style = type.body,
+                                        color = if (alreadyHas) colors.textSecondary else colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
                                     )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(text = stringResource(R.string.android_share_sharing), style = type.body)
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Filled.Share,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
+                                    if (alreadyHas) {
+                                        Surface(
+                                            color = colors.surfaceHigh,
+                                            shape = SoulbeetShapes.full,
+                                            border = BorderStroke(1.dp, colors.borderDefault),
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.android_common_in_library_upper),
+                                                style = type.monoXs,
+                                                color = colors.textSecondary,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            )
+                                        }
+                                    } else if (partialLabel != null) {
+                                        Surface(
+                                            color = colors.goldSurface,
+                                            shape = SoulbeetShapes.full,
+                                            border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.4f)),
+                                        ) {
+                                            Text(
+                                                text = partialLabel,
+                                                style = type.monoXs,
+                                                color = colors.gold,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (shareableRecipients.isEmpty()) {
+                            sheetSection {
+                                Text(
+                                    text = stringResource(
+                                        when (shareState.target) {
+                                            is ShareTarget.Album -> R.string.android_share_everyone_has_album
+                                            is ShareTarget.Track -> R.string.android_share_everyone_has_track
+                                        },
+                                    ),
+                                    style = type.bodySm,
+                                    color = colors.textSecondary,
+                                )
+                                OutlinedButton(
+                                    onClick = onDismiss,
+                                    shape = SoulbeetShapes.full,
+                                    border = BorderStroke(1.dp, colors.borderDefault),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.android_common_close),
+                                        style = type.body,
+                                        color = colors.textPrimary,
                                     )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(text = ctaLabel, style = type.body)
                                 }
                             }
                         }
                     }
                 }
             }
-
-            SheetNoticeBanner(
-                notice = notice,
-                onDismiss = onDismissNotice,
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
+            if (result != null || (chooseRecipients && shareableRecipients.isNotEmpty())) {
+                Box(Modifier.padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 16.dp)) {
+                    if (result != null) {
+                        ShareDoneButton(onDismiss)
+                    } else {
+                        ShareSubmitButton(shareState, onSubmitShare)
+                    }
+                }
+            }
         }
     }
 }
@@ -700,13 +644,59 @@ private fun ShareTargetHeader(target: ShareTarget) {
 }
 
 @Composable
-private fun ShareResultContent(
-    result: FfiShareTracksResponse,
-    onDone: () -> Unit,
-) {
+private fun ShareSubmitButton(shareState: ShareSheetUiState, onSubmitShare: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    val recipientSummaries = remember(result.entries) { groupEntriesByRecipient(result.entries) }
+    val selectedCount = shareState.selectedRecipientIds.size
+    val ctaLabel = if (selectedCount == 0) {
+        stringResource(R.string.android_common_share)
+    } else {
+        pluralStringResource(
+            R.plurals.android_plural_share_with_users,
+            selectedCount,
+            selectedCount,
+        )
+    }
+
+    Button(
+        onClick = onSubmitShare,
+        enabled = selectedCount > 0 && !shareState.isSubmitting,
+        shape = SoulbeetShapes.full,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = colors.leafSolid,
+            contentColor = colors.leafInk,
+            disabledContainerColor = colors.surface,
+            disabledContentColor = colors.textDisabled,
+        ),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
+    ) {
+        if (shareState.isSubmitting) {
+            CircularProgressIndicator(
+                color = colors.leafInk,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(text = stringResource(R.string.android_share_sharing), style = type.body)
+        } else {
+            Icon(
+                imageVector = Icons.Filled.Share,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(text = ctaLabel, style = type.body)
+        }
+    }
+}
+
+@Composable
+private fun ShareResultBanner(result: FfiShareTracksResponse) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
 
     val allFailed = result.failedCount > 0uL &&
         result.sharedCount == 0uL &&
@@ -793,101 +783,100 @@ private fun ShareResultContent(
             }
         }
     }
+}
 
-    if (recipientSummaries.isNotEmpty()) {
-        LazyColumn(
+@Composable
+private fun ShareRecipientResult(summary: RecipientResultSummary) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    val (badgeLabel, badgeBg, badgeFg) = when {
+        summary.failedCount > 0 && summary.sharedCount == 0 && summary.existingCount == 0 ->
+            Triple(stringResource(R.string.android_share_status_failed), colors.crimsonSurface, colors.crimsonText)
+        summary.failedCount > 0 ->
+            Triple(stringResource(R.string.android_share_status_partial), colors.goldSurface, colors.gold)
+        summary.sharedCount > 0 ->
+            Triple(stringResource(R.string.android_share_status_shared), colors.leafSurface, colors.leafText)
+        else ->
+            Triple(stringResource(R.string.android_common_in_library_upper), colors.surfaceHigh, colors.textSecondary)
+    }
+
+    Surface(
+        color = colors.surface,
+        shape = SoulbeetShapes.md,
+        border = BorderStroke(1.dp, colors.borderSubtle),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 300.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            items(recipientSummaries, key = { "res_${it.recipientUserId}" }) { summary ->
-                val (badgeLabel, badgeBg, badgeFg) = when {
-                    summary.failedCount > 0 && summary.sharedCount == 0 && summary.existingCount == 0 ->
-                        Triple(stringResource(R.string.android_share_status_failed), colors.crimsonSurface, colors.crimsonText)
-                    summary.failedCount > 0 ->
-                        Triple(stringResource(R.string.android_share_status_partial), colors.goldSurface, colors.gold)
-                    summary.sharedCount > 0 ->
-                        Triple(stringResource(R.string.android_share_status_shared), colors.leafSurface, colors.leafText)
-                    else ->
-                        Triple(stringResource(R.string.android_common_in_library_upper), colors.surfaceHigh, colors.textSecondary)
-                }
-
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = summary.recipientUsername,
+                    style = type.body,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
                 Surface(
-                    color = colors.surface,
-                    shape = SoulbeetShapes.md,
-                    border = BorderStroke(1.dp, colors.borderSubtle),
-                    modifier = Modifier.fillMaxWidth(),
+                    color = badgeBg,
+                    shape = SoulbeetShapes.full,
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = summary.recipientUsername,
-                                style = type.body,
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Surface(
-                                color = badgeBg,
-                                shape = SoulbeetShapes.full,
-                            ) {
-                                Text(
-                                    text = badgeLabel,
-                                    style = type.monoXs,
-                                    color = badgeFg,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                )
-                            }
-                        }
+                    Text(
+                        text = badgeLabel,
+                        style = type.monoXs,
+                        color = badgeFg,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
 
-                        val totalRows = summary.sharedCount + summary.existingCount + summary.failedCount
-                        if (totalRows > 1 || !summary.linkMode.isNullOrBlank()) {
-                            val parts = buildList {
-                                if (totalRows > 1) {
-                                    if (summary.sharedCount > 0) add(stringResource(R.string.android_share_summary_shared, summary.sharedCount))
-                                    if (summary.existingCount > 0) add(stringResource(R.string.android_share_summary_existing, summary.existingCount))
-                                    if (summary.failedCount > 0) add(stringResource(R.string.android_share_summary_failed, summary.failedCount))
-                                }
-                                summary.linkMode?.takeIf { it.isNotBlank() }?.let {
-                                    add(formatShareLinkMode(it))
-                                }
-                            }
-                            if (parts.isNotEmpty()) {
-                                Text(
-                                    text = parts.joinToString(" · "),
-                                    style = type.monoXs,
-                                    color = colors.textMuted,
-                                )
-                            }
-                        }
-
-                        if (!summary.firstError.isNullOrBlank()) {
-                            Text(
-                                text = summary.firstError,
-                                style = type.bodySm,
-                                color = colors.crimsonText,
-                            )
-                        }
+            val totalRows = summary.sharedCount + summary.existingCount + summary.failedCount
+            if (totalRows > 1 || !summary.linkMode.isNullOrBlank()) {
+                val parts = buildList {
+                    if (totalRows > 1) {
+                        if (summary.sharedCount > 0) add(stringResource(R.string.android_share_summary_shared, summary.sharedCount))
+                        if (summary.existingCount > 0) add(stringResource(R.string.android_share_summary_existing, summary.existingCount))
+                        if (summary.failedCount > 0) add(stringResource(R.string.android_share_summary_failed, summary.failedCount))
+                    }
+                    summary.linkMode?.takeIf { it.isNotBlank() }?.let {
+                        add(formatShareLinkMode(it))
                     }
                 }
+                if (parts.isNotEmpty()) {
+                    Text(
+                        text = parts.joinToString(" · "),
+                        style = type.monoXs,
+                        color = colors.textMuted,
+                    )
+                }
+            }
+
+            if (!summary.firstError.isNullOrBlank()) {
+                Text(
+                    text = summary.firstError,
+                    style = type.bodySm,
+                    color = colors.crimsonText,
+                )
             }
         }
     }
+}
 
+@Composable
+private fun ShareDoneButton(onDone: () -> Unit) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
     Button(
         onClick = onDone,
         shape = SoulbeetShapes.full,
@@ -932,19 +921,9 @@ internal fun ShareHistorySheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding(),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+        FloatingNotice(notice, onDismissNotice)
+        SheetList(contentKey = historyState.direction) {
+            sheetSection {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1017,112 +996,99 @@ internal fun ShareHistorySheet(
                 }
 
                 HorizontalDivider(color = colors.borderSubtle)
+            }
 
-                when {
-                    historyState.isLoading && historyState.entries.isEmpty() -> {
-                        Row(
+            when {
+                historyState.isLoading && historyState.entries.isEmpty() -> sheetSection {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 28.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            color = colors.leafSolid,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = stringResource(R.string.android_share_loading_history),
+                            style = type.bodySm,
+                            color = colors.textSecondary,
+                        )
+                    }
+                }
+
+                historyState.error != null -> sheetSection {
+                    Surface(
+                        color = colors.crimsonSurface,
+                        shape = SoulbeetShapes.md,
+                        border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 28.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            CircularProgressIndicator(
-                                color = colors.leafSolid,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(Modifier.width(10.dp))
                             Text(
-                                text = stringResource(R.string.android_share_loading_history),
+                                text = historyState.error,
                                 style = type.bodySm,
-                                color = colors.textSecondary,
+                                color = colors.crimsonText,
                             )
-                        }
-                    }
-
-                    historyState.error != null -> {
-                        Surface(
-                            color = colors.crimsonSurface,
-                            shape = SoulbeetShapes.md,
-                            border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            OutlinedButton(
+                                onClick = onRefresh,
+                                shape = SoulbeetShapes.full,
+                                border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.45f)),
+                                modifier = Modifier.heightIn(min = 48.dp),
                             ) {
                                 Text(
-                                    text = historyState.error,
+                                    text = stringResource(R.string.android_common_retry),
                                     style = type.bodySm,
-                                    color = colors.crimsonText,
-                                )
-                                OutlinedButton(
-                                    onClick = onRefresh,
-                                    shape = SoulbeetShapes.full,
-                                    border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.45f)),
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.android_common_retry),
-                                        style = type.bodySm,
-                                        color = colors.textPrimary,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    historyState.entries.isEmpty() -> {
-                        val emptyText = stringResource(
-                            when (historyState.direction) {
-                                FfiShareDirection.ALL -> R.string.android_share_empty_all
-                                FfiShareDirection.INCOMING -> R.string.android_share_empty_received
-                                FfiShareDirection.OUTGOING -> R.string.android_share_empty_sent
-                            },
-                        )
-                        Surface(
-                            color = colors.surface,
-                            shape = SoulbeetShapes.md,
-                            border = BorderStroke(1.dp, colors.borderSubtle),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = emptyText,
-                                style = type.bodySm,
-                                color = colors.textSecondary,
-                                modifier = Modifier.padding(16.dp),
-                            )
-                        }
-                    }
-
-                    else -> {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 420.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            items(historyState.entries, key = { "sh_${it.id}" }) { entry ->
-                                ShareHistoryCard(
-                                    entry = entry,
-                                    direction = historyState.direction,
-                                    currentUsername = currentUsername,
-                                    onOpen = { onOpenEntry(entry) },
+                                    color = colors.textPrimary,
                                 )
                             }
                         }
                     }
                 }
-            }
 
-            SheetNoticeBanner(
-                notice = notice,
-                onDismiss = onDismissNotice,
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
+                historyState.entries.isEmpty() -> sheetSection {
+                    val emptyText = stringResource(
+                        when (historyState.direction) {
+                            FfiShareDirection.ALL -> R.string.android_share_empty_all
+                            FfiShareDirection.INCOMING -> R.string.android_share_empty_received
+                            FfiShareDirection.OUTGOING -> R.string.android_share_empty_sent
+                        },
+                    )
+                    Surface(
+                        color = colors.surface,
+                        shape = SoulbeetShapes.md,
+                        border = BorderStroke(1.dp, colors.borderSubtle),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = emptyText,
+                            style = type.bodySm,
+                            color = colors.textSecondary,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    }
+                }
+
+                else -> {
+                    items(historyState.entries, key = { "sh_${it.id}" }) { entry ->
+                        ShareHistoryCard(
+                            entry = entry,
+                            direction = historyState.direction,
+                            currentUsername = currentUsername,
+                            onOpen = { onOpenEntry(entry) },
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -1434,19 +1400,9 @@ internal fun NotificationsInboxSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding(),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+        FloatingNotice(notice, onDismissNotice)
+        SheetList {
+            sheetSection {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1501,124 +1457,111 @@ internal fun NotificationsInboxSheet(
                 }
 
                 HorizontalDivider(color = colors.borderSubtle)
+            }
 
-                when {
-                    inboxState.isLoading && inboxState.items.isEmpty() -> {
-                        Row(
+            when {
+                inboxState.isLoading && inboxState.items.isEmpty() -> sheetSection {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 28.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            color = colors.leafSolid,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = stringResource(R.string.android_share_checking_shared),
+                            style = type.bodySm,
+                            color = colors.textSecondary,
+                        )
+                    }
+                }
+
+                inboxState.error != null && inboxState.items.isEmpty() -> sheetSection {
+                    Surface(
+                        color = colors.crimsonSurface,
+                        shape = SoulbeetShapes.md,
+                        border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 28.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            CircularProgressIndicator(
-                                color = colors.leafSolid,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(Modifier.width(10.dp))
                             Text(
-                                text = stringResource(R.string.android_share_checking_shared),
+                                text = inboxState.error,
                                 style = type.bodySm,
-                                color = colors.textSecondary,
+                                color = colors.crimsonText,
                             )
-                        }
-                    }
-
-                    inboxState.error != null && inboxState.items.isEmpty() -> {
-                        Surface(
-                            color = colors.crimsonSurface,
-                            shape = SoulbeetShapes.md,
-                            border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            OutlinedButton(
+                                onClick = onRefresh,
+                                shape = SoulbeetShapes.full,
+                                border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.45f)),
+                                modifier = Modifier.heightIn(min = 48.dp),
                             ) {
                                 Text(
-                                    text = inboxState.error,
+                                    text = stringResource(R.string.android_common_retry),
                                     style = type.bodySm,
-                                    color = colors.crimsonText,
-                                )
-                                OutlinedButton(
-                                    onClick = onRefresh,
-                                    shape = SoulbeetShapes.full,
-                                    border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.45f)),
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.android_common_retry),
-                                        style = type.bodySm,
-                                        color = colors.textPrimary,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    inboxState.items.isEmpty() -> {
-                        Surface(
-                            color = colors.surface,
-                            shape = SoulbeetShapes.md,
-                            border = BorderStroke(1.dp, colors.borderSubtle),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 28.dp, horizontal = 16.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.NotificationsNone,
-                                    contentDescription = null,
-                                    tint = colors.textMuted,
-                                    modifier = Modifier.size(28.dp),
-                                )
-                                Text(
-                                    text = stringResource(R.string.android_common_all_caught_up),
-                                    style = type.body,
                                     color = colors.textPrimary,
-                                )
-                                Text(
-                                    text = stringResource(R.string.android_share_inbox_empty_body),
-                                    style = type.bodySm,
-                                    color = colors.textSecondary,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
-                        }
-                    }
-
-                    else -> {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 460.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            items(inboxState.items, key = { "notif_${it.id}" }) { item ->
-                                NotificationInboxCard(
-                                    notification = item,
-                                    artAuthority = artAuthority,
-                                    onOpen = { onOpenNotification(item) },
-                                    onDismiss = { onDismissNotification(item.id) },
                                 )
                             }
                         }
                     }
                 }
-            }
 
-            SheetNoticeBanner(
-                notice = notice,
-                onDismiss = onDismissNotice,
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
+                inboxState.items.isEmpty() -> sheetSection {
+                    Surface(
+                        color = colors.surface,
+                        shape = SoulbeetShapes.md,
+                        border = BorderStroke(1.dp, colors.borderSubtle),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 28.dp, horizontal = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.NotificationsNone,
+                                contentDescription = null,
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(28.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.android_common_all_caught_up),
+                                style = type.body,
+                                color = colors.textPrimary,
+                            )
+                            Text(
+                                text = stringResource(R.string.android_share_inbox_empty_body),
+                                style = type.bodySm,
+                                color = colors.textSecondary,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                }
+
+                else -> {
+                    items(inboxState.items, key = { "notif_${it.id}" }) { item ->
+                        NotificationInboxCard(
+                            notification = item,
+                            artAuthority = artAuthority,
+                            onOpen = { onOpenNotification(item) },
+                            onDismiss = { onDismissNotification(item.id) },
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -1751,14 +1694,8 @@ internal fun SharedBatchSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = maxSheetHeight)
-                .navigationBarsPadding()
-                .imePadding(),
-        ) {
-            InlineSheetNotice(notice, onDismissNotice)
+        FloatingNotice(notice, onDismissNotice)
+        SheetContent(Modifier.heightIn(max = maxSheetHeight)) {
             val scrolling = if (detail == null) Modifier.verticalScroll(rememberScrollState()) else Modifier
             Column(
                 modifier = scrolling

@@ -978,6 +978,8 @@
     <string name="android_widget_tap_play_resume">Tippe auf Abspielen zum Fortsetzen</string>
     <string name="android_widget_your_library">Deine Mediathek</string>
     <string name="app_name">Soulbeet</string>
+    <string name="library_added_to_playlist_toast">Zu „%1$s“ hinzugefügt</string>
+    <string name="library_created_playlist_toast">Playlist „%1$s“ erstellt</string>
     <string name="settings_advanced_changed">Geänderte Einstellungen anzeigen</string>
     <string name="settings_advanced_mixes">Entdecken-Mixe</string>
     <string name="settings_advanced_queue">Warteschlange und Radio</string>
@@ -1019,6 +1021,16 @@
     <string name="settings_tab_general">Allgemein</string>
     <string name="settings_tab_library">Meine Mediathek</string>
     <string name="settings_tab_system">System</string>
+    <plurals name="share_added_n_queue">
+        <item quantity="one">%1$d Titel zur Warteschlange hinzugefügt</item>
+        <item quantity="other">%1$d Titel zur Warteschlange hinzugefügt</item>
+    </plurals>
+    <plurals name="share_added_n_up_next">
+        <item quantity="one">%1$d Titel als Nächstes hinzugefügt</item>
+        <item quantity="other">%1$d Titel als Nächstes hinzugefügt</item>
+    </plurals>
+    <string name="share_added_queue_single">Zur Warteschlange hinzugefügt</string>
+    <string name="share_playing_next_single">Läuft als Nächstes</string>
     <string name="share_target_label">In Soulbeet importieren</string>
     <plurals name="vibe_modal_song_count">
         <item quantity="one">%1$d Titel</item>

@@ -978,6 +978,8 @@
     <string name="android_widget_tap_play_resume">Tap Play to resume listening</string>
     <string name="android_widget_your_library">Your Library</string>
     <string name="app_name">Soulbeet</string>
+    <string name="library_added_to_playlist_toast">Added to \"%1$s\"</string>
+    <string name="library_created_playlist_toast">Created playlist \"%1$s\"</string>
     <string name="settings_advanced_changed">Show changed settings</string>
     <string name="settings_advanced_mixes">Discovery mixes</string>
     <string name="settings_advanced_queue">Queue and radio</string>
@@ -1019,6 +1021,16 @@
     <string name="settings_tab_general">General</string>
     <string name="settings_tab_library">My Library</string>
     <string name="settings_tab_system">System</string>
+    <plurals name="share_added_n_queue">
+        <item quantity="one">Added %1$d track to queue</item>
+        <item quantity="other">Added %1$d tracks to queue</item>
+    </plurals>
+    <plurals name="share_added_n_up_next">
+        <item quantity="one">Added %1$d track up next</item>
+        <item quantity="other">Added %1$d tracks up next</item>
+    </plurals>
+    <string name="share_added_queue_single">Added to queue</string>
+    <string name="share_playing_next_single">Playing next</string>
     <string name="share_target_label">Import to Soulbeet</string>
     <plurals name="vibe_modal_song_count">
         <item quantity="one">%1$d song</item>

@@ -540,5 +540,35 @@
     "slot": "status",
     "max_chars": 64,
     "context": "Account service status"
+  },
+  "share.playing_next_single": {
+    "slot": "status",
+    "context": "Brief confirmation after a queue or playlist action",
+    "android": "app"
+  },
+  "share.added_n_up_next": {
+    "slot": "status",
+    "context": "Brief confirmation after a queue or playlist action",
+    "android": "app"
+  },
+  "share.added_queue_single": {
+    "slot": "status",
+    "context": "Brief confirmation after a queue or playlist action",
+    "android": "app"
+  },
+  "share.added_n_queue": {
+    "slot": "status",
+    "context": "Brief confirmation after a queue or playlist action",
+    "android": "app"
+  },
+  "library.added_to_playlist_toast": {
+    "slot": "status",
+    "context": "Brief confirmation after a queue or playlist action",
+    "android": "app"
+  },
+  "library.created_playlist_toast": {
+    "slot": "status",
+    "context": "Brief confirmation after a queue or playlist action",
+    "android": "app"
   }
 }

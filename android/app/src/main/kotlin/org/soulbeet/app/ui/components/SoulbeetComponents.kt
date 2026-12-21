@@ -17,9 +17,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -30,6 +36,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -79,6 +88,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -118,7 +128,6 @@ import kotlinx.coroutines.withContext
 import org.soulbeet.app.PinDownloadProgress
 import org.soulbeet.app.R
 import org.soulbeet.media.PinDownloadPhase
-import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.AlbumDeleteGuardPreviewUi
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.DeleteGuardPreviewUi
@@ -1744,52 +1753,46 @@ internal fun EqualWidthActions(fillWidth: Boolean = false, content: @Composable 
 }
 
 @Composable
-internal fun InlineSheetNotice(notice: UiNotice?, onDismiss: () -> Unit) {
-    if (notice == null || notice.message.isBlank()) return
-    BoxWithConstraints {
-        SheetNoticeBanner(
-            notice = notice,
-            onDismiss = onDismiss,
-            modifier = Modifier
-                .heightIn(max = maxHeight * 0.4f)
-                .verticalScroll(rememberScrollState()),
+internal fun SheetContent(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+            .imePadding(),
+        content = content,
+    )
+}
+
+/** Keep the heading, status, rows and trailing actions in a single scroll range. */
+@Composable
+internal fun SheetList(
+    rowSpacing: Dp = 8.dp,
+    contentKey: Any? = Unit,
+    content: LazyListScope.() -> Unit,
+) {
+    SheetContent {
+        // Keep the position across refreshes, but start a different album or playlist at its heading.
+        val listState = key(contentKey) { rememberLazyListState() }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(rowSpacing),
+            content = content,
         )
     }
 }
 
-/**
- * In-sheet floating notice/error banner for ModalBottomSheet overlays, since ModalBottomSheet
- * renders in a separate Dialog window above Scaffold's snackbar host. Tapping the banner
- * dismisses it immediately.
- */
-@Composable
-fun SheetNoticeBanner(
-    notice: UiNotice?,
-    onDismiss: () -> Unit = {},
-    modifier: Modifier = Modifier,
+internal fun LazyListScope.sheetSection(
+    spacing: Dp = 12.dp,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
-    if (notice == null || notice.message.isBlank()) return
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    val isError = notice.isError
-    Surface(
-        onClick = onDismiss,
-        color = if (isError) colors.crimsonSurface else colors.surfaceHigh,
-        shape = SoulbeetShapes.md,
-        border = BorderStroke(
-            1.dp,
-            if (isError) colors.crimsonText.copy(alpha = 0.5f) else colors.borderDefault,
-        ),
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-    ) {
-        Text(
-            text = notice.message,
-            style = type.bodySm,
-            color = if (isError) colors.crimsonText else colors.textPrimary,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-        )
+    item {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(spacing), content = content)
     }
 }
 
@@ -1986,6 +1989,7 @@ fun MultiListenerGuardSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
