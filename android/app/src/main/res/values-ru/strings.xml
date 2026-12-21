@@ -3,9 +3,9 @@
 <resources>
     <string name="android_app_metadata_loading">Метаданные трека ещё загружаются</string>
     <string name="android_app_tap_play_remote">Нажмите на трек для воспроизведения на %1$s</string>
-    <string name="android_app_transfers_active_cd">Загрузки сервера, активных: %1$s</string>
-    <string name="android_app_transfers_attention_cd">Загрузки сервера, требуют внимания: %1$s</string>
-    <string name="android_app_transfers_both_cd">Загрузки сервера, активных: %1$s, требуют внимания: %2$s</string>
+    <string name="android_app_transfers_active_cd">Загрузки сервера: активных %1$s</string>
+    <string name="android_app_transfers_attention_cd">Загрузки сервера: требуют внимания %1$s</string>
+    <string name="android_app_transfers_both_cd">Загрузки сервера: активных %1$s, требуют внимания %2$s</string>
     <string name="android_common_add_to_playlist">Добавить в плейлист</string>
     <string name="android_common_add_to_queue">В очередь</string>
     <string name="android_common_all_caught_up">Всё разобрано</string>
@@ -19,14 +19,14 @@
     <string name="android_common_description_optional">Описание (необязательно)</string>
     <string name="android_common_discard">Удалить</string>
     <string name="android_common_done">Готово</string>
-    <string name="android_common_download">Скачать</string>
-    <string name="android_common_downloaded">Загружено</string>
+    <string name="android_common_download">Загрузить</string>
+    <string name="android_common_downloaded">Загружен</string>
     <string name="android_common_edit">Изменить</string>
     <string name="android_common_get">Скачать</string>
     <string name="android_common_in_library">В медиатеке</string>
     <string name="android_common_in_library_upper">В МЕДИАТЕКЕ</string>
     <string name="android_common_in_your_library">В вашей медиатеке</string>
-    <string name="android_common_incomplete">Не полностью</string>
+    <string name="android_common_incomplete">Не завершено</string>
     <string name="android_common_loading">Загрузка...</string>
     <string name="android_common_loading_tracks">Загрузка треков...</string>
     <string name="android_common_more_options_item_cd">Другие действия: %1$s</string>
@@ -100,7 +100,7 @@
     <string name="android_connect_device_name_placeholder">Имя устройства</string>
     <string name="android_connect_disconnected_msg">Нет связи с Soulbeet Connect</string>
     <string name="android_connect_offline_msg">Включён режим офлайн. Подключитесь к сети, чтобы пользоваться Soulbeet Connect.</string>
-    <string name="android_connect_only_device_msg">Сейчас единственное активное устройство Soulbeet Connect: этот Android-телефон.</string>
+    <string name="android_connect_only_device_msg">Этот Android-телефон сейчас единственное активное устройство Soulbeet Connect.</string>
     <string name="android_connect_platform_desktop">Компьютер</string>
     <string name="android_connect_platform_web">Веб</string>
     <string name="android_connect_play_phone">Слушать на телефоне</string>
@@ -140,7 +140,7 @@
     <string name="android_discover_mode_for_you">Для вас</string>
     <string name="android_discover_mode_living_mixes">Живые миксы</string>
     <string name="android_discover_mode_play_mood">Под настроение</string>
-    <string name="android_discover_mode_your_sound">Музыкальная ДНК</string>
+    <string name="android_discover_mode_your_sound">Ваш звук</string>
     <string name="android_discover_music_origins">Ваша география музыки</string>
     <string name="android_discover_no_tracks_era">Для этой эпохи пока нет доступных треков.</string>
     <string name="android_discover_no_tracks_mix">В этом миксе пока нет доступных треков.</string>
@@ -195,7 +195,7 @@
     <string name="android_guard_album_delete_all_title">Удалить альбом навсегда?</string>
     <string name="android_guard_album_delete_partial_body">Подтверждение навсегда удалит %1$s из %2$s треков%3$s с диска и из Beets. Общие и недоступные треки останутся нетронутыми.</string>
     <string name="android_guard_album_delete_partial_title">Удалить треки альбома?</string>
-    <string name="android_guard_album_protect_body">Все треки этого альбома используются другими слушателями и останутся на диске. Подтверждение уберёт их из избранного и скроет (%1$s) из миксов.</string>
+    <string name="android_guard_album_protect_body">Все треки этого альбома используются другими слушателями и останутся на диске. Подтверждение уберёт их из избранного и скроет из ваших миксов (всего: %1$s).</string>
     <string name="android_guard_album_shared_title">Общий альбом медиатеки</string>
     <string name="android_guard_album_unavailable_title">Удаление недоступно</string>
     <string name="android_guard_delete_track_btn">Удалить трек</string>
@@ -274,7 +274,7 @@
     <string name="android_library_refresh_failed">Не удалось обновить медиатеку. Попробуйте ещё раз.</string>
     <string name="android_library_refresh_offline">Чтобы обновить медиатеку, выключите режим офлайн.</string>
     <string name="android_library_remove_from_playlist">Убрать из плейлиста</string>
-    <string name="android_library_rename_edit">Изменить</string>
+    <string name="android_library_rename_edit">Переименовать / изменить</string>
     <string name="android_library_show_all_tracks">Показать все треки (%1$d)</string>
     <string name="android_library_show_top_tracks">Показать популярные</string>
     <string name="android_library_sort_album">Альбом</string>
@@ -411,7 +411,7 @@
     <string name="android_mood_pick_to_preview">Выберите настроение для превью</string>
     <string name="android_mood_preview_upper">ПРЕВЬЮ</string>
     <string name="android_mood_quick_moods">Быстрые настроения</string>
-    <string name="android_mood_relax_filters">Ослабить фильтры</string>
+    <string name="android_mood_relax_filters">Смягчить фильтры</string>
     <string name="android_mood_rotation">Ротация</string>
     <string name="android_mood_rotation_all">Вся медиатека</string>
     <string name="android_mood_rotation_favorites">Избранное</string>
@@ -442,7 +442,7 @@
     <string name="android_mood_weather_snowy">Снег</string>
     <string name="android_mood_weather_stormy">Гроза</string>
     <string name="android_mood_weather_sunny">Солнце</string>
-    <string name="android_mood_weather_trigger">Погода</string>
+    <string name="android_mood_weather_trigger">Погодные условия</string>
     <string name="android_nav_discover">Обзор</string>
     <string name="android_nav_home">Главная</string>
     <string name="android_nav_library">Медиатека</string>
@@ -758,7 +758,7 @@
     <string name="android_settings_endless_title">Автоподбор в конце очереди</string>
     <string name="android_settings_endless_unavailable">Не удалось загрузить настройки очереди.</string>
     <string name="android_settings_endless_use_server">Взять настройки аккаунта</string>
-    <string name="android_settings_folder_hint_lost">Soulbeet не может сохранять музыку сюда. Выберите папку снова для восстановления доступа.</string>
+    <string name="android_settings_folder_hint_lost">Soulbeet не может сохранять музыку сюда. Выберите папку снова, чтобы восстановить доступ, или укажите другую.</string>
     <string name="android_settings_folder_hint_private">Выберите общую папку, чтобы слушать загрузки в других плеерах и сохранить их при удалении Soulbeet.</string>
     <string name="android_settings_folder_hint_shared">Новые загрузки доступны другим приложениям и останутся после удаления Soulbeet. При очистке могут удалиться временные и автоматически скачанные треки.</string>
     <string name="android_settings_general_summary">Плеер, оформление и уведомления</string>
@@ -926,7 +926,7 @@
     <string name="android_sound_exploration_pct">%1$s%% Открытия</string>
     <string name="android_sound_favorite_eras">Любимые эпохи</string>
     <string name="android_sound_listening_style">Стиль прослушивания</string>
-    <string name="android_sound_loading">Собираем ваш музыкальный портрет...</string>
+    <string name="android_sound_loading">Собираем «Ваш звук»...</string>
     <string name="android_sound_mix_btn">Микс</string>
     <string name="android_sound_offline_body">Подключитесь к серверу, чтобы увидеть портрет прослушиваний, растущих исполнителей и любимые эпохи.</string>
     <string name="android_sound_offline_title">Включён режим офлайн</string>
@@ -934,7 +934,7 @@
     <string name="android_sound_rising_sub">Быстрее всех растут в ваших прослушиваниях</string>
     <string name="android_sound_signature_sounds">Характерные стили</string>
     <string name="android_sound_signature_sub">Нажмите на стиль, чтобы собрать сессию</string>
-    <string name="android_sound_stat_explored">Изучено медиатеки</string>
+    <string name="android_sound_stat_explored">Прослушано</string>
     <string name="android_sound_stat_favorites">Избранное</string>
     <string name="android_sound_stat_plays">Всего прослушиваний</string>
     <string name="android_sound_stat_songs">Треков в медиатеке</string>
@@ -942,7 +942,7 @@
     <string name="android_sound_tap_era_hint">Нажмите для микса</string>
     <string name="android_topbar_connect_cd">Подключённые устройства</string>
     <string name="android_topbar_notifications_cd">Уведомления</string>
-    <string name="android_topbar_notifications_unread_cd">Уведомления, непрочитанных: %1$d</string>
+    <string name="android_topbar_notifications_unread_cd">Непрочитанных уведомлений: %1$d</string>
     <string name="android_topbar_offline">Офлайн</string>
     <string name="android_topbar_offline_active_cd">Режим офлайн включён. Нажмите, чтобы выйти в сеть</string>
     <string name="android_topbar_online_cd">В сети. Нажмите, чтобы перейти в режим офлайн</string>
