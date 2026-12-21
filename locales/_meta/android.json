@@ -950,13 +950,13 @@
   "android_common_queued": {
     "slot": "android_badge",
     "max_chars": 16,
-    "context": "Queued status pill",
+    "context": "Waiting for offline downloads or mix preparation to start",
     "android": "app"
   },
   "android_common_incomplete": {
     "slot": "android_badge",
     "max_chars": 18,
-    "context": "Incomplete download status pill",
+    "context": "Offline download stopped before all tracks were saved. Some tracks may be available.",
     "android": "app"
   },
   "android_common_skip": {

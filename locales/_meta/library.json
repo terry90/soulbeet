@@ -100,6 +100,11 @@
     "slot": "compact_pill",
     "max_chars": 16
   },
+  "palette.your_sound_sub": {
+    "slot": "status_subtitle",
+    "max_chars": 66,
+    "context": "Single line under Your Sound in the web and desktop command palette"
+  },
   "whats_new.title": {
     "protected_terms": [
       "Soulbeet"
