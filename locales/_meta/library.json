@@ -228,6 +228,26 @@
       "Navidrome"
     ]
   },
+  "downloads.picker_method": {
+    "context": "Accessible name for the import method selector"
+  },
+  "downloads.picker_suggestions": {
+    "slot": "filter_tab",
+    "max_chars": 18,
+    "context": "Suggested recordings or albums"
+  },
+  "downloads.picker_musicbrainz": {
+    "slot": "filter_tab",
+    "protected_terms": ["MusicBrainz"]
+  },
+  "downloads.picker_edit_tags": {
+    "slot": "filter_tab",
+    "max_chars": 22,
+    "context": "Enter track or album details by hand"
+  },
+  "downloads.picker_differences": {
+    "context": "Localized names of the fields that differ from the downloaded file"
+  },
   "downloads.picker_mb_recording": {
     "protected_terms": [
       "MusicBrainz"

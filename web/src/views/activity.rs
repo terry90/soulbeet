@@ -464,6 +464,39 @@ fn LibraryImportItemRow(
         t.activity_single_track().to_string()
     };
 
+    let dismiss = rsx! {
+        button {
+            r#type: "button",
+            disabled: busy,
+            aria_busy: busy,
+            class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface border border-beet-border-subtle text-[13px] font-medium text-beet-text-secondary enabled:hover:text-beet-text-primary enabled:hover:bg-beet-surface-high enabled:hover:border-beet-border-default transition-colors disabled:opacity-50 {action_cursor} shrink-0",
+            onclick: move |_| {
+                picker_notice.set(None);
+                on_resolve.call((
+                    item_id_for_dismiss.clone(),
+                    LibraryImportResolveAction::Dismiss,
+                ));
+            },
+            IconX { size: 14 }
+            span { "{t.modal_dismiss()}" }
+        }
+    };
+    let details = rsx! {
+        details { class: "group/tech pt-1 text-[12px]",
+            summary {
+                class: "list-none [&::-webkit-details-marker]:hidden inline-flex items-center gap-2 min-h-[32px] py-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-secondary transition-colors cursor-pointer select-none rounded-[6px]",
+                Chevron { class: "transition-transform duration-150 -rotate-90 group-open/tech:rotate-0 text-beet-text-tertiary" }
+                span { "{t.downloads_tech_details()}" }
+            }
+            div { class: "mt-2 rounded-[8px] bg-beet-sunken/70 border border-beet-border-subtle p-3 space-y-2 text-[12px] text-beet-text-tertiary",
+                div { class: "flex flex-wrap items-center gap-2 break-all",
+                    span { class: "text-beet-text-tertiary", "{t.activity_path_label()}" }
+                    span { class: "tabular-nums-mono text-beet-text-secondary", "{item.source_path}" }
+                }
+            }
+        }
+    };
+
     rsx! {
         div { class: "rounded-[8px] bg-beet-surface-low border border-beet-border-subtle p-4 space-y-3",
             div { class: "min-w-0 space-y-1",
@@ -497,8 +530,8 @@ fn LibraryImportItemRow(
                 }
             }
 
-            div { class: "flex flex-wrap items-center gap-2",
-                if is_register_as_is {
+            if is_register_as_is {
+                div { class: "flex flex-wrap items-center gap-2",
                     button {
                         r#type: "button",
                         disabled: busy,
@@ -507,42 +540,9 @@ fn LibraryImportItemRow(
                         onclick: move |_| on_choose.call(ImportChoice::AsIs),
                         "{t.activity_retry_as_is()}"
                     }
-                } else {
-                    button {
-                        r#type: "button",
-                        disabled: busy,
-                        aria_busy: busy,
-                        class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary enabled:hover:bg-beet-surface-highest enabled:hover:border-beet-border-strong transition-colors disabled:opacity-50 {action_cursor} shrink-0",
-                        onclick: move |_| on_choose.call(ImportChoice::Auto),
-                        "{t.modal_retry()}"
-                    }
-                    button {
-                        r#type: "button",
-                        disabled: busy,
-                        aria_busy: busy,
-                        class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] font-medium text-beet-text-secondary enabled:hover:bg-beet-surface-high enabled:hover:text-beet-text-primary enabled:hover:border-beet-border-strong transition-colors disabled:opacity-50 {action_cursor} shrink-0",
-                        onclick: move |_| on_choose.call(ImportChoice::AsIs),
-                        "{t.downloads_import_as_is()}"
-                    }
+                    {dismiss}
                 }
-                button {
-                    r#type: "button",
-                    disabled: busy,
-                    aria_busy: busy,
-                    class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface border border-beet-border-subtle text-[13px] font-medium text-beet-text-secondary enabled:hover:text-beet-text-primary enabled:hover:bg-beet-surface-high enabled:hover:border-beet-border-default transition-colors disabled:opacity-50 {action_cursor} shrink-0",
-                    onclick: move |_| {
-                        picker_notice.set(None);
-                        on_resolve.call((
-                            item_id_for_dismiss.clone(),
-                            LibraryImportResolveAction::Dismiss,
-                        ));
-                    },
-                    IconX { size: 14 }
-                    span { "{t.modal_dismiss()}" }
-                }
-            }
-
-            if is_register_as_is {
+                {details}
                 if let Some(ref notice_msg) = picker_notice() {
                     p {
                         role: "alert",
@@ -557,20 +557,8 @@ fn LibraryImportItemRow(
                     on_load,
                     on_choose,
                     notice: picker_notice,
-                }
-            }
-
-            details { class: "group/tech pt-1 text-[12px]",
-                summary {
-                    class: "list-none [&::-webkit-details-marker]:hidden inline-flex items-center gap-2 min-h-[32px] py-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-secondary transition-colors cursor-pointer select-none rounded-[6px]",
-                    Chevron { class: "transition-transform duration-150 -rotate-90 group-open/tech:rotate-0 text-beet-text-tertiary" }
-                    span { "{t.downloads_tech_details()}" }
-                }
-                div { class: "mt-2 rounded-[8px] bg-beet-sunken/70 border border-beet-border-subtle p-3 space-y-2 text-[12px] text-beet-text-tertiary",
-                    div { class: "flex flex-wrap items-center gap-2 break-all",
-                        span { class: "text-beet-text-tertiary", "{t.activity_path_label()}" }
-                        span { class: "tabular-nums-mono text-beet-text-secondary", "{item.source_path}" }
-                    }
+                    more: Some(dismiss),
+                    details: Some(details),
                 }
             }
         }
@@ -1798,9 +1786,17 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                 let jid_skip = job.job_id.clone();
                                                 let jid_retry = job.job_id.clone();
                                                 let can_retry = matches!(job.state.as_str(), "failed" | "cancelled");
-                                                rsx! {
-                                                    div { class: "flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2",
-                                                        div { class: "min-w-0 flex-1 space-y-1",
+                                                let summary = rsx! {
+                                                    div { class: if job.state == "needs_decision" {
+                                                        "flex flex-wrap items-start sm:items-center gap-2"
+                                                    } else {
+                                                        "flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
+                                                    },
+                                                        div { class: if job.state == "needs_decision" {
+                                                            "min-w-0 flex-1 basis-40 space-y-1"
+                                                        } else {
+                                                            "min-w-0 flex-1 space-y-1"
+                                                        },
                                                             p { class: "text-[15px] font-medium leading-[1.45] text-beet-text-primary truncate",
                                                                 "{job.title}"
                                                             }
@@ -1853,15 +1849,27 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                             }
                                                         }
                                                     }
-
+                                                };
+                                                let details = rsx! {
+                                                    JobDiagnosticsPanel {
+                                                        job_id: job.job_id.clone(),
+                                                        failed: job.state == "failed",
+                                                    }
+                                                };
+                                                rsx! {
                                                     if job.state == "needs_decision" {
                                                         ImportActions {
                                                             item: job.job_id.clone(),
+                                                            summary: Some(summary.clone()),
+                                                            details: Some(details.clone()),
                                                             on_load_choices: load_matches,
                                                             on_import: import_track,
                                                             on_discard: Some(discard_track),
                                                         }
-                                                    } else if job.state == "needs_source_choice" {
+                                                    } else {
+                                                        {summary}
+                                                    }
+                                                    if job.state == "needs_source_choice" {
                                                         div { class: "pt-3 border-t border-beet-border-subtle space-y-2",
                                                             p { class: "text-[13px] text-beet-text-secondary",
                                                                 "{t.activity_select_source_or_skip()}"
@@ -1901,9 +1909,8 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                         }
                                                     }
 
-                                                    JobDiagnosticsPanel {
-                                                        job_id: job.job_id.clone(),
-                                                        failed: job.state == "failed",
+                                                    if job.state != "needs_decision" {
+                                                        {details}
                                                     }
                                                 }
                                             }

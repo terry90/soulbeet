@@ -72,9 +72,14 @@ Default `beet import` flags used:
 
 In quiet mode, beets skips files it cannot match confidently. Soulbeet keeps the download. For a playlist, open **Activity > Imports** and find the track marked **Needs decision** under **Playlist Imports**. You can finish the import there even if Transfers is disconnected. For other downloads, open **Transfers**.
 
--   **Show matches** lets you choose a match beets considered or paste a MusicBrainz link or ID. Use a recording for a single track or a release for an album. Select **Import with this match** to apply that choice (`-S <id>`), even if its score is low.
+Open **Show matches** to compare recordings or albums. Check the version, artist, duration and any differences, then select a row and choose **Import with this match**. You can also use the arrow keys to move between suggestions. Soulbeet applies the selected match (`-S <id>`) even when beets would have skipped it.
+
+If none of the suggestions fits, choose **MusicBrainz** to paste a recording link or ID for a track, or a release link or ID for an album. Choose **Edit tags** to enter the details yourself. You can switch between methods without losing your edits. Only the visible method is used when you import.
+
+Open **More actions** (the three dots beside **Show matches**) for diagnostics and other ways to finish a download.
+
 -   **Retry import** runs beets again on the same download, for example after a configuration change.
--   **Import as-is** keeps the file’s own tags and skips lookup (`-A`). Each track needs an artist and title, plus an album name in album mode. If tags are missing, open **Show matches** to enter them before importing. This check prevents beets from filing unrelated songs under the same empty name and replacing one when `duplicate_action: remove` is enabled.
+-   **Import as-is** keeps the file’s own tags and skips lookup (`-A`). Each track needs an artist and title, plus an album name in album mode. If tags are missing, open **Show matches** and **Edit tags** to enter them before importing. This check prevents beets from filing unrelated songs under the same empty name and replacing one when `duplicate_action: remove` is enabled.
 -   **Discard** asks for confirmation, then removes the downloaded files and dismisses the import. For a playlist track, this skips the track without adding it to the playlist.
 
 For a playlist, choosing a download source comes earlier. **Skip** at that stage cancels the search before a file is downloaded.
@@ -128,7 +133,7 @@ Each Discovery profile folder (`Discovery/Balanced` and the others) has a librar
 
 ### When the library database is locked
 
-A lock can also come from another program that has the database open, such as a `beet` command you started or a backup tool. When an import finds the database locked, its row says "The beets library database is locked" and when Soulbeet tries again: it imports the files again by itself after 1, 5 and 15 minutes. **Retry import** works during that time too. When the last try still finds it locked, close the other program or move the data folder to a local disk, then click **Retry import**. A restart starts the tries over, from the 1 minute wait.
+A lock can also come from another program that has the database open, such as a `beet` command you started or a backup tool. When an import finds the database locked, its row says "The beets library database is locked" and when Soulbeet tries again: it imports the files again by itself after 1, 5 and 15 minutes. **Retry import** works during that time too. When the last try still finds it locked, close the other program or move the data folder to a local disk, then open **More actions** and choose **Retry import**. A restart starts the tries over, from the 1 minute wait.
 
 ### Interacting with your library
 

@@ -4,7 +4,7 @@ use dioxus::prelude::*;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Choice {
     pub title: String,
-    /// Shown right of the title, such as a score.
+    /// Shown right of the title, such as a track duration.
     pub aside: Option<String>,
     /// A muted second line.
     pub detail: Option<String>,
@@ -33,21 +33,21 @@ pub fn ChoiceList(props: ChoiceListProps) -> Element {
     let on_select = props.on_select;
     rsx! {
         div {
-            class: "space-y-1 {props.class}",
+            class: "divide-y divide-beet-border-subtle {props.class}",
             role: "radiogroup",
             aria_label: "{props.label}",
             for (i, choice) in props.choices.iter().enumerate() {
                 {
                     let checked = props.selected == Some(i);
                     let (row, dot) = if checked {
-                        ("border-beet-leaf-solid/40 bg-beet-leaf-surface", "border-beet-leaf-solid")
+                        ("bg-beet-leaf-surface", "border-beet-leaf-solid")
                     } else {
-                        ("border-beet-border-subtle bg-beet-surface hover:bg-beet-surface-high hover:border-beet-border-default", "border-beet-border-strong")
+                        ("hover:bg-beet-surface-high", "border-beet-text-tertiary")
                     };
                     rsx! {
                         // relative keeps the sr-only radio inside its option, so
                         // focusing it scrolls this option into view.
-                        label { class: "relative flex items-start gap-2.5 p-3 rounded-[8px] border cursor-pointer transition-colors has-focus-visible:border-beet-leaf-solid/60 {row}",
+                        label { class: "relative flex items-center gap-3 px-3 py-3 cursor-pointer transition-colors has-focus-visible:outline-2 has-focus-visible:-outline-offset-2 has-focus-visible:outline-beet-leaf-solid {row}",
                             input {
                                 class: "sr-only",
                                 r#type: "radio",
@@ -56,7 +56,7 @@ pub fn ChoiceList(props: ChoiceListProps) -> Element {
                                 onchange: move |_| on_select.call(i),
                             }
                             span {
-                                class: "mt-0.5 w-4 h-4 shrink-0 rounded-full border flex items-center justify-center {dot}",
+                                class: "size-4 shrink-0 rounded-full border flex items-center justify-center {dot}",
                                 aria_hidden: true,
                                 if checked {
                                     span { class: "w-2 h-2 rounded-full bg-beet-leaf-solid" }
@@ -64,16 +64,16 @@ pub fn ChoiceList(props: ChoiceListProps) -> Element {
                             }
                             span { class: "min-w-0 flex-1",
                                 span { class: "flex items-baseline justify-between gap-2",
-                                    span { class: "text-sm font-semibold text-beet-text-primary break-words min-w-0", "{choice.title}" }
+                                    span { class: "text-sm leading-snug font-semibold text-beet-text-primary [overflow-wrap:anywhere] min-w-0", "{choice.title}" }
                                     if let Some(aside) = &choice.aside {
-                                        span { class: "text-xs tabular-nums-mono text-beet-leaf-text shrink-0", "{aside}" }
+                                        span { class: "text-xs tabular-nums-mono text-beet-text-secondary shrink-0", "{aside}" }
                                     }
                                 }
                                 if let Some(detail) = &choice.detail {
-                                    span { class: "block text-xs text-beet-text-secondary break-words mt-0.5", "{detail}" }
+                                    span { class: "block text-[13px] text-beet-text-secondary [overflow-wrap:anywhere] mt-0.5", "{detail}" }
                                 }
                                 if let Some(note) = &choice.note {
-                                    span { class: "block text-[11px] tabular-nums-mono text-beet-text-tertiary break-words mt-0.5", "{note}" }
+                                    span { class: "block text-xs text-beet-text-secondary break-words mt-0.5", "{note}" }
                                 }
                             }
                         }

@@ -131,12 +131,16 @@ async function skippedRow(
   return { folder, row };
 }
 
-/** Retry, Import as-is and the matches are offered together, or none of them. */
+const moreActions = (row: Locator) => row.getByRole('button', { name: 'More actions', exact: true });
+const suggestions = (row: Locator) => row.getByRole('radiogroup', { name: 'Suggested matches' });
+
 async function expectImportActions(row: Locator, offered: boolean) {
   const count = offered ? 1 : 0;
-  await expect(row.getByRole('button', { name: 'Retry import' })).toHaveCount(count);
-  await expect(row.getByRole('button', { name: 'Import as-is' })).toHaveCount(count);
   await expect(row.getByRole('button', { name: /^(Show|Hide) matches/ })).toHaveCount(count);
+  await expect(moreActions(row)).toHaveCount(count);
+  for (const name of ['Retry import', 'Import as-is', 'Discard']) {
+    await expect(row.getByRole('button', { name, exact: true })).toHaveCount(0);
+  }
 }
 
 /** The paths beets asked MusicBrainz for after the first `from`. */
@@ -221,6 +225,13 @@ test('a skipped row shows the reason, the kept folder and the beets output', asy
 }) => {
   const { folder, row } = await skippedRow(context, page, vesperBells, 'imports-skip');
   // Kept folder path and raw importer output live behind the Technical details disclosure.
+  await moreActions(row).focus();
+  await page.keyboard.press('Enter');
+  await expect(moreActions(row)).toHaveAttribute('aria-expanded', 'true');
+  await page.keyboard.press('Escape');
+  await expect(moreActions(row)).toHaveAttribute('aria-expanded', 'false');
+  await expect(moreActions(row)).toBeFocused();
+  await moreActions(row).click();
   await row.locator('summary', { hasText: 'Technical details' }).click();
   // A track search names its batch folder after the track.
   await expect(row.getByText(/^Kept in .*Vesper Bells \[[0-9a-z]{8}\]/)).toBeVisible();
@@ -252,15 +263,35 @@ test('a skipped row imports with the match picked from what beets found', async 
 
   await row.getByRole('button', { name: 'Show matches' }).click();
   await expect(row.getByRole('button', { name: 'Hide matches (2)' })).toBeVisible();
-  await expect(row.getByRole('radio')).toHaveCount(2);
-  const own = `${cinderPsalm.artist} - ${weakTitle(cinderPsalm.tracks[0]!.title)}`;
+  await expect(suggestions(row).getByRole('radio')).toHaveCount(2);
+  await expect(row.getByRole('textbox')).toHaveCount(0);
+  const submit = row.getByRole('button', { name: 'Import with this match' });
+  await expect(submit).toBeDisabled();
+  const own = weakTitle(cinderPsalm.tracks[0]!.title);
   await expect(row.getByRole('radio', { name: own })).toBeVisible();
   // The other match, a weaker fit than the file's own recording.
   const picked = cinderPsalmChoir.tracks[0]!;
   const pickedTitle = weakTitle(picked.title);
-  const option = `${cinderPsalmChoir.artist} - ${pickedTitle}`;
-  await row.getByText(option, { exact: true }).click();
-  await expect(row.getByRole('radio', { name: option })).toBeChecked();
+  await suggestions(row).getByText(own, { exact: true }).click();
+  await page.keyboard.press('ArrowDown');
+  const selected = suggestions(row).getByRole('radio', { name: pickedTitle });
+  await expect(selected).toBeChecked();
+  await expect(submit).toBeEnabled();
+
+  // Switching methods keeps drafts separate. The hidden link must never override the pick.
+  await row.getByText('MusicBrainz', { exact: true }).click();
+  await expect(submit).toBeDisabled();
+  await row.getByRole('textbox').fill(cinderPsalm.tracks[0]!.mbid);
+  await row.getByText('Edit tags', { exact: true }).click();
+  const artist = row.getByRole('textbox', { name: 'Artist (required)', exact: true });
+  await artist.fill('Temporary artist');
+  await row.getByText('MusicBrainz', { exact: true }).click();
+  await expect(row.getByRole('textbox')).toHaveValue(cinderPsalm.tracks[0]!.mbid);
+  await row.getByText('Edit tags', { exact: true }).click();
+  await expect(artist).toHaveValue('Temporary artist');
+  await row.getByText('Matches', { exact: true }).click();
+  await expect(selected).toBeChecked();
+  await expect(row.getByRole('textbox')).toHaveCount(0);
   await shot(row, '02-picker-open');
 
   // The picker fits a phone without scrolling sideways, and so do the
@@ -300,6 +331,7 @@ test('a skipped row imports as-is with its own tags, without asking MusicBrainz'
   const track = ashLullaby.tracks[0]!;
 
   const asked = (await mbRequests()).length;
+  await moreActions(row).click();
   await row.getByRole('button', { name: 'Import as-is' }).click();
   await expect(row.getByText('In Library', { exact: true })).toBeVisible({ timeout: 120_000 });
   await expect(row.getByText('Imported as-is (untagged)', { exact: true })).toBeVisible();
@@ -328,9 +360,10 @@ test('a typed MusicBrainz recording link imports with it, and a release link is 
   // beets did not find the recording the link names.
   const linked = bellwether.tracks[0]!;
   const linkedTitle = weakTitle(linked.title);
-  await expect(row.getByRole('radio')).toHaveCount(1);
+  await expect(suggestions(row).getByRole('radio')).toHaveCount(1);
   await expect(row.getByRole('radio', { name: linkedTitle })).toHaveCount(0);
 
+  await row.getByText('MusicBrainz', { exact: true }).click();
   const field = row.getByRole('textbox', { name: 'MusicBrainz recording link or ID' });
   const importButton = row.getByRole('button', { name: 'Import with this match' });
   const asked = (await mbRequests()).length;
@@ -397,7 +430,8 @@ test('playlist decisions use the kept download even without the Transfers socket
     if (await source.isVisible()) await source.click();
   }
   await expect(imports.getByText('Needs decision', { exact: true })).toHaveCount(2, { timeout: 120_000 });
-  await expect(imports.getByRole('button', { name: 'Import as-is', exact: true })).toHaveCount(2);
+  await expect(imports.getByRole('button', { name: 'Show matches', exact: true })).toHaveCount(2);
+  await expect(imports.getByRole('button', { name: 'Import as-is', exact: true })).toHaveCount(0);
   expect(choices).toEqual([]);
   const jobs: { title: string; job_id: string }[] =
     await (await context.request.get('/api/playlists/import/jobs')).json();
@@ -409,12 +443,22 @@ test('playlist decisions use the kept download even without the Transfers socket
   const skip = importRow(first.title);
   const release = second.title === cinderPsalm.title ? cinderPsalm : ashLullaby;
   const title = weakTitle(release.tracks[0]!.title);
-  const option = `${release.artist} - ${title}`;
   await expect(pick.getByText('No close match', { exact: false })).toBeVisible();
   await pick.getByRole('button', { name: 'Show matches' }).click();
-  await pick.getByText(option, { exact: true }).click();
-  await expect(pick.getByRole('radio', { name: option })).toBeChecked();
+  await suggestions(pick).getByText(title, { exact: true }).click();
+  await expect(suggestions(pick).getByRole('radio', { name: title })).toBeChecked();
+  await moreActions(pick).click();
+  await expect(suggestions(pick)).toHaveCount(0);
+  await moreActions(pick).click();
+  await expect(suggestions(pick).getByRole('radio', { name: title })).toBeChecked();
   expect(choices).toEqual([second.job_id]);
+  await moreActions(skip).click();
+  const discard = skip.getByRole('button', { name: 'Discard' });
+  await discard.focus();
+  await page.keyboard.press('Escape');
+  await expect(moreActions(skip)).toBeFocused();
+  await expect(discard).toHaveCount(0);
+  await moreActions(skip).click();
   await skip.getByRole('button', { name: 'Discard' }).click();
   await skip.getByRole('button', { name: 'Cancel' }).click();
   expect(decisions).toEqual([]);
@@ -423,7 +467,7 @@ test('playlist decisions use the kept download even without the Transfers socket
   await expect(skip.getByText('Dismissed')).toBeVisible();
   await expect(skip.getByRole('button', { name: 'Discard' })).toHaveCount(0);
   await expect(imports.getByRole('group').first()).toHaveAccessibleName(second.title);
-  await expect(pick.getByRole('radio', { name: option })).toBeChecked();
+  await expect(suggestions(pick).getByRole('radio', { name: title })).toBeChecked();
   await pick.getByRole('button', { name: 'Import with this match' }).click();
   await expect(pick.getByText('Imported', { exact: true })).toBeVisible({ timeout: 90_000 });
   expect(decisions).toEqual([first.job_id, second.job_id]);

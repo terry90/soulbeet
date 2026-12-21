@@ -399,6 +399,37 @@ fn queue_status_text_t(t: Translator, file: &DownloadProgress) -> Option<String>
     }
 }
 
+/// Confirmation is scoped to the open actions. Closing them cancels it.
+#[component]
+fn DiscardDownload(busy: bool, on_confirm: Callback<()>) -> Element {
+    let t = use_i18n();
+    let mut confirming = use_signal(|| false);
+    rsx! {
+        if confirming() {
+            div { class: "basis-full flex flex-wrap items-center gap-2 text-[13px] text-beet-text-secondary",
+                span { "{t.downloads_picker_discard_hint()}" }
+                RowAction {
+                    busy,
+                    variant: RowActionVariant::Danger,
+                    onclick: move |_| {
+                        confirming.set(false);
+                        on_confirm.call(());
+                    },
+                    "{t.downloads_confirm_delete()}"
+                }
+                RowAction { busy, onclick: move |_| confirming.set(false), "{t.modal_cancel()}" }
+            }
+        } else {
+            RowAction {
+                busy,
+                variant: RowActionVariant::Danger,
+                onclick: move |_| confirming.set(true),
+                "{t.downloads_discard()}"
+            }
+        }
+    }
+}
+
 /// A kept download, keyed by its transfer item or playlist job. An accepted
 /// decision stays busy until the parent replaces the waiting row.
 #[component]
@@ -408,11 +439,11 @@ pub fn ImportActions(
     on_load_choices: ChoicesLoader,
     on_import: ImportHandler,
     #[props(default)] on_discard: Option<DiscardHandler>,
+    summary: Option<Element>,
+    details: Option<Element>,
 ) -> Element {
-    let t = use_i18n();
     let mut busy = use_signal(|| false);
     let mut notice = use_signal(|| None::<String>);
-    let mut confirming = use_signal(|| false);
     let target = item.clone();
     let submit = use_callback(move |choice: Option<ImportChoice>| {
         if *busy.peek() {
@@ -426,7 +457,6 @@ pub fn ImportActions(
             }
         };
         busy.set(true);
-        confirming.set(false);
         notice.set(None);
         spawn(async move {
             if let Err(failure) = request.await {
@@ -439,39 +469,20 @@ pub fn ImportActions(
     });
 
     rsx! {
-        div { class: "space-y-2",
-            MatchPicker {
-                item,
-                busy: busy(),
-                on_load: on_load_choices,
-                on_choose: move |choice| submit.call(Some(choice)),
-                notice,
-                batch_label,
-            }
-            div { class: "flex flex-wrap items-center gap-2",
-                RowAction { busy: busy(), onclick: move |_| submit.call(Some(ImportChoice::Auto)), "{t.downloads_retry_import()}" }
-                RowAction { busy: busy(), onclick: move |_| submit.call(Some(ImportChoice::AsIs)), "{t.downloads_import_as_is()}" }
+        MatchPicker {
+            item,
+            busy: busy(),
+            on_load: on_load_choices,
+            on_choose: move |choice| submit.call(Some(choice)),
+            notice,
+            batch_label,
+            summary,
+            details,
+            more: Some(rsx! {
                 if on_discard.is_some() {
-                    div { class: "flex flex-wrap items-center gap-2 ml-auto",
-                        if confirming() {
-                            RowAction {
-                                busy: busy(),
-                                variant: RowActionVariant::Danger,
-                                onclick: move |_| submit.call(None),
-                                "{t.downloads_confirm_delete()}"
-                            }
-                            RowAction { busy: busy(), onclick: move |_| confirming.set(false), "{t.modal_cancel()}" }
-                        } else {
-                            RowAction {
-                                busy: busy(),
-                                variant: RowActionVariant::Danger,
-                                onclick: move |_| confirming.set(true),
-                                "{t.downloads_discard()}"
-                            }
-                        }
-                    }
+                    DiscardDownload { busy: busy(), on_confirm: move |_| submit.call(None) }
                 }
-            }
+            }),
         }
     }
 }
@@ -633,6 +644,18 @@ pub fn DownloadAlbumCard(
     let any_navidrome_waiting = summary.in_library > 0
         && rows.iter().any(|r| r.index == Some(IndexState::Waiting));
 
+    let details = rsx! {
+        TechnicalDetailsSection {
+            backend_name: rep_backend_name,
+            source: rep_source,
+            remote_path: String::new(),
+            kept_path: rep_kept,
+            import_output: rep_output,
+            job_id: rep_job_id,
+            failed: has_attention,
+        }
+    };
+
     rsx! {
         div {
             "data-testid": "download-album-card",
@@ -755,18 +778,13 @@ pub fn DownloadAlbumCard(
                         batch_label: retry_row.batch_label.clone().or_else(|| Some(label.clone())),
                         on_load_choices,
                         on_import,
+                        details: Some(details.clone()),
                         on_discard,
                     }
                 }
 
-                TechnicalDetailsSection {
-                    backend_name: rep_backend_name,
-                    source: rep_source,
-                    remote_path: String::new(),
-                    kept_path: rep_kept,
-                    import_output: rep_output,
-                    job_id: rep_job_id,
-                    failed: has_attention,
+                if shared_retry_row.is_none() {
+                    {details}
                 }
             }
 
@@ -885,6 +903,21 @@ pub fn DownloadItem(
         format!(
             "bg-beet-surface border {border_class} rounded-[12px] p-4 transition-colors group hover:border-beet-border-default space-y-2.5"
         )
+    };
+
+    let details = rsx! {
+        if show_technical_details {
+          TechnicalDetailsSection {
+            backend_name: backend_meta.map(|m| m.name.to_string()),
+            source: file.source.clone(),
+            remote_path: file.item.clone(),
+            kept_path,
+            import_output,
+            job_id: file.job_id.clone(),
+            failed: matches!(state, DownloadState::Failed(_))
+                || (matches!(state, DownloadState::ImportSkipped) && !is_already_in_library(&file)),
+          }
+        }
     };
 
     rsx! {
@@ -1011,20 +1044,12 @@ pub fn DownloadItem(
             batch_label: file.batch_label.clone(),
             on_load_choices,
             on_import,
+            details: Some(details.clone()),
             on_discard,
           }
         }
-        if show_technical_details {
-          TechnicalDetailsSection {
-            backend_name: backend_meta.map(|m| m.name.to_string()),
-            source: file.source.clone(),
-            remote_path: file.item.clone(),
-            kept_path,
-            import_output,
-            job_id: file.job_id.clone(),
-            failed: matches!(state, DownloadState::Failed(_))
-                || (matches!(state, DownloadState::ImportSkipped) && !is_already_in_library(&file)),
-          }
+        if retry_row.is_none() {
+            {details}
         }
       }
     }
@@ -1189,17 +1214,17 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_row_offers_every_import_action_and_tucks_paths_in_technical_details() {
+    fn a_kept_row_groups_secondary_actions_and_diagnostics_under_more() {
         for state in [
             DownloadState::ImportSkipped,
             DownloadState::Failed("Importer exited with code 1".into()),
         ] {
             let html = render(row(state.clone(), Some("/downloads/Album [12345678]")));
-            assert!(html.contains("Retry import"), "{html}");
-            assert!(html.contains("Import as-is"), "{html}");
             assert!(html.contains("Show matches"), "{html}");
-            assert!(html.contains("Technical details"), "{html}");
-            assert!(html.contains("<details"), "{html}");
+            assert!(html.contains("More actions"), "{html}");
+            assert!(!html.contains("Retry import"), "{html}");
+            assert!(!html.contains("Import as-is"), "{html}");
+            assert!(!html.contains("Technical details"), "{html}");
 
             let gone = DownloadProgress {
                 retryable: false,
@@ -1299,7 +1324,8 @@ mod tests {
         assert!(html.contains("2 needing match"), "{html}");
         assert!(html.contains("data-testid=\"album-tracks-toggle\""), "{html}");
         assert!(html.contains("Show 2 tracks"), "{html}");
-        assert!(html.contains("Discard"), "{html}");
+        assert!(!html.contains("Discard"), "{html}");
+        assert!(html.contains("More actions"), "{html}");
         assert_eq!(html.matches("Show matches").count(), 1, "{html}");
         assert!(!html.contains("01 - One.flac"), "{html}");
     }

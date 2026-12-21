@@ -711,6 +711,10 @@
     width: calc(var(--spacing) * 2.5);
     height: calc(var(--spacing) * 2.5);
   }
+  .size-4 {
+    width: calc(var(--spacing) * 4);
+    height: calc(var(--spacing) * 4);
+  }
   .size-6 {
     width: calc(var(--spacing) * 6);
     height: calc(var(--spacing) * 6);
@@ -718,6 +722,10 @@
   .size-9 {
     width: calc(var(--spacing) * 9);
     height: calc(var(--spacing) * 9);
+  }
+  .size-10 {
+    width: calc(var(--spacing) * 10);
+    height: calc(var(--spacing) * 10);
   }
   .size-\[6px\] {
     width: 6px;
@@ -973,6 +981,9 @@
   }
   .min-h-0 {
     min-height: 0px;
+  }
+  .min-h-10 {
+    min-height: calc(var(--spacing) * 10);
   }
   .min-h-11 {
     min-height: calc(var(--spacing) * 11);
@@ -1514,6 +1525,12 @@
   .basis-52 {
     flex-basis: calc(var(--spacing) * 52);
   }
+  .basis-64 {
+    flex-basis: calc(var(--spacing) * 64);
+  }
+  .basis-full {
+    flex-basis: 100%;
+  }
   .origin-left {
     transform-origin: 0;
   }
@@ -1647,6 +1664,12 @@
   }
   .scroll-mt-5 {
     scroll-margin-top: calc(var(--spacing) * 5);
+  }
+  .scroll-mb-4 {
+    scroll-margin-bottom: calc(var(--spacing) * 4);
+  }
+  .scroll-mb-16 {
+    scroll-margin-bottom: calc(var(--spacing) * 16);
   }
   .list-disc {
     list-style-type: disc;
@@ -2318,6 +2341,9 @@
     @supports (color: color-mix(in lab, red, red)) {
       border-color: color-mix(in oklab, var(--color-beet-leaf) 40%, transparent);
     }
+  }
+  .border-beet-text-tertiary {
+    border-color: var(--color-beet-text-tertiary);
   }
   .border-current\/20 {
     border-color: currentcolor;
@@ -4170,9 +4196,6 @@
     .hover\:border-beet-border-subtle:hover {
       border-color: var(--color-beet-border-subtle);
     }
-    .hover\:border-beet-crimson-solid:hover {
-      border-color: var(--color-beet-crimson-solid);
-    }
     .hover\:border-beet-crimson-solid\/60:hover {
       border-color: color-mix(in srgb, #c81e4c 60%, transparent);
     }
@@ -4455,6 +4478,10 @@
       --tw-brightness: brightness(110%);
       filter: var(--tw-blur, ) var(--tw-brightness, ) var(--tw-contrast, ) var(--tw-grayscale, ) var(--tw-hue-rotate, ) var(--tw-invert, ) var(--tw-saturate, ) var(--tw-sepia, ) var(--tw-drop-shadow, );
     }
+    .hover\:brightness-125:hover {
+      --tw-brightness: brightness(125%);
+      filter: var(--tw-blur, ) var(--tw-brightness, ) var(--tw-contrast, ) var(--tw-grayscale, ) var(--tw-hue-rotate, ) var(--tw-invert, ) var(--tw-saturate, ) var(--tw-sepia, ) var(--tw-drop-shadow, );
+    }
   }
   .focus\:border-beet-accent-text\/60:focus {
     border-color: color-mix(in srgb, #f472f4 60%, transparent);
@@ -4624,14 +4651,30 @@
       border-color: var(--color-beet-border-subtle);
     }
   }
-  .has-focus-visible\:border-beet-leaf-solid\/60:has(:focus-visible) {
-    border-color: color-mix(in srgb, #00e58d 60%, transparent);
-    @supports (color: color-mix(in lab, red, red)) {
-      border-color: color-mix(in oklab, var(--color-beet-leaf-solid) 60%, transparent);
-    }
+  .has-checked\:border-beet-accent-text:has(:checked) {
+    border-color: var(--color-beet-accent-text);
+  }
+  .has-checked\:text-beet-accent-text:has(:checked) {
+    color: var(--color-beet-accent-text);
+  }
+  .has-focus-visible\:outline-2:has(:focus-visible) {
+    outline-style: var(--tw-outline-style);
+    outline-width: 2px;
+  }
+  .has-focus-visible\:-outline-offset-2:has(:focus-visible) {
+    outline-offset: calc(2px * -1);
+  }
+  .has-focus-visible\:outline-beet-accent-text:has(:focus-visible) {
+    outline-color: var(--color-beet-accent-text);
+  }
+  .has-focus-visible\:outline-beet-leaf-solid:has(:focus-visible) {
+    outline-color: var(--color-beet-leaf-solid);
   }
   .aria-expanded\:bg-beet-surface[aria-expanded="true"] {
     background-color: var(--color-beet-surface);
+  }
+  .aria-expanded\:bg-beet-surface-high[aria-expanded="true"] {
+    background-color: var(--color-beet-surface-high);
   }
   @media (prefers-reduced-motion: no-preference) {
     .motion-safe\:animate-\[spin_9s_linear_infinite\] {
@@ -5672,6 +5715,14 @@
   }
   .\[\&\>\:last-child\:not\(\:only-child\)\]\:mb-4 > :last-child:not(:only-child) {
     margin-bottom: calc(var(--spacing) * 4);
+  }
+  @media (width < 40rem) {
+    .max-sm\:\[\&\>button\]\:flex-1 > button {
+      flex: 1;
+    }
+    .max-sm\:\[\&\>button\]\:basis-full > button {
+      flex-basis: 100%;
+    }
   }
   @media (hover:hover) {
     @media (width >= 48rem) {
