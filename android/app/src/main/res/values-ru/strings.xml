@@ -26,7 +26,7 @@
     <string name="android_common_in_library">В медиатеке</string>
     <string name="android_common_in_library_upper">В МЕДИАТЕКЕ</string>
     <string name="android_common_in_your_library">В вашей медиатеке</string>
-    <string name="android_common_incomplete">Не загружен</string>
+    <string name="android_common_incomplete">Не завершено</string>
     <string name="android_common_loading">Загрузка...</string>
     <string name="android_common_loading_tracks">Загрузка треков...</string>
     <string name="android_common_more_options_item_cd">Другие действия: %1$s</string>
@@ -41,7 +41,7 @@
     <string name="android_common_play_now">Слушать сейчас</string>
     <string name="android_common_playlist_name">Название плейлиста</string>
     <string name="android_common_preparing">Подготовка...</string>
-    <string name="android_common_queued">Ожидает загрузки</string>
+    <string name="android_common_queued">В очереди</string>
     <string name="android_common_refresh">Обновить</string>
     <string name="android_common_reset">Сбросить</string>
     <string name="android_common_retry">Повторить</string>
@@ -195,7 +195,7 @@
     <string name="android_guard_album_delete_all_title">Удалить альбом навсегда?</string>
     <string name="android_guard_album_delete_partial_body">Подтверждение навсегда удалит %1$s из %2$s треков%3$s с диска и из Beets. Общие и недоступные треки останутся нетронутыми.</string>
     <string name="android_guard_album_delete_partial_title">Удалить треки альбома?</string>
-    <string name="android_guard_album_protect_body">Все треки этого альбома используются другими слушателями и останутся на диске. Подтверждение уберёт их из избранного и скроет из рекомендаций (всего: %1$s).</string>
+    <string name="android_guard_album_protect_body">Все треки этого альбома используются другими слушателями и останутся на диске. Подтверждение уберёт их из избранного и скроет из ваших миксов (всего: %1$s).</string>
     <string name="android_guard_album_shared_title">Общий альбом медиатеки</string>
     <string name="android_guard_album_unavailable_title">Удаление недоступно</string>
     <string name="android_guard_delete_track_btn">Удалить трек</string>
