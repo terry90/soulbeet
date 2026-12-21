@@ -70,12 +70,14 @@ Default `beet import` flags used:
 
 ## Skipped imports
 
-In quiet mode beets skips files it cannot match closely, and the row says "No close match". Soulbeet keeps the downloaded files and the row offers:
--   **Retry import**: the same import again, for example after you changed the beets config.
+In quiet mode, beets skips files it cannot match confidently. Soulbeet keeps the download. For a playlist, open **Activity > Imports** and find the track marked **Needs decision** under **Playlist Imports**. You can finish the import there even if Transfers is disconnected. For other downloads, open **Transfers**.
 
-When beets handled the import as one task (one track, or one album folder that beets reads as one album) and Soulbeet could read the matches beets weighed for it, the row also offers the two choices below. Otherwise it offers only Retry import.
--   **Show matches**: the matches beets weighed for that import, with their score and what differs. Pick one, or paste a MusicBrainz link or ID (a recording for singletons, a release in album mode), then click **Import with this match**. beets applies exactly that match (`-S <id>`), however low its score.
--   **Import as-is**: beets imports the files with their own tags (`-A`) and looks nothing up. Every file needs artist and title tags, and in album mode an album tag too. If one lacks them, nothing is imported and the row names the files that lack them: beets would file untagged music under empty names, and with `duplicate_action: remove` a second untagged import would replace the first.
+-   **Show matches** lets you choose a match beets considered or paste a MusicBrainz link or ID. Use a recording for a single track or a release for an album. Select **Import with this match** to apply that choice (`-S <id>`), even if its score is low.
+-   **Retry import** runs beets again on the same download, for example after a configuration change.
+-   **Import as-is** keeps the file’s own tags and skips lookup (`-A`). Each track needs an artist and title, plus an album name in album mode. If tags are missing, open **Show matches** to enter them before importing. This check prevents beets from filing unrelated songs under the same empty name and replacing one when `duplicate_action: remove` is enabled.
+-   **Discard** asks for confirmation, then removes the downloaded files and dismisses the import. For a playlist track, this skips the track without adding it to the playlist.
+
+For a playlist, choosing a download source comes earlier. **Skip** at that stage cancels the search before a file is downloaded.
 
 ## Existing library import
 

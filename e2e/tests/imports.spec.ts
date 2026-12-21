@@ -11,15 +11,19 @@ import type { BrowserContext, Locator, Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 import { basename } from 'node:path';
 import {
+  disableBackgroundDownloads,
   downloadTrackRow,
   expectTransferState,
   freshSession,
+  loginViaApi,
   openDownloadsPanel,
   performSearch,
   transferRow,
+  uniqueUser,
 } from '../helpers/app.js';
 import { mbRequests, resetStubs, setMbMode, stubState } from '../helpers/control.js';
-import { downloadsDirOnHost } from '../helpers/env.js';
+import { downloadsDirOnHost, navidromeEnabled } from '../helpers/env.js';
+import { createNavidromeUser, subsonicAs } from '../helpers/navidrome.js';
 import {
   expectFileAppears,
   importedAlbumTrackPath,
@@ -349,6 +353,83 @@ test('a typed MusicBrainz recording link imports with it, and a release link is 
     30_000,
   );
   expect(libraryItems(folder.name)).toEqual([{ title: linkedTitle, mbTrackId: linked.mbid }]);
+});
+
+test('playlist decisions use the kept download even without the Transfers socket', async ({
+  context,
+  page,
+}) => {
+  test.skip(!navidromeEnabled, 'requires Navidrome to create a playlist');
+  const user = uniqueUser('decisions');
+  await createNavidromeUser(user);
+  await loginViaApi(context, user);
+  await disableBackgroundDownloads(context);
+  await setMbMode('weak');
+  await page.routeWebSocket('**/api/downloads/updates**', (socket) => socket.close());
+  const tracks = [cinderPsalm, ashLullaby].map(({ title, artist }) => ({
+    artist, title, album: title, duration_s: 30,
+  }));
+  const committed = await context.request.post('/api/playlists/import/commit', {
+    data: { req: { target: { kind: 'create', name: 'Choir singles' }, tracks } },
+  });
+  expect(committed.ok()).toBeTruthy();
+  const result = await committed.json();
+  expect(result.queued_for_download).toBe(2);
+
+  const choices: string[] = [];
+  const decisions: string[] = [];
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path === '/api/playlists/import/jobs/choices') choices.push(request.postDataJSON().job_id);
+    if (path === '/api/playlists/import/jobs/decide') decisions.push(request.postDataJSON().job_id);
+  });
+  await page.goto('/');
+  await page.getByRole('link', { name: /^Activity/ }).click();
+  await page.getByRole('tab', { name: /^Imports/ }).click();
+  const imports = page.getByRole('tabpanel');
+  await expect(imports.getByText('Needs decision', { exact: true })).toHaveCount(2, { timeout: 120_000 });
+  await expect(imports.getByRole('button', { name: 'Import as-is', exact: true })).toHaveCount(2);
+  expect(choices).toEqual([]);
+  const jobs: { title: string; job_id: string }[] =
+    await (await context.request.get('/api/playlists/import/jobs')).json();
+  // Dismissing the first row moves the open picker to the top of the list.
+  expect(jobs).toHaveLength(2);
+  const first = jobs[0]!;
+  const second = jobs[1]!;
+  const pick = imports.getByRole('group', { name: second.title, exact: true });
+  const skip = imports.getByRole('group', { name: first.title, exact: true });
+  const release = second.title === cinderPsalm.title ? cinderPsalm : ashLullaby;
+  const title = weakTitle(release.tracks[0]!.title);
+  const option = `${release.artist} - ${title}`;
+  await expect(pick.getByText('No close match', { exact: false })).toBeVisible();
+  await pick.getByRole('button', { name: 'Show matches' }).click();
+  await pick.getByText(option, { exact: true }).click();
+  await expect(pick.getByRole('radio', { name: option })).toBeChecked();
+  expect(choices).toEqual([second.job_id]);
+  await skip.getByRole('button', { name: 'Discard' }).click();
+  await skip.getByRole('button', { name: 'Cancel' }).click();
+  expect(decisions).toEqual([]);
+  await skip.getByRole('button', { name: 'Discard' }).click();
+  await skip.getByRole('button', { name: 'Confirm delete' }).click();
+  await expect(skip.getByText('Dismissed')).toBeVisible();
+  await expect(skip.getByRole('button', { name: 'Discard' })).toHaveCount(0);
+  await expect(imports.getByRole('group').first()).toHaveAccessibleName(second.title);
+  await expect(pick.getByRole('radio', { name: option })).toBeChecked();
+  await pick.getByRole('button', { name: 'Import with this match' }).click();
+  await expect(pick.getByText('Imported', { exact: true })).toBeVisible({ timeout: 90_000 });
+  expect(decisions).toEqual([first.job_id, second.job_id]);
+  expect(choices).toHaveLength(1);
+  await expect.poll(async () => {
+    const response = await subsonicAs(user, 'getPlaylist', { id: result.playlist_id });
+    const playlist = response.playlist as { entry?: { title: string }[] };
+    return playlist.entry?.map((song) => song.title);
+  }, { timeout: 60_000 }).toEqual([title]);
+
+  const { transfers, rejections } = await stubState();
+  expect(rejections).toEqual({ alreadyInProgress: 0, throttled: 0 });
+  for (const share of [...sharesOf(cinderPsalm), ...sharesOf(ashLullaby)]) {
+    expect(transfers.filter((t) => t.filename === share.remotePath)).toHaveLength(1);
+  }
 });
 
 test('a lookup outage is reported as a failure, not a skip', async ({ context, page }) => {

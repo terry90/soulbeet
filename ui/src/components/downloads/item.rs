@@ -178,9 +178,7 @@ pub type ImportHandler =
     Callback<(String, ImportChoice), Pin<Box<dyn Future<Output = Result<(), Failure>>>>>;
 
 /// Discards a kept skipped/failed import and deletes its staged files.
-/// Second element is `true` when triggered from inside MatchPicker.
-pub type DiscardHandler =
-    Callback<(String, bool), Pin<Box<dyn Future<Output = Result<(), Failure>>>>>;
+pub type DiscardHandler = Callback<String, Pin<Box<dyn Future<Output = Result<(), Failure>>>>>;
 
 fn waiting_text_t(t: Translator, ahead: u32) -> String {
     t.downloads_state_waiting_ahead(ahead)
@@ -401,52 +399,77 @@ fn queue_status_text_t(t: Translator, file: &DownloadProgress) -> Option<String>
     }
 }
 
+/// A kept download, keyed by its transfer item or playlist job. An accepted
+/// decision stays busy until the parent replaces the waiting row.
 #[component]
-fn DiscardControl(
+pub fn ImportActions(
     item: String,
-    mut busy: Signal<bool>,
-    mut confirming: Signal<bool>,
-    mut picker_notice: Signal<Option<String>>,
-    on_discard: DiscardHandler,
+    #[props(default)] batch_label: Option<String>,
+    on_load_choices: ChoicesLoader,
+    on_import: ImportHandler,
+    #[props(default)] on_discard: Option<DiscardHandler>,
 ) -> Element {
     let t = use_i18n();
+    let mut busy = use_signal(|| false);
+    let mut notice = use_signal(|| None::<String>);
+    let mut confirming = use_signal(|| false);
+    let target = item.clone();
+    let submit = use_callback(move |choice: Option<ImportChoice>| {
+        if *busy.peek() {
+            return;
+        }
+        let request = match choice {
+            Some(choice) => on_import.call((target.clone(), choice)),
+            None => {
+                let Some(discard) = on_discard else { return };
+                discard.call(target.clone())
+            }
+        };
+        busy.set(true);
+        confirming.set(false);
+        notice.set(None);
+        spawn(async move {
+            if let Err(failure) = request.await {
+                busy.set(false);
+                if let Failure::InPicker(message) = failure {
+                    notice.set(Some(message));
+                }
+            }
+        });
+    });
+
     rsx! {
-        div { class: "flex items-center gap-2 ml-auto",
-            if confirming() {
-                RowAction {
-                    busy: busy(),
-                    variant: RowActionVariant::Danger,
-                    onclick: move |_| {
-                        if busy() {
-                            return;
-                        }
-                        busy.set(true);
-                        confirming.set(false);
-                        picker_notice.set(None);
-                        let item = item.clone();
-                        spawn(async move {
-                            if let Err(failure) = on_discard.call((item, false)).await {
-                                busy.set(false);
-                                if let Failure::InPicker(message) = failure {
-                                    picker_notice.set(Some(message));
-                                }
+        div { class: "space-y-2",
+            MatchPicker {
+                item,
+                busy: busy(),
+                on_load: on_load_choices,
+                on_choose: move |choice| submit.call(Some(choice)),
+                notice,
+                batch_label,
+            }
+            div { class: "flex flex-wrap items-center gap-2",
+                RowAction { busy: busy(), onclick: move |_| submit.call(Some(ImportChoice::Auto)), "{t.downloads_retry_import()}" }
+                RowAction { busy: busy(), onclick: move |_| submit.call(Some(ImportChoice::AsIs)), "{t.downloads_import_as_is()}" }
+                if on_discard.is_some() {
+                    div { class: "flex flex-wrap items-center gap-2 ml-auto",
+                        if confirming() {
+                            RowAction {
+                                busy: busy(),
+                                variant: RowActionVariant::Danger,
+                                onclick: move |_| submit.call(None),
+                                "{t.downloads_confirm_delete()}"
                             }
-                        });
-                    },
-                    "{t.downloads_confirm_delete()}"
-                }
-                RowAction {
-                    busy: busy(),
-                    variant: RowActionVariant::Secondary,
-                    onclick: move |_| confirming.set(false),
-                    "{t.modal_cancel()}"
-                }
-            } else {
-                RowAction {
-                    busy: busy(),
-                    variant: RowActionVariant::Danger,
-                    onclick: move |_| confirming.set(true),
-                    "{t.downloads_discard()}"
+                            RowAction { busy: busy(), onclick: move |_| confirming.set(false), "{t.modal_cancel()}" }
+                        } else {
+                            RowAction {
+                                busy: busy(),
+                                variant: RowActionVariant::Danger,
+                                onclick: move |_| confirming.set(true),
+                                "{t.downloads_discard()}"
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -539,10 +562,7 @@ pub fn DownloadAlbumCard(
 ) -> Element {
     let t = use_i18n();
     let mut expanded = use_signal(|| false);
-    let mut busy = use_signal(|| false);
-    let mut picker_notice = use_signal(|| None::<String>);
     let mut cancel_refusal = use_signal(|| None::<String>);
-    let mut confirm_row_discard = use_signal(|| false);
 
     let summary = AlbumBatchSummary::from_rows(&rows);
     let Badge {
@@ -560,16 +580,6 @@ pub fn DownloadAlbumCard(
         .or_else(|| rows.iter().find(|r| shows_retry(r)))
         .cloned();
 
-    // Key retry/discard state resets on the representative retry row so unrelated
-    // sibling track transitions do not dismiss a Discard confirmation mid-click.
-    let retry_fingerprint = shared_retry_row
-        .as_ref()
-        .map(|r| (r.item.clone(), r.state.clone()));
-    use_effect(use_reactive(&retry_fingerprint, move |_| {
-        busy.set(false);
-        picker_notice.set(None);
-        confirm_row_discard.set(false);
-    }));
     let cancel_fingerprint: Vec<(String, DownloadState)> = rows
         .iter()
         .map(|r| (r.item.clone(), r.state.clone()))
@@ -577,26 +587,6 @@ pub fn DownloadAlbumCard(
     use_effect(use_reactive(&cancel_fingerprint, move |_| {
         cancel_refusal.set(None);
     }));
-
-    let shared_item = shared_retry_row.as_ref().map(|r| r.item.clone());
-    let import = use_callback(move |choice: ImportChoice| {
-        if busy() {
-            return;
-        }
-        let Some(item) = shared_item.clone() else {
-            return;
-        };
-        busy.set(true);
-        picker_notice.set(None);
-        spawn(async move {
-            if let Err(failure) = on_import.call((item, choice)).await {
-                busy.set(false);
-                if let Failure::InPicker(message) = failure {
-                    picker_notice.set(Some(message));
-                }
-            }
-        });
-    });
 
     // Shared album-level note (first skip/failure/notable import note)
     let shared_note = shared_retry_row
@@ -758,42 +748,14 @@ pub fn DownloadAlbumCard(
                 }
 
                 // Single shared Match Picker & recovery actions for the album batch
-                if let Some(ref retry_row) = shared_retry_row {
-                    {
-                        let album_item_for_discard = retry_row.item.clone();
-                        let picker_batch_label = retry_row
-                            .batch_label
-                            .clone()
-                            .or_else(|| Some(label.clone()));
-                        rsx! {
-                            div { class: "space-y-2",
-                                for retry_item in std::iter::once(retry_row.item.clone()) {
-                                    MatchPicker {
-                                        key: "{retry_item}",
-                                        item: retry_item,
-                                        busy: busy(),
-                                        on_load: on_load_choices,
-                                        on_choose: import,
-                                        notice: picker_notice,
-                                        batch_label: picker_batch_label.clone(),
-                                        on_discard: None,
-                                    }
-                                }
-                                div { class: "flex flex-wrap items-center gap-2",
-                                    RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::Auto), "{t.downloads_retry_import()}" }
-                                    RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::AsIs), "{t.downloads_import_as_is()}" }
-                                    if let Some(handler) = on_discard {
-                                        DiscardControl {
-                                            item: album_item_for_discard,
-                                            busy,
-                                            confirming: confirm_row_discard,
-                                            picker_notice,
-                                            on_discard: handler,
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                for retry_row in shared_retry_row.iter() {
+                    ImportActions {
+                        key: "{retry_row.item}-{retry_row.state:?}",
+                        item: retry_row.item.clone(),
+                        batch_label: retry_row.batch_label.clone().or_else(|| Some(label.clone())),
+                        on_load_choices,
+                        on_import,
+                        on_discard,
                     }
                 }
 
@@ -862,39 +824,8 @@ pub fn DownloadItem(
     #[props(default)] nested: bool,
 ) -> Element {
     let t = use_i18n();
-    // Set while an import request is in flight, and kept after an accepted one
-    // until the row changes state, so a second click cannot race the first.
-    let mut busy = use_signal(|| false);
-    // Why the picker's last load or pick failed, shown in the picker.
-    let mut picker_notice = use_signal(|| None::<String>);
-    // Why the last cancel was refused, on the note line.
     let mut cancel_refusal = use_signal(|| None::<String>);
-    // Inline confirmation for the row-level Discard button.
-    let mut confirm_row_discard = use_signal(|| false);
-    use_effect(use_reactive(&file.state, move |_| {
-        busy.set(false);
-        picker_notice.set(None);
-        cancel_refusal.set(None);
-        confirm_row_discard.set(false);
-    }));
-    let item = file.item.clone();
-    let import = use_callback(move |choice: ImportChoice| {
-        if busy() {
-            return;
-        }
-        busy.set(true);
-        picker_notice.set(None);
-        let item = item.clone();
-        spawn(async move {
-            if let Err(failure) = on_import.call((item, choice)).await {
-                busy.set(false);
-                if let Failure::InPicker(message) = failure {
-                    picker_notice.set(Some(message));
-                }
-            }
-        });
-    });
-    let row_item_for_discard = file.item.clone();
+    use_effect(use_reactive(&file.state, move |_| cancel_refusal.set(None)));
 
     let state = &file.state;
     let refusal = cancel_refusal();
@@ -940,7 +871,7 @@ pub fn DownloadItem(
         None
     };
 
-    let show_import_actions = shows_retry(&file) && !suppress_shared_import_actions;
+    let retry_row = (shows_retry(&file) && !suppress_shared_import_actions).then_some(&file);
     let kept_path = (file.retryable).then(|| file.local_path.clone()).flatten();
     let import_output = note.as_ref().and_then(|_| file.import_output.clone());
     let show_technical_details = kept_path.is_some()
@@ -1073,30 +1004,14 @@ pub fn DownloadItem(
         if let Some((index_class, index)) = index_line_t(t, &file) {
           div { class: "text-[11px] {index_class} tabular-nums-mono break-words", "{index}" }
         }
-        if show_import_actions {
-          div { class: "space-y-2",
-            MatchPicker {
-              item: file.item.clone(),
-              busy: busy(),
-              on_load: on_load_choices,
-              on_choose: import,
-              notice: picker_notice,
-              batch_label: file.batch_label.clone(),
-              on_discard: None,
-            }
-            div { class: "flex flex-wrap items-center gap-2",
-              RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::Auto), "{t.downloads_retry_import()}" }
-              RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::AsIs), "{t.downloads_import_as_is()}" }
-              if let Some(handler) = on_discard {
-                DiscardControl {
-                  item: row_item_for_discard,
-                  busy,
-                  confirming: confirm_row_discard,
-                  picker_notice,
-                  on_discard: handler,
-                }
-              }
-            }
+        for file in retry_row {
+          ImportActions {
+            key: "{file.item}-{file.state:?}",
+            item: file.item.clone(),
+            batch_label: file.batch_label.clone(),
+            on_load_choices,
+            on_import,
+            on_discard,
           }
         }
         if show_technical_details {
@@ -1361,7 +1276,7 @@ mod tests {
                     Box::pin(async { Err(Failure::OnRow) })
                         as Pin<Box<dyn Future<Output = Result<MatchChoices, Failure>>>>
                 });
-                let on_discard: DiscardHandler = Callback::new(|_: (String, bool)| {
+                let on_discard: DiscardHandler = Callback::new(|_: String| {
                     Box::pin(async { Ok(()) }) as Pin<Box<dyn Future<Output = Result<(), Failure>>>>
                 });
                 rsx! {

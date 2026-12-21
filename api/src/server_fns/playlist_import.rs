@@ -1,4 +1,5 @@
 use dioxus::prelude::*;
+use shared::download::{ImportChoice, MatchChoices};
 use shared::playlist_import::{
     CommitPlaylistImportRequest, CommitPlaylistImportResponse, ImportJobSummary,
     PlaylistImportPreview,
@@ -62,6 +63,52 @@ pub async fn resolve_import_job_choice(
         candidate_index,
     )
     .await
+    .map_err(failure_error)
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum PlaylistImportDecision {
+    Import(ImportChoice),
+    Discard,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum PlaylistImportOutcome {
+    Importing,
+    Dismissed { files_left: usize },
+}
+
+/// Load beets matches only when the listener opens this track's picker.
+#[post("/api/playlists/import/jobs/choices", auth: AuthSession)]
+pub async fn playlist_import_choices(job_id: String) -> Result<MatchChoices, ServerFnError> {
+    crate::core::playlists::import::playlist_import_choices(
+        &crate::core::jobs::runner::ACQUIRE,
+        &auth.0,
+        &job_id,
+    )
+    .await
+    .map_err(failure_error)
+}
+
+/// Decide a downloaded track without needing a live Transfers subscription.
+#[post("/api/playlists/import/jobs/decide", auth: AuthSession)]
+pub async fn decide_playlist_import(
+    job_id: String,
+    decision: PlaylistImportDecision,
+) -> Result<PlaylistImportOutcome, ServerFnError> {
+    // Finish the handoff from the retry store even if the browser disconnects.
+    let ctx = auth.0.clone();
+    tokio::spawn(async move {
+        crate::core::playlists::import::decide_playlist_import(
+            &crate::core::jobs::runner::ACQUIRE,
+            &ctx,
+            &job_id,
+            decision,
+        )
+        .await
+    })
+    .await
+    .map_err(crate::server_fns::server_error)?
     .map_err(failure_error)
 }
 

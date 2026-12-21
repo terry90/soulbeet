@@ -16,7 +16,8 @@ mod item;
 mod picker;
 use api::CancelDownloadRequest;
 pub use diagnostics::JobDiagnosticsPanel;
-use item::{DiscardHandler, DownloadAlbumCard, DownloadItem};
+pub use item::{DiscardHandler, ImportActions, ImportHandler};
+use item::{DownloadAlbumCard, DownloadItem};
 pub use picker::{ChoicesLoader, MatchPicker};
 
 use crate::{
@@ -397,7 +398,7 @@ fn use_transfer_actions(mut downloads_signal: Signal<HashMap<String, DownloadPro
         },
     );
     let discard_import: DiscardHandler = use_callback(
-        move |(item, from_picker): (String, bool)| -> Pin<Box<dyn Future<Output = Result<(), Failure>>>> {
+        move |item: String| -> Pin<Box<dyn Future<Output = Result<(), Failure>>>> {
             Box::pin(async move {
                 match call_with_auth(auth, api::discard_import_retry(item.clone())).await {
                     Ok(removed_items) => {
@@ -408,7 +409,7 @@ fn use_transfer_actions(mut downloads_signal: Signal<HashMap<String, DownloadPro
                         map.remove(&item);
                         Ok(())
                     }
-                    Err(e) => Err(fail(&item, &e, from_picker)),
+                    Err(e) => Err(fail(&item, &e, false)),
                 }
             })
         },

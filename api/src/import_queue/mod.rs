@@ -14,7 +14,7 @@ pub(crate) mod test_support;
 pub(crate) use choice::{musicbrainz_id, nothing_to_retry, validate_tag_overrides_for_mode};
 pub use prune::start_library_prune;
 pub use reaper::{reap_orphaned_downloads_in, start_orphan_reaper, ReapReport};
-pub(crate) use retry::stamp_tags_on_files;
+pub(crate) use retry::{stamp_tags_on_files, RetryKey};
 pub use retry::{
     discard_import_for, forget_retries, forget_terminal_retries, import_choices_for,
     retry_import_for, Discarded, FileLeft,
