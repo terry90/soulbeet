@@ -463,27 +463,26 @@ impl AutoBrowseEngine {
 
     async fn starred_track_nodes(&self, offline_only: bool) -> CoreResult<Vec<AutoBrowseNode>> {
         let mut tracks = if offline_only {
-            sqlx::query_as::<_, LocalTrack>(
-                r#"
-                SELECT t.*
-                FROM tracks t
-                WHERE t.id IN (SELECT value FROM json_each(?))
-                ORDER BY t.play_count DESC, t.updated_at DESC
-                "#,
-            )
-            .bind(self.downloaded_json("t.starred = 1", None).await?)
-            .fetch_all(&self.pool)
-            .await?
+            let sql = format!(
+                "SELECT t.* FROM tracks t \
+                 WHERE t.id IN (SELECT value FROM json_each(?)) \
+                 ORDER BY {}",
+                crate::db::STARRED_TRACKS_ORDER_BY_ALIASED,
+            );
+            sqlx::query_as::<_, LocalTrack>(&sql)
+                .bind(self.downloaded_json("t.starred = 1", None).await?)
+                .fetch_all(&self.pool)
+                .await?
         } else {
-            sqlx::query_as::<_, LocalTrack>(
-                r#"
-                SELECT * FROM tracks
-                WHERE starred = 1
-                ORDER BY play_count DESC, updated_at DESC
-                "#,
-            )
-            .fetch_all(&self.pool)
-            .await?
+            let sql = format!(
+                "SELECT * FROM tracks \
+                 WHERE starred = 1 \
+                 ORDER BY {}",
+                crate::db::STARRED_TRACKS_ORDER_BY,
+            );
+            sqlx::query_as::<_, LocalTrack>(&sql)
+                .fetch_all(&self.pool)
+                .await?
         };
         hydrate_tracks_discovery_flags(&self.pool, &mut tracks).await?;
         let art_map = self
@@ -1100,9 +1099,27 @@ impl AutoBrowseEngine {
                         },
                     );
                 }
-            } else if let Some(literal) =
-                alias_match(&["starred", "starred favorites", "favorites", "liked"])
-            {
+            } else if let Some(literal) = alias_match(&[
+                "starred",
+                "starred songs",
+                "starred tracks",
+                "starred favorites",
+                "favorites",
+                "favorite songs",
+                "favorite tracks",
+                "favourites",
+                "favourite songs",
+                "favourite tracks",
+                "liked",
+                "liked songs",
+                "liked tracks",
+                "favoris",
+                "mes favoris",
+                "favoriten",
+                "favoritos",
+                "favoritas",
+                "избранное",
+            ]) {
                 let nodes = self.starred_track_nodes(offline_only).await?;
                 if !nodes.is_empty() {
                     consider(
@@ -2195,6 +2212,7 @@ mod tests {
             cover_art_id: None,
             path: None,
             starred: false,
+            starred_at: None,
             user_rating: 4,
             play_count: 5,
             last_played_at: None,
@@ -2739,5 +2757,97 @@ mod tests {
         let es_for_you = auto.children(AUTO_TAB_FOR_YOU, false).await.unwrap();
         assert_eq!(es_for_you[0].group_title.as_deref(), Some("Seguir escuchando"));
         assert_eq!(es_for_you[0].subtitle.as_deref(), Some("Daft Punk · 1:35 transcurrido"));
+    }
+
+    #[tokio::test]
+    async fn auto_starred_playlist_and_voice_search_order_newest_starred_first_and_honor_offline() {
+        let pool = open_pool(std::path::Path::new(":memory:")).await.unwrap();
+        let dir = TempDir::new().unwrap();
+        let make = |id: &str, title: &str, starred_at: i64, play_count: i64| {
+            let mut t = sample_track(id, "Artist", None, Some("Electronic"));
+            t.title = title.into();
+            t.starred = true;
+            t.starred_at = Some(starred_at);
+            t.play_count = play_count;
+            t.updated_at = 1_700_000_000;
+            t
+        };
+
+        // Highest play_count is oldest starred; newest starred has lowest play_count.
+        for t in [
+            make("old-hit", "Alpha Hit", 1_700_000_100_000, 120),
+            make("mid-offline", "Beta Offline", 1_700_000_200_000, 30),
+            make("new-stream", "Gamma Stream", 1_700_000_300_000, 2),
+            make("newest-offline", "Delta Offline", 1_700_000_400_000, 1),
+        ] {
+            upsert_track(&pool, &t, false).await.unwrap();
+        }
+
+        for id in ["old-hit", "mid-offline", "newest-offline"] {
+            let file_path = dir.path().join(format!("{id}.flac"));
+            tokio::fs::write(&file_path, b"audio-bytes").await.unwrap();
+            sqlx::query(
+                "INSERT INTO offline_downloads \
+                    (track_id, local_path, format, size_bytes, downloaded_at, last_accessed_at) \
+                 VALUES (?, ?, 'flac', 11, 100, 100)",
+            )
+            .bind(id)
+            .bind(file_path.to_string_lossy().to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let engine = AutoBrowseEngine::new(pool);
+
+        let online_nodes = engine.children(AUTO_PLAYLIST_STARRED, false).await.unwrap();
+        assert_eq!(
+            online_nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+            vec![
+                "track:newest-offline",
+                "track:new-stream",
+                "track:mid-offline",
+                "track:old-hit",
+            ]
+        );
+
+        let offline_nodes = engine.children(AUTO_PLAYLIST_STARRED, true).await.unwrap();
+        assert_eq!(
+            offline_nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+            vec![
+                "track:newest-offline",
+                "track:mid-offline",
+                "track:old-hit",
+            ]
+        );
+
+        let voice = engine
+            .voice_search("play my liked songs", false)
+            .await
+            .unwrap()
+            .expect("liked songs phrase should resolve to Starred");
+        assert_eq!(voice.target_id, AUTO_PLAYLIST_STARRED);
+        assert_eq!(voice.label, "Starred");
+        assert_eq!(
+            voice.track_ids,
+            vec!["newest-offline", "new-stream", "mid-offline", "old-hit"]
+        );
+
+        let voice_offline = engine
+            .voice_search("play my liked songs", true)
+            .await
+            .unwrap()
+            .expect("offline liked songs phrase should resolve to downloaded Starred");
+        assert_eq!(
+            voice_offline.track_ids,
+            vec!["newest-offline", "mid-offline", "old-hit"]
+        );
+
+        let voice_fr = engine
+            .voice_search("joue mes favoris", false)
+            .await
+            .unwrap()
+            .expect("French favorites phrase should resolve to Starred");
+        assert_eq!(voice_fr.target_id, AUTO_PLAYLIST_STARRED);
     }
 }

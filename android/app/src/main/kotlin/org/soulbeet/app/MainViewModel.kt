@@ -6070,7 +6070,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             selectTab(AppTab.DISCOVER)
             return
         }
-        if (source.equals("Starred", ignoreCase = true)) {
+        val localizedStarred = runCatching {
+            LocalizedContext.wrapSaved(appContext).getString(R.string.android_library_cat_starred)
+        }.getOrNull()
+        if (source.equals("Starred", ignoreCase = true) ||
+            source.equals("Starred Favorites", ignoreCase = true) ||
+            (localizedStarred != null && source.equals(localizedStarred, ignoreCase = true))
+        ) {
             setLibraryCategory(LibraryCategory.STARRED)
             selectTab(AppTab.LIBRARY)
             return
@@ -6421,6 +6427,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             } else {
                                 state.currentDiscoveryInfo
                             },
+                            starredTracks = prevState.starredTracks,
                         )
                     }
                     return@launch
@@ -8851,6 +8858,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+    }
+
+    fun playAllStarredTracks(sourceLabel: String) {
+        val tracks = _uiState.value.starredTracks
+        if (tracks.isEmpty()) return
+        playQueue(tracks = tracks, startIndex = 0, sourceLabel = sourceLabel)
+    }
+
+    fun playShuffledStarredTracks(sourceLabel: String) {
+        val state = _uiState.value
+        val tracks = state.starredTracks
+        if (tracks.isEmpty()) return
+        val available = state.offlineTrackIds.takeIf { state.config.offlineOnly }
+        val candidateIndices = if (available == null) {
+            tracks.indices.toList()
+        } else {
+            tracks.indices.filter { tracks[it].id in available }
+        }
+        val startIndex = candidateIndices.randomOrNull() ?: 0
+        playQueue(
+            tracks = tracks,
+            startIndex = startIndex,
+            sourceLabel = sourceLabel,
+            shuffle = true,
+        )
     }
 
     fun isPinned(target: FfiPinTarget): Boolean =
@@ -12648,7 +12680,27 @@ internal fun patchTrackAcrossUiState(
     val updatedLibraryTracks = patchTrackList(state.libraryTracks)
     val updatedStarredTracks = when {
         dropped || starred == false -> state.starredTracks.filterNot { it.id == songId }
-        ratingLong != null || starred == true -> state.starredTracks.map(::patchSingleTrack)
+        starred == true -> {
+            val sourceTrack = state.starredTracks.firstOrNull { it.id == songId }
+                ?: state.currentTrackDetails?.takeIf { it.id == songId }
+                ?: state.remoteTrackDetails?.takeIf { it.id == songId }
+                ?: state.queueTracks.firstOrNull { it.id == songId }
+                ?: state.remoteQueueTracks.firstOrNull { it.id == songId }
+                ?: state.libraryTracks.firstOrNull { it.id == songId }
+                ?: state.recentTracks.firstOrNull { it.id == songId }
+                ?: state.offlineTracks.firstOrNull { it.id == songId }
+                ?: state.selectedContainer?.tracks?.firstOrNull { it.id == songId }
+                ?: state.selectedMixDetail?.tracks?.firstOrNull { it.id == songId }
+                ?: state.inlineMixPreview?.tracks?.firstOrNull { it.id == songId }
+                ?: state.searchResults?.localTracks?.firstOrNull { it.id == songId }
+                ?: state.triageDeck.firstNotNullOfOrNull { it.track?.takeIf { t -> t.id == songId } }
+            if (sourceTrack != null) {
+                listOf(patchSingleTrack(sourceTrack)) + state.starredTracks.filterNot { it.id == songId }
+            } else {
+                state.starredTracks.map(::patchSingleTrack)
+            }
+        }
+        ratingLong != null -> state.starredTracks.map(::patchSingleTrack)
         else -> state.starredTracks
     }
     val updatedRecentTracks = patchTrackList(state.recentTracks)

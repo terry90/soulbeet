@@ -1974,6 +1974,7 @@ mod tests {
             cover_art_id: Some(format!("cov-{id}")),
             path: Some(format!("{artist}/{album}/{title}.flac")),
             starred: false,
+            starred_at: None,
             user_rating: 0,
             play_count: 0,
             last_played_at: None,

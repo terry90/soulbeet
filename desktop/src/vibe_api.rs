@@ -595,6 +595,7 @@ mod tests {
             genre: Some("Dream Pop".into()),
             year: Some(2020),
             starred: false,
+            starred_at: None,
             user_rating: rating,
             play_count: 2,
             last_played_at: None,

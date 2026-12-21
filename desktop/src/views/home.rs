@@ -4,7 +4,7 @@ use client_core::models::PinTarget;
 use dioxus::prelude::*;
 use ui::{
     use_i18n, use_player, IconCloudCheck, IconDiscover, IconDownload, IconLibrary, IconListPlus,
-    IconPlay, IconRefreshCw, StudioNavSection, TrackRow, TrackRowState,
+    IconPlay, IconRefreshCw, IconShuffle, StudioNavSection, TrackRow, TrackRowState,
 };
 
 use crate::desktop_state::{
@@ -310,14 +310,19 @@ pub fn HomeView() -> Element {
                 }
             }
 
-            // Starred Favorites
+            // Starred
             if !data.starred_tracks.is_empty() {
                 section { class: "space-y-3",
-                    div { class: "flex items-center justify-between gap-2",
+                    div { class: "flex flex-wrap items-center justify-between gap-2",
                         h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                            "{t.home_starred_favorites()}"
+                            button {
+                                r#type: "button",
+                                class: "hover:text-beet-leaf-text transition-colors cursor-pointer text-left",
+                                onclick: move |_| studio.open_starred_library(),
+                                "{t.home_starred_favorites()}"
+                            }
                         }
-                        div { class: "flex items-center gap-2",
+                        div { class: "flex flex-wrap items-center gap-2",
                             button {
                                 r#type: "button",
                                 class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-leaf-text text-[12px] font-medium cursor-pointer",
@@ -327,13 +332,21 @@ pub fn HomeView() -> Element {
                             }
                             {
                                 let tracks_play = data.starred_tracks.clone();
+                                let tracks_shuffle = data.starred_tracks.clone();
                                 rsx! {
                                     button {
                                         r#type: "button",
-                                        class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold cursor-pointer",
+                                        class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold cursor-pointer",
                                         onclick: move |_| studio.play_collection(player, tracks_play.clone(), 0, t.home_starred_favorites()),
                                         IconPlay { size: 12, filled: true }
                                         span { "{t.home_desktop_play_all()}" }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 text-[12px] font-medium cursor-pointer",
+                                        onclick: move |_| studio.shuffle_collection(player, tracks_shuffle.clone(), t.home_starred_favorites()),
+                                        IconShuffle { size: 12 }
+                                        span { "{t.player_shuffle()}" }
                                     }
                                 }
                             }
@@ -380,7 +393,7 @@ pub fn HomeView() -> Element {
                                                 codec_badge: track.codec_badge.clone(),
                                                 is_playing: row_playing,
                                                 state: row_state,
-                                                on_play: move |_| player.play_queue(all.clone(), idx),
+                                                on_play: move |_| studio.play_collection(player, all.clone(), idx, t.home_starred_favorites()),
                                                 on_keep: move |_| studio.keep_track(player, t_keep.clone()),
                                                 on_drop: move |_| studio.drop_track(player, t_drop.clone()),
                                                 on_star: move |next| studio.star_track(player, t_star.clone(), next),
@@ -453,7 +466,7 @@ pub fn HomeView() -> Element {
                                                 codec_badge: track.codec_badge.clone(),
                                                 is_playing: row_playing,
                                                 state: row_state,
-                                                on_play: move |_| player.play_queue(all.clone(), idx),
+                                                on_play: move |_| studio.play_collection(player, all.clone(), idx, t.home_starred_favorites()),
                                                 on_keep: move |_| studio.keep_track(player, t_keep.clone()),
                                                 on_drop: move |_| studio.drop_track(player, t_drop.clone()),
                                                 on_star: move |next| studio.star_track(player, t_star.clone(), next),

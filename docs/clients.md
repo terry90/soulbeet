@@ -136,7 +136,7 @@ The desktop client (`desktop/`) is a native offline-first studio player built wi
 
 ### Architecture & features
 
-- **UI shell:** `dioxus-desktop` window (`1360x860` default, `960x640` minimum) sharing the Midnight Studio components, URL-free instant navigation, and full keyboard shortcuts (`Ctrl+K`, `/`, `?`, `ArrowUp`/`ArrowDown` volume, `Space`, `Q`/`L`/`I`, curation keys) with the web client.
+- **UI shell:** `dioxus-desktop` window (`1360x860` default, `960x640` minimum) sharing the Midnight Studio components, URL-free instant navigation, a full **Library > Starred** list ordered newest-starred-first with **Play All** and **Shuffle**, and full keyboard shortcuts (`Ctrl+K`, `/`, `?`, `ArrowUp`/`ArrowDown` volume, `Space`, `Q`/`L`/`I`, curation keys) with the web client.
 - **Discover Studio & offline Track Sound Profile:** Includes all four Discover modes (**For You**, **Play a Mood**, **Living Mixes**, **Your Sound**) plus **Sound Profile & Similar** (`Sounds Like This` and `Drift From Here`), with automatic offline fallback powered by `client-core`'s synced neighbor graph and local SQLite metadata.
 - **In-process `client-core`:** Local SQLite WAL library mirror, FTS5 instant search, delta-synced `track_sonic_neighbors` graph (`GET /api/client/sonic-neighbors`) for offline Endless playback and track similarity, LRU offline audio/cover-art cache, offline curation/scrobble outbox, and Soulbeet Connect WebSocket.
 - **Playback** runs on a dedicated libmpv thread with gapless preloading and ReplayGain. For authenticated audio, the desktop client handles requests and seeks and passes the audio to libmpv without setting a global session header.
@@ -258,7 +258,7 @@ On first play, Navidrome can send audio before it knows the byte length. Android
 Android Auto exposes a 4-tab media browser (`For You`, `Playlists`, `Library`, `Radio`) backed entirely by local SQLite queries in `client-core` so browsing works with zero network latency and continues working offline:
 
 - **For You:** Pending Discovery triage shortcut, active Moment Mixes, and Seasonal Packs.
-- **Playlists:** Synced Navidrome playlists.
+- **Playlists:** **Starred** (newest-starred-first, filtered to downloads when offline) followed by synced Navidrome playlists.
 - **Library:** Offline tracks, Recent albums, and A-Z artist buckets (`A-D`, `E-H`, `I-L`, `M-P`, `Q-T`, `U-Z / #`).
 - **Radio:** Quick-launch unified Start Radio stations powered by the online server engine or synced local neighbor graph and SQLite metadata when offline.
 

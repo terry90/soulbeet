@@ -449,7 +449,7 @@ class MediaLibraryResolverAndHardeningTest {
 
         for ((containerId, expectedLabel) in listOf(
             AutoBrowseTree.FOR_YOU_DRIVE_MIX to "Drive Mix",
-            AutoBrowseTree.PLAYLIST_STARRED to "Starred Favorites",
+            AutoBrowseTree.PLAYLIST_STARRED to "Starred",
             AutoBrowseTree.RADIO_SHUFFLE to "Library Shuffle",
             "radio:mood:upbeat" to "Upbeat Radio",
             "radio:genre:Synthwave" to "Synthwave Radio",

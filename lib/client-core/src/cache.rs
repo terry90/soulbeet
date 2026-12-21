@@ -1459,7 +1459,7 @@ impl CacheManager {
                   AND m.cover_art_id IS NULL
                   AND (t.starred = 1 OR t.id IN (SELECT track_id FROM offline_downloads))
                 GROUP BY t.cover_art_id
-                ORDER BY MAX(t.updated_at) DESC
+                ORDER BY MAX(COALESCE(t.starred_at, 0)) DESC, MAX(t.updated_at) DESC
                 LIMIT ?
                 "#,
             )
@@ -1986,9 +1986,11 @@ impl CacheManager {
                 .await?
             }
             PinTarget::Starred => {
-                sqlx::query_scalar("SELECT id FROM tracks WHERE starred = 1")
-                    .fetch_all(&self.pool)
-                    .await?
+                let sql = format!(
+                    "SELECT id FROM tracks WHERE starred = 1 ORDER BY {}",
+                    crate::db::STARRED_TRACKS_ORDER_BY,
+                );
+                sqlx::query_scalar(&sql).fetch_all(&self.pool).await?
             }
             PinTarget::WeeklyRadar => {
                 sqlx::query_scalar(

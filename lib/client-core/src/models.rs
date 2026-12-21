@@ -243,6 +243,8 @@ pub struct LocalTrack {
     pub cover_art_id: Option<String>,
     pub path: Option<String>,
     pub starred: bool,
+    #[serde(default)]
+    pub starred_at: Option<i64>,
     pub user_rating: i64,
     pub play_count: i64,
     pub last_played_at: Option<i64>,

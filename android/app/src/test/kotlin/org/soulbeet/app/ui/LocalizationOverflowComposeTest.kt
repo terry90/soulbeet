@@ -632,4 +632,41 @@ class LocalizationOverflowComposeTest {
             }
         }
     }
+
+    @Test
+    fun starredActionBarFitsWithoutOverflowAcrossAllLocalesAndFontScales() {
+        var activeLocale by mutableStateOf("en")
+        var activeScale by mutableFloatStateOf(1.0f)
+
+        composeRule.setContent {
+            LocalizedViewport(localeTag = activeLocale, fontScale = activeScale) {
+                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    org.soulbeet.app.ui.screens.StarredActionBar(
+                        trackCount = 42,
+                        onPlayAll = {},
+                        onShuffle = {},
+                    )
+                }
+            }
+        }
+
+        val expectedByLocale = mapOf(
+            "en" to Pair("Play All", "Shuffle"),
+            "fr" to Pair("Tout lire", "Aléatoire"),
+            "de" to Pair("Alle abspielen", "Zufall"),
+            "es" to Pair("Reproducir todo", "Aleatorio"),
+            "ru" to Pair("Слушать все", "Перемешать"),
+        )
+
+        for ((locale, pair) in expectedByLocale) {
+            val (playAllLabel, shuffleLabel) = pair
+            for (scale in fontScales) {
+                activeLocale = locale
+                activeScale = scale
+                composeRule.waitForIdle()
+                assertTextFitsWithoutOverflow(playAllLabel, locale, scale)
+                assertTextFitsWithoutOverflow(shuffleLabel, locale, scale)
+            }
+        }
+    }
 }

@@ -1545,6 +1545,7 @@ async fn lru_cache_eviction_subsonic_error_guard_and_path_safety() {
                 cover_art_id: Some("ca-1".to_string()),
                 path: None,
                 starred: false,
+                starred_at: None,
                 user_rating: 0,
                 play_count: 0,
                 last_played_at: None,
@@ -2247,6 +2248,7 @@ async fn fts5_search_is_sub_20ms_handles_diacritics_uses_real_metadata_endpoint_
             cover_art_id: None,
             path: None,
             starred: false,
+            starred_at: None,
             user_rating: 0,
             play_count: 5,
             last_played_at: None,
@@ -2284,6 +2286,7 @@ async fn fts5_search_is_sub_20ms_handles_diacritics_uses_real_metadata_endpoint_
             cover_art_id: None,
             path: None,
             starred: false,
+            starred_at: None,
             user_rating: 0,
             play_count: 2,
             last_played_at: None,
@@ -2650,6 +2653,7 @@ async fn android_auto_browse_bounds_az_buckets_voice_search_and_ignition_resumpt
                 cover_art_id: None,
                 path: None,
                 starred: true,
+                starred_at: None,
                 user_rating: 5,
                 play_count: 3,
                 last_played_at: None,
@@ -3060,6 +3064,7 @@ async fn outbox_separates_keep_drop_star_from_ratings_and_hides_empty_seasonal_p
                 cover_art_id: None,
                 path: Some(format!("Discovery/Balanced/{id}.flac")),
                 starred: false,
+                starred_at: None,
                 user_rating: 0,
                 play_count: 0,
                 last_played_at: None,
@@ -3687,6 +3692,7 @@ async fn hardening_fts5_nfd_auto_the_sort_corrupt_session_and_full_sync_prune() 
             cover_art_id: None,
             path: None,
             starred: false,
+            starred_at: None,
             user_rating: 0,
             play_count: 1,
             last_played_at: None,
@@ -3918,6 +3924,7 @@ async fn android_auto_drive_mix_groups_sleeves_starred_radio_and_placeholder_rej
             cover_art_id: Some("al-1".into()),
             path: None,
             starred: true,
+            starred_at: None,
             user_rating: 5,
             play_count: 10,
             last_played_at: None,
@@ -3955,6 +3962,7 @@ async fn android_auto_drive_mix_groups_sleeves_starred_radio_and_placeholder_rej
             cover_art_id: Some("al-1".into()),
             path: None,
             starred: false,
+            starred_at: None,
             user_rating: 1,
             play_count: 0,
             last_played_at: None,
@@ -4396,6 +4404,7 @@ async fn warm_cover_art_cache_prioritizes_buckets_skips_placeholders_and_cached_
             cover_art_id: Some("tr-star-art".into()),
             path: None,
             starred: true,
+            starred_at: None,
             user_rating: 5,
             play_count: 3,
             last_played_at: None,
@@ -4433,6 +4442,7 @@ async fn warm_cover_art_cache_prioritizes_buckets_skips_placeholders_and_cached_
             cover_art_id: Some("tr-off-art".into()),
             path: None,
             starred: false,
+            starred_at: None,
             user_rating: 0,
             play_count: 0,
             last_played_at: None,
@@ -4478,6 +4488,7 @@ async fn warm_cover_art_cache_prioritizes_buckets_skips_placeholders_and_cached_
             cover_art_id: Some("tr-ignore-art".into()),
             path: None,
             starred: false,
+            starred_at: None,
             user_rating: 0,
             play_count: 0,
             last_played_at: None,
@@ -4709,6 +4720,7 @@ async fn classify_playlist_and_playlist_nodes_sleeves_and_fallback_cover() {
             cover_art_id: Some("ca-first-track".into()),
             path: None,
             starred: false,
+            starred_at: None,
             user_rating: 4,
             play_count: 1,
             last_played_at: None,
@@ -5642,6 +5654,7 @@ async fn delete_playlist_local_removes_playlist_tracks_pins_and_rejects_syntheti
             cover_art_id: None,
             path: None,
             starred: false,
+            starred_at: None,
             user_rating: 0,
             play_count: 0,
             last_played_at: None,
@@ -5814,6 +5827,7 @@ async fn list_tracks_sorts_filters_and_paginates_accurately() {
             cover_art_id: Some(format!("ca-{id}")),
             path: Some(format!("/music/{id}.flac")),
             starred,
+            starred_at: None,
             user_rating,
             play_count,
             last_played_at: None,
@@ -6150,6 +6164,7 @@ async fn list_tracks_recently_added_uses_created_at_with_album_fallback_and_igno
             cover_art_id: None,
             path: None,
             starred: false,
+            starred_at: None,
             user_rating: 0,
             play_count: 0,
             last_played_at: None,
@@ -6804,6 +6819,7 @@ async fn discovery_tracks_hydrate_across_all_read_paths_and_suppress_outbox_scro
         cover_art_id: None,
         path: path.map(ToString::to_string),
         starred: false,
+        starred_at: None,
         user_rating: 0,
         play_count: 0,
         last_played_at: None,
@@ -7331,6 +7347,7 @@ async fn outbox_drop_purges_track_sonic_offline_and_excludes_from_endless_while_
             cover_art_id: None,
             path: Some("Owned Artist/Owned Album/01.flac".to_string()),
             starred: false,
+            starred_at: None,
             user_rating: 0,
             play_count: 0,
             last_played_at: None,
@@ -10484,6 +10501,7 @@ async fn auto_pin_drive_mix_pins_rotates_evicts_and_releases_on_toggle_off() {
                 cover_art_id: None,
                 path: None,
                 starred: false,
+                starred_at: None,
                 user_rating: 4,
                 play_count: 10 - idx as i64,
                 last_played_at: None,
@@ -10624,6 +10642,7 @@ async fn offline_drive_mix_excludes_low_ratings_caps_artists_and_ranks_by_audio_
         cover_art_id: None,
         path: None,
         starred,
+        starred_at: None,
         user_rating: rating,
         play_count: 3,
         last_played_at: None,
@@ -10762,6 +10781,7 @@ async fn offline_mood_radios_separate_tracks_via_sonic_meta_and_replaygain_with_
         cover_art_id: None,
         path: None,
         starred: false,
+        starred_at: None,
         user_rating: rating,
         play_count: 1,
         last_played_at: None,
@@ -11299,6 +11319,7 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
             cover_art_id: None,
             path: None,
             starred: true,
+            starred_at: None,
             user_rating: 5,
             play_count: 5,
             last_played_at: None,
@@ -12435,6 +12456,7 @@ async fn offline_exclusions_filters_deleted_and_truncated_private_cached_files()
                 cover_art_id: None,
                 path: Some(format!("/music/{id}.flac")),
                 starred: true,
+                starred_at: None,
                 user_rating: 5,
                 play_count: 10,
                 last_played_at: None,
@@ -12534,5 +12556,262 @@ async fn offline_exclusions_filters_deleted_and_truncated_private_cached_files()
             .map(|t| t.song_id.as_str())
             .collect::<Vec<_>>(),
         vec!["trk-ok"]
+    );
+}
+
+#[tokio::test]
+async fn starred_sync_preserves_starred_at_across_resyncs_outbox_and_server_unstar() {
+    let starred_payload = Arc::new(tokio::sync::RwLock::new(json!([
+        {
+            "id": "s-old",
+            "title": "Alpha Oldest",
+            "artistId": "ar1",
+            "artist": "Artist",
+            "albumId": "al1",
+            "album": "Album",
+            "duration": 200,
+            "playCount": 99,
+            "starred": "2026-12-01T10:00:00Z"
+        },
+        {
+            "id": "s-new",
+            "title": "Zebra Newest",
+            "artistId": "ar1",
+            "artist": "Artist",
+            "albumId": "al1",
+            "album": "Album",
+            "duration": 200,
+            "playCount": 1,
+            "starred": "2026-12-10T10:00:00.500Z"
+        },
+        {
+            "id": "s-mid",
+            "title": "Middle Track",
+            "artistId": "ar1",
+            "artist": "Artist",
+            "albumId": "al1",
+            "album": "Album",
+            "duration": 200,
+            "playCount": 50,
+            "starred": "2026-12-05T10:00:00Z"
+        }
+    ])));
+    let payload_for_starred = starred_payload.clone();
+    let payload_for_album = starred_payload.clone();
+
+    let app = Router::new()
+        .route(
+            "/rest/getArtists",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "artists": { "index": [{ "artist": [{ "id": "ar1", "name": "Artist", "albumCount": 1 }] }] }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getAlbumList2",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "albumList2": { "album": [{ "id": "al1", "name": "Album", "artistId": "ar1", "artist": "Artist", "songCount": 4 }] }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getAlbum",
+            get(move || {
+                let p = payload_for_album.clone();
+                async move {
+                    let starred_songs = p.read().await.as_array().cloned().unwrap_or_default();
+                    let starred_map: std::collections::HashMap<String, serde_json::Value> =
+                        starred_songs
+                            .into_iter()
+                            .filter_map(|v| {
+                                let id = v.get("id")?.as_str()?.to_string();
+                                Some((id, v))
+                            })
+                            .collect();
+                    let base_songs = [
+                        ("s-old", "Alpha Oldest", 99),
+                        ("s-new", "Zebra Newest", 1),
+                        ("s-mid", "Middle Track", 50),
+                        ("s-local", "Beta Local Star", 0),
+                    ];
+                    let songs: Vec<serde_json::Value> = base_songs
+                        .into_iter()
+                        .map(|(id, title, plays)| {
+                            if let Some(st) = starred_map.get(id) {
+                                st.clone()
+                            } else {
+                                json!({
+                                    "id": id,
+                                    "title": title,
+                                    "artistId": "ar1",
+                                    "artist": "Artist",
+                                    "albumId": "al1",
+                                    "album": "Album",
+                                    "duration": 200,
+                                    "playCount": plays
+                                })
+                            }
+                        })
+                        .collect();
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "album": {
+                                "id": "al1",
+                                "name": "Album",
+                                "artistId": "ar1",
+                                "artist": "Artist",
+                                "songCount": songs.len(),
+                                "song": songs
+                            }
+                        }
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/rest/getPlaylists",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": { "status": "ok", "playlists": { "playlist": [] } }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getStarred2",
+            get(move || {
+                let p = payload_for_starred.clone();
+                async move {
+                    let songs = p.read().await.clone();
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "starred2": { "artist": [], "album": [], "song": songs }
+                        }
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/rest/search3",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": { "status": "ok", "searchResult3": { "song": [] } }
+                }))
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dir = TempDir::new().unwrap();
+    let mut cfg = test_config(&dir, Some(base_url), 10_000_000);
+    cfg.soulbeet_base_url = None;
+    let core = SoulbeetCore::init(cfg).await.unwrap();
+
+    // 1. Full sync imports starred_at and sorts newest-starred-first (not A-Z or playCount).
+    core.sync_now(true).await.unwrap();
+    let order = |tracks: Vec<LocalTrack>| -> Vec<String> {
+        tracks.into_iter().map(|t| t.id).collect()
+    };
+    assert_eq!(
+        order(core.list_starred_tracks().await.unwrap()),
+        vec!["s-new", "s-mid", "s-old"]
+    );
+    let auto_nodes = core
+        .auto_browse()
+        .children(client_core::auto_browse::AUTO_PLAYLIST_STARRED, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        auto_nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+        vec!["track:s-new", "track:s-mid", "track:s-old"]
+    );
+
+    // 2. Subsequent sync rewrites updated_at to a single timestamp; starred order stays newest-first.
+    core.sync_now(false).await.unwrap();
+    assert_eq!(
+        order(core.list_starred_tracks().await.unwrap()),
+        vec!["s-new", "s-mid", "s-old"]
+    );
+
+    // 3. Optimistic local star lands at index 0 and survives a concurrent sync while pending.
+    core.enqueue_mutation(OutboxMutation::Star {
+        song_id: "s-local".into(),
+        starred: true,
+        discovery_track_id: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        order(core.list_starred_tracks().await.unwrap()),
+        vec!["s-local", "s-new", "s-mid", "s-old"]
+    );
+    core.sync_now(false).await.unwrap();
+    assert_eq!(
+        order(core.list_starred_tracks().await.unwrap()),
+        vec!["s-local", "s-new", "s-mid", "s-old"]
+    );
+
+    // 4. Local unstar removes track and clears starred_at immediately.
+    core.enqueue_mutation(OutboxMutation::Star {
+        song_id: "s-local".into(),
+        starred: false,
+        discovery_track_id: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        core.get_track("s-local").await.unwrap().unwrap().starred_at,
+        None
+    );
+    assert_eq!(
+        order(core.list_starred_tracks().await.unwrap()),
+        vec!["s-new", "s-mid", "s-old"]
+    );
+
+    // 5. Server unstar (removing s-mid from getStarred2) clears starred and starred_at.
+    *starred_payload.write().await = json!([
+        {
+            "id": "s-old",
+            "title": "Alpha Oldest",
+            "artistId": "ar1",
+            "artist": "Artist",
+            "albumId": "al1",
+            "album": "Album",
+            "duration": 200,
+            "playCount": 99,
+            "starred": "2026-12-01T10:00:00Z"
+        },
+        {
+            "id": "s-new",
+            "title": "Zebra Newest",
+            "artistId": "ar1",
+            "artist": "Artist",
+            "albumId": "al1",
+            "album": "Album",
+            "duration": 200,
+            "playCount": 1,
+            "starred": "2026-12-10T10:00:00.500Z"
+        }
+    ]);
+    core.sync_now(false).await.unwrap();
+    let mid = core.get_track("s-mid").await.unwrap().unwrap();
+    assert!(!mid.starred);
+    assert_eq!(mid.starred_at, None);
+    assert_eq!(
+        order(core.list_starred_tracks().await.unwrap()),
+        vec!["s-new", "s-old"]
     );
 }

@@ -11,7 +11,7 @@ use tokio::sync::{Mutex as TokioMutex, RwLock};
 use uuid::Uuid;
 
 use crate::cache::CacheManager;
-use crate::db::{delete_tracks_local_tx, now_unix};
+use crate::db::{delete_tracks_local_tx, now_unix, now_unix_millis};
 use crate::discovery_play::classify_song;
 use crate::error::{CoreError, CoreResult};
 use crate::models::{
@@ -255,12 +255,32 @@ impl MutationOutbox {
                 starred,
                 discovery_track_id,
             } => {
-                sqlx::query("UPDATE tracks SET starred = ?, updated_at = ? WHERE id = ?")
-                    .bind(*starred)
+                if *starred {
+                    // Bump above any existing starred_at so a locally starred track always lands
+                    // at the top immediately even under clock skew or rapid back-to-back stars.
+                    let max_existing: i64 = sqlx::query_scalar(
+                        "SELECT COALESCE(MAX(starred_at), 0) FROM tracks WHERE starred = 1",
+                    )
+                    .fetch_one(&mut *tx)
+                    .await?;
+                    let starred_at = now_unix_millis().max(max_existing.saturating_add(1));
+                    sqlx::query(
+                        "UPDATE tracks SET starred = 1, starred_at = ?, updated_at = ? WHERE id = ?",
+                    )
+                    .bind(starred_at)
                     .bind(now)
                     .bind(song_id)
                     .execute(&mut *tx)
                     .await?;
+                } else {
+                    sqlx::query(
+                        "UPDATE tracks SET starred = 0, starred_at = NULL, updated_at = ? WHERE id = ?",
+                    )
+                    .bind(now)
+                    .bind(song_id)
+                    .execute(&mut *tx)
+                    .await?;
+                }
 
                 if *starred {
                     sqlx::query("DELETE FROM dropped_song_tombstones WHERE song_id = ?")
