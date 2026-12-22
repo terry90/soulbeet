@@ -35,7 +35,7 @@ pub fn OfflineButton(
 }
 
 #[component]
-fn OfflineCircle(copy: OfflineCopy, disabled: bool, on_click: EventHandler<()>) -> Element {
+pub fn OfflineCircle(copy: OfflineCopy, disabled: bool, on_click: EventHandler<()>) -> Element {
     let t = use_i18n();
     let label = match copy {
         OfflineCopy::None => t.library_offline_keep().to_string(),

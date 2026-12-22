@@ -132,6 +132,25 @@ pub(crate) enum DetailKind {
     Artist,
 }
 
+/// Editions stands in the row only where there is room for it, and is in the menu elsewhere.
+const EDITIONS_ROOM: &str = "hidden md:flex";
+
+#[component]
+fn EditionsButton(disabled: bool, on_click: EventHandler<()>) -> Element {
+    let t = use_i18n();
+    rsx! {
+        button {
+            r#type: "button",
+            disabled,
+            title: t.search_browse_editions_title(),
+            class: "inline-flex items-center justify-center gap-[8px] h-[40px] px-[15px] rounded-full bg-beet-accent-surface hover:bg-beet-accent-surface/80 border border-beet-accent/35 hover:border-beet-accent/60 text-beet-accent-text text-[14px] leading-[20px] font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+            onclick: move |_| on_click.call(()),
+            IconDisc3 { size: 16 }
+            "{t.search_editions_btn()}"
+        }
+    }
+}
+
 /// A detail page before its answer: the header with words of the size the real ones have, so that the
 /// buttons keep their place, and 6 rows.
 #[component]
@@ -168,7 +187,8 @@ pub(crate) fn DetailPageSkeleton(kind: DetailKind, label: String) -> Element {
                             }
                             div { class: "space-y-1",
                                 p { class: "text-2xl sm:text-[32px] font-bold tracking-[-0.025em] leading-[1.12] {HIDDEN}", "{songs}" }
-                                p { class: "text-[14px] {HIDDEN}", "{label}" }
+                                // Most mixes say two lines about themselves on a phone.
+                                p { class: "text-[14px] h-[2lh] sm:h-auto {HIDDEN}", "{label}" }
                             }
                             p { class: "tabular-nums-mono text-[11px] {HIDDEN}", "{songs}" }
                         }
@@ -195,6 +215,10 @@ pub(crate) fn DetailPageSkeleton(kind: DetailKind, label: String) -> Element {
                                 disabled: true,
                                 on_play: |()| {},
                                 on_shuffle: |()| {},
+                                extra: (kind == DetailKind::Album).then(|| rsx! {
+                                    EditionsButton { disabled: true, on_click: |()| {} }
+                                }),
+                                extra_class: EDITIONS_ROOM,
                                 menu_label: t.track_row_more_actions().to_string(),
                                 menu_disabled: true,
                             }
@@ -1030,20 +1054,15 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                             }
                                         },
                                         extra: rsx! {
-                                            button {
-                                                r#type: "button",
+                                            EditionsButton {
                                                 disabled: offline_only,
-                                                title: t.search_browse_editions_title(),
-                                                class: "inline-flex items-center justify-center gap-[8px] h-[40px] px-[15px] rounded-full bg-beet-accent-surface hover:bg-beet-accent-surface/80 border border-beet-accent/35 hover:border-beet-accent/60 text-beet-accent-text text-[14px] leading-[20px] font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
-                                                onclick: {
+                                                on_click: {
                                                     let album = editions_of.clone();
-                                                    move |_| open_editions.call(album.clone())
+                                                    move |()| open_editions.call(album.clone())
                                                 },
-                                                IconDisc3 { size: 16 }
-                                                "{t.search_editions_btn()}"
                                             }
                                         },
-                                        extra_class: "hidden md:flex",
+                                        extra_class: EDITIONS_ROOM,
                                         menu_label: t.library_album_actions().to_string(),
                                         title: alb.name.clone(),
                                         subtitle: alb.artist.clone(),

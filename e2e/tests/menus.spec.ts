@@ -12,7 +12,7 @@ const songs = Array.from({ length: 24 }, (_, i) => ({
   track: i + 1, duration: 200 + i, suffix: 'flac',
 }));
 
-/** Signs in to a linked library with one album and one playlist, whose songs come with `ready`. */
+/** Signs in to a linked library with one album, one playlist and one mix, whose songs come with `ready`. */
 async function openLibrary(context: BrowserContext, page: Page, ready?: Promise<void>): Promise<void> {
   await page.route('**/api/auth/me', async (route) => {
     const response = await route.fetch();
@@ -47,6 +47,16 @@ async function openLibrary(context: BrowserContext, page: Page, ready?: Promise<
       getArtists: { artists: {} },
     };
     return route.fulfill(ok(answers[method] ?? {}));
+  });
+  await page.route('**/api/discovery/contextual-mixes/playlist**', async (route) => {
+    await ready;
+    return route.fulfill({ json: {
+      summary: {
+        slug: 'drive', kind: 'moment', i18n_key: 'drive', owned_pct: 75, offline_priority: true,
+        exclude_from_core_taste: false, track_count: songs.length, target_tracks: songs.length,
+      },
+      tracks: songs.map(({ id, title, artist }) => ({ song_id: id, title, artist, owned: true })),
+    } });
   });
   await freshSession(context, page, 'menus');
 }
@@ -272,7 +282,7 @@ for (const [width, locale, height, words] of [
 }
 
 for (const width of [390, 1280]) {
-  for (const path of ['/album/night', '/playlist/p']) {
+  for (const path of ['/album/night', '/playlist/p', '/mix/drive']) {
     test(`the buttons of ${path} are there before its songs at ${width} px and stay where they are`, async ({ context, page }) => {
       await page.setViewportSize({ width, height: 844 });
       let answer = () => {};
@@ -284,7 +294,7 @@ for (const width of [390, 1280]) {
       answer();
       await expect(play).toBeEnabled();
       const places = (row: { top: number; left: number; width: number }[]) =>
-        row.slice(0, 2).map(({ top, left, width: wide }) => ({ top: Math.round(top), left, wide }));
+        row.map(({ top, left, width: wide }) => ({ top: Math.round(top), left, wide }));
       expect(places(await buttonRow(page))).toEqual(places(before));
     });
   }
@@ -338,3 +348,30 @@ test('deleting an album checks first, and a check nobody waits for any more chan
   await expect(page.getByText('Couldn’t check the album. Nothing was deleted.')).toBeVisible();
   expect(deletions).toEqual([]);
 });
+
+for (const width of [390, 1280]) {
+  test(`the check of an album and its answer share one place at ${width} px`, async ({ context, page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const dots = await openAlbum(context, page);
+    let answer = () => {};
+    const waiting = new Promise<void>((resolve) => { answer = resolve; });
+    await page.route('**/api/curation/album-guard-preview/night', async (route) => {
+      await waiting;
+      return route.fulfill({ json: {
+        album_id: 'night', album_name: 'Night Garden', artist: 'Hollow Pines', total_tracks: 4, deletable_tracks: 4,
+        pending_discovery_tracks: 0, protected_tracks: 0, hard_blocked_tracks: 0, deletable_bytes: 118_000_000,
+      } });
+    });
+    await dots.click();
+    await page.getByRole('menuitem', { name: 'Delete Album' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('Checking album files');
+    await dialog.evaluate((panel) => Promise.all(panel.getAnimations().map((move) => move.finished)));
+    const before = await dialog.boundingBox();
+    answer();
+    await expect(dialog.getByRole('button', { name: 'Delete Album' })).toBeVisible();
+    const after = await dialog.boundingBox();
+    expect(Math.abs(after!.y - before!.y)).toBeLessThanOrEqual(1);
+    expect(Math.abs(after!.height - before!.height)).toBeLessThanOrEqual(1);
+  });
+}

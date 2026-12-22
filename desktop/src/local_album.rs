@@ -13,9 +13,9 @@ use ui::{
 use crate::album_editions::AlbumEditions;
 use crate::desktop_state::{
     desktop_cover_art_url, load_album_detail, load_tracks_for_album, use_desktop_studio,
-    DesktopStudio,
+    DesktopStudio, OfflineCopy,
 };
-use crate::offline_button::OfflineButton;
+use crate::offline_button::{OfflineButton, OfflineCircle};
 
 pub fn play_local_album(
     mut studio: DesktopStudio,
@@ -140,6 +140,9 @@ fn AlbumLoading() -> Element {
                         disabled: true,
                         on_play: |()| {},
                         on_shuffle: |()| {},
+                        extra: rsx! {
+                            OfflineCircle { copy: OfflineCopy::None, disabled: true, on_click: |()| {} }
+                        },
                         menu_label: t.library_album_actions().to_string(),
                         menu_disabled: true,
                     }
@@ -513,7 +516,9 @@ mod tests {
         assert!(html.contains("Play"), "{html}");
         assert!(html.contains("Shuffle"), "{html}");
         assert_eq!(html.matches(" disabled=true").count(), html.matches("<button").count(), "{html}");
-        assert!(html.contains(r#"aria-label="Album actions""#), "{html}");
+        for circle in ["Keep offline", "Album actions"] {
+            assert!(html.contains(&format!(r#"aria-label="{circle}""#)), "{html}");
+        }
     }
 
     #[test]

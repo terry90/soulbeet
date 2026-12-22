@@ -885,6 +885,9 @@
   .h-120 {
     height: calc(var(--spacing) * 120);
   }
+  .h-\[2lh\] {
+    height: 2lh;
+  }
   .h-\[2px\] {
     height: 2px;
   }
@@ -1130,6 +1133,9 @@
   }
   .min-h-\[136px\] {
     min-height: 136px;
+  }
+  .min-h-\[139px\] {
+    min-height: 139px;
   }
   .min-h-dvh {
     min-height: 100dvh;
@@ -5195,6 +5201,9 @@
     }
     .sm\:min-h-\[40px\] {
       min-height: 40px;
+    }
+    .sm\:min-h-\[104px\] {
+      min-height: 104px;
     }
     .sm\:w-8 {
       width: calc(var(--spacing) * 8);

@@ -418,7 +418,7 @@ pub fn AlbumDeleteGuardModal(
                 // As high as the usual answer, so the buttons stay where they are.
                 p {
                     role: "status",
-                    class: "min-h-[104px] text-[14px] leading-[1.5] text-beet-text-secondary",
+                    class: "min-h-[139px] sm:min-h-[104px] text-[14px] leading-[1.5] text-beet-text-secondary",
                     "{t.guard_checking_album_body()}"
                 }
             }
