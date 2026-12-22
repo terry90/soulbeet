@@ -1198,6 +1198,20 @@ class SoulbeetApiClient(
         return this
     }
 
+    /** Asks with the session of [config]: a POST when there is a [body], else a GET. */
+    internal suspend fun <T> askAs(
+        config: PersistedAppConfig,
+        path: String,
+        body: JSONObject?,
+        read: (status: Int, body: String) -> T,
+    ): T = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url("${normalizeBaseUrl(config.serverUrl)}/$path").applyAuth(config)
+        if (body != null) request.post(body.toString().toRequestBody(jsonMediaType))
+        httpClient.newCall(request.build()).execute().use { response ->
+            read(response.code, response.body?.string().orEmpty())
+        }
+    }
+
     internal fun parseContextualMix(obj: JSONObject): ContextualMixUi {
         val slug = obj.optNonNullString("slug").orEmpty()
         val i18nKey = obj.optNonNullString("i18n_key").orEmpty()

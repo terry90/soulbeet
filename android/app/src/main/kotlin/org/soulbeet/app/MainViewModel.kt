@@ -33,10 +33,12 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.soulbeet.app.data.AccountPairingServer
 import org.soulbeet.app.data.AcquireAndPlayOutcome
 import org.soulbeet.app.data.AlbumCurationResultUi
 import org.soulbeet.app.data.AlbumDeleteGuardPreviewUi
@@ -60,6 +62,8 @@ import org.soulbeet.app.data.FailedSignIn
 import org.soulbeet.app.data.FavoriteEraPortraitUi
 import org.soulbeet.app.data.HourWindowUi
 import org.soulbeet.app.data.IncomingRoute
+import org.soulbeet.app.data.LinkDeviceController
+import org.soulbeet.app.data.LinkDeviceState
 import org.soulbeet.app.data.LivingMixFilterTab
 import org.soulbeet.app.data.NativeAuthExchangeResult
 import org.soulbeet.app.data.NativeOidcController
@@ -109,6 +113,7 @@ import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.normalizeMixSlug
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.screens.PlaylistImportActions
+import org.soulbeet.app.ui.screens.isCleartextNonPrivateUrl
 import org.soulbeet.app.ui.screens.notice
 import org.soulbeet.core.FfiAcquireAndPlayEvent
 import org.soulbeet.core.FfiAcquireAndPlayStage
@@ -1362,6 +1367,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val devicePairingController = DevicePairingController(apiClient = apiClient)
     val pairingState: StateFlow<DevicePairingUiState> = devicePairingController.state
 
+    // Its last request can come after this screen is gone.
+    private val linkDeviceController = LinkDeviceController(appScope + Dispatchers.Main.immediate)
+    val linkDeviceState: StateFlow<LinkDeviceState?> = linkDeviceController.state
+
     private val nativeOidcController = NativeOidcController(
         apiClient = apiClient,
         savePendingFlow = { flow ->
@@ -1841,6 +1850,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         remotePositionTickerJob = null
         sourcePicks.clear()
         undoHost.flush()
+        linkDeviceController.close()
         SoulbeetMediaRepository.shared.setRemoteControlling(false)
         // Keep SoulbeetApplication's Connect listener & MediaControllerBridge alive in the background!
         // Only tear down when MainViewModel created standalone instances (e.g. unit tests).
@@ -2093,6 +2103,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun disconnectSession() {
+        linkDeviceController.close()
         resumeJob?.cancel()
         val currentConfig = _uiState.value.config
         sessionGen.incrementAndGet()
@@ -3076,6 +3087,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
     }
+
+    fun openLinkDevice() {
+        val config = _uiState.value.config
+        linkDeviceController.open(
+            server = AccountPairingServer(apiClient, config),
+            username = config.username.ifBlank { savedLanguageString(R.string.android_settings_connected_account) },
+            address = config.serverUrl,
+            isOpenHttp = isCleartextNonPrivateUrl(config.serverUrl),
+        )
+    }
+
+    fun closeLinkDevice() = linkDeviceController.close()
+
+    fun linkDeviceAgain() = linkDeviceController.again()
+
+    fun finishLinkDevice() = linkDeviceController.done()
+
+    fun checkLinkCodeAgain() = linkDeviceController.checkAgain()
 
     fun submitChangePassword(currentPassword: String, newPassword: String) {
         val core = SoulbeetCoreProvider.getOrNull()

@@ -235,7 +235,7 @@ When Discovery is off for your account, **Discover** explains why **Refresh Disc
 You can connect the desktop player in three ways.
 
 1. **Browser Sign-In (native loopback SSO):** Opens your system browser to your server's OIDC login flow and listens on an ephemeral IPv4 loopback socket (`http://127.0.0.1:<port>/callback`) with S256 PKCE verification and single-use handoff code exchange. Requires **zero** additional redirect URIs in your identity provider (see [sso.md](sso.md#native-browser-sso-and-qr-device-pairing)).
-2. For a **pairing code**, open **Settings > Account > Link a Device** in a signed-in browser. On desktop, paste the complete pairing link or enter the server address and the eight-character code.
+2. For a **pairing code**, open **Settings > Account > Link a Device** on any device that is already signed in: a browser, the desktop app or the Android app. On desktop, paste the complete pairing link or enter the server address and the eight-character code.
 3. **Password:** Sign in with your Soulbeet or Navidrome username and password (or paste a session token).
 
 Desktop saves credentials in its configuration directory with `0600` permissions on Unix. Pin music to keep it on this device. Pinned songs count toward the [audio limit](#offline-storage-limits).
@@ -307,7 +307,7 @@ On first play, Navidrome can send audio before it knows the byte length. Android
 
 ### Zero-friction sign-in & OS Share-Sheet capture
 
-- To **pair a phone**, open **Settings > Account > Link a Device** in your browser. Scan the QR code during Android setup or enter the short code. The built-in CameraX and ZXing scanner works without Google Play Services.
+- To **pair a phone**, open **Settings > Account > Link a Device** in your browser or in an app that is already signed in. Scan the QR code during Android setup or enter the short code. The built-in CameraX and ZXing scanner works without Google Play Services.
 - **Native Browser SSO:** Tap **Sign in with Browser** to authenticate via Chrome Custom Tabs and return straight to `soulbeet://auth/callback` with a single-use PKCE handoff code. Requires zero extra redirect URIs in your OIDC provider (see [sso.md](sso.md#native-browser-sso-and-qr-device-pairing)).
 - **OS Share-Sheet capture (`ACTION_SEND`):** Share any track, album, or playlist link from Spotify, YouTube Music, Deezer, or ListenBrainz directly to Soulbeet from Android's system share sheet. Owned tracks play or queue immediately; missing music can be added to your library in one tap. A playlist or album opens in the same [review](#reviewing-a-playlist-before-importing-it) as **Import Playlist** in Library.
 - **Shared music alerts** are on by default for new installs. Android may ask for notification permission after sign-in. Change alerts in **Settings > General** on this phone. Turning them off still lets you receive songs. The app checks your own server over a live connection and through a periodic background check without Firebase Cloud Messaging. Tap an alert to open the shared music without interrupting playback. Once a shared song is ready, tap **Add to Playlist** to choose one of your playlists or create a new one. For a shared album, open the menu next to the song you want.
@@ -331,7 +331,7 @@ On first play, Navidrome can send audio before it knows the byte length. Android
 
 ### Android TV
 
-Install the same Android APK on Android TV or Google TV. Open Soulbeet from the TV launcher and enter the server address you use in your browser, including any path after the hostname. In a signed-in browser, open **Settings > Account > Link a Device**. Enter the eight characters on the TV within 90 seconds and select **Link TV**. You can get a new code without typing the address again.
+Install the same Android APK on Android TV or Google TV. Open Soulbeet from the TV launcher and enter the server address you use in your browser, including any path after the hostname. On a phone or computer that is already signed in, open **Settings > Account > Link a Device**. Enter the eight characters on the TV within 90 seconds and select **Link TV**. You can get a new code without typing the address again.
 
 Use the arrow keys to browse playlists and mixes. Press **OK** to play one. In **Now Playing**, use Previous, Play or Pause, and Next. Press **Back** to return to the same selection while the music continues. Select **Now Playing** or the playing card to reopen the player without restarting the music.
 

@@ -140,6 +140,7 @@ import org.soulbeet.app.ui.screens.DownloadOptionsSheet
 import org.soulbeet.app.ui.screens.ForegroundShareBannerCard
 import org.soulbeet.app.ui.screens.HomeScreen
 import org.soulbeet.app.ui.screens.LibraryScreen
+import org.soulbeet.app.ui.screens.LinkDeviceSheet
 import org.soulbeet.app.ui.screens.MixDetailSheet
 import org.soulbeet.app.ui.screens.NotificationsInboxSheet
 import org.soulbeet.app.ui.screens.NowPlayingSheet
@@ -809,6 +810,7 @@ private fun MainStudioShell(
             onOpenShareHistory = viewModel::openShareHistory,
             onToggleShareNotifications = viewModel::setShareNotificationsEnabled,
             onOpenChangePassword = viewModel::openChangePasswordDialog,
+            onOpenLinkDevice = viewModel::openLinkDevice,
             onDismissChangePassword = viewModel::dismissChangePasswordDialog,
             onSubmitChangePassword = viewModel::submitChangePassword,
             onTriggerSync = { viewModel.triggerManualSync() },
@@ -817,6 +819,17 @@ private fun MainStudioShell(
             onSignOut = viewModel::disconnectSession,
             notice = state.notice,
             onDismissNotice = viewModel::dismissNotice,
+        )
+    }
+
+    val linkDevice by viewModel.linkDeviceState.collectAsStateWithLifecycle()
+    linkDevice?.let { link ->
+        LinkDeviceSheet(
+            state = link,
+            onClose = viewModel::closeLinkDevice,
+            onAgain = viewModel::linkDeviceAgain,
+            onDone = viewModel::finishLinkDevice,
+            onCheck = viewModel::checkLinkCodeAgain,
         )
     }
 

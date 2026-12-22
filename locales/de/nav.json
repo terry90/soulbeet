@@ -143,7 +143,7 @@
   "setup.browser_not_detected": "Browser-Anmeldung wurde auf diesem Server nicht erkannt. Nutze stattdessen Kopplungscode oder Passwort.",
   "setup.default_password_error": "Dieses Konto nutzt noch das Standardpasswort. Ändere es zuerst in Soulbeet Web und melde dich danach hier an.",
   "setup.default_password_pair_error": "Dieses Konto nutzt noch das Standardpasswort. Ändere es zuerst in Soulbeet Web und kopple danach erneut.",
-  "setup.pairing_instructions_prefix": "Öffne Soulbeet Web auf einem angemeldeten Gerät und gehe zu ",
+  "setup.pairing_instructions_prefix": "Gehe auf einem angemeldeten Gerät zu ",
   "setup.pairing_instructions_path": "Einstellungen > Konto > Gerät verknüpfen",
   "setup.pairing_input_aria": "8-stelliger Kopplungscode oder Kopplungslink",
   "setup.pairing_submit": "Diesen Computer koppeln",
