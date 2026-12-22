@@ -147,8 +147,10 @@ Every album, playlist and mix has **Play**, **Shuffle** and three dots for every
 | Arrow | Nothing is kept here. | Keeps every song offline. |
 | Clock | Another download comes first. | Stops the download. |
 | Ring | Songs are downloading. The ring shows how many are done. | Stops the download. |
-| Warning sign | Some songs could not be downloaded. | Downloads the rest. |
+| Warning sign | Some songs are missing on this device. | Downloads the rest. |
 | Green cloud with a check | Every song is kept. | Removes the offline copy. Your library keeps the music. |
+
+Songs that come into kept music later, for example when you refresh a mix, are downloaded too. The green cloud returns when they are on the device.
 
 - **Album:** add it to the queue or a playlist, share it, look at its other **Editions** or delete it. In a wide browser window, **Editions** has a button of its own. Sharing, editions and deletion need the server.
 - **Playlist:** edit, duplicate or delete it. Smart playlists can only be duplicated.

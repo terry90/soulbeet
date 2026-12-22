@@ -1,5 +1,6 @@
 //! What can be done with a whole album, playlist or mix.
 
+use client_core::error::CoreError;
 use client_core::models::{LocalAlbum, PinTarget};
 use dioxus::prelude::*;
 use ui::{
@@ -36,15 +37,11 @@ pub enum OfflineCopy {
 
 impl OfflineCopy {
     fn new(kept: bool, saved: usize, total: usize, work: Option<OfflineWork>) -> Self {
-        let done = match work {
-            Some(OfflineWork::Loading { left }) => total.saturating_sub(left),
-            _ => saved.min(total),
-        };
         match work {
             _ if !kept => Self::None,
-            _ if done == total => Self::Complete,
-            Some(OfflineWork::Loading { .. }) => Self::Loading { done, total },
-            Some(OfflineWork::Failed) => Self::Incomplete { done, total },
+            _ if saved >= total => Self::Complete,
+            Some(OfflineWork::Loading { left }) => Self::Loading { done: total.saturating_sub(left), total },
+            Some(OfflineWork::Failed) => Self::Incomplete { done: saved, total },
             Some(OfflineWork::Waiting) | None => Self::Waiting,
         }
     }
@@ -81,6 +78,14 @@ impl Collections {
         let mut all = self.offline_work.write();
         all.retain(|(other, _)| other != target);
         all.extend(work.map(|work| (target.clone(), work)));
+    }
+
+    /// The songs of `target` were read again after its last download.
+    pub fn forget_finished_work(mut self, target: &PinTarget) {
+        let finished = (target.clone(), OfflineWork::Loading { left: 0 });
+        if self.offline_work.peek().contains(&finished) {
+            self.offline_work.write().retain(|work| *work != finished);
+        }
     }
 
     /// `kept` when the songs are to stay here, `saved` of `total` were here when last read.
@@ -193,6 +198,10 @@ impl DesktopStudio {
                     }
                     let reason = discard_error(studio.settings_translator(), &err);
                     studio.show_notice(reason);
+                    // Without an answer the server may still have removed some of the songs.
+                    if matches!(err, CoreError::Http(_)) {
+                        studio.sync_changed_songs(Some(core)).await;
+                    }
                 }
             }
         });
@@ -216,6 +225,7 @@ impl DesktopStudio {
                     studio.refresh_cache_and_playlists().await;
                     studio.spawn_refresh_contextual_mixes();
                     studio.bump_library();
+                    studio.refresh_pinned_downloads(core, None);
                     studio.show_notice(t.mix_detail_refreshed_toast());
                 }
                 Err(err) => {
@@ -240,10 +250,37 @@ mod tests {
         assert_eq!(copy(Some(Waiting)), OfflineCopy::Waiting);
         assert_eq!(copy(Some(Failed)), OfflineCopy::Incomplete { done: 3, total: 12 });
         assert_eq!(copy(Some(Loading { left: 4 })), OfflineCopy::Loading { done: 8, total: 12 });
-        // Everything has arrived before the list of songs is read again.
-        assert_eq!(copy(Some(Loading { left: 0 })), OfflineCopy::Complete);
+        // Everything has arrived, the list of songs is read again in a moment.
+        assert_eq!(copy(Some(Loading { left: 0 })), OfflineCopy::Loading { done: 12, total: 12 });
         assert_eq!(OfflineCopy::new(true, 12, 12, Some(Failed)), OfflineCopy::Complete);
         assert_eq!(OfflineCopy::new(false, 12, 12, None), OfflineCopy::None);
         assert_eq!(OfflineCopy::new(false, 3, 12, Some(Loading { left: 1 })), OfflineCopy::None);
+    }
+
+    #[test]
+    fn songs_that_come_into_kept_music_later_are_missing_until_they_are_saved() {
+        let mut dom = VirtualDom::new(|| rsx! {});
+        dom.rebuild_in_place();
+        dom.in_scope(ScopeId::APP, || {
+            let work = Collections {
+                add_to_playlist: Signal::new(None),
+                album_deletion: Signal::new(None),
+                refreshing_mix: Signal::new(None),
+                offline_work: Signal::new(Vec::new()),
+            };
+            let mix = PinTarget::Playlist("mix".into());
+            work.set_offline_work(&mix, Some(OfflineWork::Loading { left: 0 }));
+            assert_eq!(work.offline_copy(&mix, true, 12, 12), OfflineCopy::Complete);
+            work.forget_finished_work(&mix);
+            assert_eq!(work.offline_copy(&mix, true, 12, 13), OfflineCopy::Waiting);
+
+            let running = OfflineWork::Loading { left: 1 };
+            work.set_offline_work(&mix, Some(running));
+            work.forget_finished_work(&mix);
+            assert_eq!(
+                work.offline_copy(&mix, true, 12, 13),
+                OfflineCopy::Loading { done: 12, total: 13 }
+            );
+        });
     }
 }

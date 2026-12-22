@@ -20,6 +20,11 @@ pub fn OfflineButton(
 ) -> Element {
     let mut studio = use_desktop_studio();
     let copy = studio.collections.offline_copy(&target, kept, saved, total);
+    use_effect(use_reactive((&target, &copy), move |(target, copy)| {
+        if copy == OfflineCopy::Complete {
+            studio.collections.forget_finished_work(&target);
+        }
+    }));
     rsx! {
         OfflineCircle {
             copy,
