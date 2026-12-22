@@ -148,11 +148,11 @@ class PlaylistImportSheetTest {
     private fun showReview(from: PlaylistReviewUi = PlaylistReviewUi(collection, hasFolder = true)) =
         show(state.value.copy(review = from))
 
-    private fun imported() = PlaylistReviewUi(collection, hasFolder = true).toggle(8).importing("one")!!.answered(
+    private fun imported() = PlaylistReviewUi(collection, hasFolder = true).importing("one")!!.answered(
         Result.success(
             CommitPlaylistImportResult(
                 batchId = "batch-1", playlistId = "pl-1", playlistName = "Night Garden Radio",
-                alreadyInLibrary = 2, queuedForDownload = 4, alreadyRunning = 1, refused = 1,
+                alreadyInLibrary = 2, queuedForDownload = 5, alreadyRunning = 1, refused = 1,
                 outcomes = listOf(ImportOutcomeUi(4, ImportOutcomeStatus.REFUSED, ImportRefusal.DOWNLOAD_LIMIT, canRetry = true)),
             ),
         ),
@@ -305,8 +305,8 @@ class PlaylistImportSheetTest {
         showReview()
         val top = compose.onNodeWithText("Send to Soulbeet").getUnclippedBoundsInRoot().top
         compose.runOnIdle { review = imported() }
-        compose.onNodeWithText("7 of 8 songs added or queued").assertIsDisplayed()
-        compose.onNodeWithText("2 in your library · 4 queued · 1 downloading").assertIsDisplayed()
+        compose.onNodeWithText("8 of 9 songs added or queued").assertIsDisplayed()
+        compose.onNodeWithText("2 in your library · 5 queued · 1 downloading").assertIsDisplayed()
         assertEquals(top, compose.onNodeWithText("Night Garden Radio").getUnclippedBoundsInRoot().top)
         button("View activity").assertHeightIsAtLeast(48.dp)
         shoot("android-390-result")
@@ -363,10 +363,10 @@ class PlaylistImportSheetTest {
     }
 
     @Test @Config(sdk = [34], qualifiers = "en-w320dp-h640dp-xhdpi")
-    fun narrowEnglish() = narrow("android-320", "7 of 8 songs added or queued")
+    fun narrowEnglish() = narrow("android-320", "8 of 9 songs added or queued")
 
     @Test @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi")
-    fun narrowGerman() = narrow("android-320-de", "7 von 8 Titeln hinzugefügt oder eingereiht")
+    fun narrowGerman() = narrow("android-320-de", "8 von 9 Titeln hinzugefügt oder eingereiht")
 
     @Test @Config(sdk = [34], qualifiers = "ru-w390dp-h844dp-xhdpi")
     fun russian() {
@@ -472,7 +472,7 @@ class PlaylistImportSheetTest {
     fun systemBackGoesOneStep() {
         showReview(imported().openRefused())
         systemBack()
-        compose.onNodeWithText("7 of 8 songs added or queued").assertIsDisplayed()
+        compose.onNodeWithText("8 of 9 songs added or queued").assertIsDisplayed()
         assertEquals(0, putAside)
         systemBack()
         assertEquals("the result closes", 1, putAside)
@@ -499,7 +499,7 @@ class PlaylistImportSheetTest {
         val name = compose.onNode(hasSetTextAction())
         name.performClick().assertIsFocused()
         compose.runOnIdle { review = imported() }
-        compose.onNodeWithText("7 of 8 songs added or queued").assertIsFocused()
+        compose.onNodeWithText("8 of 9 songs added or queued").assertIsFocused()
         button("Review song").performClick()
         compose.onNodeWithText("1 song couldn't start").assertIsFocused()
         compose.runOnIdle {
@@ -532,7 +532,7 @@ class PlaylistImportSheetTest {
         button("Undo").assertHeightIsAtLeast(48.dp).performClick()
         assertEquals(preview, button("Preview").getUnclippedBoundsInRoot())
         button(line).performClick()
-        compose.onNodeWithText("7 of 8 songs added or queued").assertIsDisplayed()
+        compose.onNodeWithText("8 of 9 songs added or queued").assertIsDisplayed()
     }
 
     @Test
