@@ -201,6 +201,7 @@
     let destroyed = false;
     let internalGen = 0;
     let mediaAttemptSeq = 0;
+    let failedAttemptSeq = -1;
 
     // Active and pre-resolved next track state.
     let currentTrack = null;
@@ -1396,6 +1397,38 @@
       return true;
     }
 
+    // The rejection of play() and the error event tell the same failure, in an order that
+    // depends on the browser.
+    function reportFailedStream() {
+      bufferingActive = false;
+      pendingSeekSecs = null;
+      pendingAutoplayGen = null;
+      pauseScrobbleClock(0);
+      pushMediaPlaybackState("none", false);
+      if (failedAttemptSeq === mediaAttemptSeq) return;
+      failedAttemptSeq = mediaAttemptSeq;
+      emit({
+        type: "error",
+        gen: internalGen,
+        trackId: currentTrack.trackId,
+      });
+    }
+
+    function reportRejectedPlay(err) {
+      if (currentTrack && isNotSupportedError(err)) {
+        reportFailedStream();
+        return;
+      }
+      emit({
+        type: "playRejected",
+        gen: internalGen,
+        trackId: currentTrack ? currentTrack.trackId : "",
+        notAllowed: isNotAllowedError(err),
+        name: (err && err.name) || "Error",
+        message: (err && err.message) || String(err),
+      });
+    }
+
     function playWithRejectionTracking(expectedGen, playOpts) {
       const deck = activeDeck;
       const attempt = mediaAttemptSeq;
@@ -1429,7 +1462,6 @@
           ) {
             return;
           }
-          const trackId = currentTrack ? currentTrack.trackId : "";
           // Defer synchronous rejection by a microtask so Rust finishes storing
           // `load_gen = load_track(...)` before evaluating the event generation.
           scheduleMicrotask(() => {
@@ -1441,14 +1473,7 @@
             ) {
               return;
             }
-            emit({
-              type: "playRejected",
-              gen: expectedGen,
-              trackId,
-              notAllowed: isNotAllowedError(err),
-              name: (err && err.name) || "Error",
-              message: (err && err.message) || String(err),
-            });
+            reportRejectedPlay(err);
           });
         }
         return;
@@ -1486,14 +1511,7 @@
             ) {
               return;
             }
-            emit({
-              type: "playRejected",
-              gen: expectedGen,
-              trackId: currentTrack ? currentTrack.trackId : "",
-              notAllowed: isNotAllowedError(err),
-              name: (err && err.name) || "Error",
-              message: (err && err.message) || String(err),
-            });
+            reportRejectedPlay(err);
           }
         );
       } else if (!destroyed) {
@@ -2002,16 +2020,7 @@
       ) {
         return;
       }
-      bufferingActive = false;
-      pendingSeekSecs = null;
-      pendingAutoplayGen = null;
-      pauseScrobbleClock(0);
-      pushMediaPlaybackState("none", false);
-      emit({
-        type: "error",
-        gen: internalGen,
-        trackId: currentTrack.trackId,
-      });
+      reportFailedStream();
     }
 
     function onVisibilityChange() {

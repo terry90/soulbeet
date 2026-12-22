@@ -29,6 +29,8 @@ use super::session::{
     sanitize_volume, save_web_prefs, save_web_session, take_pending_restore, PendingRestore,
     SESSION_TIMEUPDATE_SAVE_INTERVAL_MS,
 };
+#[cfg(feature = "web")]
+use super::stream_end::{end_stream, StreamEnd};
 use super::studio_context::WebStudioContext;
 use super::types::discovery_track_days_remaining;
 use super::{ConnectSignals, PlaybackSignals};
@@ -628,22 +630,34 @@ pub(super) fn use_web_audio_engine(
                         disp.call(PlayerCommand::TrackEnded);
                     }
                 }
-                AudioEngineEvent::Error { gen, track_id } => {
-                    if studio_ev.controlled_device_id.peek().is_some()
-                        || gen != load_gen_ev.get()
-                        || loaded_ev.borrow().as_deref() != Some(track_id.as_str())
-                    {
+                ref event @ (AudioEngineEvent::Error { gen, ref track_id }
+                | AudioEngineEvent::PlayRejected { gen, ref track_id, .. }) => {
+                    if let AudioEngineEvent::PlayRejected { name, message, .. } = event {
+                        warn!("Audio play() rejected for {track_id} ({name}): {message}");
+                    }
+                    if studio_ev.controlled_device_id.peek().is_some() || gen != load_gen_ev.get() {
                         return;
+                    }
+                    let end = {
+                        let mut state = state_sig.write();
+                        end_stream(&mut state, &mut loaded_ev.borrow_mut(), event)
+                    };
+                    match end {
+                        StreamEnd::Stale => return,
+                        StreamEnd::NeedsTap => {
+                            studio_ev.show_toast("Tap Play to allow audio in this browser tab");
+                            checkpoint(None);
+                            return;
+                        }
+                        StreamEnd::Unheard | StreamEnd::Failed => {}
                     }
                     pending_autoplay_ev.set(None);
                     pending_seek_ev.set(None);
-                    // The deck holds a dead source: whatever plays next has to load the song again.
-                    *loaded_ev.borrow_mut() = None;
                     checkpoint(None);
-                    if !state_sig.peek().status.is_active() {
+                    if end == StreamEnd::Unheard {
                         return;
                     }
-                    state_sig.write().mark_buffering();
+                    let track_id = track_id.clone();
                     let nav = boot_sig.peek().as_ref().and_then(|b| b.navidrome.clone());
                     let session = *studio_ev.session_gen.peek();
                     let load_gen = Rc::clone(&load_gen_ev);
@@ -665,34 +679,6 @@ pub(super) fn use_web_audio_engine(
                         state_sig.write().fail_playback(failure);
                         checkpoint(None);
                     });
-                }
-                AudioEngineEvent::PlayRejected {
-                    gen,
-                    track_id,
-                    not_allowed,
-                    name,
-                    message,
-                } => {
-                    warn!("Audio play() rejected for {track_id} ({name}): {message}");
-                    if studio_ev.controlled_device_id.peek().is_some()
-                        || gen != load_gen_ev.get()
-                        || loaded_ev.borrow().as_deref() != Some(track_id.as_str())
-                    {
-                        return;
-                    }
-                    if state_sig.peek().status.is_active() {
-                        {
-                            let mut w = state_sig.write();
-                            w.status = PlaybackStatus::Paused;
-                            if not_allowed {
-                                w.autoplay_blocked = true;
-                            }
-                        }
-                        if not_allowed {
-                            studio_ev.show_toast("Tap Play to allow audio in this browser tab");
-                        }
-                        checkpoint(None);
-                    }
                 }
                 AudioEngineEvent::ScrobbleNowPlaying { track_id, user_id }
                 | AudioEngineEvent::ScrobbleSubmit { track_id, user_id } => {
