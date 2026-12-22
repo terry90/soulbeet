@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -34,15 +33,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -69,7 +65,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -82,7 +77,6 @@ import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -95,7 +89,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.offset
@@ -108,6 +101,10 @@ import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ChangingWords
 import org.soulbeet.app.ui.components.FloatingNotice
+import org.soulbeet.app.ui.components.Menu
+import org.soulbeet.app.ui.components.MenuChoice
+import org.soulbeet.app.ui.components.MenuDivider
+import org.soulbeet.app.ui.components.MenuTitle
 import org.soulbeet.core.FfiPickBar
 import org.soulbeet.core.FfiPickLeftOut
 import org.soulbeet.core.FfiPickMissing
@@ -499,82 +496,29 @@ private fun Filters(view: FfiPickView, pick: SourcePickHandleInterface, room: Dp
             }
         }
         if (!hasWords) count(Modifier.align(Alignment.TopEnd).offset(y = (-6).dp))
-        FilterMenu(open, view, pick, onClose = { open = false })
-    }
-}
-
-@Composable
-private fun FilterMenu(
-    open: Boolean,
-    view: FfiPickView,
-    pick: SourcePickHandleInterface,
-    onClose: () -> Unit,
-) {
-    val colors = LocalSoulbeetColors.current
-    DropdownMenu(
-        expanded = open,
-        onDismissRequest = onClose,
-        offset = DpOffset(0.dp, 4.dp),
-        shape = SoulbeetShapes.md,
-        containerColor = colors.surfaceHigh,
-        modifier = Modifier.width(280.dp),
-    ) {
-        MenuTitle(stringResource(R.string.search_sort_label))
-        for (sort in FfiPickSort.entries) {
-            MenuEntry(stringResource(sortName(sort)), isChosen = view.sort == sort) {
-                onClose()
-                pick.setSort(sort)
-            }
-        }
-        HorizontalDivider(color = colors.borderDefault, modifier = Modifier.padding(vertical = 6.dp))
-        MenuTitle(stringResource(R.string.downloads_label_source))
-        MenuEntry(stringResource(R.string.search_filter_all), isChosen = view.service == null) {
-            onClose()
-            pick.setService(null)
-        }
-        for (service in view.services) {
-            MenuEntry(service.name, isChosen = view.service == service.id, sources = service.sources.toInt()) {
-                onClose()
-                pick.setService(service.id)
-            }
+        if (open) {
+            Menu(title = label, subtitle = null, fromEnd = 0.dp, onClose = { open = false }) { FilterEntries(view, pick) }
         }
     }
 }
 
 @Composable
-private fun MenuTitle(text: String) {
-    Text(
-        text = text,
-        style = pickText(12, 16f, FontWeight.Medium),
-        color = LocalSoulbeetColors.current.textSecondary,
-        modifier = Modifier
-            .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp)
-            .semantics { heading() },
-    )
-}
-
-@Composable
-private fun MenuEntry(name: String, isChosen: Boolean, sources: Int? = null, onClick: () -> Unit) {
-    val colors = LocalSoulbeetColors.current
-    DropdownMenuItem(
-        text = {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(name, Modifier.weight(1f), colors.textPrimary, style = pickText(14, 20f, FontWeight.Medium))
-                sources?.let { Text(it.toString(), style = pickText(13, 19f), color = colors.textSecondary) }
-            }
-        },
-        leadingIcon = {
-            if (isChosen) {
-                Icon(Icons.Outlined.Check, null, Modifier.size(18.dp), tint = colors.accentText)
-            }
-        },
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        onClick = onClick,
-        modifier = Modifier.semantics {
-            role = Role.RadioButton
-            selected = isChosen
-        },
-    )
+private fun FilterEntries(view: FfiPickView, pick: SourcePickHandleInterface) {
+    MenuTitle(stringResource(R.string.search_sort_label))
+    for (sort in FfiPickSort.entries) {
+        MenuChoice(stringResource(sortName(sort)), isChosen = view.sort == sort, onClick = { pick.setSort(sort) })
+    }
+    MenuDivider()
+    MenuTitle(stringResource(R.string.downloads_label_source))
+    MenuChoice(stringResource(R.string.search_filter_all), isChosen = view.service == null, onClick = { pick.setService(null) })
+    for (service in view.services) {
+        MenuChoice(
+            label = service.name,
+            isChosen = view.service == service.id,
+            onClick = { pick.setService(service.id) },
+            detail = service.sources.toString(),
+        )
+    }
 }
 
 /** The line under the title. */
