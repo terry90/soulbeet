@@ -89,6 +89,7 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ArtworkFallbackKind
+import org.soulbeet.app.ui.components.ChangingWords
 import org.soulbeet.app.ui.components.EqualWidthActions
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.SheetContent
@@ -648,19 +649,16 @@ private fun ShareSubmitButton(shareState: ShareSheetUiState, onSubmitShare: () -
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val selectedCount = shareState.selectedRecipientIds.size
-    val ctaLabel = if (selectedCount == 0) {
-        stringResource(R.string.android_common_share)
-    } else {
-        pluralStringResource(
-            R.plurals.android_plural_share_with_users,
-            selectedCount,
-            selectedCount,
-        )
+    val share = stringResource(R.string.android_common_share)
+    val shareWith = (1..shareState.recipients.size).map { people ->
+        pluralStringResource(R.plurals.android_plural_share_with_users, people, people)
     }
+    val sharing = stringResource(R.string.android_share_sharing)
 
     Button(
-        onClick = onSubmitShare,
-        enabled = selectedCount > 0 && !shareState.isSubmitting,
+        // It keeps its colours, and the focus, while it waits.
+        onClick = { if (!shareState.isSubmitting) onSubmitShare() },
+        enabled = selectedCount > 0,
         shape = SoulbeetShapes.full,
         colors = ButtonDefaults.buttonColors(
             containerColor = colors.leafSolid,
@@ -679,17 +677,23 @@ private fun ShareSubmitButton(shareState: ShareSheetUiState, onSubmitShare: () -
                 strokeWidth = 2.dp,
                 modifier = Modifier.size(18.dp),
             )
-            Spacer(Modifier.width(8.dp))
-            Text(text = stringResource(R.string.android_share_sharing), style = type.body)
         } else {
             Icon(
                 imageVector = Icons.Filled.Share,
                 contentDescription = null,
                 modifier = Modifier.size(18.dp),
             )
-            Spacer(Modifier.width(8.dp))
-            Text(text = ctaLabel, style = type.body)
         }
+        Spacer(Modifier.width(8.dp))
+        ChangingWords(
+            words = shareWith + share + sharing,
+            showing = when {
+                shareState.isSubmitting -> sharing
+                else -> shareWith.getOrElse(selectedCount - 1) { share }
+            },
+            style = type.body,
+            contentAlignment = Alignment.CenterStart,
+        )
     }
 }
 
