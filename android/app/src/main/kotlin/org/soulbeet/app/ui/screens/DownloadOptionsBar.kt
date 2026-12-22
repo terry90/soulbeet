@@ -3,6 +3,9 @@ package org.soulbeet.app.ui.screens
 import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -21,6 +24,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -37,6 +42,7 @@ import org.soulbeet.app.R
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ChangingWords
+import org.soulbeet.core.FfiPickAction
 import org.soulbeet.core.FfiPickBar
 import org.soulbeet.core.FfiPickResult
 import org.soulbeet.core.FfiPickView
@@ -73,6 +79,8 @@ internal fun BarButtons(
     onViewTransfers: () -> Unit,
 ) {
     val sending = view.sending
+    // The buttons follow each other in one place, and the second tap of a double tap must do nothing.
+    val takesPress = pick::takesPress
     when (val bar = view.bar) {
         is FfiPickBar.Result -> {
             val result = bar.result
@@ -87,6 +95,7 @@ internal fun BarButtons(
                         isReady = result.wait == null,
                         isBusy = sending,
                         isHeld = isHeld,
+                        takesPress = { takesPress(FfiPickAction.RETRY) },
                         onClick = pick::retry,
                     )
                 }
@@ -95,15 +104,16 @@ internal fun BarButtons(
                         label = stringResource(R.string.search_choose_other_source),
                         isMain = result.retry == 0u,
                         isHeld = isHeld || sending,
+                        takesPress = { takesPress(FfiPickAction.OTHER_SOURCE) },
                         onClick = pick::chooseOtherSource,
                     )
                 }
                 if (result.transfers) {
-                    val label = stringResource(R.string.search_view_transfers)
+                    val isTaken = { takesPress(FfiPickAction.VIEW_TRANSFERS) }
                     if (hasButton) {
-                        ViewTransfers(onViewTransfers)
+                        ViewTransfers { if (isTaken()) onViewTransfers() }
                     } else {
-                        BarButton(label, isMain = true, onClick = onViewTransfers)
+                        BarButton(stringResource(R.string.search_view_transfers), isMain = true, isTaken, onViewTransfers)
                     }
                 }
             }
@@ -114,6 +124,7 @@ internal fun BarButtons(
                     label = stringResource(R.string.android_search_search_again),
                     isMain = true,
                     isHeld = isHeld,
+                    takesPress = { takesPress(FfiPickAction.SEARCH_AGAIN) },
                     onClick = pick::searchAgain,
                 )
             } else {
@@ -127,13 +138,29 @@ internal fun BarButtons(
                     isBusy = sending,
                     isHeld = isHeld,
                     icon = Icons.Outlined.Download,
+                    takesPress = { takesPress(FfiPickAction.DOWNLOAD) },
                     onClick = pick::download,
                 )
             }
             if (view.otherSource != null) {
-                BarButton(label = stringResource(R.string.modal_cancel), isMain = false, onClick = onCancel)
+                BarButton(
+                    label = stringResource(R.string.modal_cancel),
+                    isMain = false,
+                    // It would not call back what is on its way.
+                    isHeld = sending,
+                    takesPress = { takesPress(FfiPickAction.CANCEL) },
+                    onClick = onCancel,
+                )
             }
         }
+    }
+}
+
+/** A locked button takes the touch for itself and tells nobody, so this looks before it does. */
+private fun Modifier.onTap(action: () -> Unit) = pointerInput(Unit) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false)
+        if (waitForUpOrCancellation(PointerEventPass.Initial) != null) action()
     }
 }
 
@@ -170,6 +197,9 @@ private fun ResultWords(result: FfiPickResult, whyHeld: String?, focus: FocusReq
 private fun BarButton(
     label: String,
     isMain: Boolean,
+    /** Told of every press, also of one while the button is locked. */
+    takesPress: () -> Boolean,
+    onClick: () -> Unit,
     /** What else it says at another time. It is as wide as the longest of all. */
     others: List<String> = emptyList(),
     isReady: Boolean = true,
@@ -177,7 +207,6 @@ private fun BarButton(
     /** It waits for something else, as for the server. */
     isHeld: Boolean = false,
     icon: ImageVector? = null,
-    onClick: () -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
     val isWaiting = isHeld && !isBusy
@@ -188,17 +217,19 @@ private fun BarButton(
         else -> colors.textPrimary
     }
     val working = stringResource(R.string.android_common_starting)
+    val isOpen = isReady && !isWaiting
     Button(
         // It keeps its colours, and the focus, while it works.
-        onClick = { if (!isBusy) onClick() },
-        enabled = isReady && !isWaiting,
+        onClick = { if (takesPress() && !isBusy) onClick() },
+        enabled = isOpen,
         shape = SoulbeetShapes.full,
         colors = ButtonDefaults.buttonColors(container, content, container, content),
         border = if (isMain) null else BorderStroke(1.dp, colors.borderDefault),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         modifier = Modifier
             .heightIn(min = 48.dp)
-            .alpha(if (isWaiting) 0.5f else 1f),
+            .alpha(if (isWaiting) 0.5f else 1f)
+            .then(if (isOpen) Modifier else Modifier.onTap { takesPress() }),
     ) {
         ChangingWords(
             words = others,
