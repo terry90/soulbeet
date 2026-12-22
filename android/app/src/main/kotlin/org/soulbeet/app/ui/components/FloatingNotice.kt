@@ -21,9 +21,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
@@ -38,6 +40,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -71,7 +74,7 @@ internal fun FloatingNotice(notice: UiNotice?, onDismiss: () -> Unit) {
     val type = LocalSoulbeetTypography.current
     // A quick confirmation must let the very next tap through, even on a short screen.
     val flags = LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
-        if (notice.isError) 0 else LayoutParams.FLAG_NOT_TOUCHABLE
+        if (notice.isError || notice.action != null) 0 else LayoutParams.FLAG_NOT_TOUCHABLE
     Popup(
         popupPositionProvider = remember(topInset) { NoticePosition(topInset) },
         properties = PopupProperties(flags = flags, dismissOnBackPress = false),
@@ -115,7 +118,20 @@ internal fun FloatingNotice(notice: UiNotice?, onDismiss: () -> Unit) {
                     color = colors.canvas,
                     maxLines = if (notice.isError) Int.MAX_VALUE else 2,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
+                notice.action?.let { action ->
+                    TextButton(
+                        onClick = {
+                            onDismiss()
+                            action.run()
+                        },
+                        colors = ButtonDefaults.textButtonColors(contentColor = colors.canvas),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(action.label, style = type.body, fontWeight = FontWeight.SemiBold, textDecoration = TextDecoration.Underline)
+                    }
+                }
             }
         }
     }

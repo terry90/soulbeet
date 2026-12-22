@@ -742,6 +742,7 @@ fn StudioShellContent() -> Element {
                 }
             }
             ui::FloatingNotice { notices: studio.notices }
+            crate::playlist_imports::ImportNotice {}
 
             // Track Delete Loading Modal (opens immediately while preview resolves)
             if let Some(loading_track) = current_guard_loading {

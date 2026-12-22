@@ -706,19 +706,25 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                     CapturePhase::Track(ResolvedShareUrl::Collection { .. }) => rsx! {},
 
                     CapturePhase::Review => rsx! {
-                        ReviewBody { review }
-                        // Stays on the player while a long list scrolls under it: the page pads its end by 6.
-                        div { class: "sticky z-10 -bottom-6 mt-[16px] -mx-[var(--side)] -mb-[var(--side)] px-[var(--side)] pt-[12px] pb-[var(--side)] rounded-b-[18px] border-t border-beet-border-subtle bg-beet-surface",
-                            ReviewFoot {
-                                review,
-                                on_done: move |()| {
-                                    nav.push(Route::HomePage {});
-                                },
-                                on_view_activity: move |()| {
-                                    nav.push(Route::ActivityPage {
-                                        tab: Some("imports".to_string()),
-                                    });
-                                },
+                        // A song with the keyboard's focus stops above the foot.
+                        div { class: "[&_input]:scroll-mb-[200px]",
+                            ReviewBody { review }
+                        }
+                        // Stays on the player while a long list scrolls under it: the page pads its end
+                        // by 6. The page's own color hides the list behind the round corners.
+                        div { class: "fade-above sticky [@media(max-height:480px)]:static z-10 -bottom-6 mt-[16px] mx-[calc(-1px-var(--side))] mb-[calc(-1px-var(--side))] bg-beet-canvas",
+                            div { class: "px-[var(--side)] pt-[12px] pb-[var(--side)] rounded-b-[18px] border border-beet-border-default border-t-beet-border-subtle bg-beet-surface",
+                                ReviewFoot {
+                                    review,
+                                    on_done: move |()| {
+                                        nav.push(Route::HomePage {});
+                                    },
+                                    on_view_activity: move |()| {
+                                        nav.push(Route::ActivityPage {
+                                            tab: Some("imports".to_string()),
+                                        });
+                                    },
+                                }
                             }
                         }
                     },

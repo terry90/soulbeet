@@ -358,7 +358,6 @@ sealed interface ResolvedShareUrlUi {
     ) : ResolvedShareUrlUi
 
     data class Collection(
-        val collectionKind: String,
         val platform: String,
         val sourceUrl: String,
         val title: String,
@@ -1673,7 +1672,6 @@ class SoulbeetApiClient(
                     }
                 }
                 ResolvedShareUrlUi.Collection(
-                    collectionKind = obj.optNonNullString("collection_kind") ?: "playlist",
                     platform = preview.optNonNullString("platform") ?: "unknown",
                     sourceUrl = preview.optNonNullString("source_url").orEmpty(),
                     title = preview.optNonNullString("title").orEmpty().ifBlank { "Shared Playlist" },

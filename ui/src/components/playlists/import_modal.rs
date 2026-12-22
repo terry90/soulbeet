@@ -3,6 +3,7 @@ use soulbeet_i18n::use_i18n;
 
 use super::import_calls::{ImportFailure, ImportService};
 use super::import_review::use_playlist_review;
+use super::kept_import::KeptLine;
 use super::review_view::{ReviewBody, ReviewFoot, ReviewSource};
 use crate::{ChangingWords, FieldLook, Modal, TextInput};
 
@@ -16,12 +17,18 @@ pub fn PlaylistImportModal(
     /// Looked up at once.
     #[props(default)]
     initial_url: Option<String>,
+    /// Opens at the last import with songs that could not start.
+    #[props(default)]
+    open_kept: bool,
 ) -> Element {
     let t = use_i18n();
     let review = use_playlist_review(service.clone());
+    let kept = service.kept();
+    // Whether the line about it has a place is settled when the window opens.
+    let offered = use_hook(|| kept.peek());
     let first = initial_url.unwrap_or_default().trim().to_string();
     let mut link = use_signal(|| first.clone());
-    let mut editing = use_signal(|| first.is_empty());
+    let mut editing = use_signal(|| first.is_empty() && !(open_kept && offered.is_some()));
     let mut failure = use_signal(|| None::<ImportFailure>);
     // Counts the links looked up, so that a late answer for an earlier one is dropped.
     let mut lookups = use_signal(|| 0u64);
@@ -51,9 +58,17 @@ pub fn PlaylistImportModal(
             }
         });
     });
+    let show_kept = use_callback(move |()| {
+        if let Some(import) = kept.peek() {
+            review.show_kept(import);
+            editing.set(false);
+        }
+    });
     use_hook(move || {
         if !first.is_empty() {
             look_up.call(());
+        } else if open_kept {
+            show_kept.call(());
         }
     });
 
@@ -81,6 +96,9 @@ pub fn PlaylistImportModal(
                 ReviewFoot { review, on_done: on_close, on_view_activity }
             }),
             if editing() {
+                if let Some(shown) = offered {
+                    KeptLine { kept, shown, on_open: show_kept }
+                }
                 LinkStep {
                     link: link(),
                     failure: failure(),
@@ -121,6 +139,18 @@ fn LinkStep(
 ) -> Element {
     let t = use_i18n();
     let hint = t.playlists_public_only_hint();
+    let reason = |failure| match failure {
+        ImportFailure::Unusable => t.playlists_review_link_no_playlist(),
+        failure => link_failure_line(t, failure),
+    };
+    let reasons = [
+        ImportFailure::Unusable,
+        ImportFailure::Gone,
+        ImportFailure::ServiceAway,
+        ImportFailure::NoAnswer,
+        ImportFailure::Other,
+    ]
+    .map(reason);
     let ready = !link.trim().is_empty();
     // The same link can work another time.
     let again = failure.is_some_and(|failure| !is_link_wrong(failure));
@@ -152,16 +182,16 @@ fn LinkStep(
                 class: "mt-[8px] text-[13px] leading-[18px]",
                 class: if failure.is_some() { "text-beet-crimson-text" } else { "text-beet-text-tertiary" },
                 ChangingWords {
-                    words: vec![hint.to_string()],
-                    showing: failure.map_or(hint, |failure| link_failure_line(t, failure)),
+                    words: [hint].into_iter().chain(reasons).map(str::to_string).collect::<Vec<_>>(),
+                    showing: failure.map_or(hint, reason),
                     align: "justify-items-start",
                 }
             }
-            // Above the place where Import comes, so that a second press never lands on that.
+            // Between the places of Clear selection and Import, so that a second press lands on neither.
             button {
                 r#type: "button",
                 disabled: !ready,
-                class: "mt-[12px] self-start min-h-[44px] px-[20px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 cursor-pointer transition-[filter] disabled:bg-beet-surface-high disabled:text-beet-text-tertiary disabled:cursor-not-allowed",
+                class: "mt-[24px] self-start min-h-[44px] px-[20px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 cursor-pointer transition-[filter] disabled:bg-beet-surface-high disabled:text-beet-text-tertiary disabled:cursor-not-allowed",
                 onclick: move |_| on_look_up.call(()),
                 ChangingWords {
                     words: vec![t.modal_try_again().to_string(), t.playlists_preview_btn().to_string()],
@@ -176,6 +206,7 @@ fn LinkStep(
 mod tests {
     use std::rc::Rc;
 
+    use super::super::kept_import::use_kept_imports;
     use super::super::testing::{night_walk, Server};
     use super::*;
     use crate::components::simple::settle;
@@ -186,7 +217,8 @@ mod tests {
         (server.previews.borrow_mut()).push_back(answer.map_or(Ok(night_walk()), Err));
         let mut dom = VirtualDom::new_with_props(
             |(server, url): (Rc<Server>, String)| {
-                let service = use_hook(|| server.service());
+                let kept = use_kept_imports();
+                let service = use_hook(|| server.service(kept));
                 rsx! {
                     PlaylistImportModal { service, on_close: |_| {}, initial_url: url }
                 }
@@ -225,5 +257,17 @@ mod tests {
         assert_eq!(places(&html, "Import 9 songs"), (false, true), "{html}");
         assert!(html.contains("data-tall=\"true\""), "{html}");
         assert!(!html.contains("Preview"), "{html}");
+    }
+
+    #[test]
+    fn a_link_to_a_song_stays_in_its_field_with_the_reason() {
+        let html = window("https://example.org/1", Some(ImportFailure::Unusable));
+        assert!(html.contains("value=\"https://example.org/1\""), "{html}");
+        let hint = &html[html.find("role=\"status\"").expect("a reason")..];
+        let shown = hint
+            .split("</span>")
+            .find(|part| !part.contains("invisible"))
+            .expect("one is shown");
+        assert!(shown.contains("lead to a playlist with songs."), "{hint}");
     }
 }

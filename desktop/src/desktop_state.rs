@@ -66,7 +66,7 @@ pub(crate) mod lyrics;
 mod playlist_imports;
 
 use history::ScrobbleTracker;
-pub use playlist_imports::use_import_service;
+pub use playlist_imports::{use_import_service, ImportNotice};
 
 /// Authentication scheme persisted for Soulbeet server calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -2618,6 +2618,7 @@ pub struct DesktopStudio {
     pub inspector_sound_profile_offline: Signal<bool>,
     pub sound_profile_req_id: Signal<Arc<AtomicU64>>,
     pub notices: ui::Notices,
+    pub kept_imports: ui::KeptImports,
     pub library_revision: Signal<u64>,
     pub mpv_cmd_tx: Signal<Option<mpsc::Sender<MpvCommand>>>,
     pub mpv_error: Signal<Option<String>>,
@@ -8197,6 +8198,7 @@ impl DesktopStudio {
                     studio.in_flight_triage.write().clear();
                     studio.optimistic_kept.write().clear();
                     studio.pending_drops.set(PendingDropQueue::new());
+                    studio.kept_imports.clear();
                     studio.endless_sync.set(EndlessSync::Loading);
                     studio.core.set(Some(core.clone()));
                     studio.adopt_history(&core);
@@ -8387,6 +8389,7 @@ impl DesktopStudio {
         self.core.set(None);
         self.storage_save.set(StorageSave::Idle);
         self.cache_stats.set(None);
+        self.kept_imports.clear();
         self.playlists.set(Vec::new());
         self.selected_playlist_id.set(None);
         self.selected_album_id.set(None);
@@ -9952,6 +9955,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let guard_preview = use_signal(|| None::<DeleteGuardPreview>);
     let guard_loading = use_signal(|| false);
     let notices = ui::use_notices();
+    let kept_imports = ui::use_kept_imports();
     let library_revision = use_signal(|| 0u64);
     let mpv_cmd_tx = use_signal(|| None::<mpsc::Sender<MpvCommand>>);
     let mpv_error = use_signal(|| None::<String>);
@@ -10137,6 +10141,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         inspector_sound_profile_offline,
         sound_profile_req_id,
         notices,
+        kept_imports,
         library_revision,
         mpv_cmd_tx,
         mpv_error,

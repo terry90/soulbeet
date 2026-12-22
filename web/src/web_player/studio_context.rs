@@ -93,6 +93,7 @@ pub struct WebStudioContext {
     pub retag_modal_song_id: Signal<Option<String>>,
     pub library_care_backfill: Signal<Option<BackfillJobStatus>>,
     pub notices: ui::Notices,
+    pub kept_imports: ui::KeptImports,
     pub playlists: Signal<Vec<SubsonicPlaylistSummary>>,
     pub playlists_refresh_tick: Signal<u64>,
     pub selected_playlist_id: Signal<Option<String>>,
@@ -515,6 +516,7 @@ impl WebStudioContext {
     /// or user switch so stale data never leaks across accounts.
     pub fn reset_session_slices(&mut self) {
         self.notices.clear();
+        self.kept_imports.clear();
         self.bootstrap.set(None);
         self.bootstrap_loaded.set(false);
         self.browse_loaded.set(false);

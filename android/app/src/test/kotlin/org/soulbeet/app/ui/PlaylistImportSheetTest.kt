@@ -3,19 +3,24 @@ package org.soulbeet.app.ui
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.inspector.WindowInspector
+import androidx.activity.ComponentDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
@@ -24,20 +29,25 @@ import androidx.compose.ui.test.assertTouchWidthIsEqualTo
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -47,6 +57,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.LibraryCategory
 import org.soulbeet.app.R
@@ -55,6 +66,7 @@ import org.soulbeet.app.data.ImportFailure
 import org.soulbeet.app.data.ImportOutcomeStatus
 import org.soulbeet.app.data.ImportOutcomeUi
 import org.soulbeet.app.data.ImportRefusal
+import org.soulbeet.app.data.KeptImportUi
 import org.soulbeet.app.data.PlaylistImportException
 import org.soulbeet.app.data.PlaylistReviewUi
 import org.soulbeet.app.data.ResolvedShareUrlUi
@@ -64,6 +76,7 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.LibraryScreen
 import org.soulbeet.app.ui.screens.PlaylistImportActions
+import org.soulbeet.app.ui.screens.PlaylistImportContent
 import org.soulbeet.app.ui.screens.ShareCaptureSheet
 import java.io.File
 
@@ -88,7 +101,6 @@ class PlaylistImportSheetTest {
         )
     }
     private val collection = ResolvedShareUrlUi.Collection(
-        collectionKind = "playlist",
         platform = "spotify",
         sourceUrl = "https://open.spotify.com/playlist/1",
         title = "Night Garden Radio",
@@ -96,6 +108,8 @@ class PlaylistImportSheetTest {
     )
     private var imports = 0
     private var closed = 0
+    private var putAside = 0
+    private var opened = 0
     private val state = mutableStateOf(ShareCaptureUiState(isOpen = true, rawText = collection.sourceUrl))
     private var review: PlaylistReviewUi
         get() = state.value.review!!
@@ -120,6 +134,11 @@ class PlaylistImportSheetTest {
                         import = { imports++ },
                         openRefused = { review = review.openRefused() },
                         backToResult = { review = review.backToResult() },
+                        openPlaylist = { opened++ },
+                        openKept = { state.value = ShareCaptureUiState(isOpen = true, isImport = true, review = imported()) },
+                        dropKept = { state.value = state.value.copy(kept = null) },
+                        bringBackKept = { state.value = state.value.copy(kept = state.value.offered) },
+                        putAside = { putAside++ },
                     ),
                 )
             }
@@ -241,7 +260,7 @@ class PlaylistImportSheetTest {
         list().performScrollToNode(hasText("Cold Frame"))
         val row = compose.onNode(hasText("Cold Frame") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox))
         row.assertHeightIsAtLeast(56.dp).assertIsOn().performClick().assertIsOff()
-        compose.onNodeWithText("2 in library · 6 to download · 1 possible match").assertExists()
+        compose.onNodeWithText("2 in library · 5 to download · 1 to check").assertExists()
         assertEquals(button, button("Import 8 songs").getUnclippedBoundsInRoot())
         shoot("android-390-review-eight")
         list().performScrollToNode(hasText("Clear selection"))
@@ -317,7 +336,7 @@ class PlaylistImportSheetTest {
         compose.runOnIdle {
             state.value = state.value.copy(rawText = "https://example.com/none", linkFailure = ImportFailure.UNUSABLE)
         }
-        compose.onNodeWithText("This link can't be opened. Check that it is complete and public.").assertIsDisplayed()
+        compose.onNodeWithText("This link doesn't lead to a playlist with songs.").assertIsDisplayed()
         assertEquals(before, button("Preview").assertIsEnabled().getUnclippedBoundsInRoot())
         shoot("android-390-link-failed")
     }
@@ -352,20 +371,218 @@ class PlaylistImportSheetTest {
     @Test @Config(sdk = [34], qualifiers = "ru-w390dp-h844dp-xhdpi")
     fun russian() {
         showReview()
+        val title = compose.onNodeWithText("Moth Lantern", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val state = compose.onAllNodesWithText(words(R.string.playlists_review_state_library), useUnmergedTree = true)
+            .onFirst().getUnclippedBoundsInRoot()
+        assertTrue("$title $state", state.left >= title.right && state.right <= 370.dp)
         shoot("android-390-ru-review")
     }
 
     @Test @Config(sdk = [34], qualifiers = "en-w840dp-h1000dp-xhdpi")
     fun tablet() {
         showReview()
+        val button = button("Import 9 songs").getUnclippedBoundsInRoot()
+        assertTrue("$button", button.width in 560.dp..640.dp)
+        assertEquals(420f, ((button.left + button.right) / 2).value, 1f)
         shoot("android-tablet-review")
     }
 
-    @Test @Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi", fontScale = 2f)
-    fun largeText() {
+    /** Text twice as large: nothing is broken into slivers and several rows stay in sight. */
+    private fun largeText(name: String) {
         showReview()
-        button("Import 9 songs").assertIsDisplayed()
-        shoot("android-390-large-text")
+        val rows = compose.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox))
+        val heights = rows.fetchSemanticsNodes().indices.map { rows[it].getUnclippedBoundsInRoot().height }
+        val place = list().getUnclippedBoundsInRoot().height
+        assertTrue("$heights in $place", heights[0] * 2 <= place)
+        val title = compose.onNodeWithText("Moth Lantern", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val state = compose.onAllNodesWithText(words(R.string.playlists_review_state_library), useUnmergedTree = true)
+            .onFirst().getUnclippedBoundsInRoot()
+        assertTrue("under the artist: $title $state", state.top >= title.bottom && state.left == title.left)
+        val selected = RuntimeEnvironment.getApplication().resources.getQuantityString(R.plurals.playlists_review_selected, 9, 9)
+        val count = compose.onNodeWithText(selected).getUnclippedBoundsInRoot()
+        val clear = button(words(R.string.playlists_review_clear)).getUnclippedBoundsInRoot()
+        assertTrue("$count", count.height <= 41.dp)
+        assertTrue("$count $clear", clear.top >= count.bottom || clear.left >= count.right)
+        assertEquals("on the right line", rows[0].getUnclippedBoundsInRoot().right - 20.dp, clear.right)
+        shoot(name)
+    }
+
+    @Test @Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi", fontScale = 2f)
+    fun largeTextEnglish() = largeText("android-390-large-text")
+
+    @Test @Config(sdk = [34], qualifiers = "de-w390dp-h844dp-xhdpi", fontScale = 2f)
+    fun largeTextGerman() = largeText("android-390-large-text-de")
+
+    @Test @Config(sdk = [34], qualifiers = "fr-w390dp-h844dp-xhdpi", fontScale = 2f)
+    fun largeTextFrench() = largeText("android-390-large-text-fr")
+
+    @Test @Config(sdk = [34], qualifiers = "ru-w390dp-h844dp-xhdpi", fontScale = 2f)
+    fun largeTextRussian() = largeText("android-390-large-text-ru")
+
+    @Test @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi", fontScale = 2f)
+    fun largeTextGermanOnASmallPhone() = largeText("android-320-large-text-de")
+
+    @Test @Config(sdk = [34], qualifiers = "fr-w320dp-h640dp-xhdpi", fontScale = 2f)
+    fun largeTextFrenchOnASmallPhone() = largeText("android-320-large-text-fr")
+
+    @Test @Config(sdk = [34], qualifiers = "ru-w320dp-h640dp-xhdpi", fontScale = 2f)
+    fun largeTextRussianOnASmallPhone() = largeText("android-320-large-text-ru")
+
+    /** A phone on its side with the keyboard open. */
+    @Test @Config(sdk = [34], qualifiers = "en-w844dp-h190dp-land-xhdpi")
+    fun aShortSheetScrollsAsOneAndShowsTheFieldInUse() {
+        showReview()
+        val name = compose.onNode(hasSetTextAction())
+        name.performTextInput("Late ")
+        name.assertIsFocused().assertIsDisplayed()
+        shoot("android-landscape-name")
+        list().performScrollToNode(hasText("Import 9 songs"))
+        button("Import 9 songs").assertIsDisplayed().performClick()
+        assertEquals(1, imports)
+        shoot("android-landscape-button")
+    }
+
+    @Test
+    fun aNameInUseKeepsFocusWhenTheKeyboardLeavesLittleRoom() {
+        val height = mutableStateOf(700.dp)
+        state.value = state.value.copy(review = PlaylistReviewUi(collection, hasFolder = true))
+        compose.setContent {
+            SoulbeetTheme {
+                Column(Modifier.height(height.value)) {
+                    PlaylistImportContent(state.value, PlaylistImportActions(rename = { review = review.rename(it) }), {})
+                }
+            }
+        }
+        val name = compose.onNode(hasSetTextAction())
+        name.performTextInput("Late ")
+        for (left in listOf(240.dp, 700.dp)) {
+            compose.runOnIdle { height.value = left }
+            name.assertIsFocused().assertIsDisplayed()
+        }
+    }
+
+    private fun systemBack() {
+        compose.runOnIdle {
+            (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher.onBackPressed()
+        }
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun systemBackGoesOneStep() {
+        showReview(imported().openRefused())
+        systemBack()
+        compose.onNodeWithText("7 of 8 songs added or queued").assertIsDisplayed()
+        assertEquals(0, putAside)
+        systemBack()
+        assertEquals("the result closes", 1, putAside)
+
+        compose.runOnIdle { review = PlaylistReviewUi(collection, hasFolder = true).importing("one")!! }
+        systemBack()
+        assertEquals("a running import goes on without its sheet", 2, putAside)
+
+        compose.runOnIdle { review = PlaylistReviewUi(collection, hasFolder = true) }
+        systemBack()
+        assertTrue(state.value.isEditingLink)
+        systemBack()
+        assertEquals(3, putAside)
+        assertEquals(0, closed)
+    }
+
+    @Test
+    fun theHeadingOfEachStepTakesFocus() {
+        show(ShareCaptureUiState(isOpen = true, isImport = true, isEditingLink = true))
+        compose.onNodeWithText("Import Playlist").assertIsFocused()
+        compose.runOnIdle {
+            state.value = state.value.copy(isEditingLink = false, review = PlaylistReviewUi(collection, hasFolder = true))
+        }
+        val name = compose.onNode(hasSetTextAction())
+        name.performClick().assertIsFocused()
+        compose.runOnIdle { review = imported() }
+        compose.onNodeWithText("7 of 8 songs added or queued").assertIsFocused()
+        button("Review song").performClick()
+        compose.onNodeWithText("1 song couldn't start").assertIsFocused()
+        compose.runOnIdle {
+            review = review.toggle(4).retried(Result.failure(PlaylistImportException(ImportFailure.GONE)))
+        }
+        compose.onNodeWithText("1 song couldn't start").assertIsFocused()
+    }
+
+    @Test
+    fun theNameIsReadWithItsLabelAndItsText() {
+        showReview()
+        compose.onNode(hasSetTextAction()).assert(hasText("Playlist name")).assert(hasText("Night Garden Radio"))
+    }
+
+    private val kept = KeptImportUi(collection, imported().result!!)
+
+    @Test
+    fun songsThatCouldNotStartAreALineAboveTheLink() {
+        show(ShareCaptureUiState(isOpen = true, isImport = true, isEditingLink = true, kept = kept, offered = kept))
+        shoot("android-390-link-kept")
+        val line = "\"Night Garden Radio\" imported. 1 song couldn't start. Review song"
+        val preview = button("Preview").getUnclippedBoundsInRoot()
+        val field = compose.onNode(hasSetTextAction()).getUnclippedBoundsInRoot()
+        button(line).assertHeightIsAtLeast(48.dp)
+        val dismiss = compose.onNodeWithContentDescription("Dismiss").assertHeightIsAtLeast(48.dp)
+        dismiss.performClick()
+        compose.onNodeWithText(line).assertDoesNotExist()
+        assertEquals(field, compose.onNode(hasSetTextAction()).getUnclippedBoundsInRoot())
+        shoot("android-390-link-kept-undo")
+        button("Undo").assertHeightIsAtLeast(48.dp).performClick()
+        assertEquals(preview, button("Preview").getUnclippedBoundsInRoot())
+        button(line).performClick()
+        compose.onNodeWithText("7 of 8 songs added or queued").assertIsDisplayed()
+    }
+
+    @Test
+    fun songsThatAllStartedMeanwhileLeaveTheirPlaceEmpty() {
+        show(ShareCaptureUiState(isOpen = true, isImport = true, isEditingLink = true, kept = kept, offered = kept))
+        val field = compose.onNode(hasSetTextAction()).getUnclippedBoundsInRoot()
+        compose.runOnIdle { state.value = state.value.copy(kept = null) }
+        compose.onNodeWithText("Undo").assertDoesNotExist()
+        assertEquals(field, compose.onNode(hasSetTextAction()).getUnclippedBoundsInRoot())
+    }
+
+    @Test
+    fun aSongRefusedAgainSaysSoAboveTheButton() {
+        showReview(imported().openRefused())
+        val before = button("Try 1 song again").getUnclippedBoundsInRoot()
+        compose.runOnIdle {
+            review = review.retried(
+                Result.success(listOf(ImportOutcomeUi(4, ImportOutcomeStatus.REFUSED, ImportRefusal.DOWNLOAD_LIMIT, canRetry = true))),
+            )
+        }
+        compose.onNodeWithText("1 song still couldn't start").assertIsDisplayed()
+        assertEquals(before, button("Try 1 song again").assertIsEnabled().getUnclippedBoundsInRoot())
+        shoot("android-390-refused-again")
+    }
+
+    @Test
+    fun aCutPlaylistSaysSoOnItsOwnLine() {
+        showReview(PlaylistReviewUi(collection.copy(truncatedNote = "raw words of the server"), hasFolder = true))
+        val source = compose.onNodeWithText("Spotify · 9 songs").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val cut = compose.onNodeWithText("First 9 songs shown").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("$source $cut", cut.top >= source.bottom && cut.left == source.left)
+        shoot("android-390-review-cut")
+    }
+
+    @Test
+    fun aPlaylistTheLostAnswerMadeIsOfferedInsteadOfAnotherName() {
+        val asked = PlaylistReviewUi(collection, hasFolder = true).importing("one")!!
+            .answered(Result.failure(PlaylistImportException(ImportFailure.NO_ANSWER)))
+        showReview(asked.importing("two")!!.answered(Result.failure(PlaylistImportException(ImportFailure.NAME_TAKEN))))
+        compose.onNodeWithText("This playlist is there now. Open it to see its songs.").assertIsDisplayed()
+        button("Open playlist").performClick()
+        assertEquals(1 to 0, opened to imports)
+        shoot("android-390-already-there")
+    }
+
+    @Test
+    fun songsOfTheLibraryAreNotSaidToGoOn() {
+        val result = imported().result!!
+        showReview(imported().copy(result = result.copy(queued = 0, running = 0)))
+        compose.onNodeWithText("The others will continue.", substring = true).assertDoesNotExist()
     }
 
     private fun library(enabled: Boolean = true) = compose.setContent {
@@ -410,6 +627,10 @@ class PlaylistImportSheetTest {
     @Test @Config(sdk = [34], qualifiers = "en-w320dp-h640dp-xhdpi")
     fun narrowLibrary() {
         library()
+        for (chip in listOf("New Playlist", "Import Playlist")) {
+            val at = button(chip).assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue("$chip $at", at.left >= 16.dp && at.right <= 304.dp)
+        }
         shoot("android-320-library")
     }
 

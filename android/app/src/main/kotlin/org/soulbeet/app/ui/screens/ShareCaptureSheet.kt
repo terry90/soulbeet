@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +30,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -73,12 +75,14 @@ fun ShareCaptureSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = playlistImport.putAside,
         sheetState = sheetState,
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
         containerColor = colors.surfaceHigh,
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
+        BackHandler(onBack = playlistImport.stepBack(state) ?: playlistImport.putAside)
         if (state.review != null || state.isEditingLink || (state.isResolving && state.readsPlaylist)) {
             SheetContent { PlaylistImportContent(state, playlistImport, onDismiss) }
             return@ModalBottomSheet
@@ -319,7 +323,7 @@ fun ShareCaptureSheet(
                         text = if (state.isOfflineError) {
                             stringResource(R.string.playlists_review_offline)
                         } else {
-                            linkFailureLine(state.linkFailure ?: ImportFailure.OTHER)
+                            linkFailureLine(state.linkFailure ?: ImportFailure.OTHER, state.isImport)
                         },
                         style = type.bodySm,
                         color = if (state.isOfflineError) colors.gold else colors.crimsonText,

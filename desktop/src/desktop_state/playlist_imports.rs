@@ -6,7 +6,10 @@ use shared::playlist_import::{
     CommitPlaylistImportRequest, CommitPlaylistImportResponse, ImportOutcome,
     PlaylistImportPreview, RetryPlaylistImportRequest,
 };
-use ui::{ImportAnswer, ImportCalls, ImportEnd, ImportFailure, ImportService};
+use ui::{
+    ImportAnswer, ImportCalls, ImportEnd, ImportFailure, ImportService, KeptImportNotice,
+    KeptImports,
+};
 
 use super::*;
 
@@ -25,6 +28,13 @@ pub fn use_import_service() -> ImportService {
             importer: RefCell::default(),
         })
     })
+}
+
+/// Whether the account that imported is the one the app shows now.
+fn still_signed_in<T>(importer: Option<&Arc<T>>, now: Option<&Arc<T>>) -> bool {
+    importer
+        .zip(now)
+        .is_some_and(|(importer, now)| Arc::ptr_eq(importer, now))
 }
 
 fn import_failure(error: &CoreError) -> ImportFailure {
@@ -82,22 +92,49 @@ impl ImportCalls for DesktopImports {
 
     fn ended(&self, end: ImportEnd) {
         let mut studio = self.studio;
-        let importer = self.importer.borrow().clone();
-        if !importer.is_some_and(|core| studio.is_current_core(&core)) {
+        if !still_signed_in(self.importer.borrow().as_ref(), studio.core.peek().as_ref()) {
             return;
         }
+        studio.kept_imports.ended(&end);
         if end.answer.is_ok() {
-            studio.show_new_playlists();
+            studio.show_new_playlists(None);
         }
         if let Some(notice) = ui::import_end_notice(studio.settings_translator(), &end) {
             studio.notices.show(notice);
         }
     }
+
+    fn kept(&self) -> KeptImports {
+        self.studio.kept_imports
+    }
+
+    fn open_playlist(&self, name: String) {
+        let mut studio = self.studio;
+        studio.active_section.set(StudioNavSection::Library);
+        studio
+            .requested_library_tab
+            .set(Some(DesktopLibraryTab::Playlists));
+        studio.show_new_playlists(Some(name));
+    }
+}
+
+/// Stands in the shell, so that an import can end on any page.
+#[component]
+pub fn ImportNotice() -> Element {
+    let mut studio = use_desktop_studio();
+    let service = use_import_service();
+    rsx! {
+        KeptImportNotice {
+            service,
+            notices: studio.notices,
+            on_view_activity: move |()| studio.active_section.set(StudioNavSection::Activity),
+        }
+    }
 }
 
 impl DesktopStudio {
-    /// Brings playlists made on the server into the local list.
-    fn show_new_playlists(&mut self) {
+    /// Brings playlists made on the server into the local list, then opens the one named `open`.
+    fn show_new_playlists(&mut self, open: Option<String>) {
         let Some(core) = self.core.peek().clone() else {
             return;
         };
@@ -108,6 +145,15 @@ impl DesktopStudio {
             }
             studio.refresh_cache_and_playlists().await;
             studio.bump_library();
+            let id = (studio.playlists.peek().iter())
+                .find(|list| {
+                    open.as_ref()
+                        .is_some_and(|name| list.playlist.name == *name)
+                })
+                .map(|list| list.playlist.id.clone());
+            if let Some(id) = id {
+                studio.open_playlist_detail(id);
+            }
         });
     }
 }
@@ -115,6 +161,15 @@ impl DesktopStudio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_import_of_another_account_is_not_told() {
+        let (alice, bob) = (Arc::new("alice"), Arc::new("bob"));
+        assert!(still_signed_in(Some(&alice), Some(&alice.clone())));
+        assert!(!still_signed_in(Some(&alice), Some(&bob)));
+        assert!(!still_signed_in(Some(&alice), None));
+        assert!(!still_signed_in::<&str>(None, None));
+    }
 
     #[test]
     fn a_refusal_keeps_its_reason_and_a_silent_proxy_leaves_it_open() {

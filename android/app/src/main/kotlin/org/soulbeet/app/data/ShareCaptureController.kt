@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import java.util.UUID
 
 data class ShareCaptureUiState(
@@ -22,9 +23,19 @@ data class ShareCaptureUiState(
     /** Why the link could not be read. */
     val linkFailure: ImportFailure? = null,
     val review: PlaylistReviewUi? = null,
+    /** The last import with songs that could not start, until they started or the listener is done with it. */
+    val kept: KeptImportUi? = null,
+    /** [kept] as it was when the sheet opened, so its line has its place from then on or not at all. */
+    val offered: KeptImportUi? = null,
+    /** Tells the links read apart, so that a late answer for an earlier one is dropped. */
+    val lookup: Long = 0,
 ) {
     val fallbackSearchQuery: String
         get() = ShareCaptureController.extractFallbackSearchQuery(rawText)
+
+    /** A review waits behind the closed sheet. */
+    val isPutAside: Boolean
+        get() = !isOpen && review != null
 
     /** The link leads to several songs, as far as it tells. */
     val readsPlaylist: Boolean
@@ -35,8 +46,11 @@ data class ShareCaptureUiState(
 data class PlaylistImportEnd(
     val playlistName: String,
     val answer: Result<CommitPlaylistImportResult>,
+    val failure: ImportFailure?,
     /** The sheet was closed or shows something else, so only a notice can still tell. */
     val unseen: Boolean,
+    /** Its songs that could not start. */
+    val kept: KeptImportUi? = null,
 )
 
 /**
@@ -51,6 +65,15 @@ class ShareCaptureController(
 ) {
     private val _state = MutableStateFlow(ShareCaptureUiState())
     val state: StateFlow<ShareCaptureUiState> = _state.asStateFlow()
+
+    /** Counts the listeners signed in, so that nothing of one is kept for the next. */
+    private var session = 0
+    private var lookups = 0L
+
+    /** Replaces all but what outlives the sheet. */
+    private fun show(new: ShareCaptureUiState) = _state.update {
+        new.copy(kept = it.kept, pendingSharedTextWhileSignedOut = it.pendingSharedTextWhileSignedOut)
+    }
 
     suspend fun handleIncomingSharedText(
         rawText: String,
@@ -67,64 +90,105 @@ class ShareCaptureController(
             return
         }
 
-        if (config.offlineOnly) {
-            _state.value = ShareCaptureUiState(
-                isOpen = true,
-                rawText = trimmed,
-                isOfflineError = true,
-                isImport = isImport,
-            )
+        val before = _state.value
+        if (before.isPutAside && before.rawText == trimmed) {
+            openAgain(isImport, config.offlineOnly)
             return
         }
 
-        val reading = ShareCaptureUiState(
-            isOpen = true,
-            rawText = trimmed,
-            isResolving = true,
-            isImport = isImport,
-        )
-        _state.value = reading
-
-        val result = apiClient.resolveShareUrl(config, trimmed)
-        // A link opened meanwhile, or the same one opened again, has its own answer.
-        if (_state.value !== reading) return
-        val failure = result.exceptionOrNull()
-        val resolved = result.getOrNull()
-        if (resolved is ResolvedShareUrlUi.Collection) {
-            val review = PlaylistReviewUi(resolved)
-            _state.value = reading.copy(isResolving = false, resolved = resolved, review = review)
-            val folder = apiClient.hasLibraryFolder(config).getOrNull() ?: return
-            updateReview { if (it.collection === resolved) it.copy(hasFolder = folder) else it }
-        } else {
-            _state.value = reading.copy(
-                isResolving = false,
-                resolved = resolved,
-                linkFailure = failure?.let(ImportFailure::of),
-                // A pasted link stays in its field, with the reason under it.
-                isEditingLink = isImport && failure != null,
-            )
+        if (config.offlineOnly) {
+            show(ShareCaptureUiState(isOpen = true, rawText = trimmed, isOfflineError = true, isImport = isImport))
+            return
         }
-    }
 
-    /** Asks for a link to import from. */
-    fun openImport() {
-        _state.update {
+        val lookup = ++lookups
+        // The line about an earlier import keeps its place when the link comes back to its field.
+        val offered = before.offered.takeIf { isImport }
+        show(
             ShareCaptureUiState(
                 isOpen = true,
-                isImport = true,
-                isEditingLink = true,
-                pendingSharedTextWhileSignedOut = it.pendingSharedTextWhileSignedOut,
-            )
+                rawText = trimmed,
+                isResolving = true,
+                isImport = isImport,
+                offered = offered,
+                lookup = lookup,
+            ),
+        )
+
+        val result = apiClient.resolveShareUrl(config, trimmed)
+        val resolved = result.getOrNull()
+        val review = (resolved as? ResolvedShareUrlUi.Collection)?.let(::PlaylistReviewUi)
+        // Only songs can be imported, so a pasted link to anything else is a wrong one.
+        val isWrong = isImport && resolved is ResolvedShareUrlUi.Track
+        val failure = if (isWrong) ImportFailure.UNUSABLE else result.exceptionOrNull()?.let(ImportFailure::of)
+        val shown = _state.updateAndGet {
+            // A link opened meanwhile, or the same one opened again, has its own answer.
+            if (it.lookup != lookup) {
+                it
+            } else {
+                it.copy(
+                    isResolving = false,
+                    resolved = resolved.takeUnless { isWrong },
+                    review = review,
+                    linkFailure = failure,
+                    // A pasted link stays in its field, with the reason under it.
+                    isEditingLink = isImport && failure != null,
+                )
+            }
         }
+        if (review == null || shown.lookup != lookup) return
+        val folder = apiClient.hasLibraryFolder(config).getOrNull() ?: return
+        updateReview { if (it.collection === review.collection) it.withFolder(folder) else it }
     }
 
-    fun editLink() = _state.update {
-        if (it.review?.locked == true) {
-            it
-        } else {
-            ShareCaptureUiState(isOpen = true, rawText = it.rawText, isImport = it.isImport, isEditingLink = true)
+    /** Asks for a link to import from, or goes on with the review that was put aside. */
+    fun openImport(offlineOnly: Boolean = false) {
+        if (_state.value.isPutAside) {
+            openAgain(isImport = true, offlineOnly)
+            return
         }
+        show(ShareCaptureUiState(isOpen = true, isImport = true, isEditingLink = true, offered = _state.value.kept))
     }
+
+    private fun openAgain(isImport: Boolean, offlineOnly: Boolean) = _state.update {
+        it.copy(isOpen = true, isImport = isImport, review = it.review?.copy(isOffline = offlineOnly))
+    }
+
+    fun editLink() {
+        val now = _state.value
+        if (now.review?.locked == true) return
+        show(
+            ShareCaptureUiState(
+                isOpen = true,
+                rawText = now.rawText,
+                isImport = now.isImport,
+                isEditingLink = true,
+                offered = now.offered,
+            ),
+        )
+    }
+
+    /** Shows what became of the import that is kept. */
+    fun openKept(offlineOnly: Boolean = false) {
+        val kept = _state.value.kept ?: return
+        show(
+            ShareCaptureUiState(
+                isOpen = true,
+                rawText = kept.collection.sourceUrl,
+                isImport = true,
+                review = PlaylistReviewUi(
+                    collection = kept.collection,
+                    isOffline = offlineOnly,
+                    stage = ReviewStage.RESULT,
+                    result = kept.result,
+                ),
+            ),
+        )
+    }
+
+    fun dropKept() = _state.update { it.copy(kept = null) }
+
+    fun bringBackKept() = _state.update { it.copy(kept = it.kept ?: it.offered) }
 
     fun changeLink(text: String) = _state.update {
         if (it.isEditingLink) it.copy(rawText = text, linkFailure = null) else it
@@ -159,11 +223,11 @@ class ShareCaptureController(
         )
         return when (outcome) {
             is AcquireAndPlayOutcome.AlreadyOwned -> {
-                _state.value = ShareCaptureUiState(isOpen = false)
+                dismiss()
                 Result.success("\"${track.title}\" is already in your library.")
             }
             is AcquireAndPlayOutcome.Started -> {
-                _state.value = ShareCaptureUiState(isOpen = false)
+                dismiss()
                 Result.success("Added \"${track.title}\" to downloads. It will appear in your library shortly.")
             }
             is AcquireAndPlayOutcome.Failed -> {
@@ -185,14 +249,22 @@ class ShareCaptureController(
 
     /** Starts the reviewed import, or repeats it when its answer never came. Null when it cannot start. */
     suspend fun importSongs(config: PersistedAppConfig): PlaylistImportEnd? {
+        val listener = session
         val asked = _state.value
         val importing = asked.review?.importing(UUID.randomUUID().toString()) ?: return null
         val request = importing.sent ?: return null
         if (!_state.compareAndSet(asked, asked.copy(review = importing))) return null
         val answer = apiClient.commitPlaylistImport(config, request)
-        val seen = _state.value.review?.sent === request
-        updateReview { if (it.sent === request) it.answered(answer) else it }
-        return PlaylistImportEnd(request.name, answer, unseen = !seen)
+        if (session != listener) return null
+        val ended = importing.answered(answer)
+        val shown = _state.updateAndGet { now ->
+            val isOwn = now.review?.sent === request
+            // Put aside, it only comes back when there is something left to do.
+            val review = if (isOwn) ended.takeIf { now.isOpen || it.result == null } else now.review
+            now.copy(review = review, kept = ended.refusedImport ?: now.kept)
+        }
+        val seen = shown.isOpen && shown.review?.sent === request
+        return PlaylistImportEnd(request.name, answer, ended.trouble, unseen = !seen, kept = ended.refusedImport)
     }
 
     /** Looks at the library and the folder again and keeps the name and the picks. */
@@ -210,28 +282,56 @@ class ShareCaptureController(
         }
         updateReview { now ->
             if (now.collection !== link) return@updateReview now
-            val checked = now.copy(checking = false, hasFolder = folder ?: now.hasFolder)
+            val checked = (if (folder == null) now else now.withFolder(folder)).copy(checking = false)
             if (again == null) checked else checked.readAgain(again).copy(trouble = null)
         }
     }
 
-    suspend fun retryRefusedSongs(config: PersistedAppConfig) {
+    /** Returns the songs that are still refused when only a notice can tell of them. */
+    suspend fun retryRefusedSongs(config: PersistedAppConfig): KeptImportUi? {
+        val listener = session
         val asked = _state.value
-        val review = asked.review?.takeIf { it.stage == ReviewStage.REFUSED } ?: return
-        val songs = review.retrying.ifEmpty { return }
-        val batchId = review.result?.batchId ?: return
-        val retrying = review.copy(stage = ReviewStage.RETRYING, trouble = null)
-        if (!_state.compareAndSet(asked, asked.copy(review = retrying))) return
+        val review = asked.review?.takeIf { it.stage == ReviewStage.REFUSED && !it.isOffline } ?: return null
+        val songs = review.retrying.ifEmpty { return null }
+        val batchId = review.result?.batchId ?: return null
+        val retrying = review.copy(stage = ReviewStage.RETRYING, trouble = null, stillRefused = 0)
+        if (!_state.compareAndSet(asked, asked.copy(review = retrying))) return null
         val answer = apiClient.retryRefusedImports(config, batchId, songs)
-        updateReview { if (it.sent === review.sent) it.retried(answer) else it }
+        if (session != listener) return null
+        val shown = _state.updateAndGet { now ->
+            val isShown = now.review?.result?.batchId == batchId
+            val kept = now.kept?.takeIf { it.result.batchId == batchId }
+            now.copy(
+                review = if (isShown) now.review?.retried(answer) else now.review,
+                kept = if (kept == null) {
+                    now.kept
+                } else {
+                    kept.copy(result = kept.result.learn(answer)).takeIf { it.result.refused > 0 }
+                },
+            )
+        }
+        val seen = shown.isOpen && shown.review?.result?.batchId == batchId
+        return shown.kept?.takeIf { !seen && it.result.batchId == batchId }
     }
 
-    fun dismiss() {
-        val pending = _state.value.pendingSharedTextWhileSignedOut
-        _state.value = ShareCaptureUiState(
-            isOpen = false,
-            pendingSharedTextWhileSignedOut = pending,
-        )
+    fun dismiss() = show(ShareCaptureUiState())
+
+    /** Closes the sheet. A review keeps its name and ticks until another link is opened. */
+    fun putAside() {
+        val stage = _state.value.review?.stage
+        if (stage == ReviewStage.CHOOSING || stage == ReviewStage.IMPORTING) {
+            _state.update { it.copy(isOpen = false) }
+        } else {
+            dismiss()
+        }
+    }
+
+    /** The listener signed out. */
+    fun forget() {
+        session++
+        _state.update {
+            ShareCaptureUiState(pendingSharedTextWhileSignedOut = it.pendingSharedTextWhileSignedOut)
+        }
     }
 
     companion object {

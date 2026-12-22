@@ -72,6 +72,23 @@ async function openReview(page: Page) {
   return dialog;
 }
 
+/** Imports two songs of which the second is refused and shows it. */
+async function openRefused(page: Page) {
+  const sent = await stage(page, ['Moth Lantern', 'Wisteria'], [1]);
+  const dialog = await openReview(page);
+  await dialog.getByRole('button', { name: 'Import 2 songs' }).click();
+  await dialog.getByRole('button', { name: 'Review song' }).click();
+  return { dialog, sent };
+}
+
+function refusal(code: string) {
+  const message = 'raw words of the server';
+  const details = {
+    code, stage: 'playlist', retry: 'not_retryable', message, cause: null, retry_after_seconds: null, user_action: null,
+  };
+  return { status: 409, json: { message, code: 409, data: { ServerError: { message, code: 409, details } } } };
+}
+
 interface Box {
   x: number;
   y: number;
@@ -167,10 +184,7 @@ for (const [locale, words] of Object.entries(WORDS)) {
 
 test('a second press on Back keeps the refused songs', async ({ context, page }) => {
   await freshSession(context, page, 'import-back');
-  await stage(page, ['Moth Lantern', 'Wisteria'], [1]);
-  const dialog = await openReview(page);
-  await dialog.getByRole('button', { name: 'Import 2 songs' }).click();
-  await dialog.getByRole('button', { name: 'Review song' }).click();
+  const { dialog } = await openRefused(page);
   const back = await targetOf(dialog, 'Back');
   await page.mouse.dblclick(...middle(back));
   await expect(dialog.getByRole('button', { name: 'Review song' })).toBeVisible();
@@ -256,7 +270,8 @@ test('five hundred songs of a cut playlist are all shown and can be left out at 
   const titles = Array.from({ length: 500 }, (_, i) => `Song ${i + 1}`);
   await stage(page, titles, [], undefined, { truncated_note: 'First 500 of 812' });
   const dialog = await openReview(page);
-  await expect(dialog.getByText('Spotify · First 500 songs shown')).toBeVisible();
+  await expect(dialog.getByText('Spotify · 500 songs')).toBeVisible();
+  await expect(dialog.getByText('First 500 songs shown', { exact: true })).toBeVisible();
   await expect(dialog.getByRole('checkbox')).toHaveCount(500);
   // The list follows the keyboard.
   await dialog.getByRole('checkbox', { name: /Song 500/ }).focus();
@@ -315,6 +330,105 @@ test('Play Now on a shared song keeps its size while the song is fetched and is 
   expect(sent).toBe(1);
 });
 
+test('a song refused again says so above the button, which stays where it is', async ({ context, page }) => {
+  await freshSession(context, page, 'import-again');
+  const { dialog } = await openRefused(page);
+  await page.route('**/api/playlists/import/retry-refused', (route) =>
+    route.fulfill({ json: [{ position: 1, status: 'refused', reason: 'download_limit', can_retry: true }] }),
+  );
+  const again = dialog.getByRole('button', { name: 'Try 1 song again' });
+  const place = await boxOf(again);
+  for (let nth = 0; nth < 2; nth += 1) {
+    await again.click();
+    await expect(dialog.getByText("1 song still couldn't start").filter({ visible: true })).toHaveCount(1);
+    expect(await boxOf(again)).toEqual(place);
+  }
+});
+
+test('refused songs outlive their window and are found above the link', async ({ context, page }) => {
+  await freshSession(context, page, 'import-kept');
+  let release!: () => void;
+  await stage(page, ['Moth Lantern', 'Wisteria'], [1], new Promise((resolve) => { release = resolve; }));
+  const dialog = await openReview(page);
+  await dialog.getByRole('button', { name: 'Import 2 songs' }).click();
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  release();
+  const line = '"Night Walk" imported. 1 song couldn\'t start.';
+  await expect(page.getByText(line)).toBeVisible();
+  await page.getByRole('button', { name: 'Review song' }).click();
+  await expect(dialog.getByRole('heading', { name: '1 of 2 songs added or queued' })).toBeFocused();
+  await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+
+  await page.getByRole('button', { name: 'Import Playlist', exact: true }).click();
+  const field = await boxOf(dialog.getByLabel('Playlist URL'));
+  await expect(dialog.getByText(line)).toBeVisible();
+  await dialog.getByRole('button', { name: 'Dismiss', exact: true }).click();
+  await expect(dialog.getByText(line)).toBeHidden();
+  expect(await boxOf(dialog.getByLabel('Playlist URL'))).toEqual(field);
+  await dialog.getByRole('button', { name: 'Undo', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Review song' }).click();
+  await dialog.getByRole('button', { name: 'Review song' }).click();
+  await expect(dialog.getByRole('checkbox')).toHaveCount(1);
+});
+
+test('an import belongs to the account that reviewed it', async ({ context, page }) => {
+  await freshSession(context, page, 'import-account');
+  const sent = await stage(page, ['Moth Lantern']);
+  const asked = page.waitForRequest('**/api/playlists/import/commit');
+  const dialog = await openReview(page);
+  await dialog.getByRole('button', { name: 'Import 1 song' }).click();
+  const body = (await asked).postDataJSON() as { req: Sent; expected_user_id: string };
+  expect(body.expected_user_id).toBeTruthy();
+  expect(sent).toHaveLength(1);
+
+  const commit = (data: object) => page.request.post('/api/playlists/import/commit', { data });
+  expect((await commit({ ...body, expected_user_id: 'someone-else' })).status()).toBe(403);
+  // There is no Navidrome here, which only the account's own import is told.
+  for (const own of [body, { req: { ...body.req, request_id: 'an-older-app' } }]) {
+    expect(await (await commit(own)).text()).toContain('navidrome_not_linked');
+  }
+});
+
+test('a pasted link to a single song stays in its field with the reason', async ({ context, page }) => {
+  await freshSession(context, page, 'import-song-link');
+  await stage(page, []);
+  await page.route('**/api/playlists/import/preview', (route) => route.fulfill(refusal('invalid_input')));
+  await page.goto('/library?tab=playlists');
+  await page.getByRole('button', { name: 'Import Playlist', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  const url = 'https://open.spotify.com/track/wisteria';
+  await dialog.getByLabel('Playlist URL').fill(url);
+  await dialog.getByRole('button', { name: 'Preview', exact: true }).click();
+  await expect(dialog.getByText("This link doesn't lead to a playlist with songs.").filter({ visible: true })).toHaveCount(1);
+  await expect(dialog.getByLabel('Playlist URL')).toHaveValue(url);
+});
+
+for (const [width, height] of [[320, 568], [390, 844], [1280, 800]] as const) {
+  test(`the list and the button stay when something is in the way, ${width} wide`, async ({ context, page }) => {
+    await page.setViewportSize({ width, height });
+    await freshSession(context, page, 'import-way');
+    const titles = Array.from({ length: 12 }, (_, i) => `Song ${i + 1}`);
+    const places: Record<string, [Box, Box]> = {};
+    for (const [name, extra, folder] of [
+      ['ready', {}, true],
+      ['unchecked', { library_checked: false }, true],
+      ['no folder', {}, false],
+    ] as const) {
+      await page.unrouteAll();
+      await stage(page, titles, [], undefined, extra);
+      if (!folder) await page.route('**/api/folder', (route) => route.fulfill({ json: null }));
+      const dialog = await openReview(page);
+      const button = dialog.getByRole('button', { name: 'Import 12 songs' });
+      await expect(button).toHaveAttribute('aria-disabled', String(name !== 'ready'));
+      const list = dialog.locator('[id$="-body"]');
+      places[name] = [await boxOf(list), await boxOf(button)];
+    }
+    expect(places.unchecked).toEqual(places.ready);
+    expect(places['no folder']).toEqual(places.ready);
+  });
+}
+
 for (const [width, height] of [[390, 844], [1280, 800]] as const) {
   test(`a window keeps its top while its content arrives, ${width} wide`, async ({ context, page }) => {
     await page.setViewportSize({ width, height });
@@ -365,4 +479,56 @@ for (const [width, height] of [[390, 844], [1280, 800]] as const) {
     expect(await boxOf(panel)).toEqual(reading[0]);
     expect(await boxOf(dialog.getByRole('button', { name: 'Import 12 songs' }))).toEqual(reading[1]);
   });
+
+  test(`the keyboard never leaves a song of a shared link under the button, ${width} wide`, async ({ context, page }) => {
+    await page.setViewportSize({ width, height });
+    await freshSession(context, page, 'share-keys');
+    const titles = Array.from({ length: 40 }, (_, i) => `Song ${i + 1}`);
+    await stage(page, titles);
+    await page.route('**/api/share/resolve', (route) =>
+      route.fulfill({ json: { kind: 'collection', collection_kind: 'playlist', preview: preview(titles) } }),
+    );
+    await page.goto(`/share-capture?url=${encodeURIComponent(LINK)}`);
+    const button = page.getByRole('button', { name: 'Import 40 songs' });
+    await expect(button).toBeVisible();
+    await page.getByRole('checkbox').first().focus();
+    const covered: string[] = [];
+    for (let n = 0; n < 39; n += 1) {
+      const row = await boxOf(page.locator('label:has(:focus)'));
+      const foot = await page.locator('.sticky:has(button[aria-describedby])').boundingBox();
+      if (row.y + row.height > (foot?.y ?? 0) + 1) covered.push(`row ${n + 1}: ${row.y + row.height} under ${foot?.y}`);
+      await page.keyboard.press('Tab');
+    }
+    expect(covered).toEqual([]);
+  });
 }
+
+test('a phone on its side scrolls the window as one, so the field in use stays in sight', async ({ context, page }) => {
+  await page.setViewportSize({ width: 844, height: 260 });
+  await freshSession(context, page, 'import-side');
+  const sent = await stage(page, Array.from({ length: 12 }, (_, n) => `Song ${n}`));
+  const dialog = await openReview(page);
+  const name = dialog.getByLabel('Playlist name');
+  await name.click();
+  await name.press('End');
+  await expect(name).toBeInViewport({ ratio: 1 });
+  const button = dialog.getByRole('button', { name: 'Import 12 songs' });
+  await button.scrollIntoViewIfNeeded();
+  await expect(button).toBeInViewport({ ratio: 1 });
+  await button.click();
+  await expect(dialog.getByRole('heading', { name: '12 of 12 songs added or queued' })).toBeInViewport({ ratio: 1 });
+  expect(sent).toHaveLength(1);
+});
+
+test('focus follows the listener from the link to the songs and to songs that cannot be tried again', async ({ context, page }) => {
+  await freshSession(context, page, 'import-focus');
+  await stage(page, ['Moth Lantern', 'Wisteria'], [1]);
+  const dialog = await openReview(page);
+  await expect(dialog.getByText('Spotify · 2 songs', { exact: true })).toBeFocused();
+  await dialog.getByRole('button', { name: 'Import 2 songs' }).click();
+  await dialog.getByRole('button', { name: 'Review song' }).click();
+  await page.route('**/api/playlists/import/retry-refused', (route) => route.fulfill(refusal('unknown_handle')));
+  await dialog.getByRole('button', { name: 'Try 1 song again' }).click();
+  await expect(dialog.getByRole('button', { name: 'Try 1 song again' })).toBeHidden();
+  await expect(dialog.getByRole('heading', { name: "1 song couldn't start" })).toBeFocused();
+});

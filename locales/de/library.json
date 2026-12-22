@@ -467,23 +467,28 @@
   "playlists.review_clear": "Auswahl aufheben",
   "playlists.review_select_all": "Alle auswählen",
   "playlists.review_state_library": "In Mediathek",
-  "playlists.review_state_download": "Wird geladen",
+  "playlists.review_state_download": "Herunterladen",
   "playlists.review_state_match": "Version prüfen",
   "playlists.review_state_unchecked": "Nicht geprüft",
   "playlists.review_match_note": "Am ähnlichsten in der Mediathek: {label}. Der Import lädt vielleicht eine andere Version.",
   "playlists.review_total_library": "{count} in Mediathek",
   "playlists.review_total_download": "{count} zum Laden",
   "playlists.review_total_possible": {
-    "one": "{count} mögliche Übereinstimmung",
-    "other": "{count} mögliche Übereinstimmungen"
+    "one": "{count} zu prüfen",
+    "other": "{count} zu prüfen"
   },
-  "playlists.review_total_unchecked": "{count} nicht geprüft",
+  "playlists.review_total_unchecked": {
+    "one": "{count} nicht geprüft",
+    "other": "{count} nicht geprüft"
+  },
   "playlists.review_import": {
     "one": "{count} Titel importieren",
     "other": "{count} Titel importieren"
   },
   "playlists.review_import_none": "Titel importieren",
   "playlists.review_name_taken": "Du hast schon eine Playlist mit diesem Namen. Wähle einen anderen Namen.",
+  "playlists.review_already_there": "Diese Playlist ist jetzt da. Öffne sie, um ihre Titel zu sehen.",
+  "playlists.review_open_playlist": "Playlist öffnen",
   "playlists.review_offline": "„Nur offline“ ist an. Schalte es zum Importieren aus.",
   "playlists.review_library_away": "Soulbeet konnte deine Mediathek nicht prüfen.",
   "playlists.review_check_again": "Erneut prüfen",
@@ -496,7 +501,10 @@
   "playlists.review_none_started": "Kein Titel konnte starten",
   "playlists.review_fact_library": "{count} in deiner Mediathek",
   "playlists.review_fact_queued": "{count} eingereiht",
-  "playlists.review_fact_running": "{count} im Download",
+  "playlists.review_fact_running": {
+    "one": "{count} im Download",
+    "other": "{count} im Download"
+  },
   "playlists.review_refused": {
     "one": "{count} Titel konnte nicht starten",
     "other": "{count} Titel konnten nicht starten"
@@ -522,7 +530,12 @@
   "playlists.review_retry_note": "Jeder Titel behält seinen Platz in der Playlist.",
   "playlists.review_retry_gone": "Dieser Import ist nicht mehr gespeichert. Suche die Titel, um sie hinzuzufügen.",
   "playlists.review_retry_failed": "Das hat nicht geklappt. Versuche es erneut.",
+  "playlists.review_retry_refused": {
+    "one": "{count} Titel konnte wieder nicht starten",
+    "other": "{count} Titel konnten wieder nicht starten"
+  },
   "playlists.review_link_unusable": "Dieser Link lässt sich nicht öffnen. Prüfe, ob er vollständig und öffentlich ist.",
+  "playlists.review_link_no_playlist": "Dieser Link führt zu keiner Playlist mit Titeln.",
   "playlists.review_link_away": "Der Musikdienst antwortet nicht. Versuche es gleich noch einmal.",
   "playlists.review_toast_refused": {
     "one": "„{name}“ importiert. {count} Titel konnte nicht starten.",

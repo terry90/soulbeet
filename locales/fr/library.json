@@ -474,16 +474,21 @@
   "playlists.review_total_library": "{count} dans la bibliothèque",
   "playlists.review_total_download": "{count} à télécharger",
   "playlists.review_total_possible": {
-    "one": "{count} correspondance possible",
-    "other": "{count} correspondances possibles"
+    "one": "{count} à vérifier",
+    "other": "{count} à vérifier"
   },
-  "playlists.review_total_unchecked": "{count} non vérifiés",
+  "playlists.review_total_unchecked": {
+    "one": "{count} non vérifié",
+    "other": "{count} non vérifiés"
+  },
   "playlists.review_import": {
     "one": "Importer {count} titre",
     "other": "Importer {count} titres"
   },
   "playlists.review_import_none": "Importer des titres",
   "playlists.review_name_taken": "Vous avez déjà une playlist de ce nom. Choisissez un autre nom.",
+  "playlists.review_already_there": "Cette playlist existe maintenant. Ouvrez-la pour voir ses titres.",
+  "playlists.review_open_playlist": "Ouvrir la playlist",
   "playlists.review_offline": "Le mode Hors ligne uniquement est actif. Désactivez-le pour importer.",
   "playlists.review_library_away": "Soulbeet n'a pas pu vérifier votre bibliothèque.",
   "playlists.review_check_again": "Vérifier à nouveau",
@@ -496,7 +501,10 @@
   "playlists.review_none_started": "Aucun titre n'a pu démarrer",
   "playlists.review_fact_library": "{count} dans votre bibliothèque",
   "playlists.review_fact_queued": "{count} en file",
-  "playlists.review_fact_running": "{count} en téléchargement",
+  "playlists.review_fact_running": {
+    "one": "{count} en téléchargement",
+    "other": "{count} en téléchargement"
+  },
   "playlists.review_refused": {
     "one": "{count} titre n'a pas pu démarrer",
     "other": "{count} titres n'ont pas pu démarrer"
@@ -522,7 +530,12 @@
   "playlists.review_retry_note": "Chaque titre garde sa place dans la playlist.",
   "playlists.review_retry_gone": "Cette importation n'est plus conservée. Cherchez les titres pour les ajouter.",
   "playlists.review_retry_failed": "Cela n'a pas fonctionné. Réessayez.",
+  "playlists.review_retry_refused": {
+    "one": "{count} titre n'a toujours pas pu démarrer",
+    "other": "{count} titres n'ont toujours pas pu démarrer"
+  },
   "playlists.review_link_unusable": "Ce lien ne peut pas être ouvert. Vérifiez qu'il est complet et public.",
+  "playlists.review_link_no_playlist": "Ce lien ne mène pas à une playlist avec des titres.",
   "playlists.review_link_away": "Le service de musique ne répond pas. Réessayez dans un instant.",
   "playlists.review_toast_refused": {
     "one": "« {name} » importée. {count} titre n'a pas pu démarrer.",

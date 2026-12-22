@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -55,7 +56,9 @@ import org.soulbeet.app.data.DiscoveryCacheStore
 import org.soulbeet.app.data.DiscoveryProgressUi
 import org.soulbeet.app.data.FavoriteEraPortraitUi
 import org.soulbeet.app.data.HourWindowUi
+import org.soulbeet.app.data.ImportFailure
 import org.soulbeet.app.data.IncomingRoute
+import org.soulbeet.app.data.KeptImportUi
 import org.soulbeet.app.data.LivingMixFilterTab
 import org.soulbeet.app.data.ManualSourceGroupUi
 import org.soulbeet.app.data.NativeAuthExchangeResult
@@ -99,7 +102,9 @@ import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.normalizeMixSlug
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.screens.PlaylistImportActions
+import org.soulbeet.app.ui.screens.line
 import org.soulbeet.app.ui.screens.notice
+import org.soulbeet.app.ui.screens.openWord
 import org.soulbeet.core.FfiAcquireAndPlayEvent
 import org.soulbeet.core.FfiAcquireAndPlayStage
 import org.soulbeet.core.FfiAcquireChoiceCandidate
@@ -240,7 +245,10 @@ data class UiNotice(
     val message: String,
     val isError: Boolean = false,
     val isConfirmation: Boolean = false,
+    val action: NoticeAction? = null,
 )
+
+data class NoticeAction(val label: String, val run: () -> Unit)
 
 typealias PinDownloadProgress = org.soulbeet.media.PinDownloadProgress
 
@@ -2182,7 +2190,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             mediaBridge.cancelSleepTimer()
             mediaBridge.stopAndClear()
             SoulbeetMediaRepository.shared.clearActiveTrack()
-            shareCaptureController.dismiss()
+            shareCaptureController.forget()
             vibeStudioController.resetForLogout()
 
             withContext(ioDispatcher) {
@@ -4432,7 +4440,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun triggerManualSync(forceFull: Boolean = false) {
+    /** @param isAsked the listener waits for it, so its end is told. */
+    fun triggerManualSync(forceFull: Boolean = false, isAsked: Boolean = true) {
         if (_uiState.value.isSyncing || manualSyncJob?.isActive == true) return
         val session = sessionGen.get()
         manualSyncJob = viewModelScope.launch {
@@ -4465,7 +4474,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 refreshResume()
                 refreshRemoteDiscoveryData()
                 warmCoverArtInBackground(core)
-                showNotice(LocalizedContext.wrapSaved(appContext).getString(R.string.android_library_refresh_done))
+                if (isAsked) showNotice(LocalizedContext.wrapSaved(appContext).getString(R.string.android_library_refresh_done))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Exception) {
@@ -4879,25 +4888,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         },
         openRefused = { shareCaptureController.updateReview { it.openRefused() } },
         backToResult = { shareCaptureController.updateReview { it.backToResult() } },
-        retry = { viewModelScope.launch { shareCaptureController.retryRefusedSongs(_uiState.value.config) } },
+        retry = {
+            viewModelScope.launch {
+                shareCaptureController.retryRefusedSongs(_uiState.value.config)?.let { tellOfRefusedSongs(it) }
+            }
+        },
         viewActivity = {
             shareCaptureController.dismiss()
             setShowTransfersSheet(true)
         },
+        openPlaylist = ::openImportedPlaylist,
+        openKept = ::openRefusedSongs,
+        dropKept = shareCaptureController::dropKept,
+        bringBackKept = shareCaptureController::bringBackKept,
+        putAside = shareCaptureController::putAside,
     )
 
-    fun openPlaylistImport() = shareCaptureController.openImport()
+    fun openPlaylistImport() = shareCaptureController.openImport(_uiState.value.config.offlineOnly)
+
+    private fun openRefusedSongs() = shareCaptureController.openKept(_uiState.value.config.offlineOnly)
+
+    /** Tells of songs that could not start, once no sheet of an import covers it. */
+    private suspend fun tellOfRefusedSongs(kept: KeptImportUi) {
+        val state = shareCaptureController.state.first {
+            !it.isOpen || it.kept != kept || it.review?.result?.batchId == kept.result.batchId
+        }
+        if (state.isOpen || state.kept != kept) return
+        val resources = LocalizedContext.wrapSaved(appContext).resources
+        val action = NoticeAction(kept.openWord(resources), ::openRefusedSongs)
+        postNotice(UiNotice(kept.line(resources), action = action), ACTION_NOTICE_DURATION_MS)
+    }
+
+    private fun openImportedPlaylist() {
+        val name = shareCaptureController.state.value.review?.name?.trim() ?: return
+        val session = sessionGen.get()
+        val playlist = { _uiState.value.playlists.firstOrNull { it.name == name } }
+        shareCaptureController.dismiss()
+        viewModelScope.launch {
+            if (playlist() == null) {
+                triggerManualSync(forceFull = false, isAsked = false)
+                manualSyncJob?.join()
+            }
+            if (sessionGen.get() != session) return@launch
+            val made = playlist()
+            if (made != null) {
+                openPlaylistDetail(made)
+            } else {
+                selectTab(AppTab.LIBRARY)
+                setLibraryCategory(LibraryCategory.PLAYLISTS)
+            }
+        }
+    }
 
     private fun importReviewedPlaylist() {
         val session = sessionGen.get()
         viewModelScope.launch {
             val end = shareCaptureController.importSongs(_uiState.value.config) ?: return@launch
             if (sessionGen.get() != session) return@launch
-            if (end.answer.isSuccess) triggerManualSync(forceFull = false)
-            if (end.unseen) {
-                val resources = LocalizedContext.wrapSaved(appContext).resources
-                showNotice(end.notice(resources), isError = end.answer.isFailure)
-            }
+            if (end.answer.isSuccess) triggerManualSync(forceFull = false, isAsked = false)
+            if (!end.unseen) return@launch
+            if (end.kept != null) return@launch tellOfRefusedSongs(end.kept)
+            val resources = LocalizedContext.wrapSaved(appContext).resources
+            val failed = end.failure != null && end.failure != ImportFailure.ALREADY_THERE
+            showNotice(end.notice(resources), isError = failed)
         }
     }
 
@@ -11543,6 +11596,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val CONFIRMATION_DURATION_MS = 1_800L
         private const val INFO_NOTICE_DURATION_MS = 3_000L
         private const val ERROR_NOTICE_DURATION_MS = 4_500L
+        private const val ACTION_NOTICE_DURATION_MS = 8_000L
         private const val LOCAL_SEARCH_DEBOUNCE_MS = 60L
         private const val REMOTE_SEARCH_DEBOUNCE_MS = 250L
         private const val COARSE_LOCATION_DELTA_THRESHOLD = 0.05
