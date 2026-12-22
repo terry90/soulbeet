@@ -7,6 +7,8 @@
 import { expect, test } from '@playwright/test';
 import {
   detail,
+  downloadOptions,
+  downloadSource,
   downloadTrackRow,
   freshSession,
   openDownloadsPanel,
@@ -14,6 +16,7 @@ import {
   openServiceStatus,
   performSearch,
   revealTransferRow,
+  sourceCards,
   transferRow,
 } from '../helpers/app.js';
 import { asAdmin, disableBackend, enableBackend } from '../helpers/backends.js';
@@ -90,27 +93,22 @@ test('a source picked by hand names the archive and links its page', async ({
     timeout: 60_000,
   });
   await page.getByText('Pick a source manually').click();
-  await expect(page.getByText('Download Options')).toBeVisible();
+  await expect(downloadOptions(page)).toBeVisible();
 
-  const group = page
-    .locator('div.rounded-md')
-    .filter({ has: page.getByText(ARCHIVE, { exact: true }) })
-    .last();
-  await expect(group.getByText(ARCHIVE, { exact: true })).toBeVisible();
-  // Only the archive's group links a source page.
-  const sourcePage = page.getByRole('link', { name: 'Source page' });
-  await expect(sourcePage).toHaveCount(1);
-  await expect(sourcePage).toHaveAttribute(
+  const source = sourceCards(page, ARCHIVE);
+  await expect(source).toHaveCount(1);
+  const head = source.locator('button[aria-expanded]').first();
+  if ((await head.getAttribute('aria-expanded')) === 'false') {
+    await head.click();
+  }
+  await source.getByRole('button', { name: /^Details/ }).click();
+  await expect(page.getByRole('link', { name: 'Source page' })).toHaveAttribute(
     'href',
     `https://archive.org/details/${driftwoodCodesItem.identifier}`,
   );
 
-  const selectAll = group.getByRole('button', { name: 'Select All' });
-  if (!(await selectAll.isVisible())) {
-    await group.getByText(ARCHIVE, { exact: true }).click();
-  }
-  await selectAll.click();
-  await page.getByRole('button', { name: 'Start download' }).click();
+  await page.keyboard.press('Escape');
+  await downloadSource(page, source);
 
   await openDownloadsPanel(page);
   for (const file of driftwoodCodesItem.files) {

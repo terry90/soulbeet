@@ -80,16 +80,17 @@ fn is_lossless(group: &DownloadableGroup) -> bool {
             }))
 }
 
-/// The format most of the group's files have, as in "FLAC 16/44.1" or "MP3 320k".
+/// The format most of the group's files have, as in "FLAC 16/44.1" or "MP3 320".
 pub(super) fn quality(group: &DownloadableGroup) -> String {
-    let labels: Vec<String> = group.items.iter().map(format_label).collect();
+    let labels: Vec<String> = group.items.iter().map(song_quality).collect();
     let uses = |label: &String| labels.iter().filter(|other| *other == label).count();
     (labels.iter().rev().max_by_key(|label| uses(label)))
         .cloned()
         .unwrap_or_else(|| group.quality.to_uppercase())
 }
 
-fn format_label(item: &DownloadableItem) -> String {
+/// The format of a song and how good it is.
+pub fn song_quality(item: &DownloadableItem) -> String {
     let facts = &item.facts;
     let format = (facts.extension.as_deref().unwrap_or(&item.quality)).to_uppercase();
     if matches!(format.as_str(), "FLAC" | "WAV") {
@@ -101,9 +102,9 @@ fn format_label(item: &DownloadableItem) -> String {
     }
     let estimate = facts.backend_facts.get("estimated_kbps");
     match facts.bitrate_kbps.filter(|&kbps| kbps > 0) {
-        Some(kbps) => format!("{format} {kbps}k"),
+        Some(kbps) => format!("{format} {kbps}"),
         None => match estimate.and_then(serde_json::Value::as_u64) {
-            Some(kbps) => format!("{format} ~{kbps}k"),
+            Some(kbps) => format!("{format} ~{kbps}"),
             None => format,
         },
     }

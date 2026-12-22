@@ -567,7 +567,7 @@
   "care.backfill_desc": "Completa portadas y letras faltantes en segundo plano sin mover archivos ni cambiar valoraciones.",
   "care.previewing": "Previsualizando...",
   "care.preview_changes": "Previsualizar cambios",
-  "care.starting": "Iniciando...",
+  "care.starting": "Iniciando…",
   "care.fill_missing_btn": "Completar portadas y letras",
   "care.choose_art_or_lyrics": "Elige Portadas, Letras sincronizadas o ambas.",
   "care.started_backfill_toast": "Se inició el relleno de portadas y letras faltantes.",
@@ -995,20 +995,6 @@
   "downloads.picker_title_req": "Título (obligatorio)",
   "downloads.picker_album_opt": "Álbum (opcional)",
   "search.sources_btn": "Buscar fuentes",
-  "search.direct_escape_toggle": "¿No lo encontraste? Buscar fuentes directamente",
-  "search.direct_escape_heading": "Buscar fuentes de descarga directamente",
-  "search.direct_artist_aria": "Artista para búsqueda directa",
-  "search.track_title_placeholder": "Título de la canción",
-  "search.direct_title_aria": "Título para búsqueda directa",
-  "search.showing_releases": {
-    "one": "Mostrando {count} lanzamiento.",
-    "other": "Mostrando {count} lanzamientos."
-  },
-  "search.left_out_albums": " Añade un título para buscar los álbumes y EPs omitidos.",
-  "search.left_out_singles": " Para los sencillos omitidos, busca sus temas como canciones.",
-  "search.show_albums_by_aria": "Mostrar álbumes de {artist}",
-  "search.albums_by": "Álbumes de {artist}",
-  "search.other_artists_as": "Otros artistas llamados {name}:",
   "search.other_artists_named": "Otros artistas llamados {name}",
   "search.other_matching_artists": "Otros artistas coincidentes",
   "search.download_aria": "Descargar",
@@ -1023,30 +1009,105 @@
     "one": "{found}/{count} canción",
     "other": "{found}/{count} canciones"
   },
-  "search.coverage_incomplete": {
-    "one": "{found}/{count} canción · Incompleto",
-    "other": "{found}/{count} canciones · Incompleto"
-  },
   "search.best_match": "Mejor coincidencia",
   "search.free_slot": "Ranura libre",
   "search.queue_pos": "Cola: {pos}",
   "search.source_page": "Página fuente",
   "search.lossy_from": "Con pérdida, de {name}",
-  "search.all_results_n": "Todos los resultados ({count})",
-  "search.all_sources_n": "Todas las fuentes ({count})",
   "search.download_options": "Opciones de descarga",
+  "search.filters": "Filtros",
+  "search.filters_active": "Filtros, activos: {n}",
+  "search.sources_unavailable": {
+    "one": "{names} no está disponible",
+    "other": "{names} no están disponibles"
+  },
+  "search.source_no_answer": "No respondió",
+  "search.state_not_shared": "Ya no se comparte",
+  "search.state_busy": "Fuente ocupada",
+  "search.state_not_sent": "Sin enviar",
+  "search.state_not_confirmed": "Sin confirmar",
+  "search.state_already_downloading": "Ya se descarga",
+  "search.choose_other_source": "Elegir otra fuente",
+  "search.retry_n": "Reintentar ({n})",
+  "search.result_needs_source": {
+    "one": "{queued} en cola, {count} necesita una fuente",
+    "other": "{queued} en cola, {count} necesitan una fuente"
+  },
+  "search.result_only_needs_source": {
+    "one": "{count} canción necesita una fuente",
+    "other": "{count} canciones necesitan una fuente"
+  },
+  "search.result_not_sent": {
+    "one": "{queued} en cola, {count} sin enviar",
+    "other": "{queued} en cola, {count} sin enviar"
+  },
+  "search.result_only_not_sent": {
+    "one": "{count} canción sin enviar",
+    "other": "{count} canciones sin enviar"
+  },
+  "search.result_not_confirmed": {
+    "one": "{queued} en cola, {count} sin confirmar",
+    "other": "{queued} en cola, {count} sin confirmar"
+  },
+  "search.result_only_not_confirmed": {
+    "one": "{count} canción sin confirmar",
+    "other": "{count} canciones sin confirmar"
+  },
+  "search.result_nothing_queued": "No se añadió nada a la cola",
+  "search.reason_not_shared": "{title} ya no se comparte.",
+  "search.reason_not_shared_n": {
+    "one": "{count} canción ya no se comparte.",
+    "other": "Estas {count} canciones ya no se comparten."
+  },
+  "search.reason_busy": "La fuente de {title} está ocupada.",
+  "search.reason_busy_n": {
+    "one": "La fuente de {count} canción está ocupada.",
+    "other": "La fuente de estas {count} canciones está ocupada."
+  },
+  "search.reason_wait_seconds": {
+    "one": "Inténtalo de nuevo en {count} segundo.",
+    "other": "Inténtalo de nuevo en {count} segundos."
+  },
+  "search.reason_wait_minutes": {
+    "one": "Inténtalo de nuevo en {count} minuto.",
+    "other": "Inténtalo de nuevo en {count} minutos."
+  },
+  "search.reason_on_its_way": "{title} puede estar en camino. Mira en las transferencias antes de enviarla de nuevo.",
+  "search.reason_on_its_way_n": {
+    "one": "{count} canción puede estar en camino. Mira en las transferencias antes de enviarla de nuevo.",
+    "other": "Estas {count} canciones pueden estar en camino. Mira en las transferencias antes de enviarlas de nuevo."
+  },
+  "search.reason_not_in_transfers": "{title} no está en las transferencias. Puedes enviarla de nuevo.",
+  "search.reason_not_in_transfers_n": {
+    "one": "{count} canción no está en las transferencias. Puedes enviarla de nuevo.",
+    "other": "Estas {count} canciones no están en las transferencias. Puedes enviarlas de nuevo."
+  },
+  "search.reason_other": "{title}: {message}.",
+  "search.reason_other_n": {
+    "one": "{count} canción: {message}.",
+    "other": "{count} canciones: {message}."
+  },
+  "search.for_song": "Para {title}",
+  "search.for_songs": {
+    "one": "Para {count} canción",
+    "other": "Para {count} canciones"
+  },
+  "search.no_other_source_song": "Ninguna otra fuente tiene esta canción",
+  "search.no_other_source_songs": "Ninguna otra fuente tiene estas canciones",
+  "search.others_queued": {
+    "one": "La otra canción está en cola.",
+    "other": "Las otras {count} canciones están en cola."
+  },
   "search.sort_sources_aria": "Ordenar fuentes",
   "search.sort_label": "Ordenar",
   "search.no_folder_download": "Elige una carpeta de música en Ajustes > Mi biblioteca antes de descargar.",
-  "search.searching_sources": "Buscando en fuentes activas... Los resultados aparecen conforme responden.",
+  "search.searching_sources": "Buscando en las fuentes…",
   "search.no_results_found": "No se encontraron resultados",
   "search.n_sources": {
     "one": "{count} fuente",
     "other": "{count} fuentes"
   },
-  "search.start_download": "Iniciar descarga",
   "search.download_n": "Descargar ({count})",
-  "search.no_tracks_album": "No se encontraron canciones para este álbum.",
   "search.no_direct_source": "Ninguna fuente de descarga activa admite búsqueda directa.",
   "search.lossy_hidden_note": "La calidad de descarga que elegiste en Ajustes > Mi biblioteca oculta las fuentes que solo ofrecen calidad estándar.",
   "search.already_downloading": {
@@ -1061,42 +1122,7 @@
     "one": "\"{title}\" ({count} canción) en cola de descarga",
     "other": "\"{title}\" ({count} canciones) en cola de descarga"
   },
-  "search.queued_partial_fail": {
-    "one": "{count} canción en cola, pero falló en {failures}",
-    "other": "{count} canciones en cola, pero falló en {failures}"
-  },
-  "search.running_partial_fail": {
-    "one": "{count} canción ya descargando, pero falló en {failures}",
-    "other": "{count} canciones ya descargando, pero falló en {failures}"
-  },
-  "search.no_tracks_queued": "No se encoló ninguna canción para descargar",
-  "search.transfer_in_flight": "La transferencia ya está en curso en el descargador",
-  "search.enqueue_failed": "Error al poner la descarga en cola",
-  "search.backend_unanswered": {
-    "one": "La fuente no confirmó la cola para {count} canción",
-    "other": "La fuente no confirmó la cola para {count} canciones"
-  },
-  "search.msg_n_tracks": {
-    "one": "{msg} ({count} canción)",
-    "other": "{msg} ({count} canciones)"
-  },
-  "search.no_releases_mb": "No hay álbumes, EPs ni sencillos de {artist} en MusicBrainz.",
-  "search.no_artist_mb": "Ningún artista llamado \"{name}\" en MusicBrainz.",
-  "search.no_signals": "No se encontraron resultados.",
-  "search.results_heading": "Resultados de búsqueda",
-  "search.bar_albums_placeholder": "Buscar álbumes",
-  "search.bar_tracks_placeholder": "Buscar canciones",
-  "search.bar_album_opt": "Título del álbum (opcional)",
-  "search.bar_track_opt": "Título de la canción (opcional)",
   "search.bar_aria": "Buscar música",
-  "search.bar_searching": "Buscando",
-  "search.bar_by": "de",
-  "search.bar_artist_name": "Nombre del artista",
-  "search.bar_remove_artist": "Quitar filtro de artista",
-  "search.bar_add_artist": "Añadir filtro de artista",
-  "search.type_legend": "Buscar",
-  "search.type_album": "Álbum",
-  "search.type_track": "Canción",
   "search.toast_no_match": "Sin coincidencia fiable para {name}.",
   "search.toast_lossy_only": "Solo {backend} tiene {name}, y sus archivos son con pérdida.",
   "search.toast_incomplete": {
@@ -1105,7 +1131,6 @@
   },
   "search.dismiss_notice": "Descartar aviso",
   "search.dismiss_error": "Descartar aviso de error",
-  "search.inspect_album_for": "Ver álbum de {title}",
   "search.pick_a_source": "Elegir una fuente",
   "search.retry_acquire_play": "Reintentar Obtener y reproducir",
   "search.fans_count": {

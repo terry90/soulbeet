@@ -1,0 +1,252 @@
+// The Download options page after the server answered: each song says what became of it, the bar
+// offers only what still helps, and a second request holds only the songs that are left. The
+// sources are the ones the slskd double finds; the answers to the queue request are made up here,
+// so that every reason can be shown.
+
+import type { Locator, Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
+import {
+  downloadOptions,
+  downloadSource,
+  freshSession,
+  performSearch,
+  sourceCards,
+} from '../helpers/app.js';
+import { glassAtlas } from '../fixtures/dataset.js';
+
+test.describe.configure({ timeout: 180_000 });
+
+const titles = glassAtlas.tracks.map((track) => track.title);
+const [first, second] = titles as [string, string];
+const album = `Queued "${glassAtlas.title}" (${titles.length} tracks) for download`;
+
+type Answer = 'queued' | 'not shared' | 'busy';
+
+function status(answer: Answer): unknown {
+  if (answer === 'queued') {
+    return 'Enqueued';
+  }
+  const busy = answer === 'busy';
+  return {
+    Failed: {
+      code: busy ? 'transfer_rejected_peer_busy' : 'transfer_rejected_not_shared',
+      stage: 'enqueue',
+      message: 'Refused by the peer',
+      cause: null,
+      retry: busy ? 'same_source_later' : 'other_source',
+      retry_after_seconds: null,
+      user_action: null,
+    },
+  };
+}
+
+interface Item {
+  id: string;
+  source: string;
+  title: string;
+}
+
+/**
+ * Answers the queue requests of `page`: a song in `answers` as said there, once, and the rest as
+ * queued. Returns the songs of each request.
+ */
+async function answerQueue(page: Page, answers: Map<string, Answer>): Promise<Item[][]> {
+  const sent: Item[][] = [];
+  await page.route('**/api/downloads/queue', async (route) => {
+    const body = route.request().postDataJSON() as { req: { items: Item[] } };
+    const { items } = body.req;
+    sent.push(items);
+    const lines = items.map((item) => {
+      const answer = answers.get(item.title) ?? 'queued';
+      answers.delete(item.title);
+      return { id: item.id, source: item.source, item: item.id, size: 0, status: status(answer) };
+    });
+    await route.fulfill({ json: lines });
+  });
+  return sent;
+}
+
+/** Searches the album and opens its sources, with the one that has FLAC files first. */
+async function openSources(page: Page): Promise<Locator> {
+  await performSearch(page, glassAtlas.title, 'ALBUM');
+  const row = page.locator('li').filter({ hasText: glassAtlas.title }).first();
+  await row.getByRole('button', { name: 'Download options' }).click();
+  const best = sourceCards(page, 'Soulseek').first();
+  await expect(best.getByText('FLAC 16/44.1')).toBeVisible({ timeout: 60_000 });
+  return best;
+}
+
+const barOf = (page: Page): Locator => page.getByTestId('download-bar');
+
+const stateOf = (source: Locator, title: string): Locator =>
+  source.locator('[data-song]').filter({ hasText: title });
+
+/** Whether a tap on the middle of `button` reaches it: nothing lies over it or cuts it off. */
+async function expectReachable(button: Locator): Promise<void> {
+  const reached = await button.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+    return hit !== null && el.contains(hit);
+  });
+  expect(reached).toBe(true);
+}
+
+for (const { width, height } of [
+  { width: 390, height: 844 },
+  { width: 1280, height: 800 },
+]) {
+  test.describe(`at ${width} by ${height}`, () => {
+    test.use({ viewport: { width, height } });
+
+    test('a busy source keeps a retry in reach that sends only the song it refused', async ({
+      context,
+      page,
+    }) => {
+      await freshSession(context, page, 'options-busy');
+      const sent = await answerQueue(page, new Map([[second, 'busy']]));
+      const source = await openSources(page);
+      await downloadSource(page, source);
+
+      const bar = barOf(page);
+      const heading = bar.getByRole('heading', { name: `${titles.length - 1} queued, 1 not sent` });
+      await expect(heading).toBeVisible();
+      await expect(heading).toBeFocused();
+      await expect(bar).toContainText(`The source of ${second} is busy.`);
+      await expect(stateOf(source, first)).toContainText('Queued');
+      await expect(stateOf(source, second)).toContainText('Busy');
+      await expect(source.getByRole('checkbox')).toHaveCount(0);
+      // The bar is the only message.
+      await expect(page.getByText(/^Queued ".*for download$/)).toHaveCount(0);
+
+      const retry = bar.getByRole('button', { name: 'Retry 1' });
+      await expectReachable(retry);
+      await page.waitForTimeout(7_000);
+      await expect(heading).toBeVisible();
+      await expectReachable(retry);
+
+      await page.keyboard.press('Tab');
+      await expect(retry).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(page.getByText(album)).toBeVisible();
+      await expect(downloadOptions(page)).toHaveCount(0);
+      expect(sent.map((items) => items.map((item) => item.title))).toEqual([titles, [second]]);
+    });
+
+    test('a song no longer shared comes from another source, and Cancel sends nothing', async ({
+      context,
+      page,
+    }) => {
+      await freshSession(context, page, 'options-gone');
+      const sent = await answerQueue(page, new Map([[second, 'not shared']]));
+      const source = await openSources(page);
+      await downloadSource(page, source);
+
+      const bar = barOf(page);
+      const other = bar.getByRole('button', { name: 'Choose another source' });
+      await expect(bar).toContainText(`${titles.length - 1} queued, 1 needs a source`);
+      await expect(bar).toContainText(`${second} is no longer shared.`);
+      await expect(bar.getByRole('button', { name: /^Retry/ })).toHaveCount(0);
+      await expectReachable(other);
+      await page.waitForTimeout(7_000);
+      await expectReachable(other);
+
+      await other.click();
+      await expect(page.getByText(`For ${second}`)).toBeVisible();
+      await expect(page.getByRole('checkbox')).toHaveCount(1);
+      await expect(page.getByRole('checkbox', { name: second })).toBeChecked();
+      await bar.getByRole('button', { name: 'Cancel' }).click();
+      await expect(stateOf(source, second)).toBeFocused();
+      await expect(bar).toContainText(`${titles.length - 1} queued, 1 needs a source`);
+      expect(sent).toHaveLength(1);
+
+      await other.click();
+      await bar.getByRole('button', { name: 'Download (1)' }).click();
+      await expect(page.getByText(album)).toBeVisible();
+      expect(sent[1]?.map((item) => item.title)).toEqual([second]);
+      expect(sent[1]?.[0]?.source).not.toBe(sent[0]?.[0]?.source);
+    });
+
+    test('an album its source takes whole closes the page with one message', async ({
+      context,
+      page,
+    }) => {
+      await freshSession(context, page, 'options-all');
+      const sent = await answerQueue(page, new Map());
+      await downloadSource(page, await openSources(page));
+
+      await expect(page.getByText(album)).toBeVisible();
+      await expect(downloadOptions(page)).toHaveCount(0);
+      expect(sent).toHaveLength(1);
+      await page.getByRole('button', { name: 'View transfers' }).click();
+      await expect(page.getByTestId('downloads-drawer-panel')).toBeVisible();
+    });
+
+    test('a source that refuses every song leaves no way to Transfers', async ({
+      context,
+      page,
+    }) => {
+      await freshSession(context, page, 'options-none');
+      await answerQueue(page, new Map(titles.map((title) => [title, 'not shared'] as const)));
+      await downloadSource(page, await openSources(page));
+
+      const bar = barOf(page);
+      await expect(bar.getByRole('heading', { name: 'Nothing was queued' })).toBeVisible();
+      await expect(bar).toContainText(`These ${titles.length} songs are no longer shared.`);
+      await expect(bar.getByRole('button')).toHaveText(['Choose another source']);
+    });
+  });
+}
+
+test('songs are ticked with the keyboard, and only those are sent', async ({ context, page }) => {
+  await freshSession(context, page, 'options-keys');
+  const sent = await answerQueue(page, new Map());
+  const source = await openSources(page);
+
+  const all = source.getByRole('checkbox', { name: 'Select all' });
+  await expect(all).toHaveAttribute('aria-checked', 'false');
+  await source.getByRole('checkbox', { name: first }).focus();
+  await page.keyboard.press('Space');
+  await expect(source.getByRole('checkbox', { name: first })).toBeChecked();
+  await expect(all).toHaveAttribute('aria-checked', 'mixed');
+  await all.press('Space');
+  await expect(all).toHaveAttribute('aria-checked', 'true');
+  await all.press('Space');
+  await expect(all).toHaveAttribute('aria-checked', 'false');
+  await expect(barOf(page).getByRole('button')).toHaveAttribute('aria-disabled', 'true');
+
+  await source.getByRole('checkbox', { name: second }).press('Space');
+  await barOf(page).getByRole('button', { name: 'Download (1)' }).press('Enter');
+  await expect(page.getByText('Queued 1 track for download')).toBeVisible();
+  expect(sent.map((items) => items.map((item) => item.title))).toEqual([[second]]);
+});
+
+test.describe('with text twice as large', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+  test('the page fits a phone and its buttons stay in reach', async ({ context, page }) => {
+    await freshSession(context, page, 'options-large');
+    await answerQueue(
+      page,
+      new Map([
+        [first, 'not shared'],
+        [second, 'busy'],
+      ]),
+    );
+    const source = await openSources(page);
+    const name = source.getByText(first, { exact: true });
+    const before = (await name.boundingBox())!.height;
+    await page.addStyleTag({ content: 'html { -webkit-text-size-adjust: 200% !important; }' });
+    expect((await name.boundingBox())!.height).toBeGreaterThan(before * 1.5);
+    const overflow = () =>
+      page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(await overflow()).toBeLessThanOrEqual(0);
+
+    await downloadSource(page, source);
+    const bar = barOf(page);
+    await expect(bar).toContainText('2 not sent');
+    for (const button of await bar.getByRole('button').all()) {
+      await expectReachable(button);
+    }
+    expect(await overflow()).toBeLessThanOrEqual(0);
+  });
+});

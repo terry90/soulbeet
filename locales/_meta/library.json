@@ -502,11 +502,139 @@
   "downloads.picker_track_stamp_tags": {
     "protected_terms": ["MusicBrainz"]
   },
-  "search.no_releases_mb": {
-    "protected_terms": ["MusicBrainz"]
+  "search.filters": {
+    "slot": "android_button",
+    "max_chars": 12,
+    "context": "Opens the order and the source of the list",
+    "android": "app"
   },
-  "search.no_artist_mb": {
-    "protected_terms": ["MusicBrainz"]
+  "search.filters_active": {
+    "context": "Read aloud for the Filters button while the order is changed or one source is chosen",
+    "android": "app"
+  },
+  "search.sources_unavailable": {
+    "context": "Behind the number of sources: the services that did not answer. {count} is how many are named",
+    "android": "app"
+  },
+  "search.source_no_answer": {
+    "context": "Behind the name of a service whose search failed",
+    "android": "app"
+  },
+  "search.state_not_shared": {
+    "context": "State of a song: its source no longer shares the file",
+    "android": "app"
+  },
+  "search.state_busy": {
+    "context": "State of a song: its source takes no more downloads for now",
+    "android": "app"
+  },
+  "search.state_not_sent": {
+    "context": "State of a song whose download did not start",
+    "android": "app"
+  },
+  "search.state_not_confirmed": {
+    "context": "State of a song nobody knows about yet: it may be downloading",
+    "android": "app"
+  },
+  "search.state_already_downloading": {
+    "context": "State of a song that was downloading before",
+    "android": "app"
+  },
+  "search.choose_other_source": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Button and page title: another source for the songs their source does not send",
+    "android": "app"
+  },
+  "search.retry_n": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Sends this many songs again",
+    "android": "app"
+  },
+  "search.result_needs_source": {
+    "context": "Heading after sending songs",
+    "android": "app"
+  },
+  "search.result_only_needs_source": {
+    "context": "Heading after sending songs, when the others were downloading before",
+    "android": "app"
+  },
+  "search.result_not_sent": {
+    "context": "Heading after sending songs",
+    "android": "app"
+  },
+  "search.result_only_not_sent": {
+    "context": "Heading after sending songs, when the others were downloading before",
+    "android": "app"
+  },
+  "search.result_not_confirmed": {
+    "context": "Heading after sending songs",
+    "android": "app"
+  },
+  "search.result_only_not_confirmed": {
+    "context": "Heading after sending songs, when none of the others is new",
+    "android": "app"
+  },
+  "search.result_nothing_queued": {
+    "context": "Heading when no song that was sent was accepted",
+    "android": "app"
+  },
+  "search.reason_not_shared": {
+    "android": "app"
+  },
+  "search.reason_not_shared_n": {
+    "android": "app"
+  },
+  "search.reason_busy": {
+    "android": "app"
+  },
+  "search.reason_busy_n": {
+    "android": "app"
+  },
+  "search.reason_wait_seconds": {
+    "context": "After the sentence about a busy source",
+    "android": "app"
+  },
+  "search.reason_wait_minutes": {
+    "context": "After the sentence about a busy source",
+    "android": "app"
+  },
+  "search.reason_on_its_way": {
+    "android": "app"
+  },
+  "search.reason_on_its_way_n": {
+    "android": "app"
+  },
+  "search.reason_not_in_transfers": {
+    "android": "app"
+  },
+  "search.reason_not_in_transfers_n": {
+    "android": "app"
+  },
+  "search.reason_other": {
+    "context": "{message} is a sentence without its full stop, such as The source went offline",
+    "android": "app"
+  },
+  "search.reason_other_n": {
+    "android": "app"
+  },
+  "search.for_song": {
+    "context": "Under the title Choose another source",
+    "android": "app"
+  },
+  "search.for_songs": {
+    "context": "Under the title Choose another source",
+    "android": "app"
+  },
+  "search.no_other_source_song": {
+    "android": "app"
+  },
+  "search.no_other_source_songs": {
+    "android": "app"
+  },
+  "search.others_queued": {
+    "android": "app"
   },
   "search.deeper_mb_active": {
     "protected_terms": ["MusicBrainz"]

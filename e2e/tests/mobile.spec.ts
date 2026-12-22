@@ -4,6 +4,7 @@
 
 import { expect, test } from '@playwright/test';
 import {
+  downloadOptions,
   downloadTrackRow,
   freshSession,
   performSearch,
@@ -48,7 +49,7 @@ test('taps search sources to open download options and returns to catalog', asyn
   const row = page.locator('li').filter({ hasText: 'Paper Lanterns' }).first();
   await searchTrackSources(row, { tap: true });
 
-  await expect(page.getByText('Download Options')).toBeVisible();
+  await expect(downloadOptions(page)).toBeVisible();
   await page.getByRole('button', { name: 'Back' }).tap();
   await expect(page.getByRole('heading', { name: 'Catalog', exact: true })).toBeVisible();
 });

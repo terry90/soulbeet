@@ -49,7 +49,7 @@
     <string name="android_common_share">Поделиться</string>
     <string name="android_common_shuffle">Перемешать</string>
     <string name="android_common_skip">Дальше</string>
-    <string name="android_common_starting">Запуск...</string>
+    <string name="android_common_starting">Запуск…</string>
     <string name="android_common_syncing">Синхронизация...</string>
     <string name="android_common_try_again">Повторить</string>
     <string name="android_common_tune">Настроить</string>
@@ -1101,6 +1101,121 @@
     <string name="library_added_to_playlist_toast">Добавлено в «%1$s»</string>
     <string name="library_created_playlist_toast">Плейлист «%1$s» создан</string>
     <string name="modal_applying">Применение...</string>
+    <string name="search_choose_other_source">Выбрать другой источник</string>
+    <string name="search_filters">Фильтры</string>
+    <string name="search_filters_active">Фильтры, активно: %1$s</string>
+    <string name="search_for_song">Для трека %1$s</string>
+    <plurals name="search_for_songs">
+        <item quantity="one">Для %1$d трека</item>
+        <item quantity="few">Для %1$d треков</item>
+        <item quantity="many">Для %1$d треков</item>
+        <item quantity="other">Для %1$d треков</item>
+    </plurals>
+    <string name="search_no_other_source_song">Этого трека нет в других источниках</string>
+    <string name="search_no_other_source_songs">Этих треков нет в других источниках</string>
+    <plurals name="search_others_queued">
+        <item quantity="one">Остальные треки в очереди: %1$d.</item>
+        <item quantity="few">Остальные треки в очереди: %1$d.</item>
+        <item quantity="many">Остальные треки в очереди: %1$d.</item>
+        <item quantity="other">Остальные треки в очереди: %1$d.</item>
+    </plurals>
+    <string name="search_reason_busy">Источник трека %1$s занят.</string>
+    <plurals name="search_reason_busy_n">
+        <item quantity="one">Источник %1$d трека занят.</item>
+        <item quantity="few">Источник этих %1$d треков занят.</item>
+        <item quantity="many">Источник этих %1$d треков занят.</item>
+        <item quantity="other">Источник этих %1$d треков занят.</item>
+    </plurals>
+    <string name="search_reason_not_in_transfers">%1$s: этого трека нет в «Загрузках». Его можно отправить снова.</string>
+    <plurals name="search_reason_not_in_transfers_n">
+        <item quantity="one">%1$d трека нет в «Загрузках». Его можно отправить снова.</item>
+        <item quantity="few">Этих %1$d треков нет в «Загрузках». Их можно отправить снова.</item>
+        <item quantity="many">Этих %1$d треков нет в «Загрузках». Их можно отправить снова.</item>
+        <item quantity="other">Этих %1$d треков нет в «Загрузках». Их можно отправить снова.</item>
+    </plurals>
+    <string name="search_reason_not_shared">%1$s больше не раздается.</string>
+    <plurals name="search_reason_not_shared_n">
+        <item quantity="one">%1$d трек больше не раздается.</item>
+        <item quantity="few">Эти %1$d трека больше не раздаются.</item>
+        <item quantity="many">Эти %1$d треков больше не раздаются.</item>
+        <item quantity="other">Эти %1$d треков больше не раздаются.</item>
+    </plurals>
+    <string name="search_reason_on_its_way">%1$s, возможно, уже загружается. Проверьте «Загрузки», прежде чем отправлять снова.</string>
+    <plurals name="search_reason_on_its_way_n">
+        <item quantity="one">%1$d трек, возможно, уже загружается. Проверьте «Загрузки», прежде чем отправлять снова.</item>
+        <item quantity="few">Эти %1$d трека, возможно, уже загружаются. Проверьте «Загрузки», прежде чем отправлять снова.</item>
+        <item quantity="many">Эти %1$d треков, возможно, уже загружаются. Проверьте «Загрузки», прежде чем отправлять снова.</item>
+        <item quantity="other">Эти %1$d треков, возможно, уже загружаются. Проверьте «Загрузки», прежде чем отправлять снова.</item>
+    </plurals>
+    <string name="search_reason_other">%1$s: %2$s.</string>
+    <plurals name="search_reason_other_n">
+        <item quantity="one">%1$d трек: %2$s.</item>
+        <item quantity="few">%1$d трека: %2$s.</item>
+        <item quantity="many">%1$d треков: %2$s.</item>
+        <item quantity="other">%1$d треков: %2$s.</item>
+    </plurals>
+    <plurals name="search_reason_wait_minutes">
+        <item quantity="one">Повторите через %1$d минуту.</item>
+        <item quantity="few">Повторите через %1$d минуты.</item>
+        <item quantity="many">Повторите через %1$d минут.</item>
+        <item quantity="other">Повторите через %1$d минут.</item>
+    </plurals>
+    <plurals name="search_reason_wait_seconds">
+        <item quantity="one">Повторите через %1$d секунду.</item>
+        <item quantity="few">Повторите через %1$d секунды.</item>
+        <item quantity="many">Повторите через %1$d секунд.</item>
+        <item quantity="other">Повторите через %1$d секунд.</item>
+    </plurals>
+    <plurals name="search_result_needs_source">
+        <item quantity="one">%2$s в очереди, %1$d без источника</item>
+        <item quantity="few">%2$s в очереди, %1$d без источника</item>
+        <item quantity="many">%2$s в очереди, %1$d без источника</item>
+        <item quantity="other">%2$s в очереди, %1$d без источника</item>
+    </plurals>
+    <plurals name="search_result_not_confirmed">
+        <item quantity="one">%2$s в очереди, %1$d не подтвержден</item>
+        <item quantity="few">%2$s в очереди, %1$d не подтверждены</item>
+        <item quantity="many">%2$s в очереди, %1$d не подтверждено</item>
+        <item quantity="other">%2$s в очереди, %1$d не подтверждено</item>
+    </plurals>
+    <plurals name="search_result_not_sent">
+        <item quantity="one">%2$s в очереди, %1$d не отправлен</item>
+        <item quantity="few">%2$s в очереди, %1$d не отправлены</item>
+        <item quantity="many">%2$s в очереди, %1$d не отправлено</item>
+        <item quantity="other">%2$s в очереди, %1$d не отправлено</item>
+    </plurals>
+    <string name="search_result_nothing_queued">В очередь ничего не добавлено</string>
+    <plurals name="search_result_only_needs_source">
+        <item quantity="one">%1$d без источника</item>
+        <item quantity="few">%1$d без источника</item>
+        <item quantity="many">%1$d без источника</item>
+        <item quantity="other">%1$d без источника</item>
+    </plurals>
+    <plurals name="search_result_only_not_confirmed">
+        <item quantity="one">%1$d трек не подтвержден</item>
+        <item quantity="few">%1$d трека не подтверждены</item>
+        <item quantity="many">%1$d треков не подтверждено</item>
+        <item quantity="other">%1$d треков не подтверждено</item>
+    </plurals>
+    <plurals name="search_result_only_not_sent">
+        <item quantity="one">%1$d трек не отправлен</item>
+        <item quantity="few">%1$d трека не отправлены</item>
+        <item quantity="many">%1$d треков не отправлено</item>
+        <item quantity="other">%1$d треков не отправлено</item>
+    </plurals>
+    <string name="search_retry_n">Повторить (%1$s)</string>
+    <string name="search_source_no_answer">Не отвечает</string>
+    <plurals name="search_sources_unavailable">
+        <item quantity="one">%1$s недоступен</item>
+        <item quantity="few">%1$s недоступны</item>
+        <item quantity="many">%1$s недоступны</item>
+        <item quantity="other">%1$s недоступны</item>
+    </plurals>
+    <string name="search_state_already_downloading">Уже загружается</string>
+    <string name="search_state_busy">Источник занят</string>
+    <string name="search_state_not_confirmed">Не подтвержден</string>
+    <string name="search_state_not_sent">Не отправлен</string>
+    <string name="search_state_not_shared">Больше не раздается</string>
     <string name="settings_advanced_changed">Показать изменённые настройки</string>
     <string name="settings_advanced_mixes">Миксы Обзора</string>
     <string name="settings_advanced_queue">Очередь и радио</string>

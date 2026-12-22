@@ -18,13 +18,14 @@ mod discard;
 mod list;
 mod picker;
 mod rows;
-pub use details::{DetailsDialog, RowDetails};
+pub use details::{DetailsDialog, RowDetails, SourceFile};
 pub use diagnostics::JobDiagnosticsPanel;
 pub use discard::{
     read_discard, read_preview, DiscardAnswer, DiscardRequests, DiscardReview, DiscardTarget,
 };
 pub use list::{ImportHandler, ListHandlers, MatchesShown, StopHandler, TransferList};
 pub use picker::{ChoicesLoader, MatchPicker};
+pub(crate) use rows::problem_text;
 pub use rows::{
     refusal_text, transfer_row, AcquireStage, AcquireTransferRow, ImportTarget, ListRow,
     ListSection, RowEnd, RowOptions, TransferAction,

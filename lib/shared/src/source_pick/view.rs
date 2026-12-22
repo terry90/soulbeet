@@ -1,6 +1,6 @@
 //! The page as a client draws it.
 
-use super::{PickResult, SongAnswer, SourceSort};
+use super::{LeftOut, PickResult, SongAnswer, SourceSort};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PickView {
@@ -9,6 +9,8 @@ pub struct PickView {
     /// Sources may still come in.
     pub searching: bool,
     pub nothing_found: bool,
+    /// Why some services were not asked.
+    pub left_out: Option<LeftOut>,
     /// How many sources were found, also those a filter hides.
     pub sources: usize,
     pub unavailable: Vec<Service>,

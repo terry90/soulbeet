@@ -49,7 +49,7 @@
     <string name="android_common_share">Compartir</string>
     <string name="android_common_shuffle">Aleatorio</string>
     <string name="android_common_skip">Saltar</string>
-    <string name="android_common_starting">Iniciando...</string>
+    <string name="android_common_starting">Iniciando…</string>
     <string name="android_common_syncing">Sincronizando...</string>
     <string name="android_common_try_again">Intentar de nuevo</string>
     <string name="android_common_tune">Ajustar</string>
@@ -1051,6 +1051,89 @@
     <string name="library_added_to_playlist_toast">Añadido a \"%1$s\"</string>
     <string name="library_created_playlist_toast">Playlist \"%1$s\" creada</string>
     <string name="modal_applying">Aplicando...</string>
+    <string name="search_choose_other_source">Elegir otra fuente</string>
+    <string name="search_filters">Filtros</string>
+    <string name="search_filters_active">Filtros, activos: %1$s</string>
+    <string name="search_for_song">Para %1$s</string>
+    <plurals name="search_for_songs">
+        <item quantity="one">Para %1$d canción</item>
+        <item quantity="other">Para %1$d canciones</item>
+    </plurals>
+    <string name="search_no_other_source_song">Ninguna otra fuente tiene esta canción</string>
+    <string name="search_no_other_source_songs">Ninguna otra fuente tiene estas canciones</string>
+    <plurals name="search_others_queued">
+        <item quantity="one">La otra canción está en cola.</item>
+        <item quantity="other">Las otras %1$d canciones están en cola.</item>
+    </plurals>
+    <string name="search_reason_busy">La fuente de %1$s está ocupada.</string>
+    <plurals name="search_reason_busy_n">
+        <item quantity="one">La fuente de %1$d canción está ocupada.</item>
+        <item quantity="other">La fuente de estas %1$d canciones está ocupada.</item>
+    </plurals>
+    <string name="search_reason_not_in_transfers">%1$s no está en las transferencias. Puedes enviarla de nuevo.</string>
+    <plurals name="search_reason_not_in_transfers_n">
+        <item quantity="one">%1$d canción no está en las transferencias. Puedes enviarla de nuevo.</item>
+        <item quantity="other">Estas %1$d canciones no están en las transferencias. Puedes enviarlas de nuevo.</item>
+    </plurals>
+    <string name="search_reason_not_shared">%1$s ya no se comparte.</string>
+    <plurals name="search_reason_not_shared_n">
+        <item quantity="one">%1$d canción ya no se comparte.</item>
+        <item quantity="other">Estas %1$d canciones ya no se comparten.</item>
+    </plurals>
+    <string name="search_reason_on_its_way">%1$s puede estar en camino. Mira en las transferencias antes de enviarla de nuevo.</string>
+    <plurals name="search_reason_on_its_way_n">
+        <item quantity="one">%1$d canción puede estar en camino. Mira en las transferencias antes de enviarla de nuevo.</item>
+        <item quantity="other">Estas %1$d canciones pueden estar en camino. Mira en las transferencias antes de enviarlas de nuevo.</item>
+    </plurals>
+    <string name="search_reason_other">%1$s: %2$s.</string>
+    <plurals name="search_reason_other_n">
+        <item quantity="one">%1$d canción: %2$s.</item>
+        <item quantity="other">%1$d canciones: %2$s.</item>
+    </plurals>
+    <plurals name="search_reason_wait_minutes">
+        <item quantity="one">Inténtalo de nuevo en %1$d minuto.</item>
+        <item quantity="other">Inténtalo de nuevo en %1$d minutos.</item>
+    </plurals>
+    <plurals name="search_reason_wait_seconds">
+        <item quantity="one">Inténtalo de nuevo en %1$d segundo.</item>
+        <item quantity="other">Inténtalo de nuevo en %1$d segundos.</item>
+    </plurals>
+    <plurals name="search_result_needs_source">
+        <item quantity="one">%2$s en cola, %1$d necesita una fuente</item>
+        <item quantity="other">%2$s en cola, %1$d necesitan una fuente</item>
+    </plurals>
+    <plurals name="search_result_not_confirmed">
+        <item quantity="one">%2$s en cola, %1$d sin confirmar</item>
+        <item quantity="other">%2$s en cola, %1$d sin confirmar</item>
+    </plurals>
+    <plurals name="search_result_not_sent">
+        <item quantity="one">%2$s en cola, %1$d sin enviar</item>
+        <item quantity="other">%2$s en cola, %1$d sin enviar</item>
+    </plurals>
+    <string name="search_result_nothing_queued">No se añadió nada a la cola</string>
+    <plurals name="search_result_only_needs_source">
+        <item quantity="one">%1$d canción necesita una fuente</item>
+        <item quantity="other">%1$d canciones necesitan una fuente</item>
+    </plurals>
+    <plurals name="search_result_only_not_confirmed">
+        <item quantity="one">%1$d canción sin confirmar</item>
+        <item quantity="other">%1$d canciones sin confirmar</item>
+    </plurals>
+    <plurals name="search_result_only_not_sent">
+        <item quantity="one">%1$d canción sin enviar</item>
+        <item quantity="other">%1$d canciones sin enviar</item>
+    </plurals>
+    <string name="search_retry_n">Reintentar (%1$s)</string>
+    <string name="search_source_no_answer">No respondió</string>
+    <plurals name="search_sources_unavailable">
+        <item quantity="one">%1$s no está disponible</item>
+        <item quantity="other">%1$s no están disponibles</item>
+    </plurals>
+    <string name="search_state_already_downloading">Ya se descarga</string>
+    <string name="search_state_busy">Fuente ocupada</string>
+    <string name="search_state_not_confirmed">Sin confirmar</string>
+    <string name="search_state_not_sent">Sin enviar</string>
+    <string name="search_state_not_shared">Ya no se comparte</string>
     <string name="settings_advanced_changed">Mostrar ajustes modificados</string>
     <string name="settings_advanced_mixes">Mixes de Descubrimiento</string>
     <string name="settings_advanced_queue">Cola y radio</string>

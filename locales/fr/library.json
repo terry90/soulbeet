@@ -567,7 +567,7 @@
   "care.backfill_desc": "Ajoutez les pochettes et paroles manquantes en arrière-plan sans déplacer de fichiers ni modifier vos notes.",
   "care.previewing": "Aperçu...",
   "care.preview_changes": "Aperçu des changements",
-  "care.starting": "Démarrage...",
+  "care.starting": "Démarrage…",
   "care.fill_missing_btn": "Compléter pochettes et paroles",
   "care.choose_art_or_lyrics": "Choisissez Pochettes, Paroles synchronisées, ou les deux.",
   "care.started_backfill_toast": "Complétion des pochettes et paroles lancée.",
@@ -995,20 +995,6 @@
   "downloads.picker_title_req": "Titre (requis)",
   "downloads.picker_album_opt": "Album (facultatif)",
   "search.sources_btn": "Chercher des sources",
-  "search.direct_escape_toggle": "Introuvable ? Chercher directement dans les sources",
-  "search.direct_escape_heading": "Rechercher directement dans les sources de téléchargement",
-  "search.direct_artist_aria": "Artiste pour recherche directe",
-  "search.track_title_placeholder": "Titre du morceau",
-  "search.direct_title_aria": "Titre pour recherche directe",
-  "search.showing_releases": {
-    "one": "Affichage de {count} sortie.",
-    "other": "Affichage de {count} sorties."
-  },
-  "search.left_out_albums": " Ajoutez un titre pour rechercher les albums et EP non affichés.",
-  "search.left_out_singles": " Pour les singles non affichés, recherchez leurs morceaux comme titres.",
-  "search.show_albums_by_aria": "Afficher les albums de {artist}",
-  "search.albums_by": "Albums de {artist}",
-  "search.other_artists_as": "Autres artistes nommés {name} :",
   "search.other_artists_named": "Autres artistes nommés {name}",
   "search.other_matching_artists": "Autres artistes correspondants",
   "search.download_aria": "Télécharger",
@@ -1023,30 +1009,105 @@
     "one": "{found}/{count} titre",
     "other": "{found}/{count} titres"
   },
-  "search.coverage_incomplete": {
-    "one": "{found}/{count} titre · Incomplet",
-    "other": "{found}/{count} titres · Incomplet"
-  },
   "search.best_match": "Meilleur résultat",
   "search.free_slot": "Slot libre",
   "search.queue_pos": "File : {pos}",
   "search.source_page": "Page source",
   "search.lossy_from": "Avec perte, de {name}",
-  "search.all_results_n": "Tous les résultats ({count})",
-  "search.all_sources_n": "Toutes les sources ({count})",
   "search.download_options": "Options de téléchargement",
+  "search.filters": "Filtres",
+  "search.filters_active": "Filtres actifs : {n}",
+  "search.sources_unavailable": {
+    "one": "{names} est indisponible",
+    "other": "{names} sont indisponibles"
+  },
+  "search.source_no_answer": "N'a pas répondu",
+  "search.state_not_shared": "Plus partagé",
+  "search.state_busy": "Source occupée",
+  "search.state_not_sent": "Non envoyé",
+  "search.state_not_confirmed": "Non confirmé",
+  "search.state_already_downloading": "Déjà en cours",
+  "search.choose_other_source": "Choisir une autre source",
+  "search.retry_n": "Réessayer ({n})",
+  "search.result_needs_source": {
+    "one": "{queued} en file, {count} sans source",
+    "other": "{queued} en file, {count} sans source"
+  },
+  "search.result_only_needs_source": {
+    "one": "{count} titre sans source",
+    "other": "{count} titres sans source"
+  },
+  "search.result_not_sent": {
+    "one": "{queued} en file, {count} non envoyé",
+    "other": "{queued} en file, {count} non envoyés"
+  },
+  "search.result_only_not_sent": {
+    "one": "{count} titre non envoyé",
+    "other": "{count} titres non envoyés"
+  },
+  "search.result_not_confirmed": {
+    "one": "{queued} en file, {count} non confirmé",
+    "other": "{queued} en file, {count} non confirmés"
+  },
+  "search.result_only_not_confirmed": {
+    "one": "{count} titre non confirmé",
+    "other": "{count} titres non confirmés"
+  },
+  "search.result_nothing_queued": "Rien n'a été mis en file",
+  "search.reason_not_shared": "{title} n'est plus partagé.",
+  "search.reason_not_shared_n": {
+    "one": "{count} titre n'est plus partagé.",
+    "other": "Ces {count} titres ne sont plus partagés."
+  },
+  "search.reason_busy": "La source de {title} est occupée.",
+  "search.reason_busy_n": {
+    "one": "La source de {count} titre est occupée.",
+    "other": "La source de ces {count} titres est occupée."
+  },
+  "search.reason_wait_seconds": {
+    "one": "Réessayez dans {count} seconde.",
+    "other": "Réessayez dans {count} secondes."
+  },
+  "search.reason_wait_minutes": {
+    "one": "Réessayez dans {count} minute.",
+    "other": "Réessayez dans {count} minutes."
+  },
+  "search.reason_on_its_way": "{title} est peut-être déjà en route. Regardez dans les transferts avant de renvoyer ce titre.",
+  "search.reason_on_its_way_n": {
+    "one": "{count} titre est peut-être déjà en route. Regardez dans les transferts avant de le renvoyer.",
+    "other": "Ces {count} titres sont peut-être déjà en route. Regardez dans les transferts avant de les renvoyer."
+  },
+  "search.reason_not_in_transfers": "{title} n'est pas dans les transferts. Vous pouvez renvoyer ce titre.",
+  "search.reason_not_in_transfers_n": {
+    "one": "{count} titre n'est pas dans les transferts. Vous pouvez le renvoyer.",
+    "other": "Ces {count} titres ne sont pas dans les transferts. Vous pouvez les renvoyer."
+  },
+  "search.reason_other": "{title} : {message}.",
+  "search.reason_other_n": {
+    "one": "{count} titre : {message}.",
+    "other": "{count} titres : {message}."
+  },
+  "search.for_song": "Pour {title}",
+  "search.for_songs": {
+    "one": "Pour {count} titre",
+    "other": "Pour {count} titres"
+  },
+  "search.no_other_source_song": "Aucune autre source ne propose ce titre",
+  "search.no_other_source_songs": "Aucune autre source ne propose ces titres",
+  "search.others_queued": {
+    "one": "L'autre titre est en file.",
+    "other": "Les {count} autres titres sont en file."
+  },
   "search.sort_sources_aria": "Trier les sources",
   "search.sort_label": "Trier",
   "search.no_folder_download": "Avant de télécharger, choisissez un dossier de musique dans Paramètres > Ma bibliothèque.",
-  "search.searching_sources": "Recherche dans les sources activées... Les résultats apparaissent au fur et à mesure.",
+  "search.searching_sources": "Recherche dans les sources…",
   "search.no_results_found": "Aucun résultat trouvé",
   "search.n_sources": {
     "one": "{count} source",
     "other": "{count} sources"
   },
-  "search.start_download": "Lancer le téléchargement",
   "search.download_n": "Télécharger ({count})",
-  "search.no_tracks_album": "Aucun titre trouvé pour cet album.",
   "search.no_direct_source": "Aucune source de téléchargement activée ne prend en charge la recherche directe.",
   "search.lossy_hidden_note": "La qualité de téléchargement choisie dans Paramètres > Ma bibliothèque masque les sources qui proposent uniquement la qualité standard.",
   "search.already_downloading": {
@@ -1061,42 +1122,7 @@
     "one": "« {title} » ({count} titre) ajouté aux téléchargements",
     "other": "« {title} » ({count} titres) ajouté aux téléchargements"
   },
-  "search.queued_partial_fail": {
-    "one": "{count} titre mis en file, mais échec sur {failures}",
-    "other": "{count} titres mis en file, mais échec sur {failures}"
-  },
-  "search.running_partial_fail": {
-    "one": "{count} titre déjà en téléchargement, mais échec sur {failures}",
-    "other": "{count} titres déjà en téléchargement, mais échec sur {failures}"
-  },
-  "search.no_tracks_queued": "Aucun titre n'a été mis en file",
-  "search.transfer_in_flight": "Le transfert est déjà en cours sur le serveur de téléchargement",
-  "search.enqueue_failed": "Échec de la mise en file",
-  "search.backend_unanswered": {
-    "one": "La source n'a pas confirmé la mise en file pour {count} titre",
-    "other": "La source n'a pas confirmé la mise en file pour {count} titres"
-  },
-  "search.msg_n_tracks": {
-    "one": "{msg} ({count} titre)",
-    "other": "{msg} ({count} titres)"
-  },
-  "search.no_releases_mb": "Aucun album, EP ou single de {artist} sur MusicBrainz.",
-  "search.no_artist_mb": "Aucun artiste nommé « {name} » sur MusicBrainz.",
-  "search.no_signals": "Aucun résultat trouvé.",
-  "search.results_heading": "Résultats de recherche",
-  "search.bar_albums_placeholder": "Rechercher des albums",
-  "search.bar_tracks_placeholder": "Rechercher des titres",
-  "search.bar_album_opt": "Titre de l'album (facultatif)",
-  "search.bar_track_opt": "Titre du morceau (facultatif)",
   "search.bar_aria": "Rechercher de la musique",
-  "search.bar_searching": "Recherche en cours",
-  "search.bar_by": "par",
-  "search.bar_artist_name": "Nom de l'artiste",
-  "search.bar_remove_artist": "Retirer le filtre artiste",
-  "search.bar_add_artist": "Ajouter un filtre artiste",
-  "search.type_legend": "Rechercher",
-  "search.type_album": "Album",
-  "search.type_track": "Titre",
   "search.toast_no_match": "Aucune correspondance fiable pour {name}.",
   "search.toast_lossy_only": "Seul {backend} propose {name}, et ses fichiers sont avec perte.",
   "search.toast_incomplete": {
@@ -1105,7 +1131,6 @@
   },
   "search.dismiss_notice": "Fermer l'avis",
   "search.dismiss_error": "Fermer l'avis d'erreur",
-  "search.inspect_album_for": "Voir l'album de {title}",
   "search.pick_a_source": "Choisir une source",
   "search.retry_acquire_play": "Réessayer Télécharger et lire",
   "search.fans_count": {

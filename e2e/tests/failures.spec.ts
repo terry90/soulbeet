@@ -5,6 +5,8 @@
 import { expect, test } from '@playwright/test';
 import {
   detail,
+  downloadOptions,
+  downloadSource,
   downloadsPanel,
   downloadTrackRow,
   freshSession,
@@ -13,6 +15,7 @@ import {
   openServiceStatus,
   performSearch,
   setLossyFallback,
+  sourceCards,
   transferRow,
 } from '../helpers/app.js';
 import { resetStubs, setOutage, setPeerBehavior } from '../helpers/control.js';
@@ -41,8 +44,36 @@ test('falls back to manual source picking when no source scores high enough', as
   });
   await page.getByText('Pick a source manually').click();
 
-  await expect(page.getByText('Download Options')).toBeVisible();
-  await expect(page.getByText('WMA', { exact: true }).first()).toBeVisible();
+  await expect(downloadOptions(page)).toBeVisible();
+  await expect(page.getByTestId('source').first()).toContainText('WMA');
+});
+
+test('a song its source does not take is fetched from another one', async ({ context, page }) => {
+  await setPeerBehavior('collector_01', 'partialenqueue');
+  const { folder } = await freshSession(context, page, 'fail-partial');
+
+  await performSearch(page, glassAtlas.title, 'ALBUM');
+  const row = page.locator('li').filter({ hasText: glassAtlas.title }).first();
+  await row.getByRole('button', { name: 'Download options' }).click();
+  const best = sourceCards(page, 'Soulseek').first();
+  await expect(best.getByText('FLAC 16/44.1')).toBeVisible({ timeout: 60_000 });
+  await downloadSource(page, best);
+
+  const bar = page.getByTestId('download-bar');
+  const [refused, ...others] = glassAtlas.tracks;
+  await expect(bar).toContainText(`${others.length} queued, 1 needs a source`, { timeout: 30_000 });
+  await bar.getByRole('button', { name: 'Choose another source' }).click();
+  await expect(page.getByRole('checkbox', { name: refused!.title })).toBeChecked();
+  await expect(page.getByRole('checkbox', { name: others[0]!.title })).toHaveCount(0);
+  await bar.getByRole('button', { name: 'Download (1)' }).click();
+  await expect(page.getByText(`(${glassAtlas.tracks.length} tracks) for download`)).toBeVisible({
+    timeout: 30_000,
+  });
+
+  await expectFileAppears(
+    importedTrackPath(folder.name, glassAtlas.artist, glassAtlas.title, refused!.title, 'mp3'),
+    150_000,
+  );
 });
 
 test('fails tracks whose transfer never shows up in slskd', async ({ context, page }) => {

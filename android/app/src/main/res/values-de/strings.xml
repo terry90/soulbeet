@@ -49,7 +49,7 @@
     <string name="android_common_share">Teilen</string>
     <string name="android_common_shuffle">Zufall</string>
     <string name="android_common_skip">Überspringen</string>
-    <string name="android_common_starting">Startet...</string>
+    <string name="android_common_starting">Startet…</string>
     <string name="android_common_syncing">Synchronisiere...</string>
     <string name="android_common_try_again">Erneut versuchen</string>
     <string name="android_common_tune">Anpassen</string>
@@ -1051,6 +1051,89 @@
     <string name="library_added_to_playlist_toast">Zu „%1$s“ hinzugefügt</string>
     <string name="library_created_playlist_toast">Playlist „%1$s“ erstellt</string>
     <string name="modal_applying">Wird angewendet...</string>
+    <string name="search_choose_other_source">Andere Quelle wählen</string>
+    <string name="search_filters">Filter</string>
+    <string name="search_filters_active">Filter, %1$s aktiv</string>
+    <string name="search_for_song">Für %1$s</string>
+    <plurals name="search_for_songs">
+        <item quantity="one">Für %1$d Titel</item>
+        <item quantity="other">Für %1$d Titel</item>
+    </plurals>
+    <string name="search_no_other_source_song">Keine andere Quelle hat diesen Titel</string>
+    <string name="search_no_other_source_songs">Keine andere Quelle hat diese Titel</string>
+    <plurals name="search_others_queued">
+        <item quantity="one">Der andere Titel ist eingereiht.</item>
+        <item quantity="other">Die anderen %1$d Titel sind eingereiht.</item>
+    </plurals>
+    <string name="search_reason_busy">Die Quelle von %1$s ist ausgelastet.</string>
+    <plurals name="search_reason_busy_n">
+        <item quantity="one">Die Quelle von %1$d Titel ist ausgelastet.</item>
+        <item quantity="other">Die Quelle dieser %1$d Titel ist ausgelastet.</item>
+    </plurals>
+    <string name="search_reason_not_in_transfers">%1$s ist nicht bei den Transfers. Du kannst den Titel erneut senden.</string>
+    <plurals name="search_reason_not_in_transfers_n">
+        <item quantity="one">%1$d Titel ist nicht bei den Transfers. Du kannst ihn erneut senden.</item>
+        <item quantity="other">Diese %1$d Titel sind nicht bei den Transfers. Du kannst sie erneut senden.</item>
+    </plurals>
+    <string name="search_reason_not_shared">%1$s wird nicht mehr geteilt.</string>
+    <plurals name="search_reason_not_shared_n">
+        <item quantity="one">%1$d Titel wird nicht mehr geteilt.</item>
+        <item quantity="other">Diese %1$d Titel werden nicht mehr geteilt.</item>
+    </plurals>
+    <string name="search_reason_on_its_way">%1$s ist vielleicht schon unterwegs. Sieh bei den Transfers nach, bevor du den Titel erneut sendest.</string>
+    <plurals name="search_reason_on_its_way_n">
+        <item quantity="one">%1$d Titel ist vielleicht schon unterwegs. Sieh bei den Transfers nach, bevor du ihn erneut sendest.</item>
+        <item quantity="other">Diese %1$d Titel sind vielleicht schon unterwegs. Sieh bei den Transfers nach, bevor du sie erneut sendest.</item>
+    </plurals>
+    <string name="search_reason_other">%1$s: %2$s.</string>
+    <plurals name="search_reason_other_n">
+        <item quantity="one">%1$d Titel: %2$s.</item>
+        <item quantity="other">%1$d Titel: %2$s.</item>
+    </plurals>
+    <plurals name="search_reason_wait_minutes">
+        <item quantity="one">Versuche es in %1$d Minute erneut.</item>
+        <item quantity="other">Versuche es in %1$d Minuten erneut.</item>
+    </plurals>
+    <plurals name="search_reason_wait_seconds">
+        <item quantity="one">Versuche es in %1$d Sekunde erneut.</item>
+        <item quantity="other">Versuche es in %1$d Sekunden erneut.</item>
+    </plurals>
+    <plurals name="search_result_needs_source">
+        <item quantity="one">%2$s eingereiht, %1$d braucht eine Quelle</item>
+        <item quantity="other">%2$s eingereiht, %1$d brauchen eine Quelle</item>
+    </plurals>
+    <plurals name="search_result_not_confirmed">
+        <item quantity="one">%2$s eingereiht, %1$d nicht bestätigt</item>
+        <item quantity="other">%2$s eingereiht, %1$d nicht bestätigt</item>
+    </plurals>
+    <plurals name="search_result_not_sent">
+        <item quantity="one">%2$s eingereiht, %1$d nicht gesendet</item>
+        <item quantity="other">%2$s eingereiht, %1$d nicht gesendet</item>
+    </plurals>
+    <string name="search_result_nothing_queued">Nichts wurde eingereiht</string>
+    <plurals name="search_result_only_needs_source">
+        <item quantity="one">%1$d braucht eine Quelle</item>
+        <item quantity="other">%1$d brauchen eine Quelle</item>
+    </plurals>
+    <plurals name="search_result_only_not_confirmed">
+        <item quantity="one">%1$d nicht bestätigt</item>
+        <item quantity="other">%1$d nicht bestätigt</item>
+    </plurals>
+    <plurals name="search_result_only_not_sent">
+        <item quantity="one">%1$d nicht gesendet</item>
+        <item quantity="other">%1$d nicht gesendet</item>
+    </plurals>
+    <string name="search_retry_n">Erneut senden (%1$s)</string>
+    <string name="search_source_no_answer">Keine Antwort</string>
+    <plurals name="search_sources_unavailable">
+        <item quantity="one">%1$s ist nicht erreichbar</item>
+        <item quantity="other">%1$s sind nicht erreichbar</item>
+    </plurals>
+    <string name="search_state_already_downloading">Lädt bereits</string>
+    <string name="search_state_busy">Ausgelastet</string>
+    <string name="search_state_not_confirmed">Nicht bestätigt</string>
+    <string name="search_state_not_sent">Nicht gesendet</string>
+    <string name="search_state_not_shared">Nicht mehr geteilt</string>
     <string name="settings_advanced_changed">Geänderte Einstellungen anzeigen</string>
     <string name="settings_advanced_mixes">Entdecken-Mixe</string>
     <string name="settings_advanced_queue">Warteschlange und Radio</string>

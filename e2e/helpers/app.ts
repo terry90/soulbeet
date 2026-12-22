@@ -298,6 +298,30 @@ export async function searchTrackSources(row: Locator, options?: { tap?: boolean
   }
 }
 
+/** The heading of the page that lists the sources of an album or a song. */
+export function downloadOptions(page: Page): Locator {
+  return page.getByRole('heading', { name: 'Download options', exact: true });
+}
+
+/** The cards of the sources from `service`, the best first. */
+export function sourceCards(page: Page, service: string): Locator {
+  return page.getByTestId('source').filter({ hasText: service });
+}
+
+/** Ticks every song of `source`, which is opened first, and downloads them. */
+export async function downloadSource(page: Page, source: Locator): Promise<void> {
+  const head = source.locator('button[aria-expanded]').first();
+  if ((await head.getAttribute('aria-expanded')) === 'false') {
+    await head.click();
+  }
+  // A source with one song has no box for all of them.
+  await source.getByRole('checkbox').first().click();
+  await page
+    .getByTestId('download-bar')
+    .getByRole('button', { name: /^Download \(\d+\)$/ })
+    .click();
+}
+
 /** Opens the status line under the search bar, which lists each service. */
 export async function openServiceStatus(page: Page): Promise<void> {
   await openSoulseekSearch(page);

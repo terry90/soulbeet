@@ -29,9 +29,9 @@
   "modal.dismiss_notification": "Dismiss notification",
   "modal.undo": "Undo",
   "modal.ok": "OK",
-  "modal.select_all": "Select All",
-  "modal.deselect_all": "Deselect All",
-  "modal.clear_all": "Clear All",
+  "modal.select_all": "Select all",
+  "modal.deselect_all": "Deselect all",
+  "modal.clear_all": "Clear all",
   "modal.select_deselect_all": "Select / Deselect All",
   "modal.search_selected": "SEARCH SELECTED",
   "modal.show_label": "Show {label}",
@@ -567,7 +567,7 @@
   "care.backfill_desc": "Fill in missing album covers and synced lyrics gently in the background without moving files or changing ratings.",
   "care.previewing": "Previewing...",
   "care.preview_changes": "Preview Changes",
-  "care.starting": "Starting...",
+  "care.starting": "Starting…",
   "care.fill_missing_btn": "Fill Missing Art & Lyrics",
   "care.choose_art_or_lyrics": "Choose Cover Art, Synced Lyrics, or both.",
   "care.started_backfill_toast": "Started filling missing cover art and lyrics.",
@@ -995,20 +995,6 @@
   "downloads.picker_title_req": "Title (required)",
   "downloads.picker_album_opt": "Album (optional)",
   "search.sources_btn": "Search sources",
-  "search.direct_escape_toggle": "Didn't find it? Search sources directly",
-  "search.direct_escape_heading": "Search download sources directly",
-  "search.direct_artist_aria": "Direct search artist",
-  "search.track_title_placeholder": "Track title",
-  "search.direct_title_aria": "Direct search title",
-  "search.showing_releases": {
-    "one": "Showing {count} release.",
-    "other": "Showing {count} releases."
-  },
-  "search.left_out_albums": " Add a title to search the albums and EPs left out.",
-  "search.left_out_singles": " For the singles left out, search their songs as tracks.",
-  "search.show_albums_by_aria": "Show albums by {artist}",
-  "search.albums_by": "Albums by {artist}",
-  "search.other_artists_as": "Other artists known as {name}:",
   "search.other_artists_named": "Other artists named {name}",
   "search.other_matching_artists": "Other matching artists",
   "search.download_aria": "Download",
@@ -1017,36 +1003,111 @@
   "search.auto_download_title": "Auto-download",
   "search.sort_recommended": "Recommended",
   "search.sort_fastest": "Fastest",
-  "search.sort_most_tracks": "Most Tracks",
-  "search.sort_free_slot": "Free Slot",
+  "search.sort_most_tracks": "Most tracks",
+  "search.sort_free_slot": "Free slot",
   "search.coverage_of_tracks": {
     "one": "{found}/{count} track",
     "other": "{found}/{count} tracks"
-  },
-  "search.coverage_incomplete": {
-    "one": "{found}/{count} track · Incomplete",
-    "other": "{found}/{count} tracks · Incomplete"
   },
   "search.best_match": "Best match",
   "search.free_slot": "Free slot",
   "search.queue_pos": "Queue: {pos}",
   "search.source_page": "Source page",
   "search.lossy_from": "Lossy, from {name}",
-  "search.all_results_n": "All Results ({count})",
-  "search.all_sources_n": "All Sources ({count})",
-  "search.download_options": "Download Options",
+  "search.download_options": "Download options",
+  "search.filters": "Filters",
+  "search.filters_active": "Filters, {n} active",
+  "search.sources_unavailable": {
+    "one": "{names} is unavailable",
+    "other": "{names} are unavailable"
+  },
+  "search.source_no_answer": "Did not answer",
+  "search.state_not_shared": "Not shared",
+  "search.state_busy": "Busy",
+  "search.state_not_sent": "Not sent",
+  "search.state_not_confirmed": "Couldn’t confirm",
+  "search.state_already_downloading": "Already downloading",
+  "search.choose_other_source": "Choose another source",
+  "search.retry_n": "Retry {n}",
+  "search.result_needs_source": {
+    "one": "{queued} queued, {count} needs a source",
+    "other": "{queued} queued, {count} need a source"
+  },
+  "search.result_only_needs_source": {
+    "one": "{count} needs a source",
+    "other": "{count} need a source"
+  },
+  "search.result_not_sent": {
+    "one": "{queued} queued, {count} not sent",
+    "other": "{queued} queued, {count} not sent"
+  },
+  "search.result_only_not_sent": {
+    "one": "{count} not sent",
+    "other": "{count} not sent"
+  },
+  "search.result_not_confirmed": {
+    "one": "{queued} queued, {count} not confirmed",
+    "other": "{queued} queued, {count} not confirmed"
+  },
+  "search.result_only_not_confirmed": {
+    "one": "{count} not confirmed",
+    "other": "{count} not confirmed"
+  },
+  "search.result_nothing_queued": "Nothing was queued",
+  "search.reason_not_shared": "{title} is no longer shared.",
+  "search.reason_not_shared_n": {
+    "one": "{count} song is no longer shared.",
+    "other": "These {count} songs are no longer shared."
+  },
+  "search.reason_busy": "The source of {title} is busy.",
+  "search.reason_busy_n": {
+    "one": "The source of {count} song is busy.",
+    "other": "The source of these {count} songs is busy."
+  },
+  "search.reason_wait_seconds": {
+    "one": "Try again in {count} second.",
+    "other": "Try again in {count} seconds."
+  },
+  "search.reason_wait_minutes": {
+    "one": "Try again in {count} minute.",
+    "other": "Try again in {count} minutes."
+  },
+  "search.reason_on_its_way": "{title} may be on its way. Check Transfers before you send it again.",
+  "search.reason_on_its_way_n": {
+    "one": "{count} song may be on its way. Check Transfers before you send it again.",
+    "other": "These {count} songs may be on their way. Check Transfers before you send them again."
+  },
+  "search.reason_not_in_transfers": "{title} is not in Transfers. You can send it again.",
+  "search.reason_not_in_transfers_n": {
+    "one": "{count} song is not in Transfers. You can send it again.",
+    "other": "These {count} songs are not in Transfers. You can send them again."
+  },
+  "search.reason_other": "{title}: {message}.",
+  "search.reason_other_n": {
+    "one": "{count} song: {message}.",
+    "other": "{count} songs: {message}."
+  },
+  "search.for_song": "For {title}",
+  "search.for_songs": {
+    "one": "For {count} song",
+    "other": "For {count} songs"
+  },
+  "search.no_other_source_song": "No other source has this song",
+  "search.no_other_source_songs": "No other source has these songs",
+  "search.others_queued": {
+    "one": "The other song is queued.",
+    "other": "The other {count} songs are queued."
+  },
   "search.sort_sources_aria": "Sort sources",
   "search.sort_label": "Sort",
   "search.no_folder_download": "Choose a music folder in Settings > My Library before downloading.",
-  "search.searching_sources": "Searching enabled sources... Results appear as each backend responds.",
+  "search.searching_sources": "Searching sources…",
   "search.no_results_found": "No results found",
   "search.n_sources": {
     "one": "{count} source",
     "other": "{count} sources"
   },
-  "search.start_download": "Start download",
   "search.download_n": "Download ({count})",
-  "search.no_tracks_album": "No tracks found for this album.",
   "search.no_direct_source": "No enabled download source supports direct search.",
   "search.lossy_hidden_note": "Your download quality choice in Settings > My Library hides sources that only offer standard quality.",
   "search.already_downloading": {
@@ -1061,42 +1122,7 @@
     "one": "Queued \"{title}\" ({count} track) for download",
     "other": "Queued \"{title}\" ({count} tracks) for download"
   },
-  "search.queued_partial_fail": {
-    "one": "Queued {count} track, but failed on {failures}",
-    "other": "Queued {count} tracks, but failed on {failures}"
-  },
-  "search.running_partial_fail": {
-    "one": "{count} track already downloading, but failed on {failures}",
-    "other": "{count} tracks already downloading, but failed on {failures}"
-  },
-  "search.no_tracks_queued": "No tracks were queued for download",
-  "search.transfer_in_flight": "Transfer is already in flight on the download backend",
-  "search.enqueue_failed": "Download enqueue failed",
-  "search.backend_unanswered": {
-    "one": "Backend did not confirm enqueue for {count} track",
-    "other": "Backend did not confirm enqueue for {count} tracks"
-  },
-  "search.msg_n_tracks": {
-    "one": "{msg} ({count} track)",
-    "other": "{msg} ({count} tracks)"
-  },
-  "search.no_releases_mb": "No albums, EPs or singles by {artist} on MusicBrainz.",
-  "search.no_artist_mb": "No artist named “{name}” on MusicBrainz.",
-  "search.no_signals": "No signals found in the ether.",
-  "search.results_heading": "Search Results",
-  "search.bar_albums_placeholder": "Search albums",
-  "search.bar_tracks_placeholder": "Search tracks",
-  "search.bar_album_opt": "Album title (optional)",
-  "search.bar_track_opt": "Track title (optional)",
   "search.bar_aria": "Search music",
-  "search.bar_searching": "Searching",
-  "search.bar_by": "by",
-  "search.bar_artist_name": "Artist name",
-  "search.bar_remove_artist": "Remove artist filter",
-  "search.bar_add_artist": "Add artist filter",
-  "search.type_legend": "Search for",
-  "search.type_album": "Album",
-  "search.type_track": "Track",
   "search.toast_no_match": "No confident match for {name}.",
   "search.toast_lossy_only": "Only {backend} has {name}, and its files are lossy.",
   "search.toast_incomplete": {
@@ -1105,7 +1131,6 @@
   },
   "search.dismiss_notice": "Dismiss notice",
   "search.dismiss_error": "Dismiss error notice",
-  "search.inspect_album_for": "Inspect album for {title}",
   "search.pick_a_source": "Pick a source",
   "search.retry_acquire_play": "Retry Acquire & Play",
   "search.fans_count": {
@@ -1191,7 +1216,7 @@
   "search.no_catalog_for": "No catalog results found for “{query}”.",
   "search.auto_download_failed": "Could not auto-download {label}",
   "search.pick_source_title_case": "Pick Source",
-  "search.view_transfers": "View Transfers",
+  "search.view_transfers": "View transfers",
   "search.more_options_for": "More options for {title}",
   "search.more_options": "More options",
   "search.download_to_library": "Download to library",

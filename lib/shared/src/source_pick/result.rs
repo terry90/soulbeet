@@ -1,7 +1,8 @@
 //! What the bar says once the server answered.
 
-use super::answer::{Doubt, Help, RefusalReason, SongAnswer};
-use crate::failure::FailureCode;
+use super::answer::{read_answers, Doubt, Help, RefusalReason, SongAnswer};
+use crate::download::{DownloadableItem, QueuedDownload};
+use crate::failure::{Failure, FailureCode};
 use crate::transfers::TransferProblem;
 
 /// One song the server was asked for.
@@ -140,6 +141,26 @@ pub(super) fn result_of(songs: &[Answered]) -> Option<PickResult> {
             .count(),
         transfers: refused.len() < songs.len(),
     })
+}
+
+/// What the server did with a song sent alone, and why it is not on its way.
+pub fn answer_for_song(
+    item: &DownloadableItem,
+    answer: Result<&[QueuedDownload], Option<&Failure>>,
+) -> (SongAnswer, Option<Reason>) {
+    let answer = match answer {
+        Ok(lines) => read_answers(std::slice::from_ref(item), lines)[0],
+        Err(Some(failure)) => SongAnswer::of_refusal(failure),
+        Err(None) => SongAnswer::Unconfirmed(Doubt::NoAnswer),
+    };
+    let title = item.title.clone();
+    let wait = None;
+    let song = Answered {
+        title,
+        answer,
+        wait,
+    };
+    (answer, reasons_of(&[song]).pop())
 }
 
 fn reasons_of(songs: &[Answered]) -> Vec<Reason> {

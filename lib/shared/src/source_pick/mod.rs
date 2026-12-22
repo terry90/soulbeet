@@ -16,11 +16,13 @@ use crate::transfers::song_name;
 mod answer;
 mod facts;
 mod result;
+mod services;
 mod view;
 
 pub use answer::{Doubt, Help, Refusal, RefusalReason, SongAnswer};
-pub use facts::SourceSort;
-pub use result::{Heading, HeadingKind, PickResult, Reason, ReasonKind};
+pub use facts::{song_quality, SourceSort};
+pub use result::{answer_for_song, Heading, HeadingKind, PickResult, Reason, ReasonKind};
+pub use services::{services_to_ask, Asked, LeftOut};
 pub use view::{
     AllTicked, Filters, Missing, PickBar, PickCard, PickSong, PickView, Service, SongState,
 };
@@ -34,6 +36,13 @@ const TRANSFERS_GRACE_MS: i64 = 10_000;
 /// Two files of one song differ no more than this in length, as for the server's own choice of
 /// another source.
 const SAME_SONG_SECONDS: u32 = 30;
+
+/// Without an answer, and Transfers does not have it either.
+const LOST: SongAnswer = SongAnswer::Refused(Refusal {
+    reason: RefusalReason::NotInTransfers,
+    help: Help::Retry,
+    retry_after_seconds: None,
+});
 
 /// Whose search it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +75,10 @@ struct Found {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Search {
+    /// It ran, or a search the server made was opened.
+    asked: bool,
+    /// Which services to ask is not known yet.
+    preparing: bool,
     services: Vec<Searched>,
     found: Vec<Found>,
 }
@@ -106,6 +119,14 @@ impl Sent {
 
     fn is_accepted(&self) -> bool {
         self.answer().is_some_and(SongAnswer::is_accepted)
+    }
+
+    /// Nobody can say what became of it, so Transfers may.
+    fn may_be_listed(&self) -> bool {
+        !self.pending
+            && (self.answer()).is_some_and(|answer| {
+                matches!(answer, SongAnswer::Unconfirmed(_)) || answer == LOST
+            })
     }
 
     fn needs_other_source(&self) -> bool {
@@ -169,6 +190,7 @@ pub struct SourcePick {
     listed_before: HashSet<String>,
     other: Option<OtherSource>,
     folder_missing: bool,
+    left_out: Option<LeftOut>,
 }
 
 impl SourcePick {
@@ -180,6 +202,7 @@ impl SourcePick {
                 .add(search_id, facts::backend_id(&group).to_string(), group);
         }
         pick.page.services = pick.services_of(&pick.page.found);
+        pick.page.asked = true;
         pick
     }
 
@@ -201,6 +224,10 @@ impl SourcePick {
         self.folder_missing = missing;
     }
 
+    pub fn set_left_out(&mut self, left_out: Option<LeftOut>) {
+        self.left_out = left_out;
+    }
+
     // Searching
 
     fn search_mut(&mut self, whose: SearchFor) -> &mut Search {
@@ -210,15 +237,21 @@ impl SourcePick {
         }
     }
 
+    /// A search is about to start, once it is known whom to ask.
+    pub fn search_opened(&mut self, whose: SearchFor) {
+        self.search_mut(whose).preparing = true;
+    }
+
     /// `backends` are asked now, for the first time or again.
     pub fn search_started<'a>(
         &mut self,
         whose: SearchFor,
         backends: impl IntoIterator<Item = &'a str>,
     ) {
+        let search = self.search_mut(whose);
+        (search.asked, search.preparing) = (true, false);
         for backend in backends {
-            self.search_mut(whose)
-                .set_state(backend, SearchState::Running);
+            search.set_state(backend, SearchState::Running);
         }
     }
 
@@ -554,18 +587,8 @@ impl SourcePick {
         loaded: bool,
         now_ms: i64,
     ) -> bool {
-        let lost = SongAnswer::Refused(Refusal {
-            reason: RefusalReason::NotInTransfers,
-            help: Help::Retry,
-            retry_after_seconds: None,
-        });
         let open: Vec<usize> = (0..self.sent.len())
-            .filter(|&at| {
-                let song = &self.sent[at];
-                let answer = song.answer();
-                !song.pending
-                    && (matches!(answer, Some(SongAnswer::Unconfirmed(_))) || answer == Some(lost))
-            })
+            .filter(|&at| self.sent[at].may_be_listed())
             .collect();
         if open.is_empty() {
             return false;
@@ -587,7 +610,7 @@ impl SourcePick {
                 && loaded
                 && now_ms - last.answered_at_ms >= TRANSFERS_GRACE_MS
             {
-                lost
+                LOST
             } else {
                 continue;
             };
@@ -608,16 +631,16 @@ impl SourcePick {
         (same_file && (new || row.in_flight())) || (new && same_title())
     }
 
-    /// Whether a song waits for Transfers to say what became of it.
-    pub fn waits_for_transfers(&self) -> bool {
-        (self.sent.iter())
-            .any(|song| song.answer() == Some(SongAnswer::Unconfirmed(Doubt::NoAnswer)))
+    /// Whether the page still changes by itself: Transfers may tell what became of a song, or a
+    /// source is waited for.
+    pub fn waits(&self, now_ms: i64) -> bool {
+        (self.sent.iter()).any(|song| song.may_be_listed() || song.wait(now_ms).is_some())
     }
 
     // Another source
 
-    /// Looks for another source of the songs that need one. Says whether none of those found so
-    /// far has any, so that a search is needed.
+    /// Looks for another source of the songs that need one. Says whether to search for it, because
+    /// none of those found so far has any.
     pub fn choose_other_source(&mut self) -> bool {
         let songs: Vec<usize> = (0..self.sent.len())
             .filter(|&at| self.sent[at].needs_other_source())
@@ -632,7 +655,7 @@ impl SourcePick {
             touched: false,
         });
         self.choose_first_other_source();
-        self.cards().is_empty()
+        self.cards().is_empty() && !self.elsewhere.is_running()
     }
 
     /// The songs were chosen already, so the first source is ticked until the listener chooses.
@@ -730,16 +753,17 @@ impl SourcePick {
             None => &self.page,
         };
         let cards = self.cards();
-        let searching = search.is(SearchState::Running) || self.page.is(SearchState::Running);
+        let searching = search.is_running() || self.page.is_running();
         let nothing_found = !searching
             && match self.other {
                 Some(_) => cards.is_empty(),
-                None => self.page.found.is_empty() && !self.page.services.is_empty(),
+                None => self.page.found.is_empty() && self.page.asked,
             };
         PickView {
             other_source: self.other.as_ref().map(|other| self.missing(other)),
             searching,
             nothing_found,
+            left_out: self.left_out,
             sources: match self.other {
                 Some(_) => cards.len(),
                 None => self.page.found.len(),
@@ -910,8 +934,9 @@ impl SourcePick {
 }
 
 impl Search {
-    fn is(&self, state: SearchState) -> bool {
-        self.services.iter().any(|service| service.state == state)
+    fn is_running(&self) -> bool {
+        let running = |service: &Searched| service.state == SearchState::Running;
+        self.preparing || self.services.iter().any(running)
     }
 
     fn set_state(&mut self, backend: &str, state: SearchState) {
@@ -973,6 +998,12 @@ pub fn request_failure(status: u16, details: Option<&serde_json::Value>) -> Opti
             String::new(),
         ))
     })
+}
+
+/// The service a source is on, and the quality of its songs.
+pub fn source_about(group: &DownloadableGroup) -> String {
+    let service = backends::name(facts::backend_id(group));
+    format!("{service} · {}", facts::quality(group))
 }
 
 fn service_of(backend: &str) -> Service {

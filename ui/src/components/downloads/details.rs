@@ -24,9 +24,21 @@ pub struct RowDetails {
     pub size: Option<String>,
     pub speed: Option<String>,
     pub file: Option<String>,
+    /// Every file of a source to choose from.
+    pub files: Vec<SourceFile>,
+    /// The page of the source on its service's site.
+    pub page: Option<String>,
     pub kept_in: Option<String>,
     pub output: Option<String>,
     pub job_id: Option<String>,
+}
+
+/// A file as its source names it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SourceFile {
+    pub name: String,
+    /// Its length and size, as far as they are known.
+    pub about: String,
 }
 
 /// How the row ended, in the words of the server where it gave any.
@@ -97,6 +109,7 @@ pub(super) fn transfer_details(t: Translator, card: &TransferCard) -> RowDetails
         output: main.import_output.clone(),
         job_id: (main.job_id.clone())
             .or_else(|| card.rows.iter().find_map(|row| row.job_id.clone())),
+        ..RowDetails::default()
     }
 }
 
@@ -149,6 +162,25 @@ pub fn DetailsDialog(details: RowDetails, on_close: EventHandler) -> Element {
                                 }
                             }
                         }
+                    }
+                }
+                if !details.files.is_empty() {
+                    ul { class: "rounded-[10px] bg-beet-surface border border-beet-border-subtle divide-y divide-beet-border-subtle",
+                        for (nth, file) in details.files.into_iter().enumerate() {
+                            li { key: "{nth}", class: "flex flex-wrap justify-between gap-x-[12px] px-[14px] py-[10px]",
+                                span { class: "max-w-full text-beet-text-primary [overflow-wrap:anywhere]", "{file.name}" }
+                                span { class: "shrink-0 text-beet-text-secondary", "{file.about}" }
+                            }
+                        }
+                    }
+                }
+                if let Some(page) = details.page {
+                    a {
+                        href: "{page}",
+                        target: "_blank",
+                        rel: "noopener noreferrer",
+                        class: "-my-[12px] inline-flex items-center min-h-[44px] font-medium text-beet-accent-text hover:underline",
+                        "{t.search_source_page()}"
                     }
                 }
                 if let Some(output) = details.output {

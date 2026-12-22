@@ -195,7 +195,7 @@ fn note_text(t: Translator, note: TransferNote) -> String {
     }
 }
 
-fn problem_text(t: Translator, problem: TransferProblem) -> &'static str {
+pub(crate) fn problem_text(t: Translator, problem: TransferProblem) -> &'static str {
     match problem {
         TransferProblem::SourceOffline => t.downloads_problem_source_offline(),
         TransferProblem::SourceRefused => t.downloads_problem_source_refused(),

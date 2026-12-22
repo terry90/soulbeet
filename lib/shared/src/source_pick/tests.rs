@@ -256,9 +256,23 @@ fn a_service_that_did_not_answer_is_named_and_can_be_asked_again() {
 }
 
 #[test]
+fn a_search_that_could_ask_nobody_says_why() {
+    let mut pick = SourcePick::default();
+    pick.set_left_out(Some(LeftOut::Lossy));
+    pick.search_started(SearchFor::Page, []);
+    let view = pick.view(0);
+    assert_eq!(
+        (view.nothing_found, view.left_out),
+        (true, Some(LeftOut::Lossy))
+    );
+}
+
+#[test]
 fn nothing_found_is_only_said_when_the_search_is_over() {
     let mut pick = SourcePick::default();
-    assert!(!pick.view(0).nothing_found);
+    pick.search_opened(SearchFor::Page);
+    let view = pick.view(0);
+    assert!(view.searching && !view.nothing_found);
     pick.search_started(SearchFor::Page, [SOULSEEK]);
     assert!(!pick.view(0).nothing_found);
     pick.search_found(SearchFor::Page, SOULSEEK, "s", vec![], true);
@@ -391,6 +405,7 @@ fn retry_waits_as_long_as_the_source_asks() {
         (result(&pick, 30_000).wait, result(&pick, 30_000).retry),
         (None, 1)
     );
+    assert!(pick.waits(29_999) && !pick.waits(30_000));
     assert_eq!(pick.retry(30_000, []).len(), 1);
 }
 
@@ -659,6 +674,27 @@ fn nothing_is_sent_without_a_music_folder() {
 }
 
 #[test]
+fn a_song_sent_alone_has_the_same_reasons() {
+    let item = song("peer", "2");
+    let said = |status| {
+        let line = QueuedDownload {
+            id: item.id.clone(),
+            source: item.source.clone(),
+            item: item.id.clone(),
+            size: 0,
+            status,
+        };
+        answer_for_song(&item, Ok(&[line])).1
+    };
+    assert_eq!(said(EnqueueStatus::Enqueued), None);
+    assert_eq!(said(EnqueueStatus::AlreadyRunning), None);
+    assert_eq!(said(busy()), Some(reason(ReasonKind::Busy, "Song 2")));
+    let unsure = Some(reason(ReasonKind::MayBeOnItsWay, "Song 2"));
+    assert_eq!(answer_for_song(&item, Ok(&[])).1, unsure);
+    assert_eq!(answer_for_song(&item, Err(None)).1, unsure);
+}
+
+#[test]
 fn the_error_of_a_request_is_read_from_what_the_server_sent() {
     let sent = Failure::new(
         FailureCode::ImporterBroken,
@@ -700,7 +736,7 @@ fn the_quality_line_reads_the_files_facts() {
             mp3(item);
             item.facts.bitrate_kbps = Some(320);
         }),
-        "MP3 320k"
+        "MP3 320"
     );
     assert_eq!(
         label(&|item| {
@@ -708,7 +744,7 @@ fn the_quality_line_reads_the_files_facts() {
             let facts = &mut item.facts.backend_facts;
             facts.insert("estimated_kbps".into(), 130.into());
         }),
-        "OPUS ~130k"
+        "OPUS ~130"
     );
 }
 
