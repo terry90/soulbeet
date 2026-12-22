@@ -22,6 +22,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTouchHeightIsEqualTo
@@ -31,7 +32,9 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
@@ -40,6 +43,7 @@ import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
@@ -128,6 +132,7 @@ class PlaylistImportSheetTest {
                     onAddOwnedTrackToQueue = {}, onAddTrackToLibrary = {},
                     playlistImport = PlaylistImportActions(
                         editLink = { state.value = state.value.copy(isEditingLink = true, review = null) },
+                        readLink = { state.value = state.value.copy(isEditingLink = false, isResolving = true) },
                         rename = { review = review.rename(it) },
                         toggle = { review = review.toggle(it) },
                         toggleAll = { review = review.toggleAll() },
@@ -506,6 +511,69 @@ class PlaylistImportSheetTest {
             review = review.toggle(4).retried(Result.failure(PlaylistImportException(ImportFailure.GONE)))
         }
         compose.onNodeWithText("1 song couldn't start").assertIsFocused()
+    }
+
+    /** The name was edited and the songs scrolled, so the title is a row out of sight. */
+    private fun backInALowSheetGoesToTheLink() {
+        showReview()
+        compose.onNode(hasSetTextAction()).performTextInput("Late ")
+        list().performScrollToNode(hasText("Cold Frame"))
+        systemBack()
+        assertTrue("the link", state.value.isEditingLink)
+        compose.onNode(hasText(words(R.string.android_share_send_to)) and isHeading()).assertIsDisplayed().assertIsFocused()
+    }
+
+    @Test @Config(sdk = [34], qualifiers = "en-w640dp-h360dp-land-xhdpi")
+    fun backInALowSheet() = backInALowSheetGoesToTheLink()
+
+    @Test @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi", fontScale = 2f)
+    fun backInLargeGermanText() = backInALowSheetGoesToTheLink()
+
+    @Test @Config(sdk = [34], qualifiers = "ru-w360dp-h640dp-xhdpi", fontScale = 2f)
+    fun backInLargeRussianText() = backInALowSheetGoesToTheLink()
+
+    @Test @Config(sdk = [34], qualifiers = "en-w844dp-h190dp-land-xhdpi")
+    fun goOnTheKeyboardReadsTheLinkBelowTheKeptLine() {
+        show(ShareCaptureUiState(isOpen = true, isImport = true, isEditingLink = true, kept = kept, offered = kept, rawText = "https://example.com/1"))
+        list().performScrollToNode(hasSetTextAction())
+        compose.onNode(hasSetTextAction()).performImeAction()
+        compose.waitForIdle()
+        assertTrue("the link is read", state.value.isResolving)
+        compose.onNode(hasText("Import Playlist") and isHeading()).assertIsDisplayed().assertIsFocused()
+    }
+
+    /** What a sheet of the given height shows once it is built again, as when the phone is turned. */
+    private fun builtAgain(review: PlaylistReviewUi, height: Dp, meanwhile: PlaylistReviewUi = review) {
+        // Not states: the sheet that goes sees nothing of the change.
+        var room = 700.dp
+        var shown = review
+        val phone = StateRestorationTester(compose)
+        phone.setContent {
+            SoulbeetTheme {
+                Column(Modifier.height(room)) {
+                    PlaylistImportContent(ShareCaptureUiState(isOpen = true, review = shown), PlaylistImportActions(), {})
+                }
+            }
+        }
+        compose.waitForIdle()
+        room = height
+        shown = meanwhile
+        phone.emulateSavedInstanceStateRestore()
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun aTurnedPhoneShowsTheTitleAgainAndLeavesTheFocusAlone() {
+        builtAgain(PlaylistReviewUi(collection, hasFolder = true), height = 300.dp)
+        compose.onNode(hasText("Send to Soulbeet") and isHeading()).assertIsDisplayed().assertIsNotFocused()
+        button("Back").assertIsDisplayed()
+    }
+
+    @Test
+    fun anAnswerThatCameWhileThePhoneWasTurnedTakesTheFocus() {
+        builtAgain(PlaylistReviewUi(collection, hasFolder = true).importing("one")!!, height = 300.dp, meanwhile = imported())
+        compose.onNode(hasText("8 of 9 songs added or queued") and isHeading()).assertIsDisplayed().assertIsFocused()
+        compose.onNode(hasText("Night Garden Radio") and isHeading()).assertIsDisplayed()
     }
 
     @Test

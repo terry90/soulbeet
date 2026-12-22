@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -45,6 +46,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -100,6 +102,7 @@ import org.soulbeet.app.data.SharePreviewTrackUi
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.ui.components.ChangingWords
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 
 /** What a listener can do in a playlist import. */
 data class PlaylistImportActions(
@@ -193,10 +196,17 @@ internal fun ColumnScope.PlaylistImportContent(
     val place = placeOf(state)
     val titleFocus = remember { FocusRequester() }
     val resultFocus = remember { FocusRequester() }
+    val list = rememberLazyListState()
+    // Not taken again when the phone was turned.
+    var reached by rememberSaveable { mutableStateOf<Place?>(null) }
     LaunchedEffect(place) {
-        // The list lays out its first rows in the frame after this one.
+        if (place == reached) return@LaunchedEffect
+        // In a low sheet the title is a row of the list, and only a row in sight can take the focus.
+        list.scrollToItem(0)
         withFrameNanos {}
-        (if (place == Place.LINK || place == Place.SONGS) titleFocus else resultFocus).requestFocus()
+        val heading = if (place == Place.LINK || place == Place.SONGS) titleFocus else resultFocus
+        if (!heading.requestFocusIfPresent()) titleFocus.requestFocusIfPresent()
+        reached = place
     }
     BoxWithConstraints(Modifier.weight(1f, fill = !state.isEditingLink)) {
         val textScale = LocalDensity.current.fontScale
@@ -230,11 +240,11 @@ internal fun ColumnScope.PlaylistImportContent(
         }
         Column(Modifier.fillMaxWidth()) {
             if (!short) head()
-            LazyColumn(modifier = Modifier.weight(1f, fill = !state.isEditingLink)) {
+            LazyColumn(Modifier.weight(1f, fill = !state.isEditingLink), list) {
                 if (short) item(key = "head") { head() }
-                item(key = "above") { Spacer(Modifier.height(if (place == Place.LINK) 16.dp else 0.dp)) }
                 when (place) {
                     Place.LINK -> {
+                        item(key = "above") { Spacer(Modifier.height(16.dp)) }
                         state.offered?.let { line(key = "kept") { KeptLine(state.kept, it, actions) } }
                         line(key = "link") { LinkField(state, actions) }
                     }
