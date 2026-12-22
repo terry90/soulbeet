@@ -53,6 +53,7 @@ import org.soulbeet.app.data.DiscardReviewUiState
 import org.soulbeet.app.data.DiscoverStudioMode
 import org.soulbeet.app.data.DiscoveryCacheStore
 import org.soulbeet.app.data.DiscoveryProgressUi
+import org.soulbeet.app.data.FailedSignIn
 import org.soulbeet.app.data.FavoriteEraPortraitUi
 import org.soulbeet.app.data.HourWindowUi
 import org.soulbeet.app.data.IncomingRoute
@@ -74,6 +75,8 @@ import org.soulbeet.app.data.ShareController
 import org.soulbeet.app.data.ShareNotificationManager
 import org.soulbeet.app.data.ShareNotificationStateStore
 import org.soulbeet.app.data.ShareNotificationWorkScheduler
+import org.soulbeet.app.data.SignInFailure
+import org.soulbeet.app.data.SignInPlace
 import org.soulbeet.app.data.SimilarLibraryTrackUi
 import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
@@ -636,8 +639,9 @@ data class AppUiState(
     val isCompletingInitialSync: Boolean = false,
     val config: PersistedAppConfig = PersistedAppConfig(),
     val liveWeatherLocationEnabled: Boolean = false,
-    val isConnecting: Boolean = false,
-    val connectError: String? = null,
+    /** The button whose sign-in is being set up. */
+    val connecting: SignInPlace? = null,
+    val failedSignIn: FailedSignIn? = null,
     val selectedTab: AppTab = AppTab.HOME,
     val playback: MediaPlaybackUiState = MediaPlaybackUiState(),
     val playbackOrigin: PlaybackOrigin = PlaybackOrigin.UnknownExternal,
@@ -1115,6 +1119,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val cachePolicyMutex = Mutex()
     private val sessionGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private val signInAttempts = java.util.concurrent.atomic.AtomicInteger(0)
     private var resumeJob: Job? = null
     private val resumeRevision = java.util.concurrent.atomic.AtomicLong()
 
@@ -1803,17 +1808,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Onboarding & Session Connection (Verify BEFORE Persisting!)
     // =========================================================================
 
-    fun connectWithPassword(serverUrl: String, username: String, password: String) {
-        if (serverUrl.isBlank() || username.isBlank() || password.isEmpty()) {
-            _uiState.update { it.copy(connectError = "Server URL, username, and password are required.") }
+    private fun beginSignIn(place: SignInPlace) {
+        _uiState.update { it.copy(connecting = place, failedSignIn = null) }
+    }
+
+    private fun signInFailed(place: SignInPlace, failure: SignInFailure) {
+        if (place == SignInPlace.PAIRING) {
+            devicePairingController.sessionFailed(failure)
+            _uiState.update { it.copy(connecting = null) }
             return
         }
+        val failed = FailedSignIn(place, failure, attempt = signInAttempts.incrementAndGet())
+        _uiState.update { it.copy(connecting = null, failedSignIn = failed) }
+    }
+
+    fun connectWithPassword(serverUrl: String, username: String, password: String) {
+        if (_uiState.value.connecting != null) return
+        beginSignIn(SignInPlace.PASSWORD)
         viewModelScope.launch {
-            _uiState.update { it.copy(isConnecting = true, connectError = null) }
-            val loginResult = apiClient.login(serverUrl, username, password)
-            loginResult.fold(
+            apiClient.login(serverUrl, username, password).fold(
                 onSuccess = { login ->
                     completeSessionSetup(
+                        place = SignInPlace.PASSWORD,
                         serverUrl = SoulbeetApiClient.normalizeBaseUrl(serverUrl),
                         authKind = login.authKind,
                         authToken = login.token,
@@ -1821,32 +1837,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         role = login.role,
                     )
                 },
-                onFailure = { err ->
-                    _uiState.update {
-                        it.copy(
-                            isConnecting = false,
-                            connectError = err.localizedMessage ?: "Unable to connect to server",
-                        )
-                    }
-                },
+                onFailure = { signInFailed(SignInPlace.PASSWORD, SignInFailure.of(it)) },
             )
         }
     }
 
     fun connectWithToken(serverUrl: String, rawToken: String, isBearer: Boolean) {
+        if (_uiState.value.connecting != null) return
         val parsed = SoulbeetApiClient.parseTokenInput(rawToken, defaultIsBearer = isBearer)
-        if (serverUrl.isBlank() || parsed.token.isBlank()) {
-            _uiState.update { it.copy(connectError = "Server URL and token are required.") }
+        val normalized = runCatching { SoulbeetApiClient.normalizeBaseUrl(serverUrl) }.getOrNull()
+        if (normalized == null || parsed.token.isBlank()) {
+            val failure = if (normalized == null) SignInFailure.Address else SignInFailure.Key
+            signInFailed(SignInPlace.KEY, failure)
             return
         }
+        beginSignIn(SignInPlace.KEY)
         viewModelScope.launch {
-            _uiState.update { it.copy(isConnecting = true, connectError = null) }
-            val normalized = runCatching { SoulbeetApiClient.normalizeBaseUrl(serverUrl) }
-                .getOrElse { err ->
-                    _uiState.update { it.copy(isConnecting = false, connectError = err.localizedMessage) }
-                    return@launch
-                }
             completeSessionSetup(
+                place = SignInPlace.KEY,
                 serverUrl = normalized,
                 authKind = parsed.authKind,
                 authToken = parsed.token,
@@ -1860,6 +1868,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * invalid token or unreachable server never locks the user past OnboardingScreen.
      */
     private suspend fun completeSessionSetup(
+        place: SignInPlace,
         serverUrl: String,
         authKind: StoredAuthKind,
         authToken: String,
@@ -1962,11 +1971,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         config = savedConfig,
-                        isConnecting = false,
-                        connectError = null,
+                        connecting = null,
+                        failedSignIn = null,
                         isSyncing = true,
                     )
                 }
+                devicePairingController.closeSheet()
                 val syncSucceeded = withContext(Dispatchers.IO) {
                     pushWeatherCoordinatesToCore(core, savedConfig)
                     runCatching { SoulbeetWorkScheduler.syncLibrary(appContext, core) }.isSuccess
@@ -2023,14 +2033,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
-            _uiState.update {
-                it.copy(
-                    isConnecting = false,
-                    isSyncing = false,
-                    isCompletingInitialSync = false,
-                    connectError = e.localizedMessage ?: "Connection bootstrap failed",
-                )
+            android.util.Log.w("SoulbeetSignIn", "Session setup failed: ${e.javaClass.simpleName}")
+            _uiState.update { it.copy(isSyncing = false, isCompletingInitialSync = false) }
+            val failure = when (val failure = SignInFailure.of(e)) {
+                // No password was checked here, so none is blamed.
+                SignInFailure.Credentials, SignInFailure.Refused ->
+                    if (place == SignInPlace.KEY) SignInFailure.Key else SignInFailure.Unavailable
+                else -> failure
             }
+            signInFailed(place, failure)
         }
     }
 
@@ -4663,9 +4674,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         returnedState = route.state,
                         deviceName = deviceName,
                     )
-                    result.onSuccess { (serverUrl, exchange) ->
-                        finishNativeAuthExchange(serverUrl, exchange)
-                    }
+                    result.fold(
+                        onSuccess = { (serverUrl, exchange) ->
+                            finishNativeAuthExchange(SignInPlace.BROWSER, serverUrl, exchange)
+                        },
+                        onFailure = { signInFailed(SignInPlace.BROWSER, SignInFailure.of(it)) },
+                    )
                 }
             }
 
@@ -4726,7 +4740,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 deviceName = deviceName,
             ) ?: return@launch
             outcome.onSuccess { (serverUrl, exchange) ->
-                finishNativeAuthExchange(serverUrl, exchange)
+                finishNativeAuthExchange(SignInPlace.PAIRING, serverUrl, exchange)
             }
         }
     }
@@ -4736,7 +4750,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val deviceName = prefsStore.getSnapshot().deviceName
             val outcome = devicePairingController.confirmCleartextRedemption(deviceName) ?: return@launch
             outcome.onSuccess { (serverUrl, exchange) ->
-                finishNativeAuthExchange(serverUrl, exchange)
+                finishNativeAuthExchange(SignInPlace.PAIRING, serverUrl, exchange)
             }
         }
     }
@@ -4752,7 +4766,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 deviceName = deviceName,
             )
             outcome.onSuccess { (resolvedServerUrl, exchange) ->
-                finishNativeAuthExchange(resolvedServerUrl, exchange)
+                finishNativeAuthExchange(SignInPlace.PAIRING, resolvedServerUrl, exchange)
             }
         }
     }
@@ -4763,29 +4777,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun startNativeSsoSignIn(serverUrl: String, onLaunchUrl: (String) -> Unit) {
+    fun retrySignInOptions(serverUrl: String) {
         viewModelScope.launch {
-            nativeOidcController.startSignIn(serverUrl).onSuccess { loginUrl ->
-                onLaunchUrl(loginUrl)
-            }
+            nativeOidcController.probeServerOptions(serverUrl, retry = true)
+        }
+    }
+
+    fun startNativeSsoSignIn(serverUrl: String, onLaunchUrl: (String) -> Unit) {
+        _uiState.update { it.copy(failedSignIn = null) }
+        viewModelScope.launch {
+            nativeOidcController.startSignIn(serverUrl).fold(
+                onSuccess = onLaunchUrl,
+                onFailure = { signInFailed(SignInPlace.BROWSER, SignInFailure.of(it)) },
+            )
         }
     }
 
     private suspend fun finishNativeAuthExchange(
+        place: SignInPlace,
         serverUrl: String,
         exchange: NativeAuthExchangeResult,
     ) {
-        if (exchange.passwordChangeRequired) {
-            _uiState.update {
-                it.copy(
-                    isConnecting = false,
-                    connectError = "Please sign in on the web first to update your password, then try connecting this phone again.",
-                )
-            }
-            return
-        }
-        _uiState.update { it.copy(isConnecting = true, connectError = null) }
+        beginSignIn(place)
         completeSessionSetup(
+            place = place,
             serverUrl = serverUrl,
             authKind = exchange.authKind,
             authToken = exchange.authToken,

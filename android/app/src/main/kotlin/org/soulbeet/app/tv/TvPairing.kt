@@ -71,17 +71,19 @@ import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.R
 import org.soulbeet.app.data.DevicePairingController.Companion.CROCKFORD_ALPHABET
 import org.soulbeet.app.data.DevicePairingController.Companion.MANUAL_CODE_LEN
+import org.soulbeet.app.data.SignInFailure
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.OneCell
 import org.soulbeet.app.ui.screens.isCleartextNonPrivateUrl
 
 @Composable
 internal fun TvPairing(viewModel: MainViewModel, state: AppUiState) {
     val pairing by viewModel.pairingState.collectAsStateWithLifecycle()
     TvPairingContent(
-        busy = pairing.isRedeeming || state.isConnecting || state.isCompletingInitialSync,
-        failed = pairing.error != null || state.connectError != null,
+        busy = pairing.isRedeeming || state.connecting != null || state.isCompletingInitialSync,
+        failure = pairing.failure,
         onLink = viewModel::redeemManualPairingCode,
     )
 }
@@ -99,7 +101,7 @@ internal fun tvServerAddress(raw: String): String? {
 }
 
 @Composable
-internal fun TvPairingContent(busy: Boolean, failed: Boolean, onLink: (String, String) -> Unit) {
+internal fun TvPairingContent(busy: Boolean, failure: SignInFailure?, onLink: (String, String) -> Unit) {
     var address by remember { mutableStateOf("") }
     var enteringCode by remember { mutableStateOf(false) }
     var attempted by remember { mutableStateOf(false) }
@@ -118,10 +120,6 @@ internal fun TvPairingContent(busy: Boolean, failed: Boolean, onLink: (String, S
         val body = if (compact) type.body else type.body.copy(fontSize = 19.sp, lineHeight = 27.sp)
         val gap = if (compact) 10.dp else 22.dp
         when {
-            busy -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                CircularProgressIndicator(Modifier.size(24.dp), color = colors.leafSolid)
-                Text(stringResource(R.string.android_common_loading), style = type.titleMd, color = colors.textPrimary)
-            }
             !enteringCode -> ServerAddress(
                 address = address,
                 compact = compact,
@@ -145,20 +143,13 @@ internal fun TvPairingContent(busy: Boolean, failed: Boolean, onLink: (String, S
                             Text(stringResource(R.string.android_tv_link_steps), color = colors.textSecondary, style = body)
                             Text(stringResource(R.string.android_tv_link_code), color = colors.textSecondary, style = body)
                         }
-                        if (attempted && failed) {
-                            Text(
-                                stringResource(R.string.android_tv_link_error),
-                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                                style = type.body,
-                                color = colors.crimsonText,
-                            )
-                        } else {
-                            Text(stringResource(R.string.android_tv_link_expiry), color = colors.textSecondary, style = type.body)
-                        }
+                        LinkStatus(busy = busy, failure = failure.takeIf { attempted })
                     }
                     TvPairingKeypad(
                         modifier = Modifier.weight(1.12f),
                         compact = compact,
+                        busy = busy,
+                        failure = failure.takeIf { attempted },
                         onEdit = { attempted = false },
                         onSubmit = { code ->
                             attempted = true
@@ -170,6 +161,45 @@ internal fun TvPairingContent(busy: Boolean, failed: Boolean, onLink: (String, S
         }
     }
 }
+
+/** How long a code lasts, how the linking goes or why it failed, all in the room of the longest. */
+@Composable
+private fun LinkStatus(busy: Boolean, failure: SignInFailure?) {
+    val colors = LocalSoulbeetColors.current
+    val style = LocalSoulbeetTypography.current.body
+    val expiry = stringResource(R.string.android_tv_link_expiry)
+    val failures = listOf(
+        SignInFailure.CodeRefused,
+        SignInFailure.NoAnswer,
+        SignInFailure.Unavailable,
+        SignInFailure.Refused,
+        SignInFailure.DefaultPasswordToPair,
+        SignInFailure.Wait(59),
+        SignInFailure.Wait(900),
+        SignInFailure.Wait(null),
+    )
+    OneCell(
+        others = {
+            Text(expiry, style = style)
+            failures.forEach { Text(it.onTv(), style = style) }
+        },
+        contentAlignment = Alignment.TopStart,
+        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+    ) {
+        when {
+            busy -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                CircularProgressIndicator(Modifier.size(20.dp), color = colors.leafSolid, strokeWidth = 2.dp)
+                Text(stringResource(R.string.android_common_loading), style = style, color = colors.textPrimary)
+            }
+            failure != null -> Text(failure.onTv(), style = style, color = colors.crimsonText)
+            else -> Text(expiry, style = style, color = colors.textSecondary)
+        }
+    }
+}
+
+@Composable
+private fun SignInFailure.onTv(): String =
+    if (this == SignInFailure.CodeRefused) stringResource(R.string.android_tv_link_error) else message()
 
 @Composable
 private fun ServerAddress(
@@ -246,10 +276,21 @@ private fun ServerAddress(
             ),
             keyboardActions = KeyboardActions(onNext = { advance() }),
         )
-        if (invalid) {
-            Text(stringResource(R.string.android_tv_invalid_address), color = colors.crimsonText, style = type.body)
-        } else if (isCleartextNonPrivateUrl(address)) {
-            Text(stringResource(R.string.android_onboarding_http_warning), color = colors.gold, style = type.body)
+        val invalidAddress = stringResource(R.string.android_tv_invalid_address)
+        val httpWarning = stringResource(R.string.android_onboarding_http_warning)
+        OneCell(
+            others = {
+                Text(invalidAddress, style = type.body)
+                Text(httpWarning, style = type.body)
+            },
+            contentAlignment = Alignment.TopStart,
+            modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+        ) {
+            if (invalid) {
+                Text(invalidAddress, color = colors.crimsonText, style = type.body)
+            } else if (isCleartextNonPrivateUrl(address)) {
+                Text(httpWarning, color = colors.gold, style = type.body)
+            }
         }
         TvAction(
             label = stringResource(R.string.android_tv_continue),
@@ -264,6 +305,8 @@ private fun ServerAddress(
 private fun TvPairingKeypad(
     modifier: Modifier,
     compact: Boolean,
+    busy: Boolean,
+    failure: SignInFailure?,
     onEdit: () -> Unit,
     onSubmit: (String) -> Unit,
 ) {
@@ -275,14 +318,17 @@ private fun TvPairingKeypad(
     val gap = if (compact) 4.dp else 8.dp
     val complete = code.length == MANUAL_CODE_LEN
     fun change(value: String) {
-        if (value.length > MANUAL_CODE_LEN) return
+        if (busy || value.length > MANUAL_CODE_LEN) return
         code = value
         onEdit()
     }
     fun submit() {
-        if (code.length != MANUAL_CODE_LEN) return
+        if (busy || code.length != MANUAL_CODE_LEN) return
         onSubmit(code)
-        code = ""
+    }
+    // A refused code is used up. After any other failure the same one can be sent again.
+    LaunchedEffect(busy, failure) {
+        if (!busy && failure == SignInFailure.CodeRefused) code = ""
     }
     LaunchedEffect(complete) {
         if (complete) link.requestFocus() else first.requestFocus()
@@ -316,7 +362,7 @@ private fun TvPairingKeypad(
                 ) {
                     val size = if (compact) 20.sp else 32.sp
                     Text(
-                        code.getOrNull(i)?.toString().orEmpty(),
+                        code.getOrNull(i)?.toString() ?: " ",
                         style = type.monoSm.copy(fontSize = size, lineHeight = size * 1.25f),
                         color = colors.textPrimary,
                         maxLines = 1,
@@ -344,7 +390,8 @@ private fun TvPairingKeypad(
                 Icon(Icons.AutoMirrored.Outlined.Backspace, stringResource(R.string.android_tv_erase))
             }
             PairingKey(button.weight(3f).focusRequester(link), ::submit, enabled = complete) {
-                Text(stringResource(R.string.android_tv_link), style = type.titleMd)
+                val again = failure != null && !busy && complete
+                Text(stringResource(if (again) R.string.auth_try_again else R.string.android_tv_link), style = type.titleMd)
                 Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null)
             }
         }
