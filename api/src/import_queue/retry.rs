@@ -182,6 +182,14 @@ impl Held {
     }
 }
 
+/// A kept import whose files were read, still kept for as long as `unchanged` is held.
+struct Reviewed<'a> {
+    held: Held,
+    files: Vec<PathBuf>,
+    preview: DiscardPreview,
+    unchanged: tokio::sync::MutexGuard<'a, ()>,
+}
+
 /// Each of `files` as its person knows it, below the folder all of `among` share.
 fn names(files: &[PathBuf], among: &[PathBuf]) -> Vec<String> {
     let shared = among.first().and_then(|first| {
@@ -770,7 +778,7 @@ impl ImportQueue {
         user: &UserId,
         key: RetryKey<'_>,
     ) -> Result<DiscardPreview, ImportRefusal> {
-        Ok(self.held_by(user, key)?.review(user).await.1)
+        Ok(self.review(user, key).await?.preview)
     }
 
     /// `discard_by`, only of what the person confirmed: while `scope` is still the one
@@ -781,26 +789,17 @@ impl ImportQueue {
         key: RetryKey<'_>,
         scope: &str,
     ) -> Result<DiscardOutcome, ImportRefusal> {
-        let held = self.held_by(user, key)?;
-        let (files, preview) = held.review(user).await;
+        let Reviewed {
+            held,
+            files,
+            preview,
+            unchanged,
+        } = self.review(user, key).await?;
         if preview.scope != scope {
             return Ok(DiscardOutcome::Changed(preview));
         }
-        let changed = {
-            let _emit = self.shared.emit_lock.lock().await;
-            // The files were read outside the lock.
-            let now = self.held_by(user, key)?;
-            match now.is(&held) {
-                true => {
-                    self.stop(user, key, &held).await?;
-                    None
-                }
-                false => Some(now),
-            }
-        };
-        if let Some(now) = changed {
-            return Ok(DiscardOutcome::Changed(now.review(user).await.1));
-        }
+        self.stop(user, key, &held).await?;
+        drop(unchanged);
         let left: Vec<PathBuf> = (self.delete_downloads(&held.job, &files).await)
             .into_iter()
             .map(|file| file.path)
@@ -810,6 +809,29 @@ impl ImportQueue {
             deleted: files.len() - left.len(),
             left: names(&left, &files),
         }))
+    }
+
+    /// The kept job of `key` with what its discard would delete. Its files are read outside the
+    /// lock, and a discard that took it meanwhile deletes them, so they count only while the job
+    /// is still kept.
+    async fn review(
+        &self,
+        user: &UserId,
+        key: RetryKey<'_>,
+    ) -> Result<Reviewed<'_>, ImportRefusal> {
+        loop {
+            let held = self.held_by(user, key)?;
+            let (files, preview) = held.review(user).await;
+            let unchanged = self.shared.emit_lock.lock().await;
+            if self.held_by(user, key)?.is(&held) {
+                return Ok(Reviewed {
+                    held,
+                    files,
+                    preview,
+                    unchanged,
+                });
+            }
+        }
     }
 
     fn held_by(&self, user: &UserId, key: RetryKey<'_>) -> Result<Held, ImportRefusal> {
@@ -2513,19 +2535,18 @@ mod tests {
             async move { queue.discard_reviewed(&user, key, scope).await }
         };
         assert_eq!(confirm(bob()).await, Err(nothing_to_retry()));
-        // Pressed twice, it runs once.
-        let (first, second) = tokio::join!(confirm(alice()), confirm(alice()));
+        // Confirmed several times at once, it runs once. The others are not shown the files on
+        // their way out as changed ones.
+        let answers = futures::future::join_all((0..8).map(|_| confirm(alice()))).await;
         let report = DiscardReport {
             items: names.map(String::from).into(),
             deleted: 3,
             left: vec![],
         };
-        let (done, refused) = match first.is_ok() {
-            true => (first, second),
-            false => (second, first),
-        };
-        assert_eq!(done, Ok(DiscardOutcome::Discarded(report)));
-        assert_eq!(refused, Err(nothing_to_retry()));
+        let done = Ok(DiscardOutcome::Discarded(report));
+        let (done, refused): (Vec<_>, Vec<_>) = answers.into_iter().partition(|a| *a == done);
+        assert_eq!(done.len(), 1, "{refused:?}");
+        assert_eq!(refused, vec![Err(nothing_to_retry()); 7]);
         assert!(!files.iter().any(|file| file.exists()));
         assert!(neighbour.exists() && song.exists());
         let last = deps.rows_for(&alice()).pop().unwrap();
@@ -2534,6 +2555,40 @@ mod tests {
             .all(|row| row.state == DownloadState::Cancelled && !row.retryable));
         assert_eq!(last.len(), 3);
         assert_eq!(stub.calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_discard_spares_what_a_running_or_waiting_import_needs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (queue, stub, _) = queue(StubImporter::new().held());
+        stub.release(1);
+        let names = ["album/01.flac", "album/02.flac", "album/03.flac"];
+        let files = kept_album(&queue, &stub, tmp.path(), &alice(), &names).await;
+        let import = |file: &PathBuf, row| {
+            let next = job(file.clone(), &tmp.path().join("lib"));
+            queue.submit(owned(next, &alice(), &[row]))
+        };
+        let running = import(&files[0], "running").await;
+        while stub.active() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let waiting = import(&files[1], "waiting").await;
+
+        let key = RetryKey::Item(names[2]);
+        let shown = queue.preview_discard(&alice(), key).await.unwrap();
+        let answer = queue.discard_reviewed(&alice(), key, &shown.scope).await;
+        let report = DiscardReport {
+            items: names.map(String::from).into(),
+            deleted: 1,
+            left: vec!["01.flac".into(), "02.flac".into()],
+        };
+        assert_eq!(answer, Ok(DiscardOutcome::Discarded(report)));
+        assert!(files[0].exists() && files[1].exists() && !files[2].exists());
+
+        stub.release(2);
+        finish(running).await;
+        finish(waiting).await;
+        assert_eq!(stub.calls(), 3);
     }
 
     #[tokio::test]
