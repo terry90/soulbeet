@@ -107,6 +107,7 @@ import org.soulbeet.app.LibraryTracksQueue
 import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.PlaybackOrigin
 import org.soulbeet.app.R
+import org.soulbeet.app.data.DiscoverStudioMode
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -142,6 +143,7 @@ import org.soulbeet.app.ui.screens.HomeScreen
 import org.soulbeet.app.ui.screens.LibraryScreen
 import org.soulbeet.app.ui.screens.LinkDeviceSheet
 import org.soulbeet.app.ui.screens.MixDetailSheet
+import org.soulbeet.app.ui.screens.MoodBar
 import org.soulbeet.app.ui.screens.NotificationsInboxSheet
 import org.soulbeet.app.ui.screens.NowPlayingSheet
 import org.soulbeet.app.ui.screens.QueueActions
@@ -316,6 +318,10 @@ internal fun StudioScaffold(
     }
 }
 
+/** Above the lowest bar of the page, whichever bars it has. */
+internal fun Modifier.undoNoticePlace(page: PaddingValues): Modifier =
+    padding(start = 16.dp, end = 16.dp, bottom = page.calculateBottomPadding() + 16.dp)
+
 @Composable
 private fun MainStudioShell(
     state: AppUiState,
@@ -402,6 +408,9 @@ private fun MainStudioShell(
             )
         },
         bottomBar = {
+            val online = state.config.isConfigured && !state.config.offlineOnly
+            val shapingMood = state.selectedTab == AppTab.DISCOVER &&
+                vibeStudioState.discoverMode == DiscoverStudioMode.PLAY_A_MOOD
             Column(Modifier.fillMaxWidth()) {
                 val safeEdges = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
                 pickNotice?.takeIf { !hasOpenOverlay }?.let { notice ->
@@ -413,6 +422,19 @@ private fun MainStudioShell(
                             .align(Alignment.CenterHorizontally)
                             .windowInsetsPadding(safeEdges)
                             .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                    )
+                }
+                if (shapingMood) {
+                    MoodBar(
+                        stage = vibeStudioState.moodStage(online),
+                        online = online,
+                        starting = vibeStudioState.startingMood != null,
+                        editing = vibeStudioState.tuningMix != null,
+                        onPlay = { viewModel.playMood() },
+                        onRetry = viewModel::retryMood,
+                        onReset = viewModel::resetMoodFilter,
+                        onSave = viewModel::openSaveLivingMixSheet,
+                        modifier = Modifier.windowInsetsPadding(safeEdges),
                     )
                 }
 
@@ -523,9 +545,7 @@ private fun MainStudioShell(
                     onQuickPlayMoodPreset = viewModel::quickPlayMoodPreset,
                     onUpdateMoodFilter = viewModel::updateMoodFilter,
                     onResetMoodFilter = viewModel::resetMoodFilter,
-                    onPlayCurrentMoodNow = viewModel::playCurrentMoodNow,
                     onPlayMoodPreviewTrack = viewModel::playMoodPreviewTrack,
-                    onOpenSaveLivingMix = viewModel::openSaveLivingMixSheet,
                     onClearTuningLivingMix = viewModel::clearTuningLivingMix,
                     onDismissLivingMixEditor = viewModel::dismissLivingMixEditor,
                     onSaveVibeAsLivingMix = viewModel::saveVibeAsLivingMix,
@@ -540,7 +560,6 @@ private fun MainStudioShell(
                     onJumpYourSoundEra = viewModel::jumpFromYourSoundToEra,
                     onJumpYourSoundStyle = viewModel::jumpFromYourSoundToStyle,
                     onClickRisingArtist = viewModel::openRisingArtistFromYourSound,
-                    onRetryVibeCapabilities = viewModel::retryVibeCapabilities,
                     onRetryLivingMixDefinitions = viewModel::retryLivingMixDefinitions,
                     onRetryYourSoundPortrait = viewModel::retryYourSoundPortrait,
                 )
@@ -570,6 +589,8 @@ private fun MainStudioShell(
                     onOpenRemoteAlbum = { album -> viewModel.openRemoteAlbum(album) },
                     onOpenRemoteArtist = viewModel::openRemoteArtist,
                     onSearchDeepCatalog = viewModel::searchDeepCatalogMusicBrainz,
+                    onOpenMix = viewModel::openMixDetail,
+                    onPlayMix = viewModel::playContextualMix,
                 )
 
                 AppTab.LIBRARY -> LibraryScreen(
@@ -626,9 +647,7 @@ private fun MainStudioShell(
             UndoNoticeBar(
                 notice = state.undoNotice.takeUnless { state.showNowPlayingSheet },
                 onUndo = viewModel::undo,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(start = 16.dp, end = 16.dp, bottom = contentPadding.calculateBottomPadding() + 16.dp),
+                modifier = Modifier.align(Alignment.BottomCenter).undoNoticePlace(contentPadding),
             )
         }
     }

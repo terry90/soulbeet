@@ -15,6 +15,7 @@ use ui::{
 };
 
 use super::studio_context::WebStudioContext;
+use super::triage::{drop_standing, DropStanding};
 use super::types::{triage_guard_keys, GuardModalState};
 use super::waiting_drops;
 
@@ -52,6 +53,11 @@ fn may_still_arrive(error: &ServerFnError) -> bool {
 
 impl WebStudioContext {
     pub fn keep_track(&mut self, auth: Auth, player: PlayerContext, track: PlayerTrack) {
+        match self.drop_standing(&track) {
+            DropStanding::None => {}
+            DropStanding::Undoable(key) if self.undo.undo(&key) => {}
+            DropStanding::Undoable(_) | DropStanding::Sent => return,
+        }
         let mut studio = *self;
         let title = track.title.clone();
         let disc_id = track.discovery_track_id.clone();
@@ -615,11 +621,18 @@ impl WebStudioContext {
         });
     }
 
+    fn drop_standing(&self, track: &PlayerTrack) -> DropStanding {
+        drop_standing(&self.pending_drops.peek(), |key| self.undo.is_open(key), track)
+    }
+
     /// A Discovery song leaves at once and can be brought back for five seconds. For a library
     /// song the delete guard asks first.
     pub fn drop_track(&mut self, auth: Auth, player: PlayerContext, track: PlayerTrack) {
         if track.is_discovery {
-            self.remove_with_undo(auth, player, track, Removal::Drop);
+            // A second press must not cut short the time to undo the first.
+            if self.drop_standing(&track) == DropStanding::None {
+                self.remove_with_undo(auth, player, track, Removal::Drop);
+            }
             return;
         }
 
@@ -761,6 +774,9 @@ impl WebStudioContext {
                     }
                 }
                 self.notify_mix_drop_committed(&item.song_id, item.discovery_track_id.as_deref());
+                if removal == Removal::Drop {
+                    self.close_inspected_pick(&item.song_id, item.discovery_track_id.as_deref());
+                }
                 self.pending_drops.write().show(&item);
                 if removal == Removal::Delete {
                     self.show_toast(result.message);

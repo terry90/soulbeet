@@ -4,11 +4,18 @@
 //! music language, honest 3-tier adaptation, and strict narrow-width ergonomics.
 
 pub mod living_mixes_studio;
+mod mood_controls;
+mod mood_filters;
+pub mod mood_preview;
+mod mood_result;
 pub mod play_a_mood;
 pub mod track_sound_profile;
 pub mod your_sound_portrait;
 
 pub use living_mixes_studio::LivingMixesStudio;
+pub use mood_preview::{
+    use_mood_mixer, MoodMixer, MoodStage, MoodStart, MoodStartEnd, MOOD_PLAY_LIMIT,
+};
 pub use play_a_mood::{PlayAMoodPanel, SaveLivingMixModal};
 pub use track_sound_profile::TrackSoundProfileSection;
 pub use your_sound_portrait::YourSoundPortraitPanel;

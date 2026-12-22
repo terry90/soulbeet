@@ -1276,14 +1276,11 @@ internal object MediaLibraryResolver {
             containerId == AutoBrowseTree.LIB_OFFLINE -> "Downloads"
             containerId == AutoBrowseTree.FOR_YOU_TRIAGE -> "New Picks"
             containerId == AutoBrowseTree.RADIO_SHUFFLE -> "Library Shuffle"
-            containerId.startsWith(AutoBrowseTree.PREFIX_RADIO_MOOD) -> {
-                when (containerId.removePrefix(AutoBrowseTree.PREFIX_RADIO_MOOD)) {
-                    "upbeat" -> "Upbeat Radio"
-                    "chill" -> "Chill Radio"
-                    "late_night" -> "Late Night Radio"
-                    else -> "Mood Radio"
-                }
-            }
+            containerId.startsWith(AutoBrowseTree.PREFIX_RADIO_MOOD) ->
+                runCatching { core.autoChildrenWithOffline(AutoBrowseTree.TAB_RADIO, core.isOfflineOnly()) }
+                    .getOrDefault(emptyList())
+                    .firstOrNull { it.id == containerId }
+                    ?.title
             containerId.startsWith(AutoBrowseTree.PREFIX_RADIO_GENRE) -> {
                 val genre = containerId.removePrefix(AutoBrowseTree.PREFIX_RADIO_GENRE)
                 if (genre.isNotBlank()) "$genre Radio" else "Genre Radio"
