@@ -26,7 +26,10 @@ use crate::{
         check_account,
         client::build_client_bootstrap_for_user,
         forbidden_error,
-        guard::{extract_session_token, load_session_claims, AuthSession},
+        guard::{
+            extract_session_token, load_session_claims, AuthSession, PasswordChangeSession,
+            PASSWORD_CHANGE_REQUIRED,
+        },
         rate_limited_error, refusal_error, server_error, unauthorized_error,
     },
 };
@@ -116,8 +119,9 @@ async fn finish_native_exchange(
 
 /// Mints a short-lived (90s), single-use QR device pairing code and 8-character
 /// Crockford Base32 manual fallback code for the currently signed-in user, who
-/// must be `expected_user_id` where a client names one.
-#[post("/api/auth/pairing/create", auth: AuthSession, cookies: Cookies, headers: HeaderMap, uri: Uri)]
+/// must be `expected_user_id` where a client names one and must have a password
+/// of their own.
+#[post("/api/auth/pairing/create", auth: PasswordChangeSession, cookies: Cookies, headers: HeaderMap, uri: Uri)]
 pub async fn create_pairing_code(
     expected_user_id: Option<String>,
 ) -> Result<CreatePairingResponse, ServerFnError> {
@@ -126,6 +130,10 @@ pub async fn create_pairing_code(
     }
     check_account(&auth.0.user_id, expected_user_id.as_deref())
         .map_err(|error| because(PairingRefusal::OtherAccount, error))?;
+    if crate::security::password_change_required(&auth.0.user_id) {
+        let error = forbidden_error(PASSWORD_CHANGE_REQUIRED);
+        return Err(because(PairingRefusal::ChoosePassword, error));
+    }
 
     if let Err(wait) = PAIRING_CREATE_LIMITER.admit(&auth.0.user_id, std::time::Instant::now()) {
         return Err(too_many_codes_error(wait));

@@ -18,7 +18,8 @@ pub struct AdminSession(pub UserCtx);
 
 /// A signed-in user, also one whose session may do nothing but set a new
 /// password (`security::password_change_required`). Only reading who is
-/// signed in and changing the password take it.
+/// signed in and changing the password take it, and making a pairing code,
+/// which refuses such a session with its reason.
 pub struct PasswordChangeSession(pub UserCtx);
 
 #[cfg(feature = "server")]

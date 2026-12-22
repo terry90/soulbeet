@@ -13,8 +13,8 @@ use ui::{
 };
 
 use crate::auth_handoff::{
-    apply_native_exchange_to_config, fetch_login_options, is_cleartext_non_local_http,
-    normalize_server_url, redeem_pairing_input, run_desktop_browser_sign_in, DesktopLoginOptions,
+    apply_native_exchange_to_config, fetch_login_options, normalize_server_url,
+    redeem_pairing_input, run_desktop_browser_sign_in, DesktopLoginOptions,
 };
 use crate::desktop_state::{
     login_with_password, normalize_auth_token, use_desktop_studio, verify_desktop_config,
@@ -152,7 +152,9 @@ pub fn SetupView() -> Element {
         probe_state(),
         ServerProbeState::Ready(ref opts) if opts.sso_provider.is_none()
     );
-    let cleartext_warning = is_cleartext_non_local_http(&soulbeet_url());
+    // Only once a whole address is typed.
+    let cleartext_warning = url::Url::parse(soulbeet_url().trim()).is_ok()
+        && shared::handoff::is_public_http_address(&soulbeet_url());
     let core_err = studio.core_error.read().clone();
     let current_tab = active_tab();
 
