@@ -14,9 +14,8 @@ use ui::i18n::{
 use ui::soulbeet_i18n::use_locale_signal;
 use ui::{
     friendly_error, normalize_mix_slug, partition_discover_mixes, use_i18n, use_player,
-    ArtFallbackKind, CoverImage, DiscoverSubPanel, IconCheck, IconChevronRight, IconDiscover,
-    IconLoader, IconPause, IconPlay, IconRefreshCw, IconSkipForward, IconSlidersHorizontal,
-    IconThumbsDown, Locale, Modal, TasteDnaBar, Translator,
+    DiscoverSubPanel, IconChevronRight, IconLoader, IconRefreshCw, IconSlidersHorizontal, Locale,
+    Modal, NewPick, NewPicks, NoNewPicks, TasteDnaBar, Translator,
 };
 
 use super::discover_cards::{
@@ -79,28 +78,6 @@ fn is_refresh_discovery_disabled(
     is_generating || !cfg_loaded || discovery_disabled || nav_unlinked
 }
 
-fn render_triage_strip_skeleton(t: Translator) -> Element {
-    rsx! {
-        div {
-            role: "status",
-            aria_label: "{t.discover_loading_triage_aria()}",
-            class: "rounded-[15px] bg-beet-surface border border-beet-border-subtle p-3.5 sm:px-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-pulse motion-reduce:animate-none",
-            div { class: "flex items-center gap-3 min-w-0 flex-1",
-                div { class: "w-12 h-12 rounded-[10px] bg-beet-surface-high shrink-0" }
-                div { class: "flex-1 min-w-0 space-y-2",
-                    div { class: "h-4 w-44 max-w-[65%] rounded bg-beet-surface-high" }
-                    div { class: "h-3 w-32 max-w-[45%] rounded bg-beet-surface-high/70" }
-                }
-            }
-            div { class: "grid grid-cols-3 sm:flex items-center gap-2 shrink-0",
-                div { class: "h-10 sm:w-20 rounded-[8px] bg-beet-surface-high" }
-                div { class: "h-10 sm:w-20 rounded-[8px] bg-beet-surface-high" }
-                div { class: "h-10 sm:w-20 rounded-[8px] bg-beet-surface-high" }
-            }
-        }
-    }
-}
-
 fn render_discover_loading_skeleton(t: Translator) -> Element {
     rsx! {
         div {
@@ -121,7 +98,6 @@ fn render_discover_loading_skeleton(t: Translator) -> Element {
             }
             section { class: "space-y-3.5",
                 div { class: "h-5 w-36 rounded bg-beet-surface-high" }
-                {render_triage_strip_skeleton(t)}
                 div { class: "grid grid-cols-1 md:grid-cols-3 gap-2.5",
                     for i in 0..3 {
                         div {
@@ -144,7 +120,6 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
     let mut studio = use_studio();
     let nav = use_navigator();
 
-    let mut deck_cursor = use_signal(|| 0usize);
     let mut daily_tab = use_signal(|| DailyMixTab::Core);
     let mut active_modal = use_signal(|| None::<ActiveDiscoverModal>);
     let mut country_input = use_signal(String::new);
@@ -667,6 +642,36 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                 }
             }
 
+            if active_panel == DiscoverSubPanel::ForYou {
+                NewPicks {
+                    picks: visible_triage
+                        .iter()
+                        .map(|pick| NewPick {
+                            track: studio.track_from_discovery(pick),
+                            mix: Some(rolling_mix_label(&pick.profile, &mixes, t).to_string()),
+                        })
+                        .collect::<Vec<_>>(),
+                    loading: triage_loading,
+                    on_play: {
+                        let picks = visible_triage.clone();
+                        move |(track, pauses)| {
+                            studio.play_or_toggle_triage(player, &picks, &track, pauses);
+                        }
+                    },
+                    on_decide: move |(track, decision)| studio.decide(auth, player, track, decision),
+                    NoNewPicks {
+                        title: if waiting { t.mix_prep_awaiting_first_fill() } else { t.discover_all_caught_up() },
+                        line: if waiting && no_listens {
+                            t.discover_no_listening_data()
+                        } else if waiting {
+                            t.mix_prep_awaiting_first_fill_desc()
+                        } else {
+                            t.discover_all_reviewed()
+                        },
+                    }
+                }
+            }
+
             if active_panel == DiscoverSubPanel::PlayAMood {
                 WebPlayAMoodView {}
             } else if active_panel == DiscoverSubPanel::LivingMixes {
@@ -802,196 +807,12 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                             }
                         }
 
-                        // Sub-section 2b: Fresh Discovery (Compact Triage Strip + 3 Rolling Mini-Sleeves)
-                        div { class: "space-y-3 min-w-0",
-                            div { class: "flex items-center justify-between gap-2 min-w-0 pt-1",
-                                div { class: "flex items-center gap-2 min-w-0",
-                                    h3 { class: "text-[13px] font-semibold tracking-[-0.01em] text-beet-text-secondary truncate",
-                                        "{t.discover_fresh_discovery()}"
-                                    }
-                                    if triage_loading {
-                                        span {
-                                            aria_hidden: "true",
-                                            class: "h-5 w-20 rounded-full bg-beet-surface-high border border-beet-border-subtle animate-pulse motion-reduce:animate-none",
-                                        }
-                                    } else {
-                                        span { class: "px-2 py-0.5 rounded-full bg-beet-surface-low border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[10.5px] font-semibold uppercase tracking-[0.04em] shrink-0",
-                                            "{t.discover_pending_pill(visible_triage.len())}"
-                                        }
-                                    }
+                        // Sub-section 2b: the rolling mixes of Discovery
+                        if !groups.rolling_mixes.is_empty() {
+                            div { class: "space-y-3 min-w-0 pt-1",
+                                h3 { class: "text-[13px] font-semibold tracking-[-0.01em] text-beet-text-secondary truncate",
+                                    "{t.discover_fresh_discovery()}"
                                 }
-                            }
-
-                            // Compact Triage Strip
-                            if triage_loading {
-                                {render_triage_strip_skeleton(t)}
-                            } else if visible_triage.is_empty() {
-                                div { class: "rounded-[15px] bg-beet-surface-low border border-beet-border-subtle px-4 py-3.5 flex items-center gap-3 min-w-0",
-                                    span { class: "w-9 h-9 rounded-full bg-beet-surface border border-beet-border-subtle text-beet-text-tertiary flex items-center justify-center shrink-0",
-                                        IconDiscover { size: 16 }
-                                    }
-                                    div { class: "min-w-0 flex-1",
-                                        p { class: "text-[13.5px] font-semibold text-beet-text-primary truncate",
-                                            if waiting { "{t.mix_prep_awaiting_first_fill()}" } else { "{t.discover_all_caught_up()}" }
-                                        }
-                                        p { class: "text-[12px] text-beet-text-secondary",
-                                            if waiting && no_listens {
-                                                "{t.discover_no_listening_data()}"
-                                            } else if waiting {
-                                                "{t.mix_prep_awaiting_first_fill_desc()}"
-                                            } else {
-                                                "{t.discover_all_reviewed()}"
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                                {
-                                    let deck_len = visible_triage.len();
-                                    let active_idx = deck_cursor() % deck_len;
-                                    let active_dt = visible_triage[active_idx].clone();
-                                    let track = studio.track_from_discovery(&active_dt);
-                                    let is_playing = !track.id.is_empty() && player.is_track_playing(&track.id);
-                                    let triage_for_play = visible_triage.clone();
-                                    let triage_for_skip = visible_triage.clone();
-                                    let t_play = track.clone();
-                                    let t_keep = track.clone();
-                                    let t_drop = track.clone();
-                                    let expiring_soon = track.days_remaining.is_some_and(|d| d <= 1);
-                                    let friendly_profile = rolling_mix_label(&active_dt.profile, &mixes, t);
-                                    let sub_line = match track.album.as_deref().map(str::trim).filter(|a| !a.is_empty() && !a.eq_ignore_ascii_case(&track.title)) {
-                                        Some(alb) => format!("{} · {alb}", track.artist),
-                                        None => track.artist.clone(),
-                                    };
-                                    let actions_grid = if deck_len > 1 {
-                                        "grid grid-cols-[1fr_1fr_auto] sm:flex items-center gap-2 shrink-0"
-                                    } else {
-                                        "grid grid-cols-2 sm:flex items-center gap-2 shrink-0"
-                                    };
-
-                                    rsx! {
-                                        div {
-                                            class: "rounded-[15px] border border-beet-border-default p-3.5 sm:px-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0",
-                                            style: "background:linear-gradient(100deg, rgba(38, 19, 61, 0.92), rgba(22, 10, 36, 0.98));",
-
-                                            // Left: Artwork Play/Pause + track identity
-                                            div { class: "flex items-center gap-3 min-w-0 flex-1",
-                                                button {
-                                                    r#type: "button",
-                                                    aria_label: if is_playing {
-                                                        t.mix_card_pause_aria(&track.title)
-                                                    } else {
-                                                        t.mix_card_play_aria(&track.title)
-                                                    },
-                                                    class: "relative w-12 h-12 rounded-[10px] overflow-hidden bg-beet-surface-low border border-beet-border-default hover:border-beet-accent/50 shrink-0 flex items-center justify-center group cursor-pointer transition-colors",
-                                                    onclick: move |_| {
-                                                        studio.play_or_toggle_triage(
-                                                            player,
-                                                            &triage_for_play,
-                                                            &t_play,
-                                                            true,
-                                                        )
-                                                    },
-                                                    CoverImage {
-                                                        src: track.cover_art_url.clone(),
-                                                        alt: track.title.clone(),
-                                                        kind: ArtFallbackKind::Track,
-                                                        icon_size: 20,
-                                                    }
-                                                    span { class: "absolute inset-0 bg-beet-canvas/45 group-hover:bg-beet-canvas/60 flex items-center justify-center transition-colors",
-                                                        span {
-                                                            class: if is_playing {
-                                                                "w-7 h-7 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center"
-                                                            } else {
-                                                                "w-7 h-7 rounded-full bg-black/60 border border-white/25 text-beet-text-primary group-hover:bg-beet-leaf-solid group-hover:text-beet-leaf-ink group-hover:border-transparent flex items-center justify-center transition-colors"
-                                                            },
-                                                            if is_playing {
-                                                                IconPause { size: 12 }
-                                                            } else {
-                                                                IconPlay { size: 12, filled: true, class: "ml-0.5".to_string() }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-
-                                                div { class: "min-w-0 flex-1 space-y-0.5",
-                                                    div { class: "flex items-center gap-1.5 min-w-0 overflow-hidden",
-                                                        if expiring_soon {
-                                                            span { class: "px-2 py-0.5 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text tabular-nums-mono text-[9.5px] font-semibold uppercase tracking-[0.05em] shrink-0",
-                                                                "{t.discover_expiring_soon()}"
-                                                            }
-                                                        } else {
-                                                            span { class: "px-2 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text tabular-nums-mono text-[9.5px] font-semibold uppercase tracking-[0.05em] shrink-0",
-                                                                "{t.discover_picked_for_you()}"
-                                                            }
-                                                        }
-                                                        span { class: "px-2 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary tabular-nums-mono text-[9.5px] font-semibold uppercase tracking-[0.04em] truncate",
-                                                            "{friendly_profile}"
-                                                        }
-                                                    }
-                                                    p {
-                                                        class: "text-[14.5px] font-bold tracking-[-0.015em] text-beet-text-primary leading-snug truncate",
-                                                        title: "{track.title}",
-                                                        "{track.title}"
-                                                    }
-                                                    p {
-                                                        class: "text-[12px] text-beet-text-secondary truncate",
-                                                        title: "{sub_line}",
-                                                        "{sub_line}"
-                                                    }
-                                                }
-                                            }
-
-                                            // Right / Bottom: Drop / Keep / Skip
-                                            div { class: "{actions_grid}",
-                                                button {
-                                                    r#type: "button",
-                                                    title: "{t.discover_drop_undo_title()}",
-                                                    class: "min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-2 sm:px-3.5 rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary text-[12px] font-semibold cursor-pointer transition-colors",
-                                                    onclick: move |_| studio.drop_track(auth, player, t_drop.clone()),
-                                                    IconThumbsDown { size: 13 }
-                                                    span { class: "truncate", "{t.discover_drop()}" }
-                                                }
-                                                button {
-                                                    r#type: "button",
-                                                    class: "min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-2 sm:px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold cursor-pointer transition-[filter]",
-                                                    onclick: move |_| studio.keep_track(auth, player, t_keep.clone()),
-                                                    IconCheck { size: 13 }
-                                                    span { class: "truncate", "{t.discover_keep()}" }
-                                                }
-                                                if deck_len > 1 {
-                                                    button {
-                                                        r#type: "button",
-                                                        aria_label: "{t.discover_triage_skip()}",
-                                                        title: "{t.discover_triage_skip()}",
-                                                        class: "min-w-[44px] min-h-[44px] w-[44px] h-[44px] sm:w-auto sm:h-auto sm:min-w-0 sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-0 sm:px-3.5 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:border-beet-border-strong text-[12px] font-semibold cursor-pointer transition-colors",
-                                                        onclick: move |_| {
-                                                            let next_idx = (active_idx + 1) % deck_len;
-                                                            deck_cursor.set(next_idx);
-                                                            if is_playing {
-                                                                if let Some(next_dt) = triage_for_skip.get(next_idx) {
-                                                                    let next_track = studio.track_from_discovery(next_dt);
-                                                                    studio.play_or_toggle_triage(
-                                                                        player,
-                                                                        &triage_for_skip,
-                                                                        &next_track,
-                                                                        false,
-                                                                    );
-                                                                }
-                                                            }
-                                                        },
-                                                        IconSkipForward { size: 13 }
-                                                        span { class: "hidden sm:inline truncate", "{t.discover_triage_skip()}" }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // 3 Compact Rolling Mini-Sleeves (Fresh Picks, Comfort Zone, Deep Cuts)
-                            if !groups.rolling_mixes.is_empty() {
                                 div { class: "flex md:grid md:grid-cols-3 gap-2.5 overflow-x-auto md:overflow-visible snap-x snap-mandatory no-scrollbar -mx-1 px-1 pb-1 md:mx-0 md:px-0 md:pb-0",
                                     for (idx, mix) in groups.rolling_mixes.iter().enumerate() {
                                         RollingMiniSleeve {

@@ -2,16 +2,20 @@ use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
 use crate::{
-    format_duration, AlbumFacts, IconCheck, IconClock, IconCloudOff, IconHeart, IconPause,
-    IconStar, IconThumbsDown, TrackIndex, TrackRowState,
+    format_duration, AlbumFacts, IconClock, IconCloudOff, IconHeart, IconPause, IconStar,
+    TrackIndex, TrackRowState,
 };
 
 /// A song on the page of its album: from edge to edge of the card above it, with its number where
 /// the cover of the card starts and its dots where the inside of the card ends.
-const ROW: &str = "@container relative rounded-[8px] border";
+const ROW: &str = "@container/row relative rounded-[8px] border";
 const INSIDE: &str = "flex items-center min-h-[54px] px-[14px] md:px-[24px] py-[6px]";
-/// A row narrower than 480 px has a second line for what a wide one shows in columns.
+/// A row narrower than 480 px has a second line for what a wide one shows in columns, and two lines
+/// for its title: nothing tells a finger the rest of a cut one.
 const COLUMN: &str = "hidden @min-[480px]:flex items-center justify-end shrink-0 mr-[24px]";
+
+/// Room for the buttons of a Discovery song: two of them, and three in a row from 560 px.
+const CHOICES: &str = "@min-[480px]:min-w-[80px] @min-[560px]:min-w-[120px] pointer-coarse:@min-[480px]:min-w-[96px] pointer-coarse:@min-[560px]:min-w-[144px]";
 
 /// The heart and the dots. In a narrow row their icons stand 8 px from the right end of the target.
 pub(super) const ALBUM_ROW_BUTTON: &str = "w-[44px] h-[44px] pl-[20px] pr-[8px] @min-[480px]:w-[32px] @min-[480px]:h-[32px] @min-[480px]:px-0 rounded-[8px]";
@@ -39,7 +43,7 @@ pub(super) fn AlbumRow(
     can_play: bool,
     on_play: EventHandler<()>,
     on_artist_click: Option<EventHandler<String>>,
-    /// What the listener decides about the song: its heart, or Drop and Keep.
+    /// What the listener decides about the song: its heart, or the buttons of a Discovery song.
     choice: Element,
     menu: Element,
 ) -> Element {
@@ -67,8 +71,6 @@ pub(super) fn AlbumRow(
         "border-transparent hover:bg-beet-surface-low"
     };
     let has_line_when_wide = guest.is_some() || format.is_some() || leaves.is_some();
-    let facts_below = [length.is_some(), rating > 0 || is_unavailable, leaves.is_some(), format.is_some(), guest.is_some()];
-    let dot_after = |at: usize| facts_below[at + 1..].contains(&true);
 
     rsx! {
         div {
@@ -100,8 +102,8 @@ pub(super) fn AlbumRow(
                         div { class: "flex items-center gap-[6px] min-w-0",
                             span {
                                 aria_hidden: "true",
-                                class: "min-w-0 text-[15px] leading-[20px] font-semibold truncate",
-                                class: if !has_line_when_wide { "@min-[480px]:whitespace-normal @min-[480px]:line-clamp-2" },
+                                class: "min-w-0 text-[15px] leading-[20px] font-semibold line-clamp-2 break-words",
+                                class: if has_line_when_wide { "@min-[480px]:line-clamp-1" },
                                 class: if is_current { "text-beet-leaf-text" } else { "text-beet-text-primary" },
                                 "{title}"
                             }
@@ -115,19 +117,19 @@ pub(super) fn AlbumRow(
                             }
                         }
                         div {
-                            class: "flex flex-wrap @min-[480px]:flex-nowrap gap-x-[6px] mt-[2px] text-[13px] leading-[18px] text-beet-text-secondary",
+                            class: "{FACTS} mt-[2px] text-[13px] leading-[18px] text-beet-text-secondary",
                             class: if !has_line_when_wide { "@min-[480px]:hidden" },
                             if let Some(length) = &length {
-                                Fact { only_narrow: true, dot: dot_after(0),
+                                Fact { only_narrow: true,
                                     span { class: "tabular-nums-mono text-[12px] text-beet-text-tertiary", "{length}" }
                                 }
                             }
                             if is_unavailable {
-                                Fact { only_narrow: true, dot: dot_after(1),
+                                Fact { only_narrow: true,
                                     IconCloudOff { size: 16 }
                                 }
                             } else if rating > 0 {
-                                Fact { only_narrow: true, dot: dot_after(1),
+                                Fact { only_narrow: true,
                                     span {
                                         role: "img",
                                         aria_label: t.track_row_rated_stars_title(rating),
@@ -138,7 +140,7 @@ pub(super) fn AlbumRow(
                                 }
                             }
                             if let Some(leaves) = &leaves {
-                                Fact { dot: dot_after(2),
+                                Fact {
                                     span {
                                         title: t.track_row_temp_discovery_tooltip(leaves),
                                         class: "inline-flex items-center gap-[4px] tabular-nums-mono text-[12px] font-semibold text-beet-gold",
@@ -148,7 +150,7 @@ pub(super) fn AlbumRow(
                                 }
                             }
                             if let Some(format) = &format {
-                                Fact { dot: dot_after(3),
+                                Fact {
                                     span { class: "tabular-nums-mono text-[12px] text-beet-text-tertiary", "{format}" }
                                 }
                             }
@@ -194,7 +196,7 @@ pub(super) fn AlbumRow(
                 }
                 div {
                     class: "flex items-center justify-end shrink-0 min-w-[44px] @min-[480px]:mr-[16px]",
-                    class: if facts.has_choices { "@min-[480px]:min-w-[80px] pointer-coarse:@min-[480px]:min-w-[96px]" } else { "@min-[480px]:min-w-[32px]" },
+                    class: if facts.has_choices { "{CHOICES}" } else { "@min-[480px]:min-w-[32px]" },
                     {choice}
                 }
                 {menu}
@@ -203,84 +205,54 @@ pub(super) fn AlbumRow(
     }
 }
 
-/// The heart of a song of the library, or Drop and Keep of a Discovery song. All of them end on one
-/// line.
+/// The heart of a song of the library.
 #[component]
-pub(super) fn AlbumChoice(
+pub(super) fn AlbumHeart(
     title: String,
     state: TrackRowState,
     on_star: Option<EventHandler<bool>>,
-    on_keep: Option<EventHandler<()>>,
-    on_drop: Option<EventHandler<()>>,
 ) -> Element {
-    const CIRCLE: &str = "inline-flex items-center justify-center size-[40px] @min-[480px]:size-[32px] pointer-coarse:@min-[480px]:size-[40px] rounded-full border cursor-pointer transition-colors duration-150";
     let t = use_i18n();
-    match state {
-        TrackRowState::Owned { starred, .. } => rsx! {
-            if let Some(on_star) = on_star {
-                button {
-                    r#type: "button",
-                    aria_pressed: if starred { "true" } else { "false" },
-                    aria_label: if starred { t.track_row_unfavorite_track_aria(&title) } else { t.track_row_favorite_track_aria(&title) },
-                    title: if starred { t.player_unfavorite_track() } else { t.player_favorite_track() },
-                    class: "{ALBUM_ROW_BUTTON} inline-flex items-center justify-center transition-colors duration-150 cursor-pointer",
-                    class: if starred {
-                        "text-beet-accent-text hover:bg-beet-accent-surface"
-                    } else {
-                        "text-beet-text-tertiary hover:text-beet-accent-text hover:bg-beet-surface-high"
-                    },
-                    onclick: move |_| on_star.call(!starred),
-                    IconHeart { size: 16, filled: starred }
-                }
-            }
-        },
-        TrackRowState::PendingDiscovery { .. } => rsx! {
-            div { class: "flex gap-[8px] mr-[8px]",
-                if let Some(on_drop) = on_drop {
-                    button {
-                        r#type: "button",
-                        aria_label: t.track_row_drop_track_aria(&title),
-                        title: t.player_drop_from_discovery(),
-                        class: "{CIRCLE} bg-beet-crimson-surface border-beet-crimson-text/35 text-beet-crimson-text hover:bg-beet-crimson-text hover:text-beet-canvas",
-                        onclick: move |_| on_drop.call(()),
-                        IconThumbsDown { size: 16 }
-                    }
-                }
-                if let Some(on_keep) = on_keep {
-                    button {
-                        r#type: "button",
-                        aria_label: t.track_row_keep_track_aria(&title),
-                        title: t.track_row_keep_permanent_title(),
-                        class: "{CIRCLE} bg-beet-leaf-surface border-beet-leaf-solid/35 text-beet-leaf-text hover:bg-beet-leaf-solid hover:text-beet-leaf-ink",
-                        onclick: move |_| on_keep.call(()),
-                        IconCheck { size: 16 }
-                    }
-                }
-            }
-        },
-        TrackRowState::UnownedCatalog { .. } | TrackRowState::OfflineUnavailable => rsx! {},
+    let (TrackRowState::Owned { starred, .. }, Some(on_star)) = (state, on_star) else {
+        return rsx! {};
+    };
+    rsx! {
+        button {
+            r#type: "button",
+            aria_pressed: if starred { "true" } else { "false" },
+            aria_label: if starred { t.track_row_unfavorite_track_aria(&title) } else { t.track_row_favorite_track_aria(&title) },
+            title: if starred { t.player_unfavorite_track() } else { t.player_favorite_track() },
+            class: "{ALBUM_ROW_BUTTON} inline-flex items-center justify-center transition-colors duration-150 cursor-pointer",
+            class: if starred {
+                "text-beet-accent-text hover:bg-beet-accent-surface"
+            } else {
+                "text-beet-text-tertiary hover:text-beet-accent-text hover:bg-beet-surface-high"
+            },
+            onclick: move |_| on_star.call(!starred),
+            IconHeart { size: 16, filled: starred }
+        }
     }
 }
 
-/// One fact of the second line, with the dot to the next one behind it.
+/// Every fact has its dot in front. The dot of the first one in a line is cut off with the edge.
+const FACTS: &str = "flex flex-wrap @min-[480px]:flex-nowrap -ml-[16px] [clip-path:inset(-4px_-4px_-4px_11px)]";
+
+/// One fact of the second line.
 #[component]
 fn Fact(
     #[props(default)] only_narrow: bool,
-    /// Gives way with dots when the line is full.
+    /// Is cut short when the line is full.
     #[props(default)]
     shrinks: bool,
-    #[props(default)] dot: bool,
     children: Element,
 ) -> Element {
     rsx! {
         span {
-            class: "inline-flex items-center gap-[6px] max-w-full",
+            class: "inline-flex items-center max-w-full",
             class: if shrinks { "min-w-0" } else { "shrink-0 whitespace-nowrap" },
             class: if only_narrow { "@min-[480px]:hidden" },
+            span { aria_hidden: "true", class: "w-[16px] shrink-0 text-center text-beet-text-disabled", "·" }
             {children}
-            if dot {
-                span { aria_hidden: "true", class: "text-beet-text-disabled", "·" }
-            }
         }
     }
 }
@@ -326,7 +298,7 @@ pub fn AlbumRowsLoading() -> Element {
 mod tests {
     use super::*;
     use crate::{click, element_with};
-    use crate::{PlayerTrack, TrackRow};
+    use crate::{DecisionSong, PlayerTrack, TrackRow};
 
     const OWN: TrackRowState =
         TrackRowState::Owned { is_offline_cached: false, starred: false, rating: 0 };
@@ -362,7 +334,6 @@ mod tests {
                 is_current: playing.is_some(),
                 on_play: |_| {},
                 on_star: |_| {},
-                on_keep: |_| {},
                 on_drop: |_| {},
                 on_rate: |_| {},
             }
@@ -445,7 +416,8 @@ mod tests {
                         state,
                         on_play: |_| {},
                         on_star: |_| {},
-                        on_keep: |_| {},
+                        song: DecisionSong { ids: vec![title.into()], discovery: title == "Aurora Drift", favorite: false },
+                        on_decide: |_| {},
                         on_drop: |_| {},
                         on_add_to_queue: |_| {},
                     }
@@ -456,9 +428,11 @@ mod tests {
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
         let (discovery, own) = html.split_at(html.rfind("role=\"listitem\"").unwrap());
-        assert!(discovery.contains("Drop Aurora Drift from discovery") && discovery.contains("Keep Aurora Drift in library"), "{discovery}");
+        for name in ["Drop", "Favorite &amp; keep", "Keep"] {
+            assert!(discovery.contains(&format!("aria-label=\"{name}\"")), "{name}: {discovery}");
+        }
         assert!(discovery.contains("2d left") && !discovery.contains("Favorite Aurora"), "{discovery}");
-        assert!(own.contains("Favorite Wisteria") && !own.contains("Drop Wisteria"), "{own}");
+        assert!(own.contains("Favorite Wisteria") && !own.contains("data-decision"), "{own}");
 
         let menu_of = |title: &str| {
             let mut dom = VirtualDom::new(page);
@@ -480,7 +454,7 @@ mod tests {
                 TrackRow { title: "In a playlist", artist: "Hollow Pines", album: "Night Garden", cover_art_url: "/c", codec_badge: "FLAC 24/96", duration_secs: 303, track_number: 1, state: OWN, on_play: |_| {}, on_move_up: |_| {} }
                 TrackRow { title: "In a search", artist: "Hollow Pines", album: "Night Garden", cover_art_url: "/c", codec_badge: "FLAC 24/96", duration_secs: 303, state: OWN, on_play: |_| {} }
                 TrackRow { title: "At an artist", artist: "Hollow Pines", album: "Night Garden", cover_art_url: "/c", codec_badge: "FLAC 24/96", duration_secs: 303, state: OWN, on_play: |_| {}, is_playing: true }
-                TrackRow { title: "In a mix", artist: "Hollow Pines", album: "Night Garden", cover_art_url: "/c", codec_badge: "FLAC 24/96", duration_secs: 303, state: mix, on_play: |_| {}, on_keep: |_| {}, on_drop: |_| {} }
+                TrackRow { title: "In a mix", artist: "Hollow Pines", album: "Night Garden", cover_art_url: "/c", codec_badge: "FLAC 24/96", duration_secs: 303, state: mix, on_play: |_| {}, on_drop: |_| {} }
             }
         }
         let mut dom = VirtualDom::new(lists);

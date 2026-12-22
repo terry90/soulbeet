@@ -31,11 +31,11 @@ use soulbeet_i18n::{use_i18n, Translator};
 use soulbeet_i18n::Locale;
 use ui::{
     friendly_error, use_pick_notice, use_player, use_system_health, AcquireStageBadge,
-    AlbumEditionsPickerModal, ArtFallbackKind, AutoDownloadSignal, CoverImage, DownloadIcon,
+    AlbumEditionsPickerModal, ArtFallbackKind, AutoDownloadSignal, CoverImage, DecisionSong, DownloadIcon,
     DownloadOptions, DownloadRowState, FallbackToast, FallbackToastData, IconCheck,
     IconChevronLeft, IconDisc3, IconDownload, IconLoader, IconMusic, IconPlay, IconRefreshCw,
     IconSearch, IconSlidersHorizontal, IconSparkles, IconWifiOff, IconX, PickMessage,
-    PickNoticeCard, PlayerTrack, SearchPrefill, SearchReset, StudioMenuButton, StudioMenuItem,
+    PickNoticeCard, PlayerTrack, SearchPrefill, SearchReset, SongDecision, StudioMenuButton, StudioMenuItem,
     SystemStatus, TrackIndex, TrackRow, TrackRowState,
 };
 
@@ -2755,17 +2755,10 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                 let t_queue = track.clone();
                                                 let t_pl = track.clone();
                                                 let t_star = track.clone();
+                                                let t_decide = track.clone();
                                                 let t_rate = track.clone();
                                                 let t_inspect = track.clone();
-                                                let row_state = if offline_only && !track.is_offline_cached {
-                                                    TrackRowState::OfflineUnavailable
-                                                } else {
-                                                    TrackRowState::Owned {
-                                                        is_offline_cached: track.is_offline_cached,
-                                                        starred: track.starred,
-                                                        rating: track.rating,
-                                                    }
-                                                };
+                                                let row_state = TrackRowState::of(track, offline_only);
                                                 rsx! {
                                                     TrackRow {
                                                         key: "srch-star-{track.id}",
@@ -2788,7 +2781,9 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                         },
                                                         on_artist_click: move |artist| studio.navigate_to_artist(nav, artist),
                                                         on_album_click: move |album| studio.navigate_to_album(nav, album),
-                                                        on_star: move |next| studio.star_track(auth, player, t_star.clone(), next),
+                                                        on_star: move |next| studio.decide(auth, player, t_star.clone(), SongDecision::Favorite(next)),
+                                                        song: DecisionSong::from(track),
+                                                        on_decide: move |decision| studio.decide(auth, player, t_decide.clone(), decision),
                                                         on_rate: move |r| studio.rate_track(auth, player, t_rate.clone(), r),
                                                         on_inspect: move |_| studio.inspect_track(auth, t_inspect.clone()),
                                                     }
@@ -2927,8 +2922,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                         let t_next = dt.clone();
                                                         let t_queue = dt.clone();
                                                         let t_pl = dt.clone();
-                                                        let t_keep = dt.clone();
-                                                        let t_drop = dt.clone();
+                                                        let t_decide = dt.clone();
                                                         let t_rate = dt.clone();
                                                         let t_inspect = dt.clone();
                                                         rsx! {
@@ -2939,11 +2933,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                                 album: dt.album.clone(),
                                                                 cover_art_url: dt.cover_art_url.clone(),
                                                                 is_playing: !dt.id.is_empty() && player.is_track_playing(&dt.id),
-                                                                state: TrackRowState::PendingDiscovery {
-                                                                    days_remaining: dt.days_remaining,
-                                                                    reason_label: dt.reason_label.clone(),
-                                                                    rating: dt.rating,
-                                                                },
+                                                                state: TrackRowState::of(dt, false),
                                                                 on_play: move |_| player.play_track(t_play.clone()),
                                                                 on_play_next: move |_| {
                                                                     player.enqueue_next(t_next.clone());
@@ -2956,8 +2946,8 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                                 },
                                                                 on_artist_click: move |artist| studio.navigate_to_artist(nav, artist),
                                                                 on_album_click: move |album| studio.navigate_to_album(nav, album),
-                                                                on_keep: move |_| studio.keep_track(auth, player, t_keep.clone()),
-                                                                on_drop: move |_| studio.drop_track(auth, player, t_drop.clone()),
+                                                                song: DecisionSong::from(dt),
+                                                                on_decide: move |decision| studio.decide(auth, player, t_decide.clone(), decision),
                                                                 on_rate: move |r| studio.rate_track(auth, player, t_rate.clone(), r),
                                                                 on_inspect: move |_| studio.inspect_track(auth, t_inspect.clone()),
                                                             }
@@ -2971,17 +2961,10 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                         let t_queue = song.clone();
                                                         let t_pl = song.clone();
                                                         let t_star = song.clone();
+                                                        let t_decide = song.clone();
                                                         let t_rate = song.clone();
                                                         let t_inspect = song.clone();
-                                                        let row_state = if offline_only && !song.is_offline_cached {
-                                                            TrackRowState::OfflineUnavailable
-                                                        } else {
-                                                            TrackRowState::Owned {
-                                                                is_offline_cached: song.is_offline_cached,
-                                                                starred: song.starred,
-                                                                rating: song.rating,
-                                                            }
-                                                        };
+                                                        let row_state = TrackRowState::of(song, offline_only);
                                                         rsx! {
                                                             TrackRow {
                                                                 key: "srch-lib-{song.id}",
@@ -3005,7 +2988,9 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                                 },
                                                                 on_artist_click: move |artist| studio.navigate_to_artist(nav, artist),
                                                                 on_album_click: move |album| studio.navigate_to_album(nav, album),
-                                                                on_star: move |next| studio.star_track(auth, player, t_star.clone(), next),
+                                                                on_star: move |next| studio.decide(auth, player, t_star.clone(), SongDecision::Favorite(next)),
+                                                                song: DecisionSong::from(song),
+                                                                on_decide: move |decision| studio.decide(auth, player, t_decide.clone(), decision),
                                                                 on_rate: move |r| studio.rate_track(auth, player, t_rate.clone(), r),
                                                                 on_inspect: move |_| studio.inspect_track(auth, t_inspect.clone()),
                                                             }

@@ -32,7 +32,7 @@ use super::session::{
 #[cfg(feature = "web")]
 use super::stream_end::{end_stream, StreamEnd};
 use super::studio_context::WebStudioContext;
-use super::types::discovery_track_days_remaining;
+use super::types::{discovery_track_days_remaining, pick_ids};
 use super::{ConnectSignals, PlaybackSignals};
 
 /// Persistent plain-JS Media Engine handle (browser-only).
@@ -951,7 +951,7 @@ pub(super) fn use_replay_gain_source_effect(
 }
 
 
-/// Keep O(1) pending discovery lookup map synchronized with `triage_tracks`, `optimistic_kept`,
+/// Keep O(1) pending discovery lookup map synchronized with `triage_tracks`, `decisions`,
 /// and `discovery_lifetimes`, and normalize any matching tracks already in `player_state` or
 /// loaded in `WebAudioEngine` (covers Navidrome setups where `ReportRealPath` is disabled).
 pub(super) fn use_pending_discovery_sync_effect(
@@ -968,7 +968,7 @@ pub(super) fn use_pending_discovery_sync_effect(
     #[cfg(feature = "web")]
     let bootstrap = studio.bootstrap;
     let triage_tracks = studio.triage_tracks;
-    let optimistic_kept = studio.optimistic_kept;
+    let decisions = studio.decisions;
     let discovery_lifetimes = studio.discovery_lifetimes;
     let mut pending_discovery_songs = studio.pending_discovery_songs;
     let curation_overrides = studio.curation_overrides;
@@ -1006,23 +1006,22 @@ pub(super) fn use_pending_discovery_sync_effect(
     let audio_for_triage_sync = Rc::clone(audio_handle);
     use_effect(move || {
         let triage = triage_tracks.read();
-        let kept = optimistic_kept.read();
+        let kept = |dt: &shared::navidrome::DiscoveryTrack| decisions.leaves_picks(&pick_ids(dt));
         let lifetimes = discovery_lifetimes.read();
         #[cfg(feature = "web")]
         let complete_ids = triage.iter().all(|t| {
-            t.song_id.as_deref().is_some_and(|id| !id.is_empty()) || kept.contains(&t.id)
+            t.song_id.as_deref().is_some_and(|id| !id.is_empty()) || kept(t)
         });
         let mut next_map: HashMap<String, (String, Option<u32>)> = HashMap::new();
         for dt in triage.iter() {
             if let Some(sid) = dt.song_id.as_deref().filter(|s| !s.is_empty()) {
-                if !kept.contains(&dt.id) && !kept.contains(sid) {
+                if !kept(dt) {
                     let days = discovery_track_days_remaining(dt, &lifetimes);
                     next_map.insert(sid.to_string(), (dt.id.clone(), days));
                 }
             }
         }
         drop(triage);
-        drop(kept);
         drop(lifetimes);
 
         if *pending_discovery_songs.peek() != next_map {

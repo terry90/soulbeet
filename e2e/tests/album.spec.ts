@@ -107,6 +107,8 @@ const rows = (page: Page) => page.getByRole('main').getByRole('list', { name: 'A
 const bar = (page: Page) => page.getByRole('contentinfo', { name: 'Audio player' });
 const drawer = (page: Page) => page.getByLabel('Studio contextual drawer');
 const box = async (what: Locator) => (await what.boundingBox())!;
+// The bar of a phone is in the page too, unseen.
+const inBar = (page: Page, title: string) => bar(page).getByText(title).filter({ visible: true }).first();
 
 test('an album says once what its songs share, and a row only what is different', async ({ context, page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -144,7 +146,7 @@ test('starting, pausing, the drawers and the heart ask for one stream, no seek a
   const queue = () => drawer(page).getByRole('listitem').allInnerTexts();
   const place = async () => {
     const play = await box(bar(page).getByRole('button', { name: /^(Play|Pause)$/ }));
-    return [play.x, play.y, (await box(bar(page).getByText('Moth Lantern').first())).x];
+    return [play.x, play.y, (await box(inBar(page, 'Moth Lantern'))).x];
   };
 
   await rows(page).nth(2).getByRole('button', { name: 'Play track 3, Moth Lantern by Hollow Pines' }).click();
@@ -201,7 +203,7 @@ test('a Discovery song on an album is dropped or kept, never removed from the li
   await expect(row('Moth Lantern').getByRole('button', { name: /^More actions for/ })).toBeFocused();
 
   // The next song takes the place of the dropped one. A second press there is not meant for it.
-  const drop = await box(row('Moth Lantern').getByRole('button', { name: /^Drop/ }));
+  const drop = await box(row('Moth Lantern').getByRole('button', { name: 'Drop', exact: true }));
   await page.mouse.click(drop.x + 16, drop.y + 16);
   await expect(row('Moth Lantern')).toHaveCount(0);
   await page.mouse.click(drop.x + 16, drop.y + 16);
@@ -209,18 +211,53 @@ test('a Discovery song on an album is dropped or kept, never removed from the li
   await expect(page.getByRole('button', { name: 'Undo' })).toHaveCount(1);
 });
 
+test('keeping a song moves nothing in its row and in the player', async ({ context, page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openAlbum(context, page, [coldFrame, song('moth', 'Moth Lantern', { path: 'Discovery/Balanced/moth.wav' })]);
+  await page.route('**/api/curation/keep', (route) => route.fulfill({
+    json: { song_id: 'moth', action: 'kept', promoted_discovery: true, deleted_from_disk: false, archival_upgrade_queued: false },
+  }));
+  const row = rows(page).nth(1);
+  await row.getByRole('button', { name: /^Play track 2/ }).click();
+  await expect(bar(page).getByRole('button', { name: 'Keep', exact: true })).toBeVisible();
+  const places = async () => {
+    const all: number[] = [];
+    for (const within of [bar(page), row]) {
+      const title = within.getByText('Moth Lantern').filter({ visible: true }).first();
+      const more = within.getByRole('button', { name: /^More actions for/ });
+      for (const what of [title, more]) all.push((await box(what)).x);
+    }
+    all.push((await box(bar(page).getByRole('button', { name: /^(Play|Pause)$/ }))).x);
+    all.push((await box(bar(page).getByRole('button', { name: /^Rate / }))).x);
+    return all;
+  };
+  const before = await places();
+  const drop = await box(bar(page).getByRole('button', { name: 'Drop', exact: true }));
+
+  await bar(page).getByRole('button', { name: 'Keep', exact: true }).click();
+  await expect(bar(page).getByRole('button', { name: 'Kept', exact: true })).toBeVisible();
+  expect(await places()).toEqual(before);
+  // Nothing takes the place of Drop.
+  await page.mouse.click(drop.x + 16, drop.y + 16);
+  await expect(bar(page).getByRole('button', { name: 'Kept', exact: true })).toHaveCount(0);
+  await expect(bar(page).getByRole('button', { name: 'Favorite', exact: true })).toBeVisible();
+  expect(await places()).toEqual(before);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(row).toBeVisible();
+});
+
 test('the menu of the player closes when its song ends', async ({ context, page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openAlbum(context, page, nightGarden);
   await rows(page).nth(0).getByRole('button', { name: /^Play track 1/ }).click();
-  await expect(bar(page).getByText('Cold Frame').first()).toBeVisible();
+  await expect(inBar(page, 'Cold Frame')).toBeVisible();
   await bar(page).getByRole('button', { name: /^More actions for/ }).click();
   await expect(page.getByRole('menu')).toBeVisible();
   await page.evaluate(() => {
     const playing = Array.from(document.querySelectorAll('audio')).find((audio) => !audio.paused)!;
     playing.currentTime = 59.5;
   });
-  await expect(bar(page).getByText('Greenhouse Radio').first()).toBeVisible();
+  await expect(inBar(page, 'Greenhouse Radio')).toBeVisible();
   await expect(page.getByRole('menu')).toHaveCount(0);
 });
 
@@ -241,8 +278,11 @@ for (const width of [768, 860, 921, 1023, 1100, 1280, 1600]) {
       const over = seen.flatMap((a, i) => seen.slice(i + 1).filter((b) =>
         Math.min(a.at.right, b.at.right) - Math.max(a.at.left, b.at.left) > 0.6
         && Math.min(a.at.bottom, b.at.bottom) - Math.max(a.at.top, b.at.top) > 0.6).map((b) => `${a.name} on ${b.name}`));
+      const drop = seen.find(({ name }) => name === 'Drop')?.at.left;
+      const marks = Array.from(root.querySelectorAll('[role=img]'), (one) => one.getBoundingClientRect().right).filter((right) => right > 0);
       return {
         over,
+        toDrop: drop === undefined ? undefined : drop - Math.max(...marks),
         outside: seen.filter(({ at }) => at.left < edge.left + 19 || at.right > edge.right - 19).map(({ name }) => name),
         nameless: seen.filter(({ name }) => !name).length,
         play: seen.filter(({ name }) => /^(Play|Pause)$/.test(name)).map(({ at }) => at.left + at.width / 2 - edge.left),
@@ -251,7 +291,7 @@ for (const width of [768, 860, 921, 1023, 1100, 1280, 1600]) {
     });
     const start = async (nth: number, title: string) => {
       await rows(page).nth(nth).getByRole('button', { name: new RegExp(`track ${nth + 1}, `) }).click();
-      await expect(bar(page).getByText(title).first()).toBeVisible();
+      await expect(inBar(page, title)).toBeVisible();
       return measure();
     };
     const [own, discovery, last] = [await start(0, 'The Greenhouse'), await start(1, 'Ivy'), await start(2, 'Cold Frame')];
@@ -260,6 +300,7 @@ for (const width of [768, 860, 921, 1023, 1100, 1280, 1600]) {
       expect(at.outside).toEqual([]);
       expect(at.nameless).toBe(0);
     }
+    expect(discovery.toDrop).toBeGreaterThanOrEqual(8);
     expect(discovery.play).toEqual(own.play);
     expect(last.play).toEqual(own.play);
     // The rating stands under the name of its value, so only the rest is compared.

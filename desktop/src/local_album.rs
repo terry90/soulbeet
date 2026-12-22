@@ -6,9 +6,9 @@ use client_core::models::{LocalAlbum, PinTarget};
 use dioxus::prelude::*;
 use ui::{
     use_album_facts, use_i18n, use_player, AlbumFactLine, AlbumFactLineLoading, AlbumRowsLoading,
-    ArtFallbackKind, CollectionActions, CoverImage, IconDisc3, IconListMusic, IconListPlus,
-    IconPlay, IconShare2, IconTrash2, MenuTone,
-    PlayerContext, PlayerTrack, ShareModalTarget, StudioMenuDivider, StudioMenuItem, TrackRow, TrackRowState,
+    ArtFallbackKind, CollectionActions, CoverImage, DecisionSong, IconDisc3, IconListMusic,
+    IconListPlus, IconPlay, IconShare2, IconTrash2, MenuTone, PlayerContext, PlayerTrack,
+    ShareModalTarget, SongDecision, StudioMenuDivider, StudioMenuItem, TrackRow, TrackRowState,
 };
 
 use crate::album_editions::AlbumEditions;
@@ -367,7 +367,7 @@ pub fn LocalAlbumDetail(
                                 let queue_name = album.name.clone();
                                 let t_star = track.clone();
                                 let t_rate = track.clone();
-                                let t_keep = track.clone();
+                                let t_decide = track.clone();
                                 let t_drop = track.clone();
                                 let t_share = track.clone();
                                 let t_inspect = track.clone();
@@ -376,21 +376,7 @@ pub fn LocalAlbumDetail(
                                 let t_queue = track.clone();
                                 let row_current = current_id.as_deref() == Some(track.id.as_str());
                                 let can_play = !offline_only || track.is_offline_cached;
-                                let row_state = if offline_only && !track.is_offline_cached {
-                                    TrackRowState::OfflineUnavailable
-                                } else if track.is_discovery {
-                                    TrackRowState::PendingDiscovery {
-                                        days_remaining: track.days_remaining,
-                                        reason_label: track.reason_label.clone(),
-                                        rating: track.rating,
-                                    }
-                                } else {
-                                    TrackRowState::Owned {
-                                        is_offline_cached: track.is_offline_cached,
-                                        starred: track.starred,
-                                        rating: track.rating,
-                                    }
-                                };
+                                let row_state = TrackRowState::of(track, offline_only);
                                 rsx! {
                                     TrackRow {
                                         key: "albt-{idx}-{track.id}",
@@ -407,9 +393,10 @@ pub fn LocalAlbumDetail(
                                         on_play_next: can_play.then(|| EventHandler::new(move |()| player.enqueue_next(t_next.clone()))),
                                         on_add_to_queue: can_play.then(|| EventHandler::new(move |()| player.enqueue_last(t_queue.clone()))),
                                         on_add_to_playlist: move |_| studio.open_add_to_playlist(t_pl.clone()),
-                                        on_keep: move |_| studio.keep_track(player, t_keep.clone()),
-                                        on_drop: move |_| studio.drop_track(player, t_drop.clone()),
-                                        on_star: move |next| studio.star_track(player, t_star.clone(), next),
+                                        song: DecisionSong::from(track),
+                                        on_decide: move |decision| studio.decide(player, t_decide.clone(), decision),
+                                        on_drop: move |_| studio.decide(player, t_drop.clone(), SongDecision::Remove),
+                                        on_star: move |next| studio.decide(player, t_star.clone(), SongDecision::Favorite(next)),
                                         on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
                                         on_share: move |_| studio.open_share_track(&t_share),
                                         on_inspect: move |_| studio.inspect_track(t_inspect.clone()),

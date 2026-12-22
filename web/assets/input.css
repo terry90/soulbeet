@@ -800,6 +800,18 @@ body {
     .beet-undo-in { animation: beet-undo-arrive 160ms ease-out; }
 }
 
+/* A button that waits for the server shows its spinner only when the answer takes a moment. */
+.beet-wait-in { animation: beet-wait-in 0s linear 300ms both; }
+.beet-wait-out { animation: beet-wait-out 0s linear 300ms both; }
+
+@keyframes beet-wait-in {
+    from { opacity: 0; }
+}
+
+@keyframes beet-wait-out {
+    to { opacity: 0; }
+}
+
 @keyframes beet-undo-arrive {
     from { opacity: 0; transform: translateY(8px); }
 }

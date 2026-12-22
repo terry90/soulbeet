@@ -316,7 +316,7 @@ impl DesktopStudio {
                 return;
             }
             if newly_identified
-                && !studio.optimistic_kept.peek().contains(&song_id)
+                && !studio.decisions.leaves_picks(std::slice::from_ref(&song_id))
                 && !studio.pending_drops.peek().is_hidden(&song_id)
             {
                 player.state_signal().write().restore_discovery_state(

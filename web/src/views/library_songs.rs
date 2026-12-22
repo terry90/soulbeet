@@ -5,8 +5,8 @@ use shared::navidrome::{LibrarySongItem, LibrarySongsQuery};
 use soulbeet_i18n::format::format_number;
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
-    use_player, use_song_list, web_cover_art_url, IconCloudOff, IconMusic, ListMessage,
-    PlayerTrack, SongListEmpty, SongListHandle, SongListLimits, SongListMore, SongListPlace,
+    use_player, use_song_list, web_cover_art_url, DecisionSong, IconCloudOff, IconMusic,
+    ListMessage, PlayerTrack, SongDecision, SongListEmpty, SongListHandle, SongListLimits, SongListMore, SongListPlace,
     SongListTools, SongPage, SongQueue, SongSource, TrackRow, TrackRowState,
 };
 
@@ -225,15 +225,7 @@ fn SongRowHere(list: LibrarySongs, track: PlayerTrack, held: bool) -> Element {
     let mut studio = use_studio();
     let navigator = use_navigator();
     let offline_only = player.offline_only();
-    let state = if offline_only && !track.is_offline_cached {
-        TrackRowState::OfflineUnavailable
-    } else {
-        TrackRowState::Owned {
-            is_offline_cached: track.is_offline_cached,
-            starred: track.starred,
-            rating: track.rating,
-        }
-    };
+    let state = TrackRowState::of(&track, offline_only);
     let song = use_memo(use_reactive(&track, |track| track));
     rsx! {
         TrackRow {
@@ -245,6 +237,8 @@ fn SongRowHere(list: LibrarySongs, track: PlayerTrack, held: bool) -> Element {
             codec_badge: track.codec_badge.clone(),
             is_playing: player.is_track_playing(&track.id),
             state,
+            song: DecisionSong::from(&track),
+            on_decide: move |decision| studio.decide(auth, player, song(), decision),
             held,
             on_play: move |()| {
                 let queue = list.peek().playable().map(|songs| tracks_of(songs, studio, t));
@@ -277,7 +271,7 @@ fn SongRowHere(list: LibrarySongs, track: PlayerTrack, held: bool) -> Element {
             },
             on_star: move |starred| {
                 list.edit(&song.peek().id, |s| s.starred = starred);
-                studio.star_track(auth, player, song(), starred);
+                studio.decide(auth, player, song(), SongDecision::Favorite(starred));
             },
             on_rate: move |stars: u8| {
                 let stars = stars.min(5);
@@ -287,7 +281,7 @@ fn SongRowHere(list: LibrarySongs, track: PlayerTrack, held: bool) -> Element {
             on_share: move |()| studio.open_share_track(&song.peek()),
             on_inspect: move |()| studio.inspect_track(auth, song()),
             on_drop: (!offline_only).then(|| {
-                EventHandler::new(move |()| studio.drop_track(auth, player, song()))
+                EventHandler::new(move |()| studio.decide(auth, player, song(), SongDecision::Remove))
             }),
         }
     }

@@ -145,8 +145,8 @@ The search field at the top names the keys of your computer: `Ctrl K` on Windows
 ### Album pages and the player bar
 
 - The top of an album says what all its songs share: artist, year, number of songs, length and format. A song only says what is different, such as a guest artist or another format. A format is shown for the album when it is known for every song.
-- A Discovery song on an album has **Drop** and **Keep** where other songs have the heart.
-- On screens from 768 px the player bar holds every control in one line. With less room **Queue** and **Lyrics** become icons, and the Inspector and the volume slider move behind **More** and the speaker button. Hold the pointer over an icon to read its name.
+- A Discovery song on an album has **Drop**, **Favorite & keep** and **Keep** where other songs have the heart. In a narrow row it has **Drop** and **Keep**.
+- On screens from 768 px the player bar holds every control in one line. With less room **Queue** and **Lyrics** become icons, **Favorite & keep** and the Inspector move behind **More**, and the volume slider behind the speaker button. Hold the pointer over an icon to read its name.
 
 ### Audio Normalization (ReplayGain) & Web Media Session
 

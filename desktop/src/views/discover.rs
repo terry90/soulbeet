@@ -1,5 +1,4 @@
-//! Desktop Studio Discover & Triage View: Pending Discovery queue with 1-click Keep / Drop
-//! (5-second Undo via `DesktopStudio`), Seasonal Hero card with real server steering, and
+//! Desktop Studio Discover view: the card with the new picks, Seasonal Hero card with real server steering, and
 //! Taste DNA populated from `ClientBootstrap` + local SQLite top genres fallback.
 
 use std::collections::HashSet;
@@ -14,15 +13,15 @@ use shared::vibe::{SaveVibeMixRequest, VibeFilter, VibePreviewRequest, VibePrevi
 use ui::i18n::{
     format_mix_prep_status_localized, format_mix_subtitle_localized,
     format_mix_title_by_key_localized, format_mix_title_localized,
-    format_mix_window_badge_localized, waiting_for_picks,
+    format_mix_window_badge_localized, rolling_mix_label, waiting_for_picks,
 };
 use ui::soulbeet_i18n::use_locale_signal;
 use ui::{
-    normalize_mix_slug, use_i18n, use_mood_mixer, use_player, CoverArtMode, DiscoverSubPanel,
-    IconDiscover, IconListMusic, IconLoader, IconPlay, IconRefreshCw, IconSettings,
-    LivingMixesStudio, Locale, MixSleeveCard, MixSleeveLayout, MoodStart, MoodStartEnd,
-    PlayAMoodPanel, SeasonalHeroCard, StudioNavSection, TasteDnaBar, TrackRow,
-    TrackRowState, Translator, YourSoundPortraitPanel,
+    normalize_mix_slug, song_ids, use_i18n, use_mood_mixer, use_player, CoverArtMode,
+    DiscoverSubPanel, IconListMusic, IconLoader, IconRefreshCw, IconSettings, LivingMixesStudio,
+    Locale, MixSleeveCard, MixSleeveLayout, MoodStart, MoodStartEnd, NewPick, NewPicks, NoNewPicks,
+    PendingDropItem, PlayAMoodPanel, PlayerTrack, SeasonalHeroCard, StudioNavSection, TasteDnaBar,
+    Translator, YourSoundPortraitPanel,
 };
 
 fn peek_translator(locale: Option<Signal<Locale>>) -> Translator {
@@ -131,21 +130,16 @@ pub fn DiscoverView() -> Element {
 
     let (raw_tracks, local_genres) = pending_res.read().clone().unwrap_or_default();
 
-    let drops_queue = studio.pending_drops.read();
-    let kept_set = studio.optimistic_kept.read();
-    let visible_tracks: Vec<_> = raw_tracks
+    let picks: Vec<_> = raw_tracks
         .into_iter()
-        .filter(|t| {
-            !drops_queue.is_hidden(&t.id)
-                && !kept_set.contains(&t.id)
-                && !t
-                    .discovery_track_id
-                    .as_deref()
-                    .is_some_and(|did| drops_queue.is_hidden(did) || kept_set.contains(did))
+        .filter(|(track, _)| {
+            let ids = song_ids(track.discovery_track_id.as_deref(), &track.id);
+            !studio.pending_drops.read().waits(&PendingDropItem::from(track))
+                && !studio.decisions.leaves_picks(&ids)
         })
         .collect();
-    drop(kept_set);
-    drop(drops_queue);
+    let visible_tracks: Vec<PlayerTrack> =
+        picks.iter().map(|(track, _)| track.clone()).collect();
 
     let playlists = studio.playlists.read().clone();
     let overlaid_mixes = studio.overlaid_contextual_mixes();
@@ -201,8 +195,6 @@ pub fn DiscoverView() -> Element {
     let combined = !visible_tracks.is_empty()
         && (discovery_playlists.next().is_some() || ready_mixes.next().is_some());
 
-    let current_id = player.current_track().map(|t| t.id);
-    let is_playing = player.is_playing();
 
     let boot_culture = studio
         .bootstrap
@@ -321,6 +313,34 @@ pub fn DiscoverView() -> Element {
                 DesktopYourSoundView {}
             } else {
                 div { class: "space-y-8",
+            NewPicks {
+                picks: picks
+                    .into_iter()
+                    .map(|(track, profile)| NewPick {
+                        track,
+                        mix: profile.map(|slug| rolling_mix_label(&slug, &overlaid_mixes, t).to_string()),
+                    })
+                    .collect::<Vec<_>>(),
+                loading: pending_res.read().is_none(),
+                on_play: {
+                    let picks = visible_tracks.clone();
+                    move |(track, pauses): (PlayerTrack, bool)| {
+                        let plays = player.current_track().is_some_and(|now| now.id == track.id);
+                        if pauses && plays && !track.id.is_empty() {
+                            player.toggle_play_pause();
+                        } else {
+                            let at = picks.iter().position(|pick| pick == &track);
+                            studio.play_picks(player, picks.clone(), at);
+                        }
+                    }
+                },
+                on_decide: move |(track, decision)| studio.decide(player, track, decision),
+                NoNewPicks {
+                    title: if waiting { t.mix_prep_awaiting_first_fill() } else { t.discover_all_caught_up() },
+                    line: if waiting { t.mix_prep_awaiting_first_fill_desc() } else { t.discover_all_reviewed() },
+                }
+            }
+
             // Seasonal / Discovery Hero Card (never rendered when empty!)
             if let Some(seasonal) = seasonal_pl {
                 {
@@ -645,88 +665,6 @@ pub fn DiscoverView() -> Element {
                                                 },
                                             }
                                         }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Pending Discovery Triage Queue
-            section { class: "space-y-3",
-                div { class: "flex items-center justify-between gap-3",
-                    div {
-                        h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary flex items-center gap-2",
-                            IconDiscover { size: 16, class: "text-beet-accent-text".to_string() }
-                            span { "{t.discover_new_picks_heading()}" }
-                        }
-                        p { class: "text-[12px] text-beet-text-secondary mt-0.5",
-                            "{t.discover_triage_shortcuts_hint()}"
-                        }
-                    }
-                    if !visible_tracks.is_empty() {
-                        {
-                            let play_all = visible_tracks.clone();
-                            rsx! {
-                                button {
-                                    r#type: "button",
-                                    class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 cursor-pointer",
-                                    onclick: move |_| studio.play_picks(player, play_all.clone(), None),
-                                    IconPlay { size: 13, filled: true }
-                                    span { "{t.discover_triage_all_count(visible_tracks.len())}" }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if visible_tracks.is_empty() {
-                    div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center space-y-2",
-                        p { class: "text-[14px] font-medium text-beet-text-secondary",
-                            if waiting { "{t.mix_prep_awaiting_first_fill()}" } else { "{t.discover_desktop_all_caught_up()}" }
-                        }
-                        if waiting {
-                            p { class: "text-[12px] text-beet-text-tertiary",
-                                "{t.mix_prep_awaiting_first_fill_desc()}"
-                            }
-                        }
-                    }
-                } else {
-                    div { class: "space-y-1", role: "list", aria_label: "{t.discover_triage_queue_aria()}",
-                        for (idx, track) in visible_tracks.iter().enumerate() {
-                            {
-                                let queue_all = visible_tracks.clone();
-                                let t_keep = track.clone();
-                                let t_drop = track.clone();
-                                let t_rate = track.clone();
-                                let t_inspect = track.clone();
-                                let row_playing = current_id.as_deref() == Some(track.id.as_str()) && is_playing;
-                                let row_state = if offline_only && !track.is_offline_cached {
-                                    TrackRowState::OfflineUnavailable
-                                } else {
-                                    TrackRowState::PendingDiscovery {
-                                        days_remaining: track.days_remaining,
-                                        reason_label: track.reason_label.clone(),
-                                        rating: track.rating,
-                                    }
-                                };
-                                rsx! {
-                                    TrackRow {
-                                        key: "disc-{track.id}",
-                                        title: track.title.clone(),
-                                        artist: track.artist.clone(),
-                                        album: track.album.clone(),
-                                        cover_art_url: track.cover_art_url.clone(),
-                                        duration_secs: track.duration_secs,
-                                        codec_badge: track.codec_badge.clone(),
-                                        is_playing: row_playing,
-                                        state: row_state,
-                                        on_play: move |_| studio.play_picks(player, queue_all.clone(), Some(idx)),
-                                        on_keep: move |_| studio.keep_track(player, t_keep.clone()),
-                                        on_drop: move |_| studio.drop_track(player, t_drop.clone()),
-                                        on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
-                                        on_inspect: move |_| studio.inspect_track(t_inspect.clone()),
                                     }
                                 }
                             }

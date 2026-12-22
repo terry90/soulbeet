@@ -5,15 +5,18 @@ use soulbeet_i18n::use_i18n;
 
 use super::{DrawerTab, MenuTone, StudioMenuButton, StudioMenuDivider, StudioMenuItem};
 use crate::{
-    IconInfo, IconListMusic, IconListPlus, IconMic2, IconRadio, IconShare2, IconTrash2, PlayerTrack,
+    IconHeart, IconInfo, IconListMusic, IconListPlus, IconMic2, IconRadio, IconShare2, IconTrash2,
+    PlayerTrack, SongDecision,
 };
 
 /// The song, the middle and the right end. The right end is as wide as the song where it can be,
 /// so that Play stands in the middle of the window.
 pub(super) const COLUMNS: &str = "md:grid md:gap-[12px] md:grid-cols-[max(var(--song),32%)_minmax(206px,1fr)_minmax(max-content,max(var(--song),32%))]";
 
-/// The song with three round buttons for its decision, the middle at its narrowest, and the gaps.
-const SONG_AND_MIDDLE: f64 = 386.0 + 206.0 + 2.0 * 12.0;
+/// The song without the buttons for its decision, the middle at its narrowest, and the gaps.
+const SONG_AND_MIDDLE: f64 = 274.0 + 206.0 + 2.0 * 12.0;
+/// Three round buttons for a decision. On a touch screen they are larger.
+pub(super) const CHOICES: f64 = 112.0;
 /// The right end with icons only: four buttons, a line, mute and the slider.
 const ICONS: f64 = 265.0;
 const BUTTON: f64 = 32.0 + 4.0;
@@ -34,14 +37,17 @@ pub(super) enum GivenUp {
 }
 
 impl GivenUp {
-    /// `words` is the width of Queue and Lyrics with their words.
-    pub(super) fn for_width(bar: f64, words: f64, has_mini_player: bool) -> Self {
-        let icons = SONG_AND_MIDDLE + ICONS + if has_mini_player { BUTTON } else { 0.0 };
+    /// `words` is the width of Queue and Lyrics with their words, `choices` the one of the three
+    /// buttons for a decision.
+    pub(super) fn for_width(bar: f64, words: f64, choices: f64, has_mini_player: bool) -> Self {
+        let mini_player = if has_mini_player { BUTTON } else { 0.0 };
+        let icons = SONG_AND_MIDDLE + choices + ICONS + mini_player;
+        let two_choices = icons - (choices + 8.0) / 3.0;
         let steps = [
             (Self::Nothing, icons - 32.0 - BUTTON + words),
             (Self::Words, icons),
-            (Self::ThirdChoice, icons - 40.0),
-            (Self::Inspector, icons - 40.0 - BUTTON),
+            (Self::ThirdChoice, two_choices),
+            (Self::Inspector, two_choices - BUTTON),
         ];
         // Sizes are rounded to fractions of a pixel.
         steps
@@ -53,9 +59,9 @@ impl GivenUp {
     /// The width of the song, at least.
     pub(super) fn song_class(self) -> &'static str {
         if self >= Self::ThirdChoice {
-            "md:[--song:346px]"
+            "md:[--song:346px] md:pointer-coarse:[--song:362px]"
         } else {
-            "md:[--song:386px]"
+            "md:[--song:386px] md:pointer-coarse:[--song:410px]"
         }
     }
 }
@@ -92,29 +98,26 @@ fn DrawerButton(
     }
 }
 
-/// Queue, Lyrics and Inspector, in the order of the drawer.
+/// Measures Queue and Lyrics with their words and the buttons for a decision, shown or not.
 #[component]
-pub(super) fn DrawerButtons(
-    active: Option<DrawerTab>,
-    given_up: GivenUp,
-    /// How wide Queue and Lyrics are with their words, shown or not.
-    on_words: EventHandler<f64>,
-    on_toggle: EventHandler<DrawerTab>,
-) -> Element {
+pub(super) fn BarRuler(on_words: EventHandler<f64>, on_choices: EventHandler<f64>) -> Element {
     let t = use_i18n();
-    let words = given_up == GivenUp::Nothing;
+    let tell = |on_width: EventHandler<f64>| {
+        move |e: Event<ResizeData>| {
+            // The desktop app would hand the size on to the elements around it.
+            e.stop_propagation();
+            if let Ok(size) = e.get_border_box_size() {
+                on_width.call(size.width);
+            }
+        }
+    };
 
     rsx! {
         div { class: "absolute h-0 overflow-hidden invisible", aria_hidden: "true",
+            div { class: "h-px w-[112px] pointer-coarse:w-[136px]", onresize: tell(on_choices) }
             div {
                 class: "w-max flex gap-[4px]",
-                onresize: move |e: Event<ResizeData>| {
-                    // The desktop app would hand the size on to the elements around it.
-                    e.stop_propagation();
-                    if let Ok(size) = e.get_border_box_size() {
-                        on_words.call(size.width);
-                    }
-                },
+                onresize: tell(on_words),
                 span { class: "{DRAWER_BUTTON} {WITH_WORD}",
                     IconListMusic { size: 16 }
                     "{t.player_queue_short()}"
@@ -125,6 +128,20 @@ pub(super) fn DrawerButtons(
                 }
             }
         }
+    }
+}
+
+/// Queue, Lyrics and Inspector, in the order of the drawer.
+#[component]
+pub(super) fn DrawerButtons(
+    active: Option<DrawerTab>,
+    given_up: GivenUp,
+    on_toggle: EventHandler<DrawerTab>,
+) -> Element {
+    let t = use_i18n();
+    let words = given_up == GivenUp::Nothing;
+
+    rsx! {
         DrawerButton {
             icon: rsx! { IconListMusic { size: 16 } },
             name: t.player_toggle_queue(),
@@ -159,11 +176,10 @@ pub(super) fn SongMenu(
     track: PlayerTrack,
     open: Signal<bool>,
     given_up: GivenUp,
-    on_start_radio: EventHandler<PlayerTrack>,
+    on_decide: EventHandler<SongDecision>,
     on_share: Option<EventHandler<PlayerTrack>>,
     on_add_to_playlist: Option<EventHandler<PlayerTrack>>,
     on_inspect: EventHandler<()>,
-    on_remove: EventHandler<PlayerTrack>,
 ) -> Element {
     let t = use_i18n();
     let in_library = !track.is_discovery && !track.id.is_empty();
@@ -180,10 +196,17 @@ pub(super) fn SongMenu(
             title: track.title.clone(),
             subtitle: track.artist.clone(),
             open,
+            if track.is_discovery && given_up >= GivenUp::ThirdChoice {
+                StudioMenuItem {
+                    icon: rsx! { IconHeart { size: 16 } },
+                    label: t.player_favorite_and_keep(),
+                    on_pick: move |()| on_decide.call(SongDecision::FavoriteAndKeep),
+                }
+            }
             StudioMenuItem {
                 icon: rsx! { IconRadio { size: 16 } },
                 label: t.player_start_track_radio(),
-                on_pick: with_song(on_start_radio),
+                on_pick: move |()| on_decide.call(SongDecision::Radio),
             }
             if let Some(add) = on_add_to_playlist.filter(|_| in_library) {
                 StudioMenuItem {
@@ -212,7 +235,7 @@ pub(super) fn SongMenu(
                     icon: rsx! { IconTrash2 { size: 16 } },
                     label: t.player_delete_from_library(),
                     tone: MenuTone::Danger,
-                    on_pick: with_song(on_remove),
+                    on_pick: move |()| on_decide.call(SongDecision::Remove),
                 }
             }
         }
@@ -222,14 +245,19 @@ pub(super) fn SongMenu(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::simple::{click, listeners, resize, settle};
+    use crate::components::simple::{click, element_with, listeners, resize, settle};
+    use crate::PlaybackStatus;
 
     /// Queue and Lyrics with their words, from the shortest language to the longest.
     const WORDS: [f64; 3] = [132.0, 159.0, 170.0];
 
-    fn width_of(step: GivenUp, words: f64, has_mini_player: bool) -> f64 {
-        let choices = if step >= GivenUp::ThirdChoice { 2.0 } else { 3.0 };
-        let song = 52.0 + 12.0 + 122.0 + 12.0 + choices * 40.0 - 8.0 + 8.0 + 28.0 + 8.0 + 32.0;
+    /// Three buttons with a mouse, and with a finger.
+    const BUTTONS: [f64; 2] = [CHOICES, 136.0];
+
+    fn width_of(step: GivenUp, words: f64, choices: f64, has_mini_player: bool) -> f64 {
+        let one = (choices - 16.0) / 3.0;
+        let choices = if step >= GivenUp::ThirdChoice { 2.0 * one + 8.0 } else { choices };
+        let song = 52.0 + 12.0 + 122.0 + 12.0 + choices + 8.0 + 28.0 + 8.0 + 32.0;
         let tabs = if step == GivenUp::Nothing { words } else { 68.0 };
         let inspector = if step >= GivenUp::Inspector { 0.0 } else { 36.0 };
         let volume = 4.0 + 5.0 + 32.0 + if step == GivenUp::Slider { 0.0 } else { 84.0 };
@@ -239,15 +267,17 @@ mod tests {
 
     #[test]
     fn the_bar_gives_up_one_thing_after_the_other_and_never_overflows() {
-        for (words, has_mini_player) in WORDS.into_iter().flat_map(|w| [(w, false), (w, true)]) {
+        for (words, choices, has_mini_player) in WORDS.into_iter().flat_map(|words| {
+            BUTTONS.into_iter().flat_map(move |c| [(words, c, false), (words, c, true)])
+        }) {
             // The desktop window is never narrower than 960 px.
             let narrowest = if has_mini_player { 960 - 42 } else { 768 - 40 };
             let mut last = GivenUp::Slider;
             for bar in narrowest..=2560 {
-                let step = GivenUp::for_width(f64::from(bar), words, has_mini_player);
+                let step = GivenUp::for_width(f64::from(bar), words, choices, has_mini_player);
                 assert!(step <= last, "{step:?} after {last:?} at {bar}");
                 assert!(
-                    width_of(step, words, has_mini_player) <= f64::from(bar) + 0.5,
+                    width_of(step, words, choices, has_mini_player) <= f64::from(bar) + 0.5,
                     "{step:?} needs more than {bar}"
                 );
                 last = step;
@@ -258,7 +288,7 @@ mod tests {
 
     #[test]
     fn words_and_all_icons_hold_as_long_as_they_have_room() {
-        let at = |window: f64| GivenUp::for_width(window - 40.0, 159.0, false);
+        let at = |window: f64| GivenUp::for_width(window - 40.0, 159.0, CHOICES, false);
         assert_eq!(at(1012.0), GivenUp::Nothing);
         assert_eq!(at(1011.0), GivenUp::Words);
         assert_eq!(at(921.0), GivenUp::Words);
@@ -271,19 +301,24 @@ mod tests {
         fn bar() -> Element {
             let mut bar = use_signal(|| f64::INFINITY);
             let mut words = use_signal(|| 0.0);
+            let mut choices = use_signal(|| 0.0);
             rsx! {
                 div { onresize: move |e: Event<ResizeData>| bar.set(e.get_border_box_size().unwrap().width) }
+                BarRuler {
+                    on_words: move |width| words.set(width),
+                    on_choices: move |width| choices.set(width),
+                }
                 DrawerButtons {
                     active: Some(DrawerTab::Queue),
-                    given_up: GivenUp::for_width(bar(), words(), false),
-                    on_words: move |width| words.set(width),
+                    given_up: GivenUp::for_width(bar(), words(), choices(), false),
                     on_toggle: |_| {},
                 }
             }
         }
         let mut dom = VirtualDom::new(bar);
         let sizes = listeners(&mut dom, "resize");
-        resize(&mut dom, sizes[1], 159.0);
+        resize(&mut dom, sizes[1], CHOICES);
+        resize(&mut dom, sizes[2], 159.0);
         // The copy that is only measured has no buttons.
         let buttons = |dom: &VirtualDom| {
             let html = dioxus_ssr::render(dom);
@@ -311,11 +346,10 @@ mod tests {
                         track,
                         open: use_signal(|| true),
                         given_up,
-                        on_start_radio: |_| {},
+                        on_decide: |_| {},
                         on_share: |_| {},
                         on_add_to_playlist: |_| {},
                         on_inspect: |()| {},
-                        on_remove: |_| {},
                     }
                 }
             },
@@ -334,54 +368,60 @@ mod tests {
         let html = menu(own.clone(), GivenUp::Nothing);
         assert_eq!(entries(&html), 4, "{html}");
         assert!(html.contains("Delete from Library"), "{html}");
-        let html = menu(new, GivenUp::Nothing);
+        let html = menu(new.clone(), GivenUp::Nothing);
         assert_eq!(entries(&html), 1, "{html}");
         assert!(!html.contains("Delete from Library"), "{html}");
+        // The third button has no room in the bar any more.
+        let html = menu(new, GivenUp::ThirdChoice);
+        assert_eq!(entries(&html), 2, "{html}");
+        assert!(html.contains("Favorite &amp; keep"), "{html}");
         let html = menu(own, GivenUp::Inspector);
         assert!(html.contains("Track Inspector"), "{html}");
     }
 
-    #[test]
-    fn the_menu_closes_when_another_song_plays() {
-        fn bar() -> Element {
-            let mut state = use_signal(|| {
-                let mut state = crate::PlayerState::default();
-                state.current_track = Some(PlayerTrack {
-                    id: "wisteria".into(),
-                    title: "Wisteria".into(),
-                    ..Default::default()
-                });
-                state
-            });
-            let offline = crate::use_offline_only_memo(state);
-            crate::use_undo_host();
-            let position = use_signal(|| 0.0);
-            let duration = use_signal(|| 0.0);
-            use_context_provider(|| {
-                crate::PlayerContext::new(state, position, duration, offline, Callback::new(|_| {}))
-            });
-            rsx! {
-                button {
-                    onclick: move |_| {
-                        let track = &mut state.write().current_track;
-                        track.as_mut().unwrap().id = "lantern".into();
-                    },
-                }
-                crate::StudioPlayerBar {
-                    active_drawer_tab: None,
-                    on_toggle_drawer: |_| {},
-                    on_keep: |_| {},
-                    on_drop: |_| {},
-                    on_star: |_| {},
-                    on_rate: |_| {},
-                    on_start_radio: |_| {},
-                }
+    #[component]
+    fn Bar(song: PlayerTrack, status: PlaybackStatus) -> Element {
+        let mut state = use_signal(|| crate::PlayerState {
+            current_track: Some(song),
+            status,
+            ..Default::default()
+        });
+        let offline = crate::use_offline_only_memo(state);
+        crate::use_undo_host();
+        let position = use_signal(|| 0.0);
+        let duration = use_signal(|| 0.0);
+        use_context_provider(|| {
+            crate::PlayerContext::new(state, position, duration, offline, Callback::new(|_| {}))
+        });
+        rsx! {
+            button {
+                onclick: move |_| {
+                    let track = &mut state.write().current_track;
+                    track.as_mut().unwrap().id = "lantern".into();
+                },
+            }
+            crate::StudioPlayerBar {
+                active_drawer_tab: None,
+                on_toggle_drawer: |_| {},
+                on_decide: |_| {},
+                on_rate: |_| {},
             }
         }
-        let mut dom = VirtualDom::new(bar);
-        let next_song = listeners(&mut dom, "click")[0];
-        let mut dom = VirtualDom::new(bar);
-        let dots = crate::components::simple::element_with(&mut dom, "aria-label", "More actions for");
+    }
+
+    fn wisteria() -> PlayerTrack {
+        PlayerTrack { id: "wisteria".into(), title: "Wisteria".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn the_menu_closes_when_another_song_plays() {
+        let bar = || {
+            let props = BarProps { song: wisteria(), status: PlaybackStatus::Playing };
+            VirtualDom::new_with_props(Bar, props)
+        };
+        let next_song = listeners(&mut bar(), "click")[0];
+        let mut dom = bar();
+        let dots = element_with(&mut dom, "aria-label", "More actions for");
         click(&mut dom, dots);
         settle(&mut dom);
         assert!(dioxus_ssr::render(&dom).contains("role=\"menu\""));

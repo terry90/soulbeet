@@ -7,15 +7,15 @@ use shared::vibe::{SimilarLibraryTrack, TrackSoundProfile};
 use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
-    classify_guard_mode, format_duration, protection_kind_label, use_player, CoverArtMode,
-    GuardModalMode, IconCheck, IconDiscover, IconInfo, IconListMusic, IconListPlus,
+    classify_guard_mode, format_duration, protection_kind_label, use_player, CoverArtMode, DecisionSong,
+    GuardModalMode, IconDiscover, IconInfo, IconListMusic, IconListPlus,
     IconLoader, IconPencil, IconPlay, IconRadio, IconRefreshCw, IconShare2, IconShieldAlert,
-    IconShieldCheck, IconThumbsDown, IconTrash2, IconX, PlayerTrack, StarStrip, StarStripSize,
-    TextTabs, TrackSoundProfileSection,
+    IconShieldCheck, IconTrash2, IconX, PlayerTrack, SongDecision, StarStrip,
+    StarStripSize, TextTabs, TrackSoundProfileSection,
 };
 
 use super::queue_panel::QueuePanel;
-use super::{ArtFallbackKind, CoverImage, LyricsPanel};
+use super::{ArtFallbackKind, CoverImage, DecisionSize, DiscoveryDecision, LyricsPanel};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DrawerTab {
@@ -125,8 +125,7 @@ pub fn StudioRightDrawer(
     #[props(default)] guard_loading: bool,
     on_refresh_guard: EventHandler<String>,
     on_open_guard_modal: EventHandler<PlayerTrack>,
-    on_keep: EventHandler<PlayerTrack>,
-    on_drop: EventHandler<PlayerTrack>,
+    on_decide: EventHandler<(PlayerTrack, SongDecision)>,
     on_rate: EventHandler<(PlayerTrack, u8)>,
     on_start_radio: EventHandler<PlayerTrack>,
     #[props(default)] on_artist_click: Option<EventHandler<String>>,
@@ -243,8 +242,7 @@ pub fn StudioRightDrawer(
                             guard_loading,
                             on_refresh_guard,
                             on_open_guard_modal,
-                            on_keep,
-                            on_drop,
+                            on_decide,
                             on_rate,
                             on_start_radio,
                             on_artist_click,
@@ -281,8 +279,7 @@ fn InspectorTabBody(
     guard_loading: bool,
     on_refresh_guard: EventHandler<String>,
     on_open_guard_modal: EventHandler<PlayerTrack>,
-    on_keep: EventHandler<PlayerTrack>,
-    on_drop: EventHandler<PlayerTrack>,
+    on_decide: EventHandler<(PlayerTrack, SongDecision)>,
     on_rate: EventHandler<(PlayerTrack, u8)>,
     on_start_radio: EventHandler<PlayerTrack>,
     #[props(default)] on_artist_click: Option<EventHandler<String>>,
@@ -304,6 +301,8 @@ fn InspectorTabBody(
     #[props(default)] on_add_to_queue_inspected: Option<EventHandler<PlayerTrack>>,
 ) -> Element {
     let t = use_i18n();
+    // A song kept here holds the places of its buttons until the panel shows another one.
+    let mut picked = use_hook(|| CopyValue::new(None::<DecisionSong>));
     let Some(track) = track else {
         return rsx! {
             div { class: "h-full flex flex-col items-center justify-center text-center px-6 py-12 text-beet-text-tertiary space-y-2",
@@ -318,8 +317,15 @@ fn InspectorTabBody(
         };
     };
 
-    let track_keep = track.clone();
-    let track_drop = track.clone();
+    let track_decide = track.clone();
+    let picked = {
+        let song = DecisionSong::from(&track);
+        let mut picked = picked.write();
+        if song.discovery || !picked.as_ref().is_some_and(|before| before.is(&song.ids)) {
+            *picked = song.discovery.then_some(song);
+        }
+        picked.is_some()
+    };
     let track_rate = track.clone();
     let track_radio = track.clone();
     let track_share = track.clone();
@@ -469,24 +475,11 @@ fn InspectorTabBody(
                             }
                         }
                     }
-                    if track.is_discovery {
-                        div { class: "flex items-center gap-3",
-                            button {
-                                r#type: "button",
-                                aria_label: "{t.player_drop_discovery_aria()}",
-                                title: "{t.player_drop_from_discovery()}",
-                                class: "flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-3 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary text-[12px] font-semibold cursor-pointer transition-colors",
-                                onclick: move |_| on_drop.call(track_drop.clone()),
-                                IconThumbsDown { size: 14 }
-                                span { class: "min-w-0 truncate", "{t.player_drop()}" }
-                            }
-                            button {
-                                r#type: "button",
-                                class: "flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold cursor-pointer transition-[filter]",
-                                onclick: move |_| on_keep.call(track_keep.clone()),
-                                IconCheck { size: 14 }
-                                span { class: "min-w-0 truncate", "{t.player_keep()}" }
-                            }
+                    if picked {
+                        DiscoveryDecision {
+                            song: DecisionSong::from(&track),
+                            size: DecisionSize::Panel,
+                            on_decide: move |decision| on_decide.call((track_decide.clone(), decision)),
                         }
                     }
                 }
@@ -729,8 +722,7 @@ mod tests {
                         on_fetch_lyrics: move |_| {},
                         on_refresh_guard: move |_| {},
                         on_open_guard_modal: move |_| {},
-                        on_keep: move |_| {},
-                        on_drop: move |_| {},
+                        on_decide: move |_| {},
                         on_rate: move |_| {},
                         on_start_radio: move |_| {},
                     }
@@ -776,8 +768,7 @@ mod tests {
                         on_fetch_lyrics: move |_| {},
                         on_refresh_guard: move |_| {},
                         on_open_guard_modal: move |_| {},
-                        on_keep: move |_| {},
-                        on_drop: move |_| {},
+                        on_decide: move |_| {},
                         on_rate: move |_| {},
                         on_start_radio: move |_| {},
                         on_play_inspected: move |_| {},
@@ -818,8 +809,7 @@ mod tests {
                         on_fetch_lyrics: move |_| {},
                         on_refresh_guard: move |_| {},
                         on_open_guard_modal: move |_| {},
-                        on_keep: move |_| {},
-                        on_drop: move |_| {},
+                        on_decide: move |_| {},
                         on_rate: move |_| {},
                         on_start_radio: move |_| {},
                         on_play_inspected: move |_| {},
@@ -871,8 +861,7 @@ mod tests {
                                         on_fetch_lyrics: move |_| {},
                                         on_refresh_guard: move |_| {},
                                         on_open_guard_modal: move |_| {},
-                                        on_keep: move |_| {},
-                                        on_drop: move |_| {},
+                                        on_decide: move |_| {},
                                         on_rate: move |_| {},
                                         on_start_radio: move |_| {},
                                     }
