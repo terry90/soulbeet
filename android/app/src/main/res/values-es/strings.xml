@@ -907,7 +907,7 @@
     <string name="android_widget_tap_play_resume">Toca Reproducir para continuar</string>
     <string name="android_widget_your_library">Tu biblioteca</string>
     <string name="app_name">Soulbeet</string>
-    <string name="discover_preview_pending">Esta canción aún se está añadiendo. Podrá sonar en un momento.</string>
+    <string name="discover_preview_pending">Esta canción aún no está lista.</string>
     <string name="discover_saved_living_mix_toast">Mix dinámico «%1$s» guardado</string>
     <string name="downloads_adding_to_library">Añadiendo a la biblioteca</string>
     <string name="downloads_already_in">%1$d ya en tu biblioteca</string>

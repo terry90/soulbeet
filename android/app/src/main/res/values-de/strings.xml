@@ -907,7 +907,7 @@
     <string name="android_widget_tap_play_resume">Tippe auf Abspielen zum Fortsetzen</string>
     <string name="android_widget_your_library">Deine Mediathek</string>
     <string name="app_name">Soulbeet</string>
-    <string name="discover_preview_pending">Dieser Titel wird noch hinzugefügt. Er kann gleich abgespielt werden.</string>
+    <string name="discover_preview_pending">Dieser Titel ist noch nicht bereit.</string>
     <string name="discover_saved_living_mix_toast">Dynamischer Mix „%1$s“ gespeichert</string>
     <string name="downloads_adding_to_library">Wird zur Mediathek hinzugefügt</string>
     <string name="downloads_already_in">%1$d bereits in deiner Mediathek</string>

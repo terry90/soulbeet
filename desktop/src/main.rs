@@ -537,14 +537,20 @@ fn DesktopShell() -> Element {
                     on_start_radio: move |track| studio.start_local_radio(player, track),
                     on_share: move |track| studio.open_share_track(&track),
                     on_play_inspected: Some(EventHandler::new(move |track: ui::PlayerTrack| {
-                        player.play_track(track);
+                        if studio.has_song_to_play(&track) {
+                            player.play_track(track);
+                        }
                     })),
                     on_play_next_inspected: Some(EventHandler::new(move |track: ui::PlayerTrack| {
-                        player.enqueue_next(track);
+                        if studio.has_song_to_play(&track) {
+                            player.enqueue_next(track);
+                        }
                     })),
                     on_add_to_queue_inspected: Some(EventHandler::new(
                         move |track: ui::PlayerTrack| {
-                            player.enqueue_last(track);
+                            if studio.has_song_to_play(&track) {
+                                player.enqueue_last(track);
+                            }
                         },
                     )),
                     on_artist_click: Some(EventHandler::new(move |artist: String| {

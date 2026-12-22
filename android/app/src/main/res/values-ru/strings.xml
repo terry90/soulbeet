@@ -943,7 +943,7 @@
     <string name="android_widget_tap_play_resume">Нажмите «Играть», чтобы продолжить</string>
     <string name="android_widget_your_library">Ваша медиатека</string>
     <string name="app_name">Soulbeet</string>
-    <string name="discover_preview_pending">Этот трек ещё добавляется. Скоро его можно будет включить.</string>
+    <string name="discover_preview_pending">Этот трек ещё не готов.</string>
     <string name="discover_saved_living_mix_toast">Живой микс «%1$s» сохранен</string>
     <string name="downloads_adding_to_library">Добавление в медиатеку</string>
     <string name="downloads_already_in">Уже в медиатеке: %1$d</string>

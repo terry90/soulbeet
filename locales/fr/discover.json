@@ -177,7 +177,7 @@
   "discover.no_listening_data": "Aucune donnée d'écoute pour le moment. Écoutez ou ajoutez des favoris dans Navidrome.",
   "discover.drop": "Ignorer",
   "discover.triage_skip": "Passer",
-  "discover.preview_pending": "Ce titre est encore en cours d'ajout. Il pourra être lu dans un instant.",
+  "discover.preview_pending": "Ce titre n'est pas encore prêt.",
   "discover.culture.local_short": "LOCAL",
   "discover.culture.intl_short": "INTL",
   "discover.culture.split": "{local_pct} % {code} · {intl_pct} % {intl}",
