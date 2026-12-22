@@ -131,7 +131,6 @@ class LinkDeviceSheetTest {
         val another = string(R.string.settings_link_device_link_another)
         val done = string(R.string.android_common_done)
         val start = places(cancel, next)
-        println("$name: cancel ${start.take(3)}, next ${start.subList(3, 6)}, close ${start.drop(6)}")
         save("$name-loading")
         show(live)
         assertEquals("code of $name", start, places(cancel, next))
