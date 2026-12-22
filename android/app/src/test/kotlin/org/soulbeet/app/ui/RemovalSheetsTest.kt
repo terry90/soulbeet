@@ -194,6 +194,24 @@ class RemovalSheetsTest {
     }
 
     @Test
+    fun theCountOfFilesGoesBelowWhenLargeTextLeavesNoRoomForAWord() {
+        RuntimeEnvironment.setFontScale(2f)
+        compose.setContent {
+            SoulbeetTheme {
+                AlbumDeleteGuardSheet(AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", album(deletable = 24)), {}, {})
+            }
+        }
+        val label = compose.onNodeWithText("Permanent delete from disk", substring = true)
+        val layouts = mutableListOf<TextLayoutResult>()
+        label.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val text = layouts.single()
+        val lines = (0 until text.lineCount).map { text.layoutInput.text.substring(text.getLineStart(it), text.getLineEnd(it)) }
+        assertTrue("$lines", lines.dropLast(1).all { it.endsWith(" ") })
+        val count = compose.onNode(hasText("24 (", substring = true) and hasText("MB)", substring = true))
+        assertTrue(count.getUnclippedBoundsInRoot().top >= label.getUnclippedBoundsInRoot().bottom)
+    }
+
+    @Test
     fun cancelOfAnAlbumStaysOnAPhone() = albumStays(name = "album-removal")
 
     @Test
