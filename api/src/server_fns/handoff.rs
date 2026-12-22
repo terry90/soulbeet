@@ -26,7 +26,7 @@ use crate::{
         client::build_client_bootstrap_for_user,
         forbidden_error,
         guard::{extract_session_token, load_session_claims, AuthSession},
-        rate_limited_error, refusal_error, server_error, unauthorized_error,
+        rate_limited_error, refusal_error, server_error, sign_in_wait_error, unauthorized_error,
     },
 };
 
@@ -179,7 +179,7 @@ pub async fn redeem_pairing_code(
 ) -> Result<NativeAuthExchangeResponse, ServerFnError> {
     let instant = std::time::Instant::now();
     if let Err(wait) = HANDOFF_LIMITER.admit(instant) {
-        return Err(rate_limited_error(HandoffLimiter::rate_limit_message(wait)));
+        return Err(sign_in_wait_error(HandoffLimiter::rate_limit_message(wait), wait));
     }
 
     let now = chrono::Utc::now().timestamp();
@@ -218,7 +218,7 @@ pub async fn exchange_native_handoff(
 ) -> Result<NativeAuthExchangeResponse, ServerFnError> {
     let instant = std::time::Instant::now();
     if let Err(wait) = HANDOFF_LIMITER.admit(instant) {
-        return Err(rate_limited_error(HandoffLimiter::rate_limit_message(wait)));
+        return Err(sign_in_wait_error(HandoffLimiter::rate_limit_message(wait), wait));
     }
 
     let now = chrono::Utc::now().timestamp();

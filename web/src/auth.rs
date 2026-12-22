@@ -1,37 +1,26 @@
 use api::auth::AuthResponse;
 use dioxus::prelude::*;
-use ui::{friendly_error, Auth, ChoosePassword, IconRefreshCw};
+use ui::{Auth, ChoosePassword, IconRefreshCw, SignInButton, SignInCard};
 
 pub fn use_auth() -> Auth {
     use_context::<Auth>()
 }
 
 #[component]
-fn BootRetryScreen(message: String, on_retry: EventHandler<()>) -> Element {
+fn BootRetryScreen(checking: bool, on_retry: EventHandler<()>) -> Element {
     let t = ui::use_i18n();
     rsx! {
-        div { class: "flex flex-col items-center justify-center min-h-dvh bg-beet-canvas px-6 text-center",
-            div { class: "w-full max-w-sm rounded-[16px] bg-beet-surface-low border border-beet-border-subtle p-6 space-y-4",
-                div { class: "space-y-1.5",
-                    h1 { class: "text-[20px] font-semibold tracking-tight text-beet-text-primary font-display",
-                        "{t.auth_boot_unreachable_title()}"
-                    }
-                    p { class: "text-[13px] text-beet-text-secondary leading-relaxed",
-                        "{t.auth_boot_unreachable_body()}"
-                    }
-                    if !message.trim().is_empty() {
-                        p { class: "text-[12px] text-beet-text-tertiary pt-1 break-words",
-                            "{message}"
-                        }
-                    }
-                }
-                button {
-                    r#type: "button",
-                    class: "inline-flex items-center justify-center gap-2 h-10 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 transition-[filter] cursor-pointer",
-                    onclick: move |_| on_retry.call(()),
-                    IconRefreshCw { size: 15 }
-                    span { "{t.errors_retry()}" }
-                }
+        SignInCard {
+            title: t.auth_boot_unreachable_title(),
+            text: t.auth_boot_unreachable_body(),
+            SignInButton {
+                label: t.errors_retry(),
+                working_label: t.auth_checking(),
+                working: checking,
+                leading: Some(rsx! {
+                    IconRefreshCw { size: 16 }
+                }),
+                onclick: move |_| on_retry.call(()),
             }
         }
     }
@@ -41,7 +30,7 @@ fn BootRetryScreen(message: String, on_retry: EventHandler<()>) -> Element {
 enum BootProbeOutcome {
     SignedIn(AuthResponse),
     SignedOut,
-    ReachabilityError(String),
+    Unreachable,
 }
 
 fn classify_boot_probe(result: Result<Option<AuthResponse>, ServerFnError>) -> BootProbeOutcome {
@@ -52,7 +41,7 @@ fn classify_boot_probe(result: Result<Option<AuthResponse>, ServerFnError>) -> B
         | Err(ServerFnError::Request(dioxus::fullstack::RequestError::Status(_, 401))) => {
             BootProbeOutcome::SignedOut
         }
-        Err(err) => BootProbeOutcome::ReachabilityError(friendly_error(&err)),
+        Err(_) => BootProbeOutcome::Unreachable,
     }
 }
 
@@ -68,7 +57,7 @@ fn render_auth_provider(
 ) -> Element {
     let auth_signal = use_signal(|| None::<AuthResponse>);
     let mut initialized = use_signal(|| false);
-    let mut boot_error = use_signal(|| None::<String>);
+    let mut unreachable = use_signal(|| false);
     let mut retrying = use_signal(|| false);
     let mut auth = use_context_provider(|| Auth::new(auth_signal));
 
@@ -89,18 +78,16 @@ fn render_auth_provider(
             retrying.set(false);
             match classify_boot_probe(result) {
                 BootProbeOutcome::SignedIn(user) => {
-                    boot_error.set(None);
+                    unreachable.set(false);
                     auth.sync_initial(Some(user));
                     initialized.set(true);
                 }
                 BootProbeOutcome::SignedOut => {
-                    boot_error.set(None);
+                    unreachable.set(false);
                     auth.sync_initial(None);
                     initialized.set(true);
                 }
-                BootProbeOutcome::ReachabilityError(message) => {
-                    boot_error.set(Some(message));
-                }
+                BootProbeOutcome::Unreachable => unreachable.set(true),
             }
         }
     });
@@ -137,15 +124,13 @@ fn render_auth_provider(
     let t = ui::use_i18n();
 
     if !*initialized.read() {
-        let retry_msg = if retrying() { None } else { boot_error() };
         return rsx! {
             document::Title { "Soulbeet" }
-            if let Some(message) = retry_msg {
+            if unreachable() {
                 BootRetryScreen {
-                    message,
+                    checking: retrying(),
                     on_retry: move |_| {
                         retrying.set(true);
-                        boot_error.set(None);
                         auth_state.restart();
                     },
                 }
@@ -183,20 +168,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn boot_retry_screen_renders_clear_recovery_copy_and_action() {
-        let mut dom = VirtualDom::new(|| {
-            rsx! {
-                BootRetryScreen {
-                    message: "Connection refused".to_string(),
-                    on_retry: |_| {},
-                }
-            }
-        });
-        dom.rebuild_in_place();
-        let html = dioxus::ssr::render(&dom);
-        assert!(html.contains("Could not reach Soulbeet"), "{html}");
-        assert!(html.contains("Connection refused"), "{html}");
-        assert!(html.contains("Retry"), "{html}");
+    fn boot_retry_screen_stays_whole_while_it_checks_again() {
+        let shown = |checking: bool| {
+            let mut dom = VirtualDom::new_with_props(
+                |checking: bool| rsx! { BootRetryScreen { checking, on_retry: |_| {} } },
+                checking,
+            );
+            dom.rebuild_in_place();
+            dioxus::ssr::render(&dom)
+        };
+        for (checking, action) in [(false, "Retry"), (true, "Checking...")] {
+            let html = shown(checking);
+            assert!(html.contains("Could not reach Soulbeet"), "{html}");
+            assert!(html.contains(&format!("{action}</span>")), "{html}");
+            assert!(
+                html.contains(&format!("aria-busy=\"{checking}\"")),
+                "{html}"
+            );
+        }
     }
 
     #[test]
@@ -216,14 +205,14 @@ mod tests {
             ))),
             BootProbeOutcome::SignedOut
         );
-        assert!(matches!(
+        assert_eq!(
             classify_boot_probe(Err(ServerFnError::ServerError {
                 message: "Service Unavailable".to_string(),
                 code: 503,
                 details: None,
             })),
-            BootProbeOutcome::ReachabilityError(_)
-        ));
+            BootProbeOutcome::Unreachable
+        );
     }
 
     #[tokio::test]

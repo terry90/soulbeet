@@ -20,8 +20,8 @@ fun OnboardingV2Preview() {
     SoulbeetTheme(oledMode = false) {
         OnboardingScreen(
             initialServerUrl = "https://music.example.com",
-            isConnecting = false,
-            errorMessage = null,
+            connecting = null,
+            failed = null,
             pairingState = DevicePairingUiState(),
             oidcState = NativeOidcUiState(
                 probedServerUrl = "https://music.example.com",

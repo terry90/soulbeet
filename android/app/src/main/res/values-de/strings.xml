@@ -963,6 +963,34 @@
     <string name="android_widget_tap_play_resume">Tippe auf Abspielen zum Fortsetzen</string>
     <string name="android_widget_your_library">Deine Mediathek</string>
     <string name="app_name">Soulbeet</string>
+    <string name="auth_address_needed">Gib deine Serveradresse ein, zum Beispiel https://music.example.com.</string>
+    <string name="auth_browser_stopped">Die Anmeldung im Browser brach ab oder dauerte zu lange. Starte sie neu.</string>
+    <string name="auth_code_incomplete">Gib alle 8 Zeichen des Codes ein.</string>
+    <string name="auth_code_refused">Dieser Code gilt nicht mehr. Hol dir einen neuen und versuch es erneut.</string>
+    <string name="auth_code_unreadable">Das ist kein Kopplungscode von Soulbeet.</string>
+    <string name="auth_key_refused">Soulbeet akzeptiert diesen Schlüssel nicht. Prüfe ihn und versuch es erneut.</string>
+    <string name="auth_loading_options">Anmeldearten laden...</string>
+    <string name="auth_needs_https">Öffne Soulbeet mit https:// in der Adresse und melde dich dort an.</string>
+    <string name="auth_no_answer">Unter dieser Adresse antwortet Soulbeet nicht. Prüfe sie und versuch es erneut.</string>
+    <string name="auth_options_failed">Andere Anmeldearten konnten nicht geladen werden</string>
+    <string name="auth_refused">Anmelden geht hier nicht. Frag die Person, die den Server betreibt.</string>
+    <string name="auth_retry_options">Erneut laden</string>
+    <string name="auth_signing_in">Anmeldung...</string>
+    <string name="auth_sso_conflict">Dieser Benutzername ist mit einer anderen SSO-Identität verknüpft.</string>
+    <string name="auth_sso_denied">Die Anmeldung wurde abgebrochen oder vom Anbieter abgelehnt.</string>
+    <string name="auth_sso_disabled">Single Sign-On ist auf diesem Server nicht eingerichtet.</string>
+    <string name="auth_sso_link_first">Mit dieser Anmeldung ist noch kein Soulbeet-Konto verknüpft. Melde dich mit deinem Passwort an und verknüpfe sie unter Einstellungen &gt; Konto.</string>
+    <string name="auth_try_again">Erneut versuchen</string>
+    <string name="auth_unavailable">Die Anmeldung klappt gerade nicht. Versuch es gleich noch einmal.</string>
+    <string name="auth_wait_a_while">Zu viele Versuche. Warte ein paar Minuten und versuch es dann erneut.</string>
+    <plurals name="auth_wait_minutes">
+        <item quantity="one">Zu viele Versuche. Versuch es in %1$d Minute erneut.</item>
+        <item quantity="other">Zu viele Versuche. Versuch es in %1$d Minuten erneut.</item>
+    </plurals>
+    <plurals name="auth_wait_seconds">
+        <item quantity="one">Zu viele Versuche. Versuch es in %1$d Sekunde erneut.</item>
+        <item quantity="other">Zu viele Versuche. Versuch es in %1$d Sekunden erneut.</item>
+    </plurals>
     <string name="downloads_adding_to_library">Wird zur Mediathek hinzugefügt</string>
     <string name="downloads_already_in">%1$d bereits in deiner Mediathek</string>
     <string name="downloads_batch_cancelled">%1$d abgebrochen</string>
@@ -1077,8 +1105,10 @@
     <string name="errors_code_settings_unreadable">Soulbeet konnte seine Einstellungsdatenbank nicht lesen.</string>
     <string name="errors_code_slskd_too_old">Deine slskd-Version ist zu alt. Bitte aktualisiere slskd.</string>
     <string name="errors_code_unknown_handle">Die angeforderte Referenz ist unbekannt.</string>
+    <string name="errors_invalid_credentials">Ungültiger Benutzername oder falsches Passwort</string>
     <string name="errors_server_unreachable">Der Server ist nicht erreichbar. Prüfe deine Verbindung.</string>
     <string name="errors_session_expired">Sitzung abgelaufen. Bitte melde dich erneut an.</string>
+    <string name="errors_sso_failed">Single Sign-On hat nicht geklappt. Versuch es erneut oder mit deinem Passwort.</string>
     <string name="errors_try_again">Etwas ist schiefgelaufen. Versuch es erneut.</string>
     <plurals name="guard_album_protected_body">
         <item quantity="one">Das Album bleibt in der Mediathek. Du entfernst %1$d Song aus deinen Favoriten und bewertest ihn mit 1 Stern.</item>
@@ -1261,6 +1291,8 @@
     <string name="settings_tab_general">Allgemein</string>
     <string name="settings_tab_library">Meine Mediathek</string>
     <string name="settings_tab_system">System</string>
+    <string name="setup_default_password_error">Dieses Konto nutzt noch das Standardpasswort. Ändere es zuerst in Soulbeet Web und melde dich danach hier an.</string>
+    <string name="setup_default_password_pair_error">Dieses Konto nutzt noch das Standardpasswort. Ändere es zuerst in Soulbeet Web und kopple danach erneut.</string>
     <plurals name="share_added_n_queue">
         <item quantity="one">%1$d Titel zur Warteschlange hinzugefügt</item>
         <item quantity="other">%1$d Titel zur Warteschlange hinzugefügt</item>

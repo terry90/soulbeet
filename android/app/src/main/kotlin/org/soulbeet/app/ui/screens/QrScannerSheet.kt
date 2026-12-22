@@ -40,10 +40,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -90,6 +87,9 @@ import org.soulbeet.app.data.DevicePairingUiState
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.SignInButton
+import org.soulbeet.app.ui.components.SignInMessage
+import org.soulbeet.app.ui.components.SignInStep
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -233,7 +233,8 @@ fun QrScannerSheet(
                 }
             }
 
-            if (activeTab == 0) {
+            if (activeTab == 0) Column {
+                val scanning = hasCameraFeature && hasCameraPermission
                 if (!hasCameraFeature) {
                     CameraFallbackNotice(
                         message = stringResource(R.string.android_qr_no_camera),
@@ -294,16 +295,18 @@ fun QrScannerSheet(
                             }
                         }
                     }
-                    Text(
-                        text = stringResource(R.string.android_qr_point_camera),
-                        style = type.bodySm,
-                        color = colors.textSecondary,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
                 }
+                SignInFailurePlace(
+                    failure = pairingState.failure,
+                    own = PairingFailures,
+                    calm = if (scanning) {
+                        SignInMessage.Hint(stringResource(R.string.android_qr_point_camera))
+                    } else {
+                        null
+                    },
+                )
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SignInStep {
                     OutlinedTextField(
                         value = serverUrl,
                         onValueChange = { serverUrl = it },
@@ -320,35 +323,7 @@ fun QrScannerSheet(
                         ),
                         modifier = Modifier.fillMaxWidth(),
                     )
-
-                    if (isCleartextNonPrivateUrl(serverUrl)) {
-                        Surface(
-                            color = colors.goldSurface,
-                            shape = SoulbeetShapes.sm,
-                            border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.45f)),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Warning,
-                                    contentDescription = null,
-                                    tint = colors.gold,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = stringResource(R.string.android_onboarding_http_warning),
-                                    style = type.bodySm,
-                                    color = colors.gold,
-                                )
-                            }
-                        }
-                    }
-
+                    Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
                         value = manualCode,
                         onValueChange = { input ->
@@ -368,48 +343,23 @@ fun QrScannerSheet(
                             imeAction = ImeAction.Done,
                         ),
                         keyboardActions = KeyboardActions(
-                            onDone = { onSubmitManualCode(serverUrl, manualCode) },
+                            onDone = { if (!pairingState.isRedeeming) onSubmitManualCode(serverUrl, manualCode) },
                         ),
                         modifier = Modifier.fillMaxWidth(),
                     )
-
-                    Button(
+                    SignInFailurePlace(
+                        failure = pairingState.failure,
+                        own = PairingFailures,
+                        cleartext = isCleartextNonPrivateUrl(serverUrl),
+                    )
+                    val connecting = stringResource(R.string.android_qr_connecting)
+                    SignInButton(
+                        label = stringResource(R.string.android_qr_link_device),
+                        workingLabels = listOf(connecting),
+                        working = connecting.takeIf { pairingState.isRedeeming },
+                        failed = pairingState.failure != null,
+                        enabled = serverUrl.isNotBlank() && manualCode.isNotBlank(),
                         onClick = { onSubmitManualCode(serverUrl, manualCode) },
-                        enabled = !pairingState.isRedeeming && serverUrl.isNotBlank() && manualCode.isNotBlank(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.leafSolid,
-                            contentColor = colors.leafInk,
-                        ),
-                        shape = SoulbeetShapes.full,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 52.dp),
-                    ) {
-                        if (pairingState.isRedeeming) {
-                            CircularProgressIndicator(
-                                color = colors.leafInk,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        } else {
-                            Text(stringResource(R.string.android_qr_link_device), style = type.body)
-                        }
-                    }
-                }
-            }
-
-            if (!pairingState.error.isNullOrBlank()) {
-                Surface(
-                    color = colors.crimsonSurface,
-                    shape = SoulbeetShapes.sm,
-                ) {
-                    Text(
-                        text = pairingState.error,
-                        style = type.bodySm,
-                        color = colors.crimsonText,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
                     )
                 }
             }

@@ -3,13 +3,18 @@ package org.soulbeet.app.data
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Connection
+import okhttp3.EventListener
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import org.soulbeet.core.FfiNavidromeCredentials
 import org.soulbeet.media.SoulbeetHttp
@@ -18,13 +23,13 @@ import java.io.IOException
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class LoginResult(
     val authKind: StoredAuthKind,
     val token: String,
     val username: String,
     val role: String = "user",
-    val passwordChangeRequired: Boolean = false,
 )
 
 data class ParsedTokenInput(
@@ -295,7 +300,6 @@ data class NativeAuthExchangeResult(
     val userId: String,
     val username: String,
     val role: String,
-    val passwordChangeRequired: Boolean,
     val navidrome: FfiNavidromeCredentials?,
 )
 
@@ -373,48 +377,71 @@ class SoulbeetApiClient(
         password: String,
     ): Result<LoginResult> = withContext(Dispatchers.IO) {
         runCatching {
-            val normalizedBase = normalizeBaseUrl(baseUrl)
             val bodyJson = JSONObject()
                 .put("username", username.trim())
                 .put("password", password)
                 .toString()
-
-            val request = Request.Builder()
-                .url("$normalizedBase/api/auth/login")
+            val request = signInRequest(baseUrl, "api/auth/login")
                 .post(bodyJson.toRequestBody(jsonMediaType))
-                .header("Accept", "application/json")
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val detail = extractErrorMessage(rawBody) ?: "HTTP ${response.code}"
-                    throw IOException("Sign-in failed: $detail")
+            sendSignIn(request) { response, rawBody ->
+                val parsedObj = JSONObject(rawBody)
+                if (parsedObj.optBoolean("password_change_required", false)) {
+                    throw SignInException(SignInFailure.DefaultPassword)
                 }
-
-                val parsedObj = runCatching { JSONObject(rawBody) }.getOrNull()
-                val passwordChangeRequired = parsedObj?.optBoolean("password_change_required", false) ?: false
-                if (passwordChangeRequired) {
-                    throw IOException(
-                        "Password change required: sign in on the Soulbeet web app or update your password from Settings.",
-                    )
-                }
-
-                val setCookies = response.headers("Set-Cookie")
-                val authCookie = extractAuthTokenFromCookies(setCookies)
-                    ?: throw IOException("Server succeeded but did not issue an auth_token session cookie.")
-
-                val parsedUser = parsedObj?.optNonNullString("username") ?: username.trim()
-                val parsedRole = parsedObj?.optNonNullString("role") ?: "user"
+                val authCookie = extractAuthTokenFromCookies(response.headers("Set-Cookie"))
+                    ?: throw SignInException(SignInFailure.Unavailable)
 
                 LoginResult(
                     authKind = StoredAuthKind.COOKIE,
                     token = authCookie,
-                    username = parsedUser,
-                    role = parsedRole,
-                    passwordChangeRequired = false,
+                    username = parsedObj.optNonNullString("username") ?: username.trim(),
+                    role = parsedObj.optNonNullString("role") ?: "user",
                 )
             }
+        }
+    }
+
+    private fun signInRequest(baseUrl: String, path: String): Request.Builder {
+        val url = runCatching { "${normalizeBaseUrl(baseUrl)}/$path".toHttpUrlOrNull() }.getOrNull()
+            ?: throw SignInException(SignInFailure.Address)
+        return Request.Builder().url(url).header("Accept", "application/json")
+    }
+
+    /**
+     * Sends a sign-in request and fails with a [SignInException] only: nothing the server or the
+     * network says about a failure gets past here. [refused] is what a status means for this request
+     * where that differs from a password sign-in.
+     */
+    private fun <T> sendSignIn(
+        request: Request,
+        refused: Map<Int, SignInFailure> = emptyMap(),
+        read: (Response, String) -> T,
+    ): T {
+        val reached = AtomicBoolean(false)
+        val client = httpClient.newBuilder()
+            .eventListener(
+                object : EventListener() {
+                    override fun connectionAcquired(call: Call, connection: Connection) = reached.set(true)
+                },
+            )
+            .build()
+        try {
+            client.newCall(request).execute().use { response ->
+                reached.set(true)
+                val rawBody = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw SignInException(refused[response.code] ?: SignInFailure.ofStatus(response.code, rawBody))
+                }
+                return read(response, rawBody)
+            }
+        } catch (e: SignInException) {
+            throw e
+        } catch (e: IOException) {
+            throw SignInException(if (reached.get()) SignInFailure.Unavailable else SignInFailure.NoAnswer)
+        } catch (e: JSONException) {
+            throw SignInException(SignInFailure.Unavailable)
         }
     }
 
@@ -1219,19 +1246,7 @@ class SoulbeetApiClient(
 
     suspend fun getLoginOptions(baseUrl: String): Result<LoginOptionsResult> = withContext(Dispatchers.IO) {
         runCatching {
-            val normalizedBase = normalizeBaseUrl(baseUrl)
-            val request = Request.Builder()
-                .url("$normalizedBase/api/auth/options")
-                .get()
-                .header("Accept", "application/json")
-                .build()
-
-            httpClient.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val detail = extractErrorMessage(rawBody) ?: "HTTP ${response.code}"
-                    throw IOException("Could not check sign-in options: $detail")
-                }
+            sendSignIn(signInRequest(baseUrl, "api/auth/options").get().build()) { _, rawBody ->
                 val obj = JSONObject(rawBody)
                 LoginOptionsResult(
                     ssoProvider = obj.optNonNullString("sso_provider"),
@@ -1248,28 +1263,19 @@ class SoulbeetApiClient(
         deviceName: String? = null,
     ): Result<NativeAuthExchangeResult> = withContext(Dispatchers.IO) {
         runCatching {
-            val normalizedBase = normalizeBaseUrl(baseUrl)
             val bodyJson = JSONObject().apply {
                 if (!token.isNullOrBlank()) put("token", token.trim()) else put("token", JSONObject.NULL)
                 if (!manualCode.isNullOrBlank()) put("manual_code", manualCode.trim()) else put("manual_code", JSONObject.NULL)
                 if (!deviceName.isNullOrBlank()) put("device_name", deviceName.trim()) else put("device_name", JSONObject.NULL)
                 put("platform", "android")
             }.toString()
-
-            val request = Request.Builder()
-                .url("$normalizedBase/api/auth/pairing/redeem")
-                .post(bodyJson.toRequestBody(jsonMediaType))
-                .header("Accept", "application/json")
-                .build()
-
-            httpClient.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val detail = extractErrorMessage(rawBody) ?: "HTTP ${response.code}"
-                    throw IOException(detail)
-                }
-                parseNativeAuthExchangeResponse(normalizedBase, JSONObject(rawBody))
-            }
+            exchangeCode(
+                baseUrl = baseUrl,
+                path = "api/auth/pairing/redeem",
+                bodyJson = bodyJson,
+                usedUp = SignInFailure.CodeRefused,
+                defaultPassword = SignInFailure.DefaultPasswordToPair,
+            )
         }
     }
 
@@ -1280,28 +1286,36 @@ class SoulbeetApiClient(
         deviceName: String? = null,
     ): Result<NativeAuthExchangeResult> = withContext(Dispatchers.IO) {
         runCatching {
-            val normalizedBase = normalizeBaseUrl(baseUrl)
             val bodyJson = JSONObject().apply {
                 put("code", code.trim())
                 put("code_verifier", codeVerifier.trim())
                 if (!deviceName.isNullOrBlank()) put("device_name", deviceName.trim()) else put("device_name", JSONObject.NULL)
                 put("platform", "android")
             }.toString()
+            exchangeCode(
+                baseUrl = baseUrl,
+                path = "api/auth/handoff/exchange",
+                bodyJson = bodyJson,
+                usedUp = SignInFailure.BrowserStopped,
+                defaultPassword = SignInFailure.DefaultPassword,
+            )
+        }
+    }
 
-            val request = Request.Builder()
-                .url("$normalizedBase/api/auth/handoff/exchange")
-                .post(bodyJson.toRequestBody(jsonMediaType))
-                .header("Accept", "application/json")
-                .build()
-
-            httpClient.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val detail = extractErrorMessage(rawBody) ?: "HTTP ${response.code}"
-                    throw IOException(detail)
-                }
-                parseNativeAuthExchangeResponse(normalizedBase, JSONObject(rawBody))
-            }
+    /** Trades a one-time code for a session. No password was sent, so none is blamed. */
+    private fun exchangeCode(
+        baseUrl: String,
+        path: String,
+        bodyJson: String,
+        usedUp: SignInFailure,
+        defaultPassword: SignInFailure,
+    ): NativeAuthExchangeResult {
+        val request = signInRequest(baseUrl, path).post(bodyJson.toRequestBody(jsonMediaType)).build()
+        val refused = mapOf(401 to SignInFailure.Unavailable, 403 to defaultPassword, 409 to usedUp)
+        return sendSignIn(request, refused) { _, rawBody ->
+            val obj = JSONObject(rawBody)
+            if (obj.optBoolean("password_change_required", false)) throw SignInException(defaultPassword)
+            parseNativeAuthExchangeResponse(normalizeBaseUrl(baseUrl), obj)
         }
     }
 
@@ -1431,7 +1445,6 @@ class SoulbeetApiClient(
             username = obj.optNonNullString("username")
                 ?: bootstrapObj?.optNonNullString("username").orEmpty(),
             role = obj.optNonNullString("role") ?: "user",
-            passwordChangeRequired = obj.optBoolean("password_change_required", false),
             navidrome = navidrome,
         )
     }
@@ -2262,7 +2275,7 @@ class SoulbeetApiClient(
 
         fun normalizeBaseUrl(raw: String): String {
             val trimmed = raw.trim().trimEnd('/')
-            if (trimmed.isEmpty()) throw IOException("Server URL is required")
+            if (trimmed.isEmpty() || trimmed.endsWith(':')) throw IOException("Server URL is required")
             val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) ||
                 trimmed.startsWith("https://", ignoreCase = true)
             ) {

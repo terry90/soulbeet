@@ -41,7 +41,10 @@ pub use floating_notice::*;
 pub use glow::{BackgroundGlows, GlowColor, GlowSpread};
 pub use icons::*;
 pub use library_care::*;
-pub use login::Login;
+pub use login::{
+    Login, OtherWays, PasswordEye, SignInButton, SignInCard, SignInFailure, SignInMessage,
+    SignInMessagePlace,
+};
 pub use logo::{Logo, LOGO};
 pub use lossy_chip::LossyChip;
 pub use mix_sleeve_card::*;

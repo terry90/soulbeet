@@ -213,8 +213,13 @@ test('a sign-in started in another tab does not break this one', async ({ contex
 test('shows the provider refusal on the login page', async ({ page }) => {
   await signInWithSso(page, { username: 'nobody', subject: randomUUID() }, 'Deny');
   await expect(page).toHaveURL(/\/login\/error\/denied$/);
-  await expect(page.getByText('cancelled or refused by the provider')).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('cancelled or refused by the provider');
   expect(await flowCookies(page.context())).toEqual([]);
+
+  // The provider is still offered, and an attempt with the password has its own answer.
+  await expect(page.getByRole('button', { name: 'Sign in with Stub ID' })).toBeEnabled();
+  await passwordSignInHere(page, uniqueUser('nobody'));
+  await expect(page.getByRole('alert')).toHaveText('Invalid username or password');
 });
 
 test('refuses a token issued to another client', async ({ page }) => {
@@ -303,6 +308,7 @@ test('an instance without single sign-on offers only the password form', async (
   await page.goto(new URL('/login', user90BaseUrl).href);
   await expect(page.getByPlaceholder('Enter password')).toBeVisible();
   await expect(page.getByRole('button', { name: /^Sign in with/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Retry options' })).toHaveCount(0);
 
   // Its sign-in route says single sign-on is off.
   await page.goto(new URL('/api/auth/oidc/login', user90BaseUrl).href);

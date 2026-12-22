@@ -12,6 +12,12 @@ Android and desktop can connect to reverse proxies that require TLS 1.3 with the
 
 If the connection fails before sign-in, check the proxy's TLS log for a shared key exchange group and use the full hostname on the certificate. A browser can offer different groups from the app. Browser sign-in also requires a browser compatible with the proxy.
 
+## When a sign-in fails
+
+The web page, the desktop app and Android say why right above the button you pressed, and that button becomes **Try again**. The password is emptied, everything else stays as you typed it. An unknown username and a wrong password give the same message. After too many attempts, the message says how long to wait.
+
+If the other ways to sign in could not load, choose **Retry options**. It only asks for them again. You can sign in with your password meanwhile.
+
 ## Starred songs
 
 Open **Library > Starred** to see your most recently starred songs first. **Play All** starts at the top and turns off shuffle. **Shuffle** picks a random starting song. Both use the full list of playable songs, even when only the first page is visible. Rating a song keeps it in place.

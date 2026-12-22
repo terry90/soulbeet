@@ -205,12 +205,13 @@ fun SoulbeetApp(
             !state.config.isConfigured -> {
                 OnboardingScreen(
                     initialServerUrl = state.config.serverUrl,
-                    isConnecting = state.isConnecting,
-                    errorMessage = state.connectError,
+                    connecting = state.connecting,
+                    failed = state.failedSignIn,
                     pairingState = pairingState,
                     oidcState = oidcState,
                     hasPendingSharedLink = shareCaptureState.pendingSharedTextWhileSignedOut != null,
                     onServerUrlChanged = viewModel::probeServerSsoOptions,
+                    onRetryOptions = viewModel::retrySignInOptions,
                     onOpenQrScanner = { _ -> viewModel.openQrScanner() },
                     onDismissQrScanner = viewModel::dismissQrScanner,
                     onQrScanned = viewModel::onQrScanned,

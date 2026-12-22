@@ -963,6 +963,34 @@
     <string name="android_widget_tap_play_resume">Tap Play to resume listening</string>
     <string name="android_widget_your_library">Your Library</string>
     <string name="app_name">Soulbeet</string>
+    <string name="auth_address_needed">Enter your server address, for example https://music.example.com.</string>
+    <string name="auth_browser_stopped">The sign-in in your browser stopped or took too long. Start it again.</string>
+    <string name="auth_code_incomplete">Enter all 8 characters of the code.</string>
+    <string name="auth_code_refused">This code no longer works. Get a new one and try again.</string>
+    <string name="auth_code_unreadable">That isn’t a Soulbeet pairing code.</string>
+    <string name="auth_key_refused">Soulbeet didn’t accept this key. Check it and try again.</string>
+    <string name="auth_loading_options">Loading sign-in options...</string>
+    <string name="auth_needs_https">Open Soulbeet with https:// in the address, then sign in there.</string>
+    <string name="auth_no_answer">Soulbeet isn’t answering at this address. Check it and try again.</string>
+    <string name="auth_options_failed">Other sign-in options couldn’t load</string>
+    <string name="auth_refused">Soulbeet can’t sign you in here. Ask the person who runs this server.</string>
+    <string name="auth_retry_options">Retry options</string>
+    <string name="auth_signing_in">Signing in...</string>
+    <string name="auth_sso_conflict">This username is linked to another single sign-on identity.</string>
+    <string name="auth_sso_denied">The sign-in was cancelled or refused by the provider.</string>
+    <string name="auth_sso_disabled">Single sign-on is not configured on this server.</string>
+    <string name="auth_sso_link_first">No Soulbeet account is linked to this sign-in yet. Sign in with your password, then link it in Settings &gt; Account.</string>
+    <string name="auth_try_again">Try again</string>
+    <string name="auth_unavailable">Soulbeet couldn’t sign you in right now. Try again in a moment.</string>
+    <string name="auth_wait_a_while">Too many attempts. Wait a few minutes, then try again.</string>
+    <plurals name="auth_wait_minutes">
+        <item quantity="one">Too many attempts. Try again in %1$d minute.</item>
+        <item quantity="other">Too many attempts. Try again in %1$d minutes.</item>
+    </plurals>
+    <plurals name="auth_wait_seconds">
+        <item quantity="one">Too many attempts. Try again in %1$d second.</item>
+        <item quantity="other">Too many attempts. Try again in %1$d seconds.</item>
+    </plurals>
     <string name="downloads_adding_to_library">Adding to library</string>
     <string name="downloads_already_in">%1$d already in your library</string>
     <string name="downloads_batch_cancelled">%1$d cancelled</string>
@@ -1077,8 +1105,10 @@
     <string name="errors_code_settings_unreadable">Soulbeet could not read its settings database.</string>
     <string name="errors_code_slskd_too_old">Your slskd version is too old. Please upgrade slskd.</string>
     <string name="errors_code_unknown_handle">The requested item reference is unknown.</string>
+    <string name="errors_invalid_credentials">Invalid username or password</string>
     <string name="errors_server_unreachable">Could not reach the server. Check your connection.</string>
     <string name="errors_session_expired">Session expired. Please log in again.</string>
+    <string name="errors_sso_failed">Single sign-on failed. Try again or sign in with your password.</string>
     <string name="errors_try_again">Something went wrong. Try again.</string>
     <plurals name="guard_album_protected_body">
         <item quantity="one">The album stays in the library. You’ll remove %1$d song from your favorites and rate it 1 star.</item>
@@ -1261,6 +1291,8 @@
     <string name="settings_tab_general">General</string>
     <string name="settings_tab_library">My Library</string>
     <string name="settings_tab_system">System</string>
+    <string name="setup_default_password_error">This account still uses the default password. Change it in Soulbeet Web first, then sign in here.</string>
+    <string name="setup_default_password_pair_error">This account still uses the default password. Change it in Soulbeet Web first, then pair again.</string>
     <plurals name="share_added_n_queue">
         <item quantity="one">Added %1$d track to queue</item>
         <item quantity="other">Added %1$d tracks to queue</item>

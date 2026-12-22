@@ -170,27 +170,6 @@ impl SsoError {
             .find(|e| e.code() == code)
             .unwrap_or(SsoError::Failed)
     }
-
-    pub fn message(self) -> &'static str {
-        match self {
-            SsoError::Failed => "Single sign-on failed. The server log has the details.",
-            SsoError::Denied => "Single sign-on was cancelled or refused by the provider.",
-            SsoError::NotRegistered => {
-                "No Soulbeet account is linked to this single sign-on identity. Sign in with \
-                 your password first, then link single sign-on in Settings > Account."
-            }
-            SsoError::AccountExists => {
-                "A Soulbeet account with this username already exists. Sign in with its \
-                 password, then link single sign-on in Settings > Account."
-            }
-            SsoError::Conflict => "This username is linked to another single sign-on identity.",
-            SsoError::Disabled => "Single sign-on is not configured on this server.",
-            SsoError::PasswordChangeRequired => {
-                "This account still uses the default password. Sign in on Soulbeet Web to set a \
-                 new password first, then try again."
-            }
-        }
-    }
 }
 
 /// How linking single sign-on from Settings ended, passed to Settings as
@@ -326,18 +305,6 @@ mod sso_error_tests {
         }
         // A typed or stale /login/error address still says something failed.
         assert_eq!(SsoError::from_code("nonsense"), SsoError::Failed);
-    }
-
-    #[test]
-    fn a_user_without_a_linked_account_is_sent_to_link_it() {
-        for error in [SsoError::NotRegistered, SsoError::AccountExists] {
-            let message = error.message();
-            assert!(message.contains("Sign in with"), "{message}");
-            assert!(
-                message.ends_with("then link single sign-on in Settings > Account."),
-                "{message}"
-            );
-        }
     }
 
     #[test]

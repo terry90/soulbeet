@@ -3,6 +3,7 @@ pub mod discover;
 pub mod home;
 pub mod library;
 pub mod search;
+mod server_probe;
 pub mod settings;
 pub mod setup;
 
