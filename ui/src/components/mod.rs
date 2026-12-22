@@ -1,5 +1,7 @@
 pub mod album;
 pub mod album_editions;
+pub mod album_facts;
+mod album_row;
 pub mod confirm_modal;
 pub mod dashboard;
 pub mod downloads;
@@ -37,6 +39,8 @@ pub mod whats_new;
 
 pub use album::{Album, AlbumHeader};
 pub use album_editions::*;
+pub use album_facts::*;
+pub use album_row::AlbumRowsLoading;
 pub use confirm_modal::*;
 pub use downloads::*;
 pub use error_display::*;

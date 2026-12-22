@@ -3,8 +3,9 @@ use shared::download::AcquireAndPlayStage;
 use shared::transfers::TransferProblem;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 
+use super::album_row::{AlbumChoice, AlbumRow, ALBUM_ROW_BUTTON};
 use crate::{
-    use_close_menu, IconCheck, IconChevronDown, IconChevronUp, IconClock, IconDisc3, IconHeart,
+    use_close_menu, AlbumFacts, IconCheck, IconChevronDown, IconChevronUp, IconClock, IconDisc3, IconHeart,
     IconInfo, IconListMusic, IconListPlus, IconLoader, IconMusic, IconPlay, IconPlus,
     IconRefreshCw, IconShare2, IconSlidersHorizontal, IconStar, IconThumbsDown, IconTrash2,
     IconUser, IconWifiOff, MenuTone, StarStrip, StarStripSize, StudioMenuButton,
@@ -226,10 +227,14 @@ pub fn TrackIndex(
     /// Optional extra Tailwind classes (e.g. `text-[11px]` for compact lists).
     #[props(default)]
     class: String,
+    /// The number starts where its column starts, in a row whose content stands on the page margin.
+    #[props(default)]
+    on_margin: bool,
 ) -> Element {
     rsx! {
         span {
-            class: "inline-flex items-center justify-center min-w-6 w-6 text-center tabular-nums-mono text-[12px] leading-none text-beet-text-tertiary shrink-0 select-none {class}",
+            class: if on_margin { "min-w-[24px]" } else { "justify-center min-w-6 w-6 text-center" },
+            class: "inline-flex items-center tabular-nums-mono text-[12px] leading-none text-beet-text-tertiary shrink-0 select-none {class}",
             "{number}"
         }
     }
@@ -269,6 +274,12 @@ pub fn TrackRow(
     /// Left from an earlier question: dimmed, and it plays nothing. Its other buttons still work.
     #[props(default)]
     held: bool,
+    /// On the page of its album: what the header says for all songs. The row shows what differs.
+    #[props(default)]
+    in_album: Option<AlbumFacts>,
+    /// The song of the player, also while it is paused. Shown on the page of an album.
+    #[props(default)]
+    is_current: bool,
     #[props(default)] class: String,
 ) -> Element {
     let t = use_i18n();
@@ -395,6 +406,160 @@ pub fn TrackRow(
     let artist_for_menu = artist.clone();
     let album_for_sub = clean_album.clone();
     let album_for_menu = clean_album.clone();
+
+    // Unified `...` overflow menu when row actions exist; standalone Info button otherwise
+    let menu = rsx! {
+        if has_overflow_menu {
+            StudioMenuButton {
+                label: t.track_row_more_actions_for(&title),
+                class: if in_album.is_some() {
+                    "{ALBUM_ROW_BUTTON} -mr-[10px] shrink-0 text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high"
+                } else {
+                    "min-w-[36px] min-h-[36px] w-[36px] h-[36px] sm:min-w-[32px] sm:min-h-[32px] sm:w-[32px] sm:h-[32px] rounded-[8px] text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high"
+                },
+                size: 16,
+                title: title.clone(),
+                subtitle: artist.clone(),
+                header: on_rate.map(|on_rate| rsx! {
+                    RateInMenu {
+                        label: t.player_rate_track(&title),
+                        rating: current_rating,
+                        on_rate,
+                    }
+                }),
+                open: menu_open,
+                if menu_open() {
+                    if let Some(play_next_cb) = on_play_next {
+                        StudioMenuItem {
+                            icon: rsx! { IconPlay { size: 16 } },
+                            label: t.player_play_next(),
+                            on_pick: move |()| play_next_cb.call(()),
+                        }
+                    }
+                    if let Some(add_q_cb) = on_add_to_queue {
+                        StudioMenuItem {
+                            icon: rsx! { IconListMusic { size: 16 } },
+                            label: t.player_add_to_queue(),
+                            on_pick: move |()| add_q_cb.call(()),
+                        }
+                    }
+                    if let Some(add_pl_cb) = on_add_to_playlist {
+                        StudioMenuItem {
+                            icon: rsx! { IconListPlus { size: 16 } },
+                            label: t.track_row_add_to_playlist(),
+                            on_pick: move |()| add_pl_cb.call(()),
+                        }
+                    }
+                    if let Some(share_cb) = on_share.filter(|_| can_share) {
+                        StudioMenuItem {
+                            icon: rsx! { IconShare2 { size: 16 } },
+                            label: t.track_row_share_with_user(),
+                            on_pick: move |()| share_cb.call(()),
+                        }
+                    }
+                    if let Some(artist_cb) = on_artist_click {
+                        StudioMenuItem {
+                            icon: rsx! { IconUser { size: 16 } },
+                            label: t.track_row_go_to_artist(),
+                            on_pick: move |()| artist_cb.call(artist_for_menu.clone()),
+                        }
+                    }
+                    if let (Some(album_cb), Some(alb)) = (on_album_click, album_for_menu) {
+                        StudioMenuItem {
+                            icon: rsx! { IconDisc3 { size: 16 } },
+                            label: t.track_row_go_to_album(),
+                            on_pick: move |()| album_cb.call(alb.clone()),
+                        }
+                    }
+                    if let Some(inspect_cb) = on_inspect {
+                        StudioMenuItem {
+                            icon: rsx! { IconInfo { size: 16 } },
+                            label: t.player_track_inspector(),
+                            on_pick: move |()| inspect_cb.call(()),
+                        }
+                    }
+                    if on_move_up.is_some() || on_move_down.is_some() {
+                        StudioMenuDivider {}
+                    }
+                    if let Some(up_cb) = on_move_up {
+                        StudioMenuItem {
+                            icon: rsx! { IconChevronUp { size: 16 } },
+                            label: t.track_row_move_up(),
+                            on_pick: move |()| up_cb.call(()),
+                        }
+                    }
+                    if let Some(down_cb) = on_move_down {
+                        StudioMenuItem {
+                            icon: rsx! { IconChevronDown { size: 16 } },
+                            label: t.track_row_move_down(),
+                            on_pick: move |()| down_cb.call(()),
+                        }
+                    }
+                    if on_remove_from_playlist.is_some() || can_delete_from_library {
+                        StudioMenuDivider {}
+                    }
+                    if let Some(rm_cb) = on_remove_from_playlist {
+                        StudioMenuItem {
+                            icon: rsx! { IconTrash2 { size: 16 } },
+                            label: t.track_row_remove_from_playlist(),
+                            tone: MenuTone::Danger,
+                            on_pick: move |()| rm_cb.call(()),
+                        }
+                    }
+                    if let Some(drop_cb) = on_drop.filter(|_| can_delete_from_library) {
+                        StudioMenuItem {
+                            icon: rsx! { IconTrash2 { size: 16 } },
+                            label: t.player_delete_from_library(),
+                            tone: MenuTone::Danger,
+                            on_pick: move |()| drop_cb.call(()),
+                        }
+                    }
+                }
+            }
+        } else if let Some(inspect_cb) = on_inspect {
+            button {
+                r#type: "button",
+                aria_label: t.track_row_inspect_track_aria(&title),
+                title: t.track_row_track_inspector_lower(),
+                class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] sm:min-w-[32px] sm:min-h-[32px] sm:w-[32px] sm:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors duration-150 cursor-pointer",
+                onclick: move |evt| {
+                    evt.stop_propagation();
+                    inspect_cb.call(());
+                },
+                IconInfo { size: 16 }
+            }
+        }
+    };
+
+    if let Some(facts) = in_album {
+        let leaves = match &state {
+            TrackRowState::PendingDiscovery { days_remaining, .. } => {
+                format_urgent_discovery_expiry_localized(*days_remaining, t)
+            }
+            _ => None,
+        };
+        return rsx! {
+            AlbumRow {
+                facts,
+                number: track_number,
+                title: title.clone(),
+                artist,
+                format: codec_badge,
+                duration_secs,
+                rating: current_rating,
+                is_playing,
+                is_current,
+                is_offline_cached: matches!(state, TrackRowState::Owned { is_offline_cached: true, .. }),
+                is_unavailable: is_offline_unavailable,
+                leaves,
+                can_play: can_primary_click,
+                on_play: move |()| trigger_primary(&state_for_title),
+                on_artist_click,
+                choice: rsx! { AlbumChoice { title, state, on_star, on_keep, on_drop } },
+                menu,
+            }
+        };
+    }
 
     rsx! {
         div {
@@ -759,123 +924,7 @@ pub fn TrackRow(
                     }
                 }
 
-                // Unified `...` overflow menu when row actions exist; standalone Info button otherwise
-                if has_overflow_menu {
-                    StudioMenuButton {
-                        label: t.track_row_more_actions_for(&title),
-                        class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] sm:min-w-[32px] sm:min-h-[32px] sm:w-[32px] sm:h-[32px] rounded-[8px] text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high",
-                        size: 16,
-                        title: title.clone(),
-                        subtitle: artist.clone(),
-                        header: on_rate.map(|on_rate| rsx! {
-                            RateInMenu {
-                                label: t.player_rate_track(&title),
-                                rating: current_rating,
-                                on_rate,
-                            }
-                        }),
-                        open: menu_open,
-                        if menu_open() {
-                            if let Some(play_next_cb) = on_play_next {
-                                StudioMenuItem {
-                                    icon: rsx! { IconPlay { size: 16 } },
-                                    label: t.player_play_next(),
-                                    on_pick: move |()| play_next_cb.call(()),
-                                }
-                            }
-                            if let Some(add_q_cb) = on_add_to_queue {
-                                StudioMenuItem {
-                                    icon: rsx! { IconListMusic { size: 16 } },
-                                    label: t.player_add_to_queue(),
-                                    on_pick: move |()| add_q_cb.call(()),
-                                }
-                            }
-                            if let Some(add_pl_cb) = on_add_to_playlist {
-                                StudioMenuItem {
-                                    icon: rsx! { IconListPlus { size: 16 } },
-                                    label: t.track_row_add_to_playlist(),
-                                    on_pick: move |()| add_pl_cb.call(()),
-                                }
-                            }
-                            if let Some(share_cb) = on_share.filter(|_| can_share) {
-                                StudioMenuItem {
-                                    icon: rsx! { IconShare2 { size: 16 } },
-                                    label: t.track_row_share_with_user(),
-                                    on_pick: move |()| share_cb.call(()),
-                                }
-                            }
-                            if let Some(artist_cb) = on_artist_click {
-                                StudioMenuItem {
-                                    icon: rsx! { IconUser { size: 16 } },
-                                    label: t.track_row_go_to_artist(),
-                                    on_pick: move |()| artist_cb.call(artist_for_menu.clone()),
-                                }
-                            }
-                            if let (Some(album_cb), Some(alb)) = (on_album_click, album_for_menu) {
-                                StudioMenuItem {
-                                    icon: rsx! { IconDisc3 { size: 16 } },
-                                    label: t.track_row_go_to_album(),
-                                    on_pick: move |()| album_cb.call(alb.clone()),
-                                }
-                            }
-                            if let Some(inspect_cb) = on_inspect {
-                                StudioMenuItem {
-                                    icon: rsx! { IconInfo { size: 16 } },
-                                    label: t.player_track_inspector(),
-                                    on_pick: move |()| inspect_cb.call(()),
-                                }
-                            }
-                            if on_move_up.is_some() || on_move_down.is_some() {
-                                StudioMenuDivider {}
-                            }
-                            if let Some(up_cb) = on_move_up {
-                                StudioMenuItem {
-                                    icon: rsx! { IconChevronUp { size: 16 } },
-                                    label: t.track_row_move_up(),
-                                    on_pick: move |()| up_cb.call(()),
-                                }
-                            }
-                            if let Some(down_cb) = on_move_down {
-                                StudioMenuItem {
-                                    icon: rsx! { IconChevronDown { size: 16 } },
-                                    label: t.track_row_move_down(),
-                                    on_pick: move |()| down_cb.call(()),
-                                }
-                            }
-                            if on_remove_from_playlist.is_some() || can_delete_from_library {
-                                StudioMenuDivider {}
-                            }
-                            if let Some(rm_cb) = on_remove_from_playlist {
-                                StudioMenuItem {
-                                    icon: rsx! { IconTrash2 { size: 16 } },
-                                    label: t.track_row_remove_from_playlist(),
-                                    tone: MenuTone::Danger,
-                                    on_pick: move |()| rm_cb.call(()),
-                                }
-                            }
-                            if let Some(drop_cb) = on_drop.filter(|_| can_delete_from_library) {
-                                StudioMenuItem {
-                                    icon: rsx! { IconTrash2 { size: 16 } },
-                                    label: t.player_delete_from_library(),
-                                    tone: MenuTone::Danger,
-                                    on_pick: move |()| drop_cb.call(()),
-                                }
-                            }
-                        }
-                    }
-                } else if let Some(inspect_cb) = on_inspect {
-                    button {
-                        r#type: "button",
-                        aria_label: t.track_row_inspect_track_aria(&title),
-                        title: t.track_row_track_inspector_lower(),
-                        class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] sm:min-w-[32px] sm:min-h-[32px] sm:w-[32px] sm:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors duration-150 cursor-pointer",
-                        onclick: move |evt| {
-                            evt.stop_propagation();
-                            inspect_cb.call(());
-                        },
-                        IconInfo { size: 16 }
-                    }
-                }
+                {menu}
             }
 
             // Signature Soulbeet seam-light sweep while acquiring / importing / indexing

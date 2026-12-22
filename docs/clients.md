@@ -142,6 +142,12 @@ Global shortcuts are active across both Web and Desktop whenever focus is outsid
 
 The search field at the top names the keys of your computer: `Ctrl K` on Windows and Linux, `⌘K` on macOS.
 
+### Album pages and the player bar
+
+- The top of an album says what all its songs share: artist, year, number of songs, length and format. A song only says what is different, such as a guest artist or another format. A format is shown for the album when it is known for every song.
+- A Discovery song on an album has **Drop** and **Keep** where other songs have the heart.
+- On screens from 768 px the player bar holds every control in one line. With less room **Queue** and **Lyrics** become icons, and the Inspector and the volume slider move behind **More** and the speaker button. Hold the pointer over an icon to read its name.
+
 ### Audio Normalization (ReplayGain) & Web Media Session
 
 - **Keep volume consistent** in **Settings > General** levels each song using ReplayGain. Choose a method and adjust the gain in **Advanced > Volume**. Auto uses album gain when you play an album and song gain otherwise. On same-origin streams the player applies boosts through a Web Audio `GainNode` with 20 ms ramps. Cross-origin streams and suspended audio contexts use `audio.volume`.

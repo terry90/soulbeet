@@ -12,7 +12,8 @@ use shared::recommendation::SeedRadioRequest;
 use soulbeet_i18n::{use_i18n, use_locale_signal, Locale, Translator};
 use ui::{
     format_duration, friendly_error, resolve_playlist_mix_sleeve_slug, use_player,
-    web_cover_art_url, AlbumEditionsPickerModal, ArtFallbackKind, CollectionActions, ConfirmModal,
+    use_album_facts, web_cover_art_url, AlbumEditionsPickerModal, AlbumFactLine,
+    AlbumFactLineLoading, AlbumRowsLoading, ArtFallbackKind, CollectionActions, ConfirmModal,
     CoverImage, IconChevronLeft, IconCopy, IconDisc3, IconDownload, IconListMusic, IconListPlus, IconLoader,
     IconPencil, IconPlay, IconRadio, IconSearch, IconShare2, IconTrash2, IconUser, IconX, MenuTone,
     PlayerTrack, PlaylistArtwork, ShareModalTarget, StudioMenuDivider, StudioMenuItem, TrackIndex,
@@ -185,7 +186,7 @@ pub(crate) fn DetailPageSkeleton(
         div {
             role: "status",
             aria_label: "{label}",
-            class: "space-y-6",
+            class: if kind == DetailKind::Album { "space-y-[24px]" } else { "space-y-6" },
             section { class: "rounded-[16px] bg-beet-surface-low border border-beet-border-subtle p-[14px] md:p-[24px] flex flex-col sm:flex-row items-start sm:items-end gap-[16px] md:gap-[20px]",
                 div { class: "{art} bg-beet-surface-high border border-beet-border-subtle shrink-0 {PULSE}" }
                 div { class: "flex-1 min-w-0 w-full",
@@ -214,12 +215,18 @@ pub(crate) fn DetailPageSkeleton(
                             } else {
                                 span { class: "{BADGE}", "{t.library_album_upper()}" }
                             }
-                            p { class: "{TITLE} {HIDDEN}", "{label}" }
+                            p {
+                                class: "{TITLE} {HIDDEN}",
+                                class: if kind == DetailKind::Album { "max-sm:text-[22px]" },
+                                "{label}"
+                            }
                             if let Some(about) = about {
                                 p { class: "text-[13px] {ABOUT}", "{about}" }
                             }
                             if kind == DetailKind::Playlist {
                                 p { class: "tabular-nums-mono text-[11px] {HIDDEN}", "{songs}" }
+                            } else if kind == DetailKind::Album {
+                                AlbumFactLineLoading {}
                             } else {
                                 p { class: "text-[14px] {HIDDEN}", "{songs}" }
                             }
@@ -242,17 +249,21 @@ pub(crate) fn DetailPageSkeleton(
                     }
                 }
             }
-            div { class: "space-y-1.5 {PULSE}",
-                for (idx, w_cls) in row_widths.iter().enumerate() {
-                    div {
-                        key: "detail-skel-row-{idx}",
-                        class: "flex items-center gap-3 px-3 py-2.5 rounded-[10px] bg-beet-surface-low/70 border border-beet-border-subtle/50",
-                        div { class: "w-10 h-10 rounded-[6px] bg-beet-surface-high shrink-0" }
-                        div { class: "flex-1 min-w-0 space-y-2",
-                            div { class: "h-3.5 {w_cls} rounded bg-beet-surface-high" }
-                            div { class: "h-3 w-1/4 rounded bg-beet-surface" }
+            if kind == DetailKind::Album {
+                AlbumRowsLoading {}
+            } else {
+                div { class: "space-y-1.5 {PULSE}",
+                    for (idx, w_cls) in row_widths.iter().enumerate() {
+                        div {
+                            key: "detail-skel-row-{idx}",
+                            class: "flex items-center gap-3 px-3 py-2.5 rounded-[10px] bg-beet-surface-low/70 border border-beet-border-subtle/50",
+                            div { class: "w-10 h-10 rounded-[6px] bg-beet-surface-high shrink-0" }
+                            div { class: "flex-1 min-w-0 space-y-2",
+                                div { class: "h-3.5 {w_cls} rounded bg-beet-surface-high" }
+                                div { class: "h-3 w-1/4 rounded bg-beet-surface" }
+                            }
+                            div { class: "hidden sm:block w-10 h-3 rounded bg-beet-surface-high shrink-0" }
                         }
-                        div { class: "hidden sm:block w-10 h-3 rounded bg-beet-surface-high shrink-0" }
                     }
                 }
             }
@@ -806,6 +817,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
     let nav = use_navigator();
 
     let route = use_detail_route(&id);
+    let album_facts = use_album_facts();
 
     let mut album = use_signal(|| None::<SubsonicAlbumSummary>);
     let mut tracks = use_signal(Vec::<PlayerTrack>::new);
@@ -976,7 +988,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
         .collect();
 
     rsx! {
-        div { class: "space-y-6",
+        div { class: "space-y-[24px]",
             DetailBackPill {}
 
             if route.show_placeholder(loading() && album.read().is_none()) {
@@ -990,7 +1002,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                 }
             } else if let Some(alb) = album.read().clone() {
                 {
-                    let total_secs: u32 = display_tracks.iter().filter_map(|t| t.duration_secs).sum();
+                    let facts = album_facts.of(&alb.id, &alb.artist, &display_tracks);
                     let tracks_for_play = display_tracks.clone();
                     let tracks_for_shuffle = display_tracks.clone();
                     let tracks_for_queue = display_tracks.clone();
@@ -1035,27 +1047,14 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                 span { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-beet-surface border border-beet-border-subtle text-beet-text-tertiary",
                                     "{t.library_album_upper()}"
                                 }
-                                h1 { class: "text-2xl sm:text-[30px] font-bold tracking-[-0.025em] leading-[1.15] text-beet-text-primary break-words",
+                                h1 { class: "text-[22px] sm:text-[30px] font-bold tracking-[-0.025em] leading-[1.15] text-beet-text-primary break-words",
                                     "{alb.name}"
                                 }
-                                div { class: "flex flex-wrap items-center gap-2 text-[14px] text-beet-text-secondary",
-                                    button {
-                                        r#type: "button",
-                                        class: "font-semibold text-beet-text-primary hover:text-beet-leaf-text hover:underline cursor-pointer",
-                                        onclick: move |_| studio.navigate_to_artist(nav, alb_artist.clone()),
-                                        "{alb.artist}"
-                                    }
-                                    if let Some(yr) = alb.year {
-                                        span { class: "tabular-nums-mono text-[12px] text-beet-text-tertiary", "· {yr}" }
-                                    }
-                                    span { class: "tabular-nums-mono text-[12px] text-beet-text-tertiary",
-                                        "· {t.library_track_count_upper(display_tracks.len() as u64)}"
-                                    }
-                                    if total_secs > 0 {
-                                        span { class: "tabular-nums-mono text-[12px] text-beet-text-tertiary",
-                                            "· {format_duration(total_secs)}"
-                                        }
-                                    }
+                                AlbumFactLine {
+                                    year: alb.year.filter(|year| *year > 0).map(|year| year.to_string()),
+                                    songs: display_tracks.len(),
+                                    facts: facts.clone(),
+                                    on_open_artist: move |()| studio.navigate_to_artist(nav, alb_artist.clone()),
                                 }
 
                                 div { class: "pt-[6px]",
@@ -1316,7 +1315,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                             }
                         }
 
-                        div { class: "space-y-1", role: "list", aria_label: t.library_album_tracks_aria(),
+                        div { class: "space-y-[4px]", role: "list", aria_label: t.library_album_tracks_aria(),
                             for (idx, track) in display_tracks.iter().enumerate() {
                                 {
                                     let all = display_tracks.clone();
@@ -1328,6 +1327,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                     let t_rate = track.clone();
                                     let t_share = track.clone();
                                     let t_inspect = track.clone();
+                                    let t_keep = track.clone();
                                     let t_drop = track.clone();
                                     let on_drop_library = (!offline_only).then(|| {
                                         EventHandler::new(move |()| {
@@ -1336,6 +1336,12 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                     });
                                     let row_state = if offline_only && !track.is_offline_cached {
                                         TrackRowState::OfflineUnavailable
+                                    } else if track.is_discovery {
+                                        TrackRowState::PendingDiscovery {
+                                            days_remaining: track.days_remaining,
+                                            reason_label: track.reason_label.clone(),
+                                            rating: track.rating,
+                                        }
                                     } else {
                                         TrackRowState::Owned {
                                             is_offline_cached: track.is_offline_cached,
@@ -1349,11 +1355,11 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                             track_number: Some((idx + 1) as u32),
                                             title: track.title.clone(),
                                             artist: track.artist.clone(),
-                                            album: track.album.clone(),
-                                            cover_art_url: track.cover_art_url.clone(),
+                                            in_album: facts.clone(),
                                             duration_secs: track.duration_secs,
                                             codec_badge: track.codec_badge.clone(),
                                             is_playing: player.is_track_playing(&track.id),
+                                            is_current: player.is_track_current(&track.id),
                                             state: row_state,
                                             on_play: move |_| {
                                                 player.play_queue(all.clone(), idx);
@@ -1373,6 +1379,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                             on_rate: move |r| studio.rate_track(auth, player, t_rate.clone(), r),
                                             on_share: move |_| studio.open_share_track(&t_share),
                                             on_inspect: move |_| studio.inspect_track(auth, t_inspect.clone()),
+                                            on_keep: move |_| studio.keep_track(auth, player, t_keep.clone()),
                                             on_drop: on_drop_library,
                                         }
                                     }
