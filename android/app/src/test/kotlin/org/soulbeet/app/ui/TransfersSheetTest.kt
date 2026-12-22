@@ -7,6 +7,7 @@ import android.view.WindowManager
 import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
 import androidx.activity.ComponentDialog
+import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
@@ -24,9 +25,11 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -38,6 +41,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.text.TextLayoutResult
@@ -1504,6 +1508,88 @@ class TransfersSheetTest {
         compose.focusSheet()
         compose.onNodeWithText("Kiln Weather").assertExists()
     }
+
+    private val sides = listOf("+w844dp-h390dp-land", "+w390dp-h844dp-port")
+
+    private fun openInActivity() {
+        compose.activityRule.scenario.onActivity { it.setContent { Sheet() } }
+        compose.focusSheet()
+    }
+
+    private fun turnTo(side: String) {
+        RuntimeEnvironment.setQualifiers(side)
+        compose.activityRule.scenario.recreate()
+        openInActivity()
+    }
+
+    @Test
+    fun aTurnedPhoneKeepsTheLinkThatWasTyped() {
+        state.value = listing(nightGarden).copy(
+            matchPickerState = MatchPickerUiState(
+                itemKey = "Cold Frame.flac",
+                choices = FfiMatchChoices(FfiMatchKind.ALBUM, emptyList(), missingTags = false),
+            ),
+        )
+        openInActivity()
+        val field = compose.onNode(hasSetTextAction())
+        field.performScrollTo().performTextInput("musicbrainz.org/release/r1")
+        for (side in sides) {
+            turnTo(side)
+            field.performScrollTo().assertTextContains("musicbrainz.org/release/r1")
+        }
+    }
+
+    /** The phone is turned as the system does it, each time with the list scrolled far down. */
+    private fun assertTurnsWithoutHarm(scale: Float) {
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        RuntimeEnvironment.setFontScale(scale)
+        val harbor = missing("Harbor Light", "Static Harbor")
+        val rest = arrayOf(copperSeason, *(1..12).map { nth ->
+            val title = "Quiet Antenna $nth"
+            group(title, FfiTransferSection.IN_PROGRESS, item(title, "Senders", FfiTransferState.DOWNLOADING))
+        }.toTypedArray())
+        fun turn(to: String) {
+            turnTo(to)
+            compose.onNodeWithText("Kiln Weather").assertExists()
+        }
+        fun scrollDown() = compose.onNodeWithText("Quiet Antenna 12").performScrollTo().assertIsDisplayed()
+
+        state.value = listing(nightGarden, harbor, *rest)
+        openInActivity()
+        compose.onNodeWithText("Copper Season").performScrollTo().performClick()
+        for (side in sides) {
+            // During a review, which hands the focus to the next card as it ends.
+            compose.runOnIdle { state.value = listing(nightGarden, harbor, *rest) }
+            scrollDown()
+            review(DiscardStep.Review("s1", files))
+            turn(side)
+            compose.onNodeWithText("Keep files").assertIsFocused()
+            compose.runOnIdle { state.value = listing(harbor, *rest) }
+            compose.focusSheet()
+            val button = compose.onNodeWithText("Check library again")
+            button.assertIsFocused()
+
+            // Right after a song was found, and once its heading has the focus.
+            val found = over("Harbor Light", "Static Harbor", FfiTransferState.IN_LIBRARY)
+            scrollDown()
+            compose.runOnUiThread { state.value = listing(*rest, found) }
+            turn(side)
+            compose.onNodeWithText("Completed").assert(!isFocused())
+            compose.runOnIdle { state.value = listing(harbor, *rest) }
+            button.requestFocus()
+            scrollDown()
+            compose.runOnIdle { state.value = listing(*rest, found) }
+            compose.onNodeWithText("Completed").assertIsFocused()
+            turn(side)
+            compose.onNodeWithText("Completed").assert(!isFocused())
+        }
+    }
+
+    @Test
+    fun aTurnedPhoneKeepsTheSheet() = assertTurnsWithoutHarm(1f)
+
+    @Test
+    fun aTurnedPhoneWithLargeTextKeepsTheSheet() = assertTurnsWithoutHarm(2f)
 
     /** With letters of twice their size, every word keeps to the lines of the list. */
     private fun assertLargeTextKeepsItsMargin(name: String, clear: String, cancelled: String) {

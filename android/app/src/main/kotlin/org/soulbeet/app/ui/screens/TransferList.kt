@@ -117,6 +117,7 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ChangingWords
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.core.FfiCheckOffer
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiLookEnd
@@ -253,7 +254,7 @@ internal fun TransferList(
                                                 val focus = remember { FocusRequester() }
                                                 LaunchedEffect(focusNext == place) {
                                                     if (focusNext == place) {
-                                                        focus.requestFocus()
+                                                        focus.requestFocusIfPresent()
                                                         onFocused()
                                                     }
                                                 }
@@ -317,7 +318,7 @@ private fun takesFocus(isNext: Boolean, onTaken: () -> Unit): Modifier {
     // The keyboard passes over it otherwise.
     var turn by remember { mutableStateOf(FocusTurn.NONE) }
     if (isNext && turn == FocusTurn.NONE) turn = FocusTurn.NEXT
-    LaunchedEffect(turn) { if (turn == FocusTurn.NEXT) focus.requestFocus() }
+    LaunchedEffect(turn) { if (turn == FocusTurn.NEXT) focus.requestFocusIfPresent() }
     return Modifier
         .focusRequester(focus)
         .onFocusChanged {
