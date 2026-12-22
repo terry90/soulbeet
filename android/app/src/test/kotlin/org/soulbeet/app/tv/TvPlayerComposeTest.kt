@@ -240,8 +240,8 @@ class TvPlayerComposeTest {
         retry.assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
         play(PlaybackNotice.Retrying)
         assertEquals(before, places("Pause"))
-        capture("retrying")
         button("Pause").assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
+        capture("retrying")
 
         play(PlaybackNotice.Failed(PlaybackFailure.MISSING))
         capture("missing")
@@ -251,5 +251,18 @@ class TvPlayerComposeTest {
         assertEquals(before, places("Pause"))
         button("Pause").assertIsFocused()
         compose.runOnIdle { assertEquals(listOf("RETRY"), actions) }
+    }
+
+    @Test
+    fun everyReasonIsReadInThePlaceOfTheArtist() {
+        showPlayer()
+        val artist = compose.onNodeWithText(song.artist).getBoundsInRoot()
+        for (cause in PlaybackFailure.entries) {
+            val notice = PlaybackNotice.Failed(cause)
+            compose.runOnIdle { state.value = state.value.copy(playback = song.copy(notice = notice, isPlaying = false)) }
+            val words = RuntimeEnvironment.getApplication().getString(notice.label)
+            assertEquals(words, artist.top, compose.onNodeWithText(words).getBoundsInRoot().top)
+            capture(cause.name.lowercase().replace('_', '-'))
+        }
     }
 }

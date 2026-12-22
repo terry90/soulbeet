@@ -1,0 +1,221 @@
+// A song that does not play: the player says why, offers the one thing that helps, and asks the
+// music server once per press. The library is staged, so the answers can be chosen.
+
+import { expect, test, type Page, type Route } from '@playwright/test';
+import { freshSession } from '../helpers/app.js';
+
+const FIRST = 'Paper Lanterns';
+const SECOND = 'Harbor Lights';
+const RETRY = `Retry ${FIRST}`;
+
+type Stream = 'plays' | 'refused' | 'waits';
+type Details = 'known' | 'removed' | 'signed out' | 'waits';
+
+/** A minute of silence, 8 kHz mono. */
+function silence(): Buffer {
+  const samples = 60 * 8000;
+  const wav = Buffer.alloc(44 + samples, 128);
+  wav.write('RIFF', 0);
+  wav.writeUInt32LE(36 + samples, 4);
+  wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(8000, 24);
+  wav.writeUInt32LE(8000, 28);
+  wav.writeUInt16LE(1, 32);
+  wav.writeUInt16LE(8, 34);
+  wav.write('data', 36);
+  wav.writeUInt32LE(samples, 40);
+  return wav;
+}
+
+const song = (id: string, title: string, track: number) => ({
+  id, title, track, artist: 'Static Harbor', album: 'Glass Atlas', albumId: 'atlas',
+  duration: 60, suffix: 'wav', contentType: 'audio/wav',
+  // Without it the player asks for the song's details on its own.
+  replayGain: { trackGain: 0, trackPeak: 1 },
+});
+const SONGS = [song('lanterns', FIRST, 1), song('harbor', SECOND, 2)];
+
+const answer = (extra: object) => ({
+  json: { 'subsonic-response': { status: 'ok', version: '1.16.1', ...extra } },
+});
+
+/** Stages a library with one album. What the server does with the first song can change later. */
+async function stageAlbum(page: Page) {
+  const server: { stream: Stream; details: Details } = { stream: 'plays', details: 'known' };
+  const asked: string[] = [];
+  const waiting: Route[] = [];
+  const audio = silence();
+
+  // A machine without a network would call every failure its own.
+  await page.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, 'onLine', { get: () => true });
+  });
+  await page.route('**/api/system/health', (route) =>
+    route.fulfill({ json: { downloader_online: true, navidrome_online: true } }),
+  );
+  await page.route('**/api/auth/me', async (route) => {
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    const me = (await response.json()) as Record<string, unknown>;
+    return route.fulfill({ response, json: { ...me, navidrome_status: 'Connected' } });
+  });
+  await page.route('**/api/client/bootstrap', async (route) => {
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    const boot = (await response.json()) as Record<string, unknown>;
+    const navidrome = {
+      base_url: '/api/navidrome-proxy', username: 'listener',
+      subsonic_salt: 'staged-salt', subsonic_token: 'staged-token',
+      api_version: '1.16.1', client_name: 'Soulbeet', server_version: '0.55.0',
+    };
+    return route.fulfill({ response, json: { ...boot, navidrome } });
+  });
+  await page.route('**/rest/**', (route) =>
+    route.fulfill(answer({ playlists: {}, albumList2: {}, starred2: {}, artists: {} })),
+  );
+  await page.route('**/rest/getAlbum?*', (route) =>
+    route.fulfill(answer({
+      album: { id: 'atlas', name: 'Glass Atlas', artist: 'Static Harbor', songCount: 2, song: SONGS },
+    })),
+  );
+  await page.route('**/rest/getSong*', (route) => {
+    const id = new URL(route.request().url()).searchParams.get('id');
+    if (id !== 'lanterns' || server.details === 'known') {
+      return route.fulfill(answer({ song: SONGS.find((s) => s.id === id) }));
+    }
+    asked.push('details');
+    if (server.details === 'waits') {
+      waiting.push(route);
+      return;
+    }
+    if (server.details === 'signed out') return route.fulfill({ status: 401, body: '' });
+    return route.fulfill(answer({ status: 'failed', error: { code: 70, message: 'not found' } }));
+  });
+  await page.route('**/rest/stream*', (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    if (query.get('id') === 'lanterns' && server.stream !== 'plays') {
+      asked.push(query.get('format') === 'mp3' ? 'mp3' : 'original');
+      if (server.stream === 'refused') return route.fulfill({ status: 503, body: '' });
+      waiting.push(route);
+      return;
+    }
+    return route.fulfill({ contentType: 'audio/wav', body: audio });
+  });
+
+  return {
+    server,
+    /** What the page asked for since the last look. */
+    asked: () => asked.splice(0),
+    letGo: () => Promise.all(waiting.splice(0).map((route) => route.abort().catch(() => undefined))),
+  };
+}
+
+const bar = (page: Page) => page.locator('footer').filter({ visible: true });
+const button = (page: Page, name: string) => bar(page).getByRole('button', { name, exact: true });
+const says = (page: Page, text: string) =>
+  bar(page).getByText(text, { exact: true }).filter({ visible: true }).first();
+
+async function playAlbum(page: Page) {
+  await page.goto('/album/atlas');
+  await page.getByRole('main').getByRole('button', { name: 'Play', exact: true }).click();
+  await expect(says(page, FIRST)).toBeVisible();
+}
+
+test('a refused song says so, and each press on Retry asks for it once', async ({ context, page }) => {
+  const stage = await stageAlbum(page);
+  await freshSession(context, page, 'playback-refused');
+  stage.server.stream = 'refused';
+  await playAlbum(page);
+
+  await expect(says(page, "Couldn't load this song")).toBeVisible();
+  expect(stage.asked(), 'the MP3 version is the second try').toEqual(['original', 'mp3']);
+
+  stage.server.stream = 'waits';
+  await button(page, RETRY).dblclick();
+  await expect(says(page, 'Retrying…')).toBeVisible();
+  // The end of a double click neither pauses nor asks again.
+  await page.waitForTimeout(700);
+  expect(stage.asked()).toEqual(['original']);
+  await expect(says(page, 'Retrying…')).toBeVisible();
+
+  // It is on its way, so the button pauses it, and nothing starts afterwards.
+  await button(page, 'Pause').click();
+  await expect(button(page, 'Play')).toBeVisible();
+  await expect(says(page, 'Static Harbor')).toBeVisible();
+  await stage.letGo();
+  await page.waitForTimeout(500);
+  await expect(button(page, 'Play')).toBeVisible();
+  // The MP3 version may load for the next press, but no sound starts.
+  expect(stage.asked()).not.toContain('original');
+  const silent = await page.locator('audio').evaluateAll((decks) =>
+    decks.length > 0 && decks.every((deck) => (deck as HTMLAudioElement).paused),
+  );
+  expect(silent).toBe(true);
+
+  stage.server.stream = 'plays';
+  await button(page, 'Play').click();
+  await expect(button(page, 'Pause')).toBeVisible();
+  await expect(says(page, 'Static Harbor')).toBeVisible();
+});
+
+test('an expired sign-in leads to Settings', async ({ context, page }) => {
+  const stage = await stageAlbum(page);
+  await freshSession(context, page, 'playback-signed-out');
+  Object.assign(stage.server, { stream: 'refused', details: 'signed out' });
+  await playAlbum(page);
+
+  await expect(says(page, 'No server connected')).toBeVisible();
+  await expect(button(page, RETRY)).toHaveCount(0);
+  await button(page, 'Open Settings').click();
+  await expect(page).toHaveURL(/\/settings/);
+});
+
+test('a removed song offers nothing to press and Next goes on', async ({ context, page }) => {
+  const stage = await stageAlbum(page);
+  await freshSession(context, page, 'playback-removed');
+  Object.assign(stage.server, { stream: 'refused', details: 'removed' });
+  await playAlbum(page);
+
+  await expect(says(page, 'Removed from library')).toBeVisible();
+  await expect(button(page, RETRY)).toHaveCount(0);
+  await expect(button(page, 'Play')).toBeDisabled();
+  await button(page, 'Next track').click();
+  await expect(says(page, SECOND)).toBeVisible();
+  await expect(says(page, 'Static Harbor')).toBeVisible();
+  await expect(button(page, 'Pause')).toBeVisible();
+});
+
+test('a server that does not say why is called silent after a few seconds', async ({ context, page }) => {
+  const stage = await stageAlbum(page);
+  await freshSession(context, page, 'playback-silent');
+  Object.assign(stage.server, { stream: 'refused', details: 'waits' });
+  await playAlbum(page);
+
+  await expect(says(page, 'Trying again…')).toBeVisible();
+  await expect(says(page, 'Server not answering')).toBeVisible();
+  await expect(button(page, RETRY)).toBeVisible();
+  expect(stage.asked()).toEqual(['original', 'mp3', 'details']);
+});
+
+test('Next while the reason is looked up plays the next song in peace', async ({ context, page }) => {
+  const stage = await stageAlbum(page);
+  await freshSession(context, page, 'playback-next');
+  Object.assign(stage.server, { stream: 'refused', details: 'waits' });
+  await playAlbum(page);
+
+  await expect(says(page, 'Trying again…')).toBeVisible();
+  const seen: string[] = [];
+  await expect.poll(() => { seen.push(...stage.asked()); return seen; }).toContain('details');
+  await button(page, 'Next track').click();
+  await expect(says(page, SECOND)).toBeVisible();
+  // Longer than the lookup may take, so its answer has come and gone.
+  await page.waitForTimeout(5_000);
+  await stage.letGo();
+  await expect(says(page, SECOND)).toBeVisible();
+  await expect(says(page, 'Static Harbor')).toBeVisible();
+  await expect(button(page, 'Pause')).toBeVisible();
+  expect(stage.asked()).toEqual([]);
+});
