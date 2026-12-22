@@ -1166,7 +1166,13 @@
           ? () => {
               // Start/resume audio directly inside the MediaSession gesture (applying
               // pending seek and gain) so iOS never hands Now Playing back to Apple Music.
-              if (!remoteControlled && currentTrack && activeDeck.paused && activeDeck.src) {
+              if (
+                !remoteControlled &&
+                currentTrack &&
+                activeDeck.paused &&
+                activeDeck.src &&
+                !activeDeck.error
+              ) {
                 api.play(true);
               }
               emit({ type: "mediaAction", action: "play" });
@@ -1278,7 +1284,8 @@
     // PLAYBACK TRANSPORT & SYNCHRONOUS TRACK TRANSITIONS
     // =========================================================================
 
-    function tryFallbackTranscode(triggerGen, reason) {
+    // One second try per song, with the format every browser plays.
+    function tryFallbackTranscode(triggerGen, reason, playRequested) {
       if (
         destroyed ||
         remoteControlled ||
@@ -1291,14 +1298,14 @@
         return false;
       }
 
+      // A paused song stays paused, even when its source has to be replaced.
       const shouldResumePlayback =
-        currentTrack.autoplay || hasPlayedCurrent || !activeDeck.paused;
+        playRequested || !activeDeck.paused || (currentTrack.autoplay && !hasPlayedCurrent);
 
       pauseScrobbleClock(0);
       mediaAttemptSeq += 1;
       currentTrack.usingFallback = true;
       currentTrack.activeUrl = currentTrack.fallbackUrl;
-      rememberFallbackTrackId(currentTrack.trackId);
 
       if (
         pendingSeekSecs === null &&
@@ -1322,6 +1329,10 @@
           "reason:",
           reason
         );
+      }
+
+      if (shouldResumePlayback || pendingAutoplayGen === internalGen) {
+        emit({ type: "recovering", gen: internalGen, trackId: currentTrack.trackId });
       }
 
       const prevSrc = activeDeck.getAttribute("src") || "";
@@ -1414,7 +1425,7 @@
           }
           if (
             isNotSupportedError(err) &&
-            tryFallbackTranscode(expectedGen, "play_not_supported_sync")
+            tryFallbackTranscode(expectedGen, "play_not_supported_sync", true)
           ) {
             return;
           }
@@ -1471,7 +1482,7 @@
             }
             if (
               isNotSupportedError(err) &&
-              tryFallbackTranscode(expectedGen, "play_not_supported")
+              tryFallbackTranscode(expectedGen, "play_not_supported", true)
             ) {
               return;
             }
@@ -1987,7 +1998,7 @@
       const code = activeDeck.error.code || 0;
       if (
         (code === 3 || code === 4) &&
-        tryFallbackTranscode(internalGen, "media_error_" + code)
+        tryFallbackTranscode(internalGen, "media_error_" + code, false)
       ) {
         return;
       }

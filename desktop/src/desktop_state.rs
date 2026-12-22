@@ -47,8 +47,8 @@ use tokio::sync::{broadcast, mpsc, watch};
 use ui::{
     classify_guard_mode, classify_local_playlist_category, discovery_days_remaining,
     percent_encode_param, AcquireStageBadge, DrawerTab, GuardModalMode, PendingDropItem,
-    PendingDropQueue, PlaybackStatus, PlayerCommand, PlayerContext, PlayerState, PlayerTrack,
-    RepeatMode, ShareModalTarget, SidebarPlaylistItem, StudioNavSection,
+    PendingDropQueue, PlaybackFailure, PlaybackStatus, PlayerCommand, PlayerContext, PlayerState,
+    PlayerTrack, RepeatMode, ShareModalTarget, SidebarPlaylistItem, StudioNavSection,
 };
 use uuid::Uuid;
 
@@ -63,6 +63,7 @@ use crate::mini_player::open_mini_player_window;
 
 mod history;
 pub(crate) mod lyrics;
+mod recovery;
 
 use history::ScrobbleTracker;
 
@@ -679,6 +680,7 @@ pub struct MiniPlayerSnapshot {
     pub preview_can_count: Option<bool>,
     pub current_track: Option<PlayerTrack>,
     pub status: PlaybackStatus,
+    pub notice: Option<ui::PlaybackNotice>,
     pub position_secs: f64,
     pub duration_secs: f64,
     pub oled_mode: bool,
@@ -690,6 +692,7 @@ pub struct MiniPlayerSnapshot {
 #[derive(Debug, Clone, PartialEq)]
 pub enum MiniPlayerAction {
     TogglePlayPause,
+    Recover(ui::FailureAction),
     Next,
     Previous,
     Seek(f64),
@@ -1108,11 +1111,13 @@ fn desktop_playback_status(state: MpvPlaybackState) -> PlaybackStatus {
 fn apply_mpv_status_update(
     player_state: &mut Signal<PlayerState>,
     mapped: &PlaybackStatus,
+    same_load: bool,
 ) -> bool {
-    if player_state.peek().status == *mapped {
+    let next = recovery::merge_mpv_status(&player_state.peek().status, mapped, same_load);
+    let Some(next) = next else {
         return false;
-    }
-    player_state.write().status = mapped.clone();
+    };
+    player_state.write().status = next;
     true
 }
 
@@ -2642,6 +2647,9 @@ pub struct DesktopStudio {
     pub mini_action_tx: Signal<mpsc::UnboundedSender<MiniPlayerAction>>,
     pub media_controls: Signal<Arc<Mutex<MediaControlsBridge>>>,
     scrobbler: Signal<ScrobbleTracker>,
+    /// The load whose source mpv holds, `None` once that source failed.
+    live_source_gen: Signal<Option<u64>>,
+    automatic_attempts: Signal<ui::AutomaticAttempts>,
     pub discovery_history: Signal<Option<client_core::DiscoveryHistory>>,
     pub history_saving: Signal<bool>,
     pub history_loaded: Signal<bool>,
@@ -3467,6 +3475,7 @@ impl DesktopStudio {
             },
             current_track: st.current_track.clone(),
             status: st.status.clone(),
+            notice: st.playback_notice(),
             position_secs: pos,
             duration_secs: dur,
             oled_mode,
@@ -3558,6 +3567,7 @@ impl DesktopStudio {
         start_paused: bool,
         start_position_secs: Option<f64>,
     ) {
+        self.automatic_attempts.set(Default::default());
         self.load_track(player, track, start_paused, start_position_secs, false, None);
     }
 
@@ -3572,8 +3582,7 @@ impl DesktopStudio {
     ) {
         let Some(core) = self.core.peek().clone() else {
             let mut st = player.state_signal();
-            st.write().status =
-                PlaybackStatus::Error("Configure Soulbeet or Navidrome first".into());
+            st.write().status = PlaybackStatus::Error(PlaybackFailure::NoServer);
             return;
         };
         self.prefetch_cancel.peek().store(true, Ordering::SeqCst);
@@ -3613,6 +3622,8 @@ impl DesktopStudio {
                     );
                     let mpv_src = playback_source_to_mpv(&core, source);
                     if let Some(tx) = mpv_tx {
+                        let mut live = studio.live_source_gen;
+                        live.set(Some(my_gen));
                         let _ = tx.try_send(MpvCommand::LoadTrack {
                             load_gen: my_gen,
                             source: mpv_src,
@@ -3650,7 +3661,11 @@ impl DesktopStudio {
                         );
                     }
                     studio.schedule_gapless_prefetch(player);
-                    if start_paused || player.state_signal().peek().status != PlaybackStatus::Loading
+                    if start_paused
+                        || !matches!(
+                            player.state_signal().peek().status,
+                            PlaybackStatus::Loading | PlaybackStatus::Recovering(_)
+                        )
                     {
                         studio.publish_connect_snapshot(player);
                     }
@@ -3660,10 +3675,13 @@ impl DesktopStudio {
                         return;
                     }
                     tracing::warn!("Could not resolve playback source for {}: {err}", track.id);
-                    let mut st = player.state_signal();
-                    st.write().status = PlaybackStatus::Error(err.to_string());
-                    studio.push_mini_snapshot(player);
-                    studio.publish_connect_snapshot(player);
+                    let failure = if track.id.trim().is_empty() {
+                        PlaybackFailure::NotReady
+                    } else {
+                        crate::playback_cause::from_core_error(&err)
+                    };
+                    let mut studio = studio;
+                    studio.playback_failed(player, my_gen, failure);
                 }
             }
         });
@@ -4241,21 +4259,25 @@ impl DesktopStudio {
                         }
                     }
                     PlaybackStatus::Playing => {
-                        self.send_mpv(MpvCommand::Play);
+                        if self.has_live_source() {
+                            self.send_mpv(MpvCommand::Play);
+                        } else {
+                            self.automatic_attempts.set(Default::default());
+                            self.reload_current_track(player);
+                        }
                         if let Ok(mut mc) = self.media_controls.peek().lock() {
                             mc.update_playback(&PlaybackStatus::Playing, pos);
                         }
                         self.maybe_trigger_endless_refill(player);
                     }
+                    PlaybackStatus::Recovering(_) => {
+                        self.automatic_attempts.set(Default::default());
+                        self.reload_current_track(player);
+                        self.maybe_trigger_endless_refill(player);
+                    }
                     PlaybackStatus::Loading => {
                         if let Some(track) = next_track {
-                            let retry = matches!(prev_status, PlaybackStatus::Error(_));
-                            let prior = self.scrobbler.peek().active_for(Some(&track.id));
-                            if retry && prior.is_some() {
-                                self.load_track(player, track, false, None, true, prior);
-                            } else {
-                                self.load_current_track_in_mpv(player, track, false, None);
-                            }
+                            self.load_current_track_in_mpv(player, track, false, None);
                             self.maybe_trigger_endless_refill(player);
                         }
                     }
@@ -4847,6 +4869,7 @@ impl DesktopStudio {
     fn handle_gapless_advance(&mut self, player: PlayerContext, state: MpvPlaybackState) {
         let status = desktop_playback_status(state);
         let current = Self::advance_gapless_track(player, status.clone());
+        self.automatic_attempts.set(Default::default());
         if let Some(track) = current {
             let load_gen = self.load_gen.peek().load(Ordering::SeqCst);
             self.scrobbler.write().prepare(&track, load_gen, false, None);
@@ -10022,6 +10045,8 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     });
     let os_media_rx_slot = os_media_pair.1.clone();
     let scrobbler = use_signal(ScrobbleTracker::default);
+    let live_source_gen = use_signal(|| None);
+    let automatic_attempts = use_signal(ui::AutomaticAttempts::default);
     let discovery_history = use_signal(|| None);
     let history_saving = use_signal(|| false);
     let history_loaded = use_signal(|| false);
@@ -10161,6 +10186,8 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         mini_action_tx,
         media_controls,
         scrobbler,
+        live_source_gen,
+        automatic_attempts,
         discovery_history,
         history_saving,
         history_loaded,
@@ -10258,6 +10285,10 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                         position_secs: pos,
                         duration_secs: dur,
                     } => {
+                        // The place where a song failed is where Retry starts it again.
+                        if st.live_source_gen.peek().is_none() {
+                            continue;
+                        }
                         if in_remote_mode {
                             if let Some(ref mut saved) = *st.saved_local_player.write() {
                                 saved.position_secs = pos;
@@ -10317,7 +10348,9 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                         let dur = *duration_secs.peek();
                         let just_paused = mapped == PlaybackStatus::Paused
                             && player_state.peek().status.is_playing();
-                        let status_changed = apply_mpv_status_update(&mut player_state, &mapped);
+                        let same_load = load_gen == st.load_gen.peek().load(Ordering::SeqCst);
+                        let status_changed =
+                            apply_mpv_status_update(&mut player_state, &mapped, same_load);
                         st.playback_state(p_ctx, load_gen, mapped.is_playing(), dur);
                         if just_paused {
                             st.checkpoint_session(p_ctx, false);
@@ -10366,16 +10399,8 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                             }
                         }
                     }
-                    MpvEvent::Error(msg) => {
-                        if in_remote_mode {
-                            continue;
-                        }
-                        st.tick_play(p_ctx, false, 0.0);
-                        let err_status = PlaybackStatus::Error(msg);
-                        if apply_mpv_status_update(&mut player_state, &err_status) {
-                            st.push_mini_snapshot(p_ctx);
-                            st.publish_connect_snapshot(p_ctx);
-                        }
+                    MpvEvent::Failed { load_gen, failure } => {
+                        st.playback_failed(p_ctx, load_gen, failure);
                     }
                 }
             }
@@ -10446,6 +10471,14 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                 match action {
                     MiniPlayerAction::TogglePlayPause => {
                         st.handle_player_command(p_ctx, PlayerCommand::TogglePlayPause);
+                    }
+                    MiniPlayerAction::Recover(action) => {
+                        p_ctx.recover_playback(action);
+                        if action == ui::FailureAction::OpenSettings {
+                            st.active_section.set(StudioNavSection::Settings);
+                            st.close_mini_player();
+                            dioxus_desktop::window().set_focus();
+                        }
                     }
                     MiniPlayerAction::Next => {
                         st.handle_player_command(p_ctx, PlayerCommand::Next);
@@ -13038,19 +13071,19 @@ mod tests {
 
         // Status guard skips identical PlaybackStatus updates and writes only on transitions.
         assert!(!dom.in_scope(ScopeId::ROOT, || {
-            apply_mpv_status_update(&mut player_state, &PlaybackStatus::Playing)
+            apply_mpv_status_update(&mut player_state, &PlaybackStatus::Playing, true)
         }));
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
         assert_eq!(renders.get(), 5);
 
         assert!(dom.in_scope(ScopeId::ROOT, || {
-            apply_mpv_status_update(&mut player_state, &PlaybackStatus::Paused)
+            apply_mpv_status_update(&mut player_state, &PlaybackStatus::Paused, true)
         }));
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
         assert_eq!(renders.get(), 6);
 
         assert!(!dom.in_scope(ScopeId::ROOT, || {
-            apply_mpv_status_update(&mut player_state, &PlaybackStatus::Paused)
+            apply_mpv_status_update(&mut player_state, &PlaybackStatus::Paused, true)
         }));
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
         assert_eq!(renders.get(), 6);

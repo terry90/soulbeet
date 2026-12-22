@@ -12,4 +12,23 @@
     <string name="auto_browse_starred_favorites">Favoritos</string>
     <string name="auto_continue_listening">Seguir escuchando</string>
     <string name="auto_radio_no_similar">No encontré canciones similares. Prueba otra canción.</string>
+    <string name="errors_retry">Reintentar</string>
+    <string name="player_failed_load">No se pudo cargar</string>
+    <string name="player_failed_load_detail">No se pudo cargar esta canción.</string>
+    <string name="player_failed_missing">Canción eliminada</string>
+    <string name="player_failed_missing_detail">Esta canción ya no está en tu biblioteca.</string>
+    <string name="player_failed_no_server">Sin servidor</string>
+    <string name="player_failed_no_server_detail">Conecta tu servidor de música en Ajustes para escuchar esta canción.</string>
+    <string name="player_failed_offline">Sin conexión</string>
+    <string name="player_failed_offline_detail">Este dispositivo no tiene conexión.</string>
+    <string name="player_failed_offline_only">No guardada aquí</string>
+    <string name="player_failed_offline_only_detail">El modo sin conexión está activado y esta canción no está guardada en este dispositivo.</string>
+    <string name="player_failed_server">Servidor inaccesible</string>
+    <string name="player_failed_server_detail">Tu servidor de música no responde.</string>
+    <string name="player_go_online">Conectarse</string>
+    <string name="player_retry_song">Reintentar %1$s</string>
+    <string name="player_retrying">Reintentando…</string>
+    <string name="player_skipped_to_saved">%1$s no está guardada aquí. Suena una canción guardada.</string>
+    <string name="player_trying_again">Probando de nuevo…</string>
+    <string name="search_open_settings">Abrir Ajustes</string>
 </resources>

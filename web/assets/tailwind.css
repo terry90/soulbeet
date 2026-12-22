@@ -505,6 +505,12 @@
   .col-span-2 {
     grid-column: span 2 / span 2;
   }
+  .col-start-1 {
+    grid-column-start: 1;
+  }
+  .row-start-1 {
+    grid-row-start: 1;
+  }
   .container {
     width: 100%;
     @media (width >= 40rem) {
@@ -880,6 +886,9 @@
   .h-\[14px\] {
     height: 14px;
   }
+  .h-\[16px\] {
+    height: 16px;
+  }
   .h-\[18px\] {
     height: 18px;
   }
@@ -1111,6 +1120,9 @@
   .min-h-dvh {
     min-height: 100dvh;
   }
+  .w-0 {
+    width: 0px;
+  }
   .w-1 {
     width: var(--spacing);
   }
@@ -1239,6 +1251,9 @@
   }
   .w-\[14px\] {
     width: 14px;
+  }
+  .w-\[16px\] {
+    width: 16px;
   }
   .w-\[20px\] {
     width: 20px;
@@ -1564,6 +1579,9 @@
   .shrink-\[999\] {
     flex-shrink: 999;
   }
+  .shrink-\[9999\] {
+    flex-shrink: 9999;
+  }
   .flex-grow {
     flex-grow: 1;
   }
@@ -1758,6 +1776,9 @@
   .grid-cols-\[auto_minmax\(0\,1fr\)\] {
     grid-template-columns: auto minmax(0,1fr);
   }
+  .grid-cols-\[minmax\(0\,1fr\)\] {
+    grid-template-columns: minmax(0,1fr);
+  }
   .grid-cols-\[repeat\(auto-fit\,minmax\(min\(100\%\,17rem\)\,1fr\)\)\] {
     grid-template-columns: repeat(auto-fit,minmax(min(100%, 17rem),1fr));
   }
@@ -1778,6 +1799,9 @@
   }
   .flex-wrap-reverse {
     flex-wrap: wrap-reverse;
+  }
+  .place-items-center {
+    place-items: center;
   }
   .items-baseline {
     align-items: baseline;
@@ -1989,6 +2013,9 @@
   }
   :where(.divide-beet-border-subtle > :not(:last-child)) {
     border-color: var(--color-beet-border-subtle);
+  }
+  .self-end {
+    align-self: flex-end;
   }
   .self-start {
     align-self: flex-start;
@@ -2978,6 +3005,9 @@
   .px-\[14px\] {
     padding-inline: 14px;
   }
+  .px-\[15px\] {
+    padding-inline: 15px;
+  }
   .px-\[16px\] {
     padding-inline: 16px;
   }
@@ -3140,6 +3170,9 @@
   }
   .pr-\[calc\(4\%\+4px\)\] {
     padding-right: calc(4% + 4px);
+  }
+  .pr-px {
+    padding-right: 1px;
   }
   .safe-right {
     padding-right: env(safe-area-inset-right, 0px);
@@ -3419,6 +3452,10 @@
   .leading-\[1\.55\] {
     --tw-leading: 1.55;
     line-height: 1.55;
+  }
+  .leading-\[18px\] {
+    --tw-leading: 18px;
+    line-height: 18px;
   }
   .leading-\[20px\] {
     --tw-leading: 20px;

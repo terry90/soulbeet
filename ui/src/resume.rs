@@ -54,7 +54,10 @@ pub fn use_listens(player: PlayerContext, mut save: impl FnMut(ResumePoint) + 's
     use_effect(move || {
         let signal = player.state_signal();
         let state = signal.read();
-        if state.status == PlaybackStatus::Buffering {
+        if matches!(
+            state.status,
+            PlaybackStatus::Buffering | PlaybackStatus::Recovering(_)
+        ) {
             return;
         }
         let playing = state.status.is_playing();

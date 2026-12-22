@@ -12,6 +12,7 @@ mod desktop_state;
 mod local_album;
 mod media_controls;
 mod mini_player;
+mod playback_cause;
 mod vibe_api;
 mod views;
 mod window_chrome;
@@ -655,6 +656,10 @@ fn DesktopShell() -> Element {
                 on_rename_device: Some(EventHandler::new(move |name| {
                     studio.rename_connect_device(name);
                 })),
+                on_open_settings: move |_| {
+                    settings_target.set(None);
+                    studio.active_section.set(StudioNavSection::Settings);
+                },
                 mini_player_open: mini_open,
                 on_toggle_mini_player: Some(EventHandler::new(move |_| {
                     studio.toggle_mini_player(player);

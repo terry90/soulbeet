@@ -688,6 +688,7 @@ fn StudioShellContent() -> Element {
                 },
                 on_artist_click: move |artist| studio.navigate_to_artist(nav, artist),
                 on_album_click: move |album| studio.navigate_to_album(nav, album),
+                on_open_settings: move |_| navigate_to_section(nav, StudioNavSection::Settings),
                 route_key: Some(route.to_string()),
                 connect_devices: (studio.connect_devices)(),
                 connect_status: (studio.connect_status)(),

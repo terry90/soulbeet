@@ -7,6 +7,7 @@ pub mod cover_image;
 pub mod i18n;
 pub mod lyrics;
 pub mod menu;
+pub mod playback_failure;
 pub mod player_bar;
 pub mod right_drawer;
 pub mod share_modal;
@@ -32,6 +33,9 @@ pub use lyrics::{
     NormalizedLyricLine,
 };
 pub use menu::{focus_studio_menu_item, restore_focus_to_trigger, MenuTriggerRef, StudioMenu};
+pub use playback_failure::{
+    playback_failure_detail, playback_notice_label, PlayButton, PlaybackNoticeLine,
+};
 pub use player_bar::{ConnectHubStatus, StudioPlayerBar};
 pub use right_drawer::{use_is_overlay_viewport, DrawerTab, StudioRightDrawer};
 pub use share_modal::{ShareModal, ShareModalTarget};

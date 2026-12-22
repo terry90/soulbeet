@@ -18,6 +18,25 @@ Open **Library > Starred** to see your most recently starred songs first. **Play
 
 Desktop Home shows the ten latest stars. Choose a song or a playback action there to load the full queue, or open Starred to browse the rest.
 
+## When a song does not play
+
+The message takes the place of the artist name, and one button takes the place of Play or the song tools. Each cause has its own way out. Hover the message, or open the Track Inspector on web and desktop, for the whole sentence.
+
+| Message | What it means | Button |
+|---|---|---|
+| **Trying again…** | The player asks for the song again by itself. The browser asks for an MP3 version once. Desktop and Android try twice, after one and two seconds, when the connection or the music server failed. | Pause |
+| **Couldn't load this song** | The server answered, but the song did not arrive or cannot be played. | **Retry** |
+| **You're offline** | This device has no connection. | **Retry** |
+| **Server not answering** | Navidrome, or the proxy in front of it, does not answer. | **Retry** |
+| **Not saved here** | **Offline Only** is on and the song has no saved copy. | **Go online** turns **Offline Only** off and plays the song. |
+| **No server connected** | No account is linked, or its sign-in ran out. | **Open Settings** |
+| **Removed from library** | Navidrome no longer has the song. | None |
+| **Not in your library yet** | The song is still on its way. | None |
+
+**Retry** starts the same song once, at the position where it stopped. Another song, a pause, signing out or a switch to another player ends an attempt that is waiting. The queue does not move on by itself, except on Android: when a song cannot be reached, the app continues with the next saved song and names the one it left out. While you control another player, this device keeps its own failures to itself.
+
+On Android the notification, the lock screen and Android Auto show the message in the artist line, and their Play button tries again. The Home Screen widget shows **Retry** beside Next.
+
 ## Jump Back In
 
 On Home, choose Play beside an album, playlist or mix you listened to recently. On Android, tap the row. The song title, elapsed time and progress bar show where you stopped. If that song is already playing from the same collection, the control pauses it and keeps your queue intact.
