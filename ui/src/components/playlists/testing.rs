@@ -70,6 +70,10 @@ impl ImportCalls for Calls {
 }
 
 impl Server {
+    pub fn service(self: Rc<Self>) -> ImportService {
+        ImportService::new(Calls(self))
+    }
+
     /// Answers the import that waits longest.
     pub fn answer(&self, answer: Commit) {
         let waiting = self.waiting.borrow_mut().pop_front();
@@ -179,7 +183,7 @@ struct PageProps(Rc<Server>, Shown, Signal<bool>);
 #[component]
 fn Review() -> Element {
     let PageProps(server, shown, _) = use_context::<PageProps>();
-    let service = use_hook(|| ImportService::new(Calls(server)));
+    let service = use_hook(|| server.service());
     let review = use_playlist_review(service);
     use_hook(|| *shown.borrow_mut() = Some(review));
     rsx! {

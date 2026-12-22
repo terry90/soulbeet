@@ -26,6 +26,10 @@ pub struct Props {
     /// For content that gets longer in steps: opens high in the window and never gets shorter.
     #[props(default)]
     pub grows: bool,
+    /// For a window with a short and a long step: opens high too, has its own height while false
+    /// and all the height it can get while true.
+    #[props(default)]
+    pub tall: Option<bool>,
 }
 
 /// Builds the open-modal JS snippet: opens the native `<dialog>`, saves the return focus element
@@ -46,7 +50,7 @@ fn modal_open_script(id: &str) -> String {
             const area = panel.parentElement;
             if ("grows" in panel.dataset) {{
                 new ResizeObserver(() => area.style.setProperty("--modal-height", `${{panel.offsetHeight}}px`)).observe(panel);
-            }} else {{
+            }} else if (!("tall" in panel.dataset)) {{
                 const hold = () => {{
                     area.style.removeProperty("--modal-room");
                     const top = panel.getBoundingClientRect().top - area.getBoundingClientRect().top - parseFloat(getComputedStyle(area).paddingTop);
@@ -97,6 +101,7 @@ pub fn Modal(props: Props) -> Element {
     // Set once the browser shows the dialog, which never happens on the server.
     let shown = use_hook(|| Rc::new(Cell::new(false)));
 
+    let width = props.max_width_class.as_deref().unwrap_or("max-w-lg");
     let open = {
         let (id, shown) = (id.clone(), shown.clone());
         move |_| {
@@ -142,17 +147,16 @@ pub fn Modal(props: Props) -> Element {
         // The area around the panel
         div {
           class: "modal-area flex flex-col h-full w-full items-center [--modal-inset:calc(1rem+var(--beet-window-top,0px)+env(safe-area-inset-top,0px))] pt-[var(--modal-inset)] pb-[calc(1rem+var(--beet-window-edge,0px)+env(safe-area-inset-bottom,0px))] pl-[calc(1rem+var(--beet-window-edge,0px)+env(safe-area-inset-left,0px))] pr-[calc(1rem+var(--beet-window-edge,0px)+env(safe-area-inset-right,0px))]",
-          class: if props.grows { "[--modal-room:0] [--modal-top:max(0px,calc(7.5dvh-var(--modal-inset)))]" },
+          class: if props.grows || props.tall.is_some() { "[--modal-room:0] [--modal-top:max(0px,calc(7.5dvh-var(--modal-inset)))]" },
           onclick: move |_| props.on_close.call(()),
 
           // Content
           div {
             id: "{id}-panel",
-            class: format!(
-                "bg-beet-surface-low border border-beet-border-subtle min-h-[min(var(--modal-height,0px),85dvh,100%)] max-h-[min(85dvh,100%)] overflow-hidden flex flex-col rounded-[16px] shadow-2xl {} w-full",
-                props.max_width_class.as_deref().unwrap_or("max-w-lg")
-            ),
+            class: "bg-beet-surface-low border border-beet-border-subtle min-h-[min(var(--modal-height,0px),85dvh,100%)] max-h-[min(85dvh,100%)] overflow-hidden flex flex-col rounded-[16px] shadow-2xl {width} w-full",
+            class: if props.tall == Some(true) { "[--modal-height:100%]" },
             "data-grows": props.grows.then_some("true"),
+            "data-tall": props.tall.map(|tall| tall.to_string()),
             onclick: move |event| event.stop_propagation(),
             // Header Container
             div { class: "flex items-start gap-[12px] px-[16px] md:px-[20px] py-[16px] border-b border-beet-border-subtle bg-beet-sunken/40 shrink-0",
@@ -160,7 +164,7 @@ pub fn Modal(props: Props) -> Element {
               // The cross, not its target, ends on the margin.
               button {
                 r#type: "button",
-                class: "group/close -my-[10px] -mr-[16px] md:-mr-[17px] w-[44px] h-[44px] shrink-0 rounded-full flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
+                class: "group/close relative z-10 -my-[10px] -mr-[16px] md:-mr-[17px] w-[44px] h-[44px] shrink-0 rounded-full flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
                 aria_label: t.modal_close(),
                 onclick: move |_| props.on_close.call(()),
                 span { class: "w-[32px] h-[32px] rounded-full flex items-center justify-center group-hover/close:bg-beet-surface-high transition-colors",
@@ -171,7 +175,9 @@ pub fn Modal(props: Props) -> Element {
             // Scrollable Body. Focus starts here, so the keys scroll it.
             div {
               id: "{id}-body",
-              class: "flex-1 min-h-0 overflow-y-auto px-[16px] md:px-[20px] py-[16px] md:py-[20px] fade-bottom outline-none studio-scrollbar",
+              class: "flex-1 min-h-0 overflow-y-auto px-[16px] md:px-[20px] fade-bottom outline-none studio-scrollbar",
+              // A word in the head can be pressed up to here, so nothing scrolls under it.
+              class: if props.tall.is_some() { "mt-[16px] md:mt-[20px] pb-[16px] md:pb-[20px]" } else { "py-[16px] md:py-[20px]" },
               tabindex: "-1",
               {props.children}
             }
@@ -370,6 +376,32 @@ mod tests {
         let script = modal_open_script("modal-42");
         assert!(script.contains("\"grows\" in panel.dataset"), "{script}");
         assert!(script.contains("\"--modal-height\""), "{script}");
+    }
+
+    #[test]
+    fn a_window_with_a_short_and_a_long_step_opens_high_and_has_its_own_height_in_the_short_one() {
+        let render = |tall| {
+            let mut dom = VirtualDom::new_with_props(
+                |tall: bool| {
+                    rsx! {
+                        Modal { on_close: |_| {}, header: rsx! { h2 { "Title" } }, tall, p { "Body" } }
+                    }
+                },
+                tall,
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+        let (short, long) = (render(false), render(true));
+        for html in [&short, &long] {
+            assert!(html.contains("7.5dvh"), "{html}");
+            assert!(!html.contains("data-grows"), "{html}");
+        }
+        assert!(!short.contains("[--modal-height:100%]"), "{short}");
+        assert!(long.contains("[--modal-height:100%]"), "{long}");
+        // Nothing measured while open may hold the short step at the height of the long one.
+        assert!(short.contains("data-tall=\"false\""), "{short}");
+        assert!(modal_open_script("modal-42").contains("\"tall\" in panel.dataset"));
     }
 
     #[test]

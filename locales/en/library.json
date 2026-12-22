@@ -376,7 +376,6 @@
   "share.capture_input_label": "Paste a Spotify, YouTube Music, Deezer, or ListenBrainz link",
   "share.capture_lookup_btn": "Look Up Link",
   "share.capture_looking_up": "Looking up shared link...",
-  "share.capture_error_title": "Could not open that link",
   "share.capture_search_soulbeet": "Search in Soulbeet",
   "share.capture_edit_link": "Edit link",
   "share.capture_cover_alt": "{title} cover art",

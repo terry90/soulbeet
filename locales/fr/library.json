@@ -376,7 +376,6 @@
   "share.capture_input_label": "Collez un lien Spotify, YouTube Music, Deezer ou ListenBrainz",
   "share.capture_lookup_btn": "Analyser le lien",
   "share.capture_looking_up": "Analyse du lien partagé...",
-  "share.capture_error_title": "Impossible d'ouvrir ce lien",
   "share.capture_search_soulbeet": "Rechercher dans Soulbeet",
   "share.capture_edit_link": "Modifier le lien",
   "share.capture_cover_alt": "Pochette de {title}",

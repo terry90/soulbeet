@@ -37,10 +37,6 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -48,7 +44,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -137,7 +132,10 @@ internal fun PlaylistImportEnd.notice(resources: Resources): String = answer.fol
 
 private val Side = 20.dp
 
-/** The link, the review of its songs, then what became of them, in one sheet that never gets lower. */
+/**
+ * The link, the review of its songs, then what became of them. The link takes the height it needs,
+ * all that follows has the whole sheet, so nothing in it moves.
+ */
 @Composable
 internal fun ColumnScope.PlaylistImportContent(
     state: ShareCaptureUiState,
@@ -145,53 +143,60 @@ internal fun ColumnScope.PlaylistImportContent(
     onClose: () -> Unit,
 ) {
     val review = state.review
-    val result = review?.result
-    var tallest by remember { mutableIntStateOf(0) }
-    BoxWithConstraints(Modifier.weight(1f, fill = false)) {
+    val title = if (state.isImport) R.string.playlists_import_title else R.string.android_share_send_to
+    BoxWithConstraints(Modifier.weight(1f, fill = !state.isEditingLink)) {
         val wide = maxWidth - Side * 2 >= 300.dp
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = with(LocalDensity.current) { tallest.toDp() })
-                .onSizeChanged { tallest = maxOf(tallest, it.height) },
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(Modifier.weight(1f, fill = false)) {
-                Head(
-                    title = result?.playlistName ?: stringResource(R.string.playlists_import_title),
-                    source = if (result != null || state.isEditingLink) null else sourceLine(state),
-                    onBack = actions.editLink.takeIf { state.isResolving || review?.locked == false },
-                    onClose = onClose,
-                )
-                LazyColumn(
-                    modifier = Modifier.weight(1f, fill = false),
-                    contentPadding = PaddingValues(start = Side, end = Side, top = 16.dp, bottom = 16.dp),
-                ) {
-                    when {
-                        state.isEditingLink -> item { LinkField(state, actions) }
-                        review == null -> greyRows()
-                        review.stage == ReviewStage.RESULT -> item { ResultView(review, actions) }
-                        review.stage == ReviewStage.REFUSED || review.stage == ReviewStage.RETRYING ->
-                            refusedSongs(review, actions, wide)
-                        else -> songs(review, actions, wide)
-                    }
+        Column(Modifier.fillMaxWidth()) {
+            Head(
+                title = review?.result?.playlistName ?: stringResource(title),
+                source = if (state.isEditingLink) null else sourceLine(state),
+                onBack = when {
+                    state.isResolving -> actions.editLink
+                    review?.stage == ReviewStage.CHOOSING && !review.locked -> actions.editLink
+                    review?.stage == ReviewStage.REFUSED -> actions.backToResult
+                    else -> null
+                },
+                onClose = onClose,
+            )
+            LazyColumn(
+                modifier = Modifier.weight(1f, fill = !state.isEditingLink),
+                contentPadding = PaddingValues(start = Side, end = Side, top = if (state.isEditingLink) 16.dp else 0.dp, bottom = 16.dp),
+            ) {
+                when {
+                    state.isEditingLink -> item { LinkField(state, actions) }
+                    review == null -> greyRows()
+                    review.stage == ReviewStage.RESULT -> item { ResultView(review, actions) }
+                    review.stage == ReviewStage.REFUSED || review.stage == ReviewStage.RETRYING ->
+                        refusedSongs(review, actions, wide)
+                    else -> songs(review, actions, wide)
                 }
             }
-            Column {
+            if (state.isEditingLink) {
+                FootRoom(Modifier.padding(horizontal = Side))
+            } else {
                 HorizontalDivider(color = LocalSoulbeetColors.current.borderSubtle)
-                Column(Modifier.padding(start = Side, end = Side, top = 12.dp, bottom = 20.dp)) {
+                Column(Modifier.padding(horizontal = Side).then(FootPadding)) {
                     when {
-                        state.isEditingLink -> LinkFoot(state, actions, onClose)
                         review == null -> ImportFoot(null, actions)
                         review.stage == ReviewStage.RESULT -> ResultFoot(actions, onClose)
                         review.stage == ReviewStage.CHOOSING || review.stage == ReviewStage.IMPORTING ->
                             ImportFoot(review, actions)
-                        result?.canRetry == true -> RetryFoot(review, actions)
+                        review.result?.canRetry == true -> RetryFoot(review, actions)
                         else -> ResultFoot(actions, onClose)
                     }
                 }
             }
         }
+    }
+}
+
+private val FootPadding = Modifier.padding(top = 12.dp, bottom = 20.dp)
+
+/** As high as the foot of a review, so that a second tap on a button above it never lands on Import. */
+@Composable
+internal fun FootRoom(modifier: Modifier = Modifier) {
+    Column(modifier.padding(top = 1.dp).then(FootPadding).alpha(0f).clearAndSetSemantics {}) {
+        ImportFoot(null, PlaylistImportActions())
     }
 }
 
@@ -211,37 +216,36 @@ private fun sourceLine(state: ShareCaptureUiState): String {
 private fun Head(title: String, source: String?, onBack: (() -> Unit)?, onClose: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    Row(Modifier.padding(horizontal = Side), verticalAlignment = Alignment.Top) {
-        Column(Modifier.weight(1f).padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    val sourceStyle = type.bodySm.copy(fontFeatureSettings = "tnum")
+    Box(Modifier.padding(horizontal = Side)) {
+        Column(Modifier.fillMaxWidth().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
                 text = title,
                 style = type.titleMd,
                 color = colors.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.semantics { heading() },
+                modifier = Modifier.padding(end = CloseSize).semantics { heading() },
             )
             if (source != null) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
+                val above = with(LocalDensity.current) { 16.dp + type.titleMd.lineHeight.toDp() }
+                val down = (CloseSize - above).coerceAtLeast(0.dp)
+                // As high as the target of Back, so that no song scrolls under it.
+                Row(Modifier.heightIn(min = down + 48.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
                         text = source,
-                        style = type.bodySm.copy(fontFeatureSettings = "tnum"),
+                        style = sourceStyle,
                         color = colors.textMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    if (onBack != null) {
-                        QuietButton(stringResource(R.string.modal_back), onBack, Modifier.withoutHeight(), small = true)
-                    }
+                    if (onBack != null) BackWord(onBack, down)
                 }
             }
         }
         // The cross, not its target, ends where the rows do.
-        IconButton(onClick = onClose, modifier = Modifier.offset(x = 17.dp).size(48.dp)) {
+        IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopEnd).offset(x = 17.dp).size(CloseSize)) {
             Icon(
                 imageVector = Icons.Filled.Close,
                 contentDescription = stringResource(R.string.android_common_close),
@@ -251,10 +255,27 @@ private fun Head(title: String, source: String?, onBack: (() -> Unit)?, onClose:
     }
 }
 
-/** Leaves the line it stands in as high as its text, however high its own target is. */
-private fun Modifier.withoutHeight(): Modifier = layout { measurable, constraints ->
-    val placeable = measurable.measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
-    layout(placeable.width, 0) { placeable.place(0, -placeable.height / 2) }
+private val CloseSize = 48.dp
+
+/** One step back, a word on the line it stands in. Its target starts [down] below that line's top, under Close. */
+@Composable
+private fun BackWord(onClick: () -> Unit, down: Dp) {
+    Box(
+        modifier = Modifier
+            .layout { measurable, constraints ->
+                val target = measurable.measure(constraints.copy(minWidth = 48.dp.roundToPx(), minHeight = 48.dp.roundToPx(), maxHeight = Constraints.Infinity))
+                layout(target.width, 0) { target.place(0, down.roundToPx()) }
+            }
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.TopEnd,
+    ) {
+        Text(
+            text = stringResource(R.string.modal_back),
+            style = buttonText().copy(fontSize = 13.sp, lineHeight = 18.sp),
+            color = LocalSoulbeetColors.current.textSecondary,
+            modifier = Modifier.offset(y = -down),
+        )
+    }
 }
 
 @Composable
@@ -338,6 +359,16 @@ private fun LinkField(state: ShareCaptureUiState, actions: PlaylistImportActions
             text = failure ?: hint,
             color = if (failure == null) colors.textMuted else colors.crimsonText,
             all = listOf(hint) + ImportFailure.entries.map { linkFailureLine(it) },
+        )
+        Spacer(Modifier.height(16.dp))
+        val again = stringResource(R.string.android_common_try_again)
+        val preview = stringResource(R.string.playlists_preview_btn)
+        MainButton(
+            text = if (state.linkFailure?.isLinkWrong == false) again else preview,
+            onClick = actions.readLink,
+            enabled = state.rawText.isNotBlank(),
+            others = listOf(again, preview),
+            wide = false,
         )
     }
 }
@@ -735,55 +766,27 @@ private fun RetryFoot(review: PlaylistReviewUi, actions: PlaylistImportActions) 
     )
     Spacer(Modifier.height(8.dp))
     val picked = review.again.size
-    Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-        QuietButton(stringResource(R.string.modal_back), actions.backToResult, enabled = !retrying)
-        MainButton(
-            text = when {
-                retrying -> stringResource(R.string.playlists_review_retrying)
-                picked == 0 -> stringResource(R.string.playlists_review_retry_none)
-                else -> pluralStringResource(R.plurals.playlists_review_retry, picked, picked)
-            },
-            onClick = actions.retry,
-            enabled = !retrying && picked > 0,
-            busy = retrying,
-        )
-    }
+    MainButton(
+        text = when {
+            retrying -> stringResource(R.string.playlists_review_retrying)
+            picked == 0 -> stringResource(R.string.playlists_review_retry_none)
+            else -> pluralStringResource(R.plurals.playlists_review_retry, picked, picked)
+        },
+        onClick = actions.retry,
+        enabled = !retrying && picked > 0,
+        busy = retrying,
+    )
 }
 
 @Composable
 private fun ResultFoot(actions: PlaylistImportActions, onClose: () -> Unit) {
-    val colors = LocalSoulbeetColors.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         QuietButton(stringResource(R.string.android_common_done), onClose)
-        Box(
-            modifier = Modifier
-                .heightIn(min = 48.dp)
-                .clip(SoulbeetShapes.full)
-                .background(colors.surfaceHighest)
-                .border(1.dp, colors.borderDefault, SoulbeetShapes.full)
-                .clickable(role = Role.Button, onClick = actions.viewActivity)
-                .padding(horizontal = 20.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(stringResource(R.string.playlists_view_activity), style = buttonText(), color = colors.textPrimary)
-        }
-    }
-}
-
-@Composable
-private fun LinkFoot(state: ShareCaptureUiState, actions: PlaylistImportActions, onClose: () -> Unit) {
-    val again = state.linkFailure?.isLinkWrong == false
-    Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-        QuietButton(stringResource(R.string.android_common_cancel), onClose)
-        MainButton(
-            text = stringResource(if (again) R.string.android_common_try_again else R.string.playlists_preview_btn),
-            onClick = actions.readLink,
-            enabled = state.rawText.isNotBlank(),
-        )
+        SecondButton(stringResource(R.string.playlists_view_activity), actions.viewActivity)
     }
 }
 
@@ -794,23 +797,48 @@ private fun buttonText(): TextStyle = LocalSoulbeetTypography.current.body.copy(
     fontFeatureSettings = "tnum",
 )
 
+/** Fills its line unless it is not [wide]: then it is as wide as the longest of [others]. */
 @Composable
-private fun MainButton(text: String, onClick: () -> Unit, enabled: Boolean = true, busy: Boolean = false) {
+internal fun MainButton(
+    text: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    busy: Boolean = false,
+    others: List<String> = emptyList(),
+    wide: Boolean = true,
+) {
     val colors = LocalSoulbeetColors.current
     val solid = enabled || busy
     Box(
         modifier = Modifier
-            .fillMaxWidth()
+            .then(if (wide) Modifier.fillMaxWidth() else Modifier)
             .heightIn(min = 48.dp)
             .clip(SoulbeetShapes.full)
             .background(if (solid) colors.leafSolid else colors.surfaceHighest)
             .clickable(enabled = solid, role = Role.Button) { if (!busy) onClick() }
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = if (wide) 16.dp else 20.dp),
         contentAlignment = Alignment.Center,
     ) {
         CompositionLocalProvider(LocalContentColor provides if (solid) colors.leafInk else colors.textMuted) {
-            ChangingWords(emptyList(), text, working = text.takeIf { busy }, style = buttonText())
+            ChangingWords(others, text, working = text.takeIf { busy }, style = buttonText())
         }
+    }
+}
+
+@Composable
+internal fun SecondButton(text: String, onClick: () -> Unit) {
+    val colors = LocalSoulbeetColors.current
+    Box(
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clip(SoulbeetShapes.full)
+            .background(colors.surfaceHighest)
+            .border(1.dp, colors.borderDefault, SoulbeetShapes.full)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 20.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, style = buttonText(), color = colors.textPrimary)
     }
 }
 

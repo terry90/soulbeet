@@ -2,7 +2,7 @@ use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
 use super::import_calls::{ImportFailure, ImportService};
-use super::import_review::{use_playlist_review, ReviewStage};
+use super::import_review::use_playlist_review;
 use super::review_view::{ReviewBody, ReviewFoot, ReviewSource};
 use crate::{ChangingWords, FieldLook, Modal, TextInput};
 
@@ -64,34 +64,22 @@ pub fn PlaylistImportModal(
         *lookups.write() += 1;
         editing.set(true);
     });
-    let shows_source = !matches!(
-        review.stage(),
-        ReviewStage::Result | ReviewStage::Refused | ReviewStage::Retrying
-    );
     rsx! {
         Modal {
             on_close: move |()| on_close.call(()),
-            grows: true,
+            tall: !editing(),
             header: rsx! {
                 h2 { class: "text-beet-text-primary truncate", "{title}" }
-                if !editing() && shows_source {
-                    div { class: "mt-[4px]",
+                if !editing() {
+                    // As wide as the body, so that Back ends right under the cross.
+                    div { class: "mt-[4px] -mr-[40px] md:-mr-[39px]",
                         ReviewSource { review, on_back: back }
                     }
                 }
             },
-            footer: rsx! {
-                if editing() {
-                    LinkFoot {
-                        ready: !link.read().trim().is_empty(),
-                        again: matches!(failure(), Some(f) if !is_link_wrong(f)),
-                        on_cancel: on_close,
-                        on_look_up: look_up,
-                    }
-                } else {
-                    ReviewFoot { review, on_done: on_close, on_view_activity }
-                }
-            },
+            footer: (!editing()).then(|| rsx! {
+                ReviewFoot { review, on_done: on_close, on_view_activity }
+            }),
             if editing() {
                 LinkStep {
                     link: link(),
@@ -100,7 +88,7 @@ pub fn PlaylistImportModal(
                         failure.set(None);
                         link.set(url);
                     },
-                    on_enter: look_up,
+                    on_look_up: look_up,
                 }
             } else {
                 ReviewBody { review }
@@ -129,10 +117,13 @@ fn LinkStep(
     link: String,
     failure: Option<ImportFailure>,
     on_edit: EventHandler<String>,
-    on_enter: EventHandler,
+    on_look_up: EventHandler,
 ) -> Element {
     let t = use_i18n();
     let hint = t.playlists_public_only_hint();
+    let ready = !link.trim().is_empty();
+    // The same link can work another time.
+    let again = failure.is_some_and(|failure| !is_link_wrong(failure));
     rsx! {
         div { class: "flex flex-col gap-[4px]",
             label {
@@ -149,12 +140,12 @@ fn LinkStep(
                 described_by: "playlist-import-hint",
                 value: link,
                 oninput: on_edit,
-                on_enter,
+                on_enter: on_look_up,
                 onmounted: move |field: MountedEvent| async move {
                     _ = field.set_focus(true).await;
                 },
             }
-            // The reason takes the place of the hint, so the field and the buttons stay.
+            // The reason takes the place of the hint, so the field and the button stay.
             p {
                 id: "playlist-import-hint",
                 role: "status",
@@ -166,31 +157,11 @@ fn LinkStep(
                     align: "justify-items-start",
                 }
             }
-        }
-    }
-}
-
-#[component]
-fn LinkFoot(
-    ready: bool,
-    /// The same link can work another time.
-    again: bool,
-    on_cancel: EventHandler,
-    on_look_up: EventHandler,
-) -> Element {
-    let t = use_i18n();
-    rsx! {
-        div { class: "flex items-center justify-between gap-[12px]",
-            button {
-                r#type: "button",
-                class: "min-h-[44px] text-[14px] font-semibold text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors",
-                onclick: move |_| on_cancel.call(()),
-                "{t.modal_cancel()}"
-            }
+            // Above the place where Import comes, so that a second press never lands on that.
             button {
                 r#type: "button",
                 disabled: !ready,
-                class: "min-h-[44px] px-[20px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 cursor-pointer transition-[filter] disabled:bg-beet-surface-high disabled:text-beet-text-tertiary disabled:cursor-not-allowed",
+                class: "mt-[12px] self-start min-h-[44px] px-[20px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 cursor-pointer transition-[filter] disabled:bg-beet-surface-high disabled:text-beet-text-tertiary disabled:cursor-not-allowed",
                 onclick: move |_| on_look_up.call(()),
                 ChangingWords {
                     words: vec![t.modal_try_again().to_string(), t.playlists_preview_btn().to_string()],
@@ -198,5 +169,61 @@ fn LinkFoot(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use super::super::testing::{night_walk, Server};
+    use super::*;
+    use crate::components::simple::settle;
+
+    /// The window after `url` was looked up and `answer` came, or with an empty field.
+    fn window(url: &str, answer: Option<ImportFailure>) -> String {
+        let server = Server::default();
+        (server.previews.borrow_mut()).push_back(answer.map_or(Ok(night_walk()), Err));
+        let mut dom = VirtualDom::new_with_props(
+            |(server, url): (Rc<Server>, String)| {
+                let service = use_hook(|| server.service());
+                rsx! {
+                    PlaylistImportModal { service, on_close: |_| {}, initial_url: url }
+                }
+            },
+            (Rc::new(server), url.to_string()),
+        );
+        dom.rebuild_in_place();
+        settle(&mut dom);
+        dioxus_ssr::render(&dom)
+    }
+
+    /// Whether `word` stands in the scrolling body, and whether the window has a foot.
+    fn places(html: &str, word: &str) -> (bool, bool) {
+        let body = html.find("-body\"").expect("a body");
+        let foot = html[body..].find("py-[12px] border-t").map(|at| body + at);
+        let word = html.rfind(word).expect(word);
+        (
+            word > body && foot.is_none_or(|foot| word < foot),
+            foot.is_some(),
+        )
+    }
+
+    #[test]
+    fn preview_stands_under_its_field_and_the_step_has_no_foot() {
+        let html = window("", None);
+        assert_eq!(places(&html, "Preview"), (true, false), "{html}");
+        assert!(html.contains("data-tall=\"false\""), "{html}");
+        let failed = window("https://example.org/1", Some(ImportFailure::NoAnswer));
+        assert_eq!(places(&failed, "Try Again"), (true, false), "{failed}");
+        assert!(failed.contains("data-tall=\"false\""), "{failed}");
+    }
+
+    #[test]
+    fn the_review_takes_the_whole_height_and_has_its_button_in_the_foot() {
+        let html = window("https://example.org/1", None);
+        assert_eq!(places(&html, "Import 9 songs"), (false, true), "{html}");
+        assert!(html.contains("data-tall=\"true\""), "{html}");
+        assert!(!html.contains("Preview"), "{html}");
     }
 }

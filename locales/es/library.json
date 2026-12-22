@@ -376,7 +376,6 @@
   "share.capture_input_label": "Pega un enlace de Spotify, YouTube Music, Deezer o ListenBrainz",
   "share.capture_lookup_btn": "Buscar enlace",
   "share.capture_looking_up": "Buscando enlace compartido...",
-  "share.capture_error_title": "No se pudo abrir ese enlace",
   "share.capture_search_soulbeet": "Buscar en Soulbeet",
   "share.capture_edit_link": "Editar enlace",
   "share.capture_cover_alt": "Portada de {title}",

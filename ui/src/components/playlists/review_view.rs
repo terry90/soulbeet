@@ -67,11 +67,11 @@ fn blocker_line(t: Translator, blocker: Blocker, library: Option<String>) -> (St
     (line, Tone::ToDo, again)
 }
 
-/// Where the songs come from, and that a long playlist was cut.
+/// Where the songs come from, that a long playlist was cut, and the way one step back.
 #[component]
 pub fn ReviewSource(
     review: PlaylistReview,
-    /// Goes back to the link, from the end of the line.
+    /// Goes back to the link.
     #[props(default)]
     on_back: Option<EventHandler>,
 ) -> Element {
@@ -87,15 +87,22 @@ pub fn ReviewSource(
         }
         None => review.link.read().clone(),
     };
-    let on_back = on_back.filter(|_| review.stage() == ReviewStage::Reading || !review.locked());
+    let to_result = use_callback(move |()| review.back_to_result());
+    let back = match review.stage() {
+        ReviewStage::Reading => on_back,
+        ReviewStage::Choosing => on_back.filter(|_| !review.locked()),
+        ReviewStage::Refused => Some(to_result),
+        ReviewStage::Importing | ReviewStage::Result | ReviewStage::Retrying => None,
+    };
     rsx! {
         div { class: "flex items-center justify-between gap-[12px] text-[13px] leading-[18px]",
             p { class: "min-w-0 truncate text-beet-text-tertiary tabular-nums", "{line}" }
-            if let Some(on_back) = on_back {
+            if let Some(back) = back {
+                // Its target starts where the one of Close ends and reaches into the margin below.
                 button {
                     r#type: "button",
-                    class: "{QUIET} -my-[13px] shrink-0",
-                    onclick: move |_| on_back.call(()),
+                    class: "relative z-[5] shrink-0 font-semibold text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors after:absolute after:-inset-x-[8px] after:top-[6px] after:h-[44px]",
+                    onclick: move |_| back.call(()),
                     "{t.modal_back()}"
                 }
             }
@@ -591,22 +598,13 @@ fn RetryFoot(review: PlaylistReview) -> Element {
     rsx! {
         div { class: "flex flex-col gap-[8px]",
             Line { review, all, text, tone }
-            div { class: "flex items-center gap-[16px]",
-                button {
-                    r#type: "button",
-                    class: "{QUIET} text-[14px] aria-disabled:opacity-45",
-                    aria_disabled: retrying,
-                    onclick: move |_| review.back_to_result(),
-                    "{t.modal_back()}"
-                }
-                button {
-                    r#type: "button",
-                    class: "{MAIN_BUTTON} {class}",
-                    aria_busy: retrying,
-                    aria_disabled: retrying || picked == 0,
-                    onclick: move |_| review.retry(),
-                    ChangingWords { words: vec![], showing: word, working: t.playlists_review_retrying() }
-                }
+            button {
+                r#type: "button",
+                class: "{MAIN_BUTTON} {class}",
+                aria_busy: retrying,
+                aria_disabled: retrying || picked == 0,
+                onclick: move |_| review.retry(),
+                ChangingWords { words: vec![], showing: word, working: t.playlists_review_retrying() }
             }
         }
     }
@@ -726,6 +724,12 @@ mod tests {
         );
         has(&page, "Try 1 song again");
         assert!(!page.text().contains("Moth Lantern"));
+        // Where Done of the result stands there is nothing to go back with.
+        assert!(page.text().starts_with("Spotify · 9 songs Back "));
+        assert_eq!(page.text().matches("Back").count(), 1);
+        page.act(|review| review.back_to_result());
+        assert!(page.text().starts_with("Spotify · 9 songs 7 of 8 songs"));
+        has(&page, "Review song Done View activity");
     }
 
     #[test]

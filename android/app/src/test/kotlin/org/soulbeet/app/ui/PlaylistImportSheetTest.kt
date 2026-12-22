@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -20,17 +21,22 @@ import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTouchHeightIsEqualTo
 import androidx.compose.ui.test.assertTouchWidthIsEqualTo
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -38,10 +44,12 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.LibraryCategory
+import org.soulbeet.app.R
 import org.soulbeet.app.data.CommitPlaylistImportResult
 import org.soulbeet.app.data.ImportFailure
 import org.soulbeet.app.data.ImportOutcomeStatus
@@ -87,6 +95,7 @@ class PlaylistImportSheetTest {
         tracks = songs,
     )
     private var imports = 0
+    private var closed = 0
     private val state = mutableStateOf(ShareCaptureUiState(isOpen = true, rawText = collection.sourceUrl))
     private var review: PlaylistReviewUi
         get() = state.value.review!!
@@ -101,9 +110,10 @@ class PlaylistImportSheetTest {
                 Box(Modifier.fillMaxSize().background(LocalSoulbeetColors.current.canvas))
                 ShareCaptureSheet(
                     state = state.value,
-                    onDismiss = {}, onRetry = {}, onSearchFallback = {}, onPlayTrackNow = {},
+                    onDismiss = { closed++ }, onRetry = {}, onSearchFallback = {}, onPlayTrackNow = {},
                     onAddOwnedTrackToQueue = {}, onAddTrackToLibrary = {},
                     playlistImport = PlaylistImportActions(
+                        editLink = { state.value = state.value.copy(isEditingLink = true, review = null) },
                         rename = { review = review.rename(it) },
                         toggle = { review = review.toggle(it) },
                         toggleAll = { review = review.toggleAll() },
@@ -141,6 +151,85 @@ class PlaylistImportSheetTest {
         compose.runOnUiThread { view.draw(Canvas(bitmap)) }
         File(dir).mkdirs()
         File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private fun words(id: Int) = RuntimeEnvironment.getApplication().getString(id)
+
+    private fun tapAt(x: Dp, y: Dp) {
+        val sheet = compose.onAllNodes(isRoot()).onLast()
+        sheet.performTouchInput { click(Offset(x.toPx(), y.toPx())) }
+        compose.waitForIdle()
+    }
+
+    private fun tapMiddle(place: DpRect) = tapAt((place.left + place.right) / 2, (place.top + place.bottom) / 2)
+
+    /** The buttons that answer somewhere in [place]. */
+    private fun buttonsAt(place: DpRect): List<String> {
+        val buttons = compose.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        return buttons.fetchSemanticsNodes().indices.mapNotNull { nth ->
+            val at = buttons[nth].getUnclippedBoundsInRoot()
+            val apart = at.right <= place.left || at.left >= place.right || at.bottom <= place.top || at.top >= place.bottom
+            if (apart) null else "$at"
+        }
+    }
+
+    private fun noButtonComesWhereALinkIsLookedUp() {
+        val link = ShareCaptureUiState(isOpen = true, isImport = true, isEditingLink = true, rawText = collection.sourceUrl)
+        show(link)
+        val preview = button(words(R.string.playlists_preview_btn)).getUnclippedBoundsInRoot()
+        val away = link.copy(linkFailure = ImportFailure.SERVICE_AWAY)
+        compose.runOnIdle { state.value = away }
+        assertEquals(preview, button(words(R.string.android_common_try_again)).getUnclippedBoundsInRoot())
+        compose.runOnIdle { state.value = away.copy(isEditingLink = false, isImport = false) }
+        val again = button(words(R.string.android_common_try_again)).getUnclippedBoundsInRoot()
+        val songs = PlaylistReviewUi(collection, hasFolder = true)
+        for (review in listOf(songs, songs.copy(hasFolder = false), imported(), imported().openRefused())) {
+            compose.runOnIdle { state.value = link.copy(isEditingLink = false, review = review) }
+            assertEquals(emptyList<String>(), buttonsAt(preview))
+            assertEquals(emptyList<String>(), buttonsAt(again))
+        }
+        compose.runOnIdle { state.value = link }
+        assertEquals(preview, button(words(R.string.playlists_preview_btn)).getUnclippedBoundsInRoot())
+    }
+
+    @Test
+    fun aSecondTapOnPreviewReachesNoButtonOfTheReview() = noButtonComesWhereALinkIsLookedUp()
+
+    @Test @Config(sdk = [34], qualifiers = "de-w390dp-h844dp-xhdpi")
+    fun aSecondTapOnPreviewReachesNoButtonInGerman() = noButtonComesWhereALinkIsLookedUp()
+
+    @Test @Config(sdk = [34], qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun aSecondTapOnPreviewReachesNoButtonOnASmallPhone() = noButtonComesWhereALinkIsLookedUp()
+
+    @Test @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun aSecondTapOnPreviewReachesNoButtonOnASmallGermanPhone() = noButtonComesWhereALinkIsLookedUp()
+
+    @Test
+    fun aSecondTapOnBackKeepsTheRefusedSongs() {
+        showReview(imported().openRefused())
+        val back = button("Back").getUnclippedBoundsInRoot()
+        tapMiddle(back)
+        button("Review song").assertIsDisplayed()
+        tapMiddle(back)
+        assertEquals(0, closed)
+        button("Review song").assertIsDisplayed()
+        assertEquals(emptyList<String>(), buttonsAt(back))
+    }
+
+    @Test
+    fun backEndsUnderCloseAndAnswersOverItsWholeHeight() {
+        showReview()
+        val close = compose.onNodeWithContentDescription("Close").getUnclippedBoundsInRoot()
+        val back = button("Back").assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
+        assertEquals(370f, back.right.value, 0.5f)
+        assertTrue("$close $back", back.top >= close.bottom)
+        assertTrue("no song scrolls under it", list().getUnclippedBoundsInRoot().top >= back.bottom)
+        for (y in listOf(back.top + 1.dp, back.bottom - 1.dp)) {
+            compose.runOnIdle { state.value = state.value.copy(isEditingLink = false, review = PlaylistReviewUi(collection)) }
+            tapAt(back.right - 2.dp, y)
+            assertTrue("a tap at $y", state.value.isEditingLink)
+        }
+        assertEquals(0, closed)
     }
 
     @Test
@@ -195,7 +284,7 @@ class PlaylistImportSheetTest {
     @Test
     fun theResultOpensOnlyTheRefusedSongAndTheSheetStaysAsHigh() {
         showReview()
-        val top = compose.onNodeWithText("Import Playlist").getUnclippedBoundsInRoot().top
+        val top = compose.onNodeWithText("Send to Soulbeet").getUnclippedBoundsInRoot().top
         compose.runOnIdle { review = imported() }
         compose.onNodeWithText("7 of 8 songs added or queued").assertIsDisplayed()
         compose.onNodeWithText("2 in your library · 4 queued · 1 downloading").assertIsDisplayed()

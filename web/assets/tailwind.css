@@ -484,6 +484,9 @@
   .z-50 {
     z-index: 50;
   }
+  .z-\[5\] {
+    z-index: 5;
+  }
   .z-\[60\] {
     z-index: 60;
   }
@@ -567,9 +570,6 @@
   }
   .-my-\[12px\] {
     margin-block: calc(12px * -1);
-  }
-  .-my-\[13px\] {
-    margin-block: calc(13px * -1);
   }
   .my-1 {
     margin-block: var(--spacing);
@@ -655,6 +655,9 @@
   .-mr-\[16px\] {
     margin-right: calc(16px * -1);
   }
+  .-mr-\[40px\] {
+    margin-right: calc(40px * -1);
+  }
   .mr-1 {
     margin-right: var(--spacing);
   }
@@ -708,6 +711,9 @@
   }
   .-ml-2 {
     margin-left: calc(var(--spacing) * -2);
+  }
+  .-ml-\[2px\] {
+    margin-left: calc(2px * -1);
   }
   .-ml-\[12px\] {
     margin-left: calc(12px * -1);
@@ -3310,6 +3316,9 @@
   .pb-12 {
     padding-bottom: calc(var(--spacing) * 12);
   }
+  .pb-\[16px\] {
+    padding-bottom: 16px;
+  }
   .pb-\[108px\] {
     padding-bottom: 108px;
   }
@@ -4153,6 +4162,9 @@
   .\[--glow-color\:var\(--color-blue-500\)\] {
     --glow-color: var(--color-blue-500);
   }
+  .\[--modal-height\:100\%\] {
+    --modal-height: 100%;
+  }
   .\[--modal-inset\:calc\(1rem\+var\(--beet-window-top\,0px\)\+env\(safe-area-inset-top\,0px\)\)\] {
     --modal-inset: calc(1rem + var(--beet-window-top,0px) + env(safe-area-inset-top,0px));
   }
@@ -4395,6 +4407,14 @@
     content: var(--tw-content);
     inset-block: calc(13px * -1);
   }
+  .after\:top-\[6px\]::after {
+    content: var(--tw-content);
+    top: 6px;
+  }
+  .after\:h-\[44px\]::after {
+    content: var(--tw-content);
+    height: 44px;
+  }
   .after\:rounded-\[12px\]::after {
     content: var(--tw-content);
     border-radius: 12px;
@@ -4410,6 +4430,9 @@
   .first\:border-t-0:first-child {
     border-top-style: var(--tw-border-style);
     border-top-width: 0px;
+  }
+  :is(.\*\:first\:w-full > *):first-child {
+    width: 100%;
   }
   .last\:border-b-0:last-child {
     border-bottom-style: var(--tw-border-style);
@@ -5740,8 +5763,14 @@
     .md\:mx-0 {
       margin-inline: 0px;
     }
+    .md\:mt-\[20px\] {
+      margin-top: 20px;
+    }
     .md\:-mr-\[17px\] {
       margin-right: calc(17px * -1);
+    }
+    .md\:-mr-\[39px\] {
+      margin-right: calc(39px * -1);
     }
     .md\:contents {
       display: contents;
@@ -5870,6 +5899,9 @@
     }
     .md\:pb-0 {
       padding-bottom: 0px;
+    }
+    .md\:pb-\[20px\] {
+      padding-bottom: 20px;
     }
     .md\:\[--side\:24px\] {
       --side: 24px;

@@ -204,7 +204,7 @@ test('validates empty playlist URL inline and hands off entered URL to Import Pl
   await expect(dialog.getByText('Preview stubbed')).toHaveCount(0);
   expect(previewRequestedUrl).toBe(playlistUrl);
 
-  await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeEnabled();
+  await expect(dialog.getByRole('button', { name: 'Try Again', exact: true })).toBeEnabled();
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
 });

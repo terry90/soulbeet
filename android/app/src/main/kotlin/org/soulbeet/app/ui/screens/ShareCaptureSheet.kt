@@ -21,7 +21,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
@@ -40,10 +39,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import org.soulbeet.app.AppTab
 import org.soulbeet.app.R
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.ImportFailure
@@ -54,7 +55,6 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.SheetContent
-import org.soulbeet.app.ui.components.tabIcon
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -83,6 +83,7 @@ fun ShareCaptureSheet(
             SheetContent { PlaylistImportContent(state, playlistImport, onDismiss) }
             return@ModalBottomSheet
         }
+        val failed = !state.isResolving && state.resolved !is ResolvedShareUrlUi.Track
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -90,7 +91,7 @@ fun ShareCaptureSheet(
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+                .padding(bottom = if (failed) 0.dp else 28.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
@@ -313,86 +314,35 @@ fun ShareCaptureSheet(
                 }
 
                 else -> {
-                    Surface(
-                        color = colors.surface,
-                        shape = SoulbeetShapes.md,
-                        border = BorderStroke(1.dp, colors.borderSubtle),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalAlignment = Alignment.Top,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            if (state.isOfflineError) {
-                                Icon(
-                                    imageVector = Icons.Filled.CloudOff,
-                                    contentDescription = null,
-                                    tint = colors.gold,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            }
-                            Text(
-                                text = if (state.isOfflineError) {
-                                    stringResource(R.string.playlists_review_offline)
-                                } else {
-                                    linkFailureLine(state.linkFailure ?: ImportFailure.OTHER)
-                                },
-                                style = type.bodySm,
-                                color = if (state.isOfflineError) colors.gold else colors.textSecondary,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-
                     val wrongLink = state.linkFailure?.isLinkWrong == true
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
+                    Text(
+                        text = if (state.isOfflineError) {
+                            stringResource(R.string.playlists_review_offline)
+                        } else {
+                            linkFailureLine(state.linkFailure ?: ImportFailure.OTHER)
+                        },
+                        style = type.bodySm,
+                        color = if (state.isOfflineError) colors.gold else colors.crimsonText,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Button(
-                            onClick = if (wrongLink) playlistImport.editLink else onRetry,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.leafSolid,
-                                contentColor = colors.leafInk,
+                        MainButton(
+                            text = stringResource(
+                                if (wrongLink) R.string.share_capture_edit_link else R.string.android_common_try_again,
                             ),
-                            shape = SoulbeetShapes.full,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp),
-                        ) {
-                            Text(
-                                text = stringResource(
-                                    if (wrongLink) R.string.share_capture_edit_link else R.string.android_common_try_again,
-                                ),
-                                style = type.body,
-                            )
-                        }
+                            onClick = if (wrongLink) playlistImport.editLink else onRetry,
+                            wide = false,
+                        )
                         if (state.fallbackSearchQuery.isNotBlank()) {
-                            OutlinedButton(
-                                onClick = { onSearchFallback(state.fallbackSearchQuery) },
-                                shape = SoulbeetShapes.full,
-                                border = BorderStroke(1.dp, colors.borderDefault),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp),
-                            ) {
-                                Icon(
-                                    imageVector = AppTab.SEARCH.tabIcon(),
-                                    contentDescription = null,
-                                    tint = colors.textPrimary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = stringResource(R.string.android_share_search_in_soulbeet),
-                                    style = type.bodySm,
-                                    color = colors.textPrimary,
-                                )
+                            SecondButton(stringResource(R.string.android_share_search_in_soulbeet)) {
+                                onSearchFallback(state.fallbackSearchQuery)
                             }
                         }
                     }
+                    FootRoom()
                 }
             }
         }

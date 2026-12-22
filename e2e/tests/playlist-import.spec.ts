@@ -1,7 +1,7 @@
 // The review of a playlist import: which songs are sent and in which order, what the window
 // does while an import runs, refused songs, and a shared link opened while signed out.
 
-import { expect, test, type Page, type Route } from '@playwright/test';
+import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
 import { freshSession, registerUser, uniqueUser } from '../helpers/app.js';
 
 const LINK = 'https://open.spotify.com/playlist/night-walk';
@@ -70,6 +70,131 @@ async function openReview(page: Page) {
   await dialog.getByRole('button', { name: 'Preview', exact: true }).click();
   await expect(dialog.getByLabel('Playlist name')).toHaveValue('Night Walk');
   return dialog;
+}
+
+interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+const middle = (box: Box) => [box.x + box.width / 2, box.y + box.height / 2] as const;
+
+async function boxOf(locator: Locator): Promise<Box> {
+  const box = await locator.boundingBox();
+  expect(box).not.toBeNull();
+  return box as Box;
+}
+
+/** The part of the window that answers to a press for the button `name`. */
+async function targetOf(dialog: Locator, name: string): Promise<Box> {
+  const button = dialog.getByRole('button', { name, exact: true });
+  return button.evaluate((node) => {
+    const { left, right, top, bottom } = node.getBoundingClientRect();
+    const hit: [number, number][] = [];
+    for (let x = Math.floor(left) - 30.5; x < right + 30; x += 1) {
+      for (let y = Math.floor(top) - 50.5; y < bottom + 50; y += 1) {
+        if (node.contains(document.elementFromPoint(x, y))) hit.push([x, y]);
+      }
+    }
+    const [xs, ys] = [hit.map(([x]) => x), hit.map(([, y]) => y)];
+    const [x, y] = [Math.min(...xs) - 0.5, Math.min(...ys) - 0.5];
+    return { x, y, width: Math.max(...xs) + 0.5 - x, height: Math.max(...ys) + 0.5 - y };
+  });
+}
+
+/** The names of the buttons in `dialog` that answer to a press somewhere in `place`. */
+async function buttonsAt(dialog: Locator, place: Box): Promise<string[]> {
+  return dialog.evaluate((node, { x, y, width, height }) => {
+    const found = new Set<string>();
+    for (let left = x + 1; left < x + width; left += 3) {
+      for (let top = y + 1; top < y + height; top += 3) {
+        const button = document.elementFromPoint(left, top)?.closest('button, a');
+        if (button && node.contains(button)) found.add(button.textContent || button.ariaLabel || '?');
+      }
+    }
+    return [...found];
+  }, place);
+}
+
+const WORDS = {
+  'en-US': { open: 'Import Playlist', link: 'Playlist URL', name: 'Playlist name', preview: 'Preview', again: 'Try Again', back: 'Back' },
+  'de-DE': { open: 'Playlist importieren', link: 'Playlist-URL', name: 'Playlist-Name', preview: 'Vorschau', again: 'Erneut versuchen', back: 'Zurück' },
+};
+
+for (const [locale, words] of Object.entries(WORDS)) {
+  test.describe(locale, () => {
+    test.use({ locale });
+
+    for (const [width, height] of [[320, 568], [390, 844], [1280, 800]] as const) {
+      test(`a second press where Preview stood imports nothing, ${width} wide`, async ({ context, page }) => {
+        await page.setViewportSize({ width, height });
+        await freshSession(context, page, 'import-twice');
+        const titles = Array.from({ length: 9 }, (_, i) => `Song ${i + 1}`);
+        const sent = await stage(page, titles, [], undefined, { truncated_note: 'First 9 of 12' });
+        await page.goto('/library?tab=playlists');
+        await page.getByRole('button', { name: words.open, exact: true }).click();
+        const dialog = page.getByRole('dialog');
+        const press = async (button: string, first?: Box) => {
+          const place = await boxOf(dialog.getByRole('button', { name: button, exact: true }));
+          if (first) expect.soft(place).toEqual(first);
+          await page.mouse.click(...middle(place));
+          await expect(dialog.getByLabel(words.name)).toHaveValue('Night Walk');
+          expect.soft(await buttonsAt(dialog, place)).toEqual([]);
+          await page.mouse.click(...middle(place));
+          return place;
+        };
+
+        await dialog.getByLabel(words.link).fill(LINK);
+        const place = await press(words.preview);
+        await dialog.getByRole('button', { name: words.back, exact: true }).click();
+        await press(words.preview, place);
+
+        await dialog.getByRole('button', { name: words.back, exact: true }).click();
+        const field = await boxOf(dialog.getByLabel(words.link));
+        await page.route('**/api/playlists/import/preview', (route) => route.fulfill({ status: 500, body: '' }), { times: 1 });
+        await dialog.getByRole('button', { name: words.preview, exact: true }).click();
+        const again = dialog.getByRole('button', { name: words.again, exact: true });
+        await expect(again).toBeVisible();
+        expect(await boxOf(dialog.getByLabel(words.link))).toEqual(field);
+        await press(words.again, place);
+        expect(sent).toHaveLength(0);
+      });
+    }
+  });
+}
+
+test('a second press on Back keeps the refused songs', async ({ context, page }) => {
+  await freshSession(context, page, 'import-back');
+  await stage(page, ['Moth Lantern', 'Wisteria'], [1]);
+  const dialog = await openReview(page);
+  await dialog.getByRole('button', { name: 'Import 2 songs' }).click();
+  await dialog.getByRole('button', { name: 'Review song' }).click();
+  const back = await targetOf(dialog, 'Back');
+  await page.mouse.dblclick(...middle(back));
+  await expect(dialog.getByRole('button', { name: 'Review song' })).toBeVisible();
+  expect((await buttonsAt(dialog, back)).filter((name) => name !== 'Close')).toEqual([]);
+});
+
+for (const [width, height] of [[320, 568], [390, 844], [1280, 800]] as const) {
+  test(`Back ends right under the cross and has a whole target of its own, ${width} wide`, async ({ context, page }) => {
+    await page.setViewportSize({ width, height });
+    await freshSession(context, page, 'import-back-place');
+    await stage(page, ['Moth Lantern', 'Wisteria']);
+    const dialog = await openReview(page);
+    const close = await targetOf(dialog, 'Close');
+    const back = await targetOf(dialog, 'Back');
+    expect(close.height).toBeGreaterThanOrEqual(43);
+    expect(back.width).toBeGreaterThanOrEqual(43);
+    expect(back.y + back.height - (close.y + close.height)).toBeGreaterThanOrEqual(43);
+    const list = await boxOf(dialog.locator('[id$="-body"]'));
+    expect(list.y, 'no song scrolls under it').toBeGreaterThanOrEqual(back.y + back.height - 1);
+    const cross = await boxOf(dialog.getByRole('button', { name: 'Close', exact: true }).locator('svg'));
+    const word = await boxOf(dialog.getByRole('button', { name: 'Back', exact: true }));
+    // The lines of the cross end at three quarters of its box.
+    expect(Math.abs(word.x + word.width - (cross.x + cross.width * 0.77))).toBeLessThanOrEqual(1.5);
+  });
 }
 
 test('the songs left ticked are imported in order, once, and a refused one is tried again at its place', async ({
