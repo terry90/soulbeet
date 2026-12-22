@@ -15,9 +15,9 @@ use client_core::SoulbeetCore;
 use dioxus::prelude::*;
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
-    use_player, AcquireStageBadge, DownloadOptions, IconCheck, IconChevronLeft, IconChevronRight,
-    IconDisc3, IconDownload, IconLoader, IconMusic, IconPlay, IconRefreshCw, IconSearch,
-    IconWifiOff, IconX, TrackRow, TrackRowState,
+    use_player, AcquireStageBadge, ChangingWords, DownloadOptions, IconCheck, IconChevronLeft,
+    IconChevronRight, IconDisc3, IconDownload, IconLoader, IconMusic, IconPlay, IconRefreshCw,
+    IconSearch, IconWifiOff, IconX, TrackRow, TrackRowState,
 };
 
 use crate::desktop_state::{
@@ -114,7 +114,7 @@ impl CatalogDetailView {
 }
 
 const ALBUM_BUTTON: &str =
-    "inline-flex items-center justify-center gap-[8px] h-[44px] px-[20px] rounded-full text-[14px] font-semibold";
+    "inline-flex items-center justify-center h-[44px] px-[20px] rounded-full border text-[14px] font-semibold";
 
 /// Where Search was left, so that Download options can go back to its album.
 #[derive(Clone, Copy)]
@@ -136,7 +136,7 @@ pub fn SearchView() -> Element {
     let mut studio = use_desktop_studio();
     let player = use_player();
     let offline_only = player.offline_only();
-    let SourcePicks { pick, .. } = use_context();
+    let SourcePicks { pick, held, .. } = use_context();
     let SearchPlace {
         mut query,
         details: mut detail_stack,
@@ -399,7 +399,7 @@ pub fn SearchView() -> Element {
             div { class: "min-h-full flex flex-col max-w-6xl mx-auto px-6 pt-6 [--page-side:1.5rem]",
                 DownloadOptions {
                     pick,
-                    connected: studio.transfers_snapshot.read().connected && !offline_only,
+                    held: held(),
                     on_view_transfers: move |_| open_transfers(studio),
                 }
             }
@@ -1786,46 +1786,63 @@ fn AlbumDownloadButtons(
     on_options: EventHandler,
 ) -> Element {
     let t = use_i18n();
+    let working = t.search_desktop_downloading();
+    let words = [
+        t.search_desktop_download_album(),
+        t.search_desktop_queued_activity(),
+        t.search_desktop_retry_download(),
+    ];
+    let (showing, icon, look) = match &state {
+        None => (
+            words[0],
+            rsx! { IconDownload { size: 16 } },
+            "bg-beet-leaf-solid border-transparent text-beet-leaf-ink hover:brightness-105 cursor-pointer transition-[filter]",
+        ),
+        Some(RemoteAlbumDownloadState::Downloading) => (
+            working,
+            rsx! {},
+            "bg-beet-leaf-surface border-beet-leaf-solid/40 text-beet-leaf-text cursor-wait",
+        ),
+        Some(RemoteAlbumDownloadState::Queued { .. }) => (
+            words[1],
+            rsx! { IconCheck { size: 16 } },
+            "bg-beet-leaf-surface border-beet-leaf-solid/45 text-beet-leaf-text",
+        ),
+        Some(RemoteAlbumDownloadState::Failed(_)) => (
+            words[2],
+            rsx! { IconRefreshCw { size: 16 } },
+            "bg-beet-crimson-surface border-beet-crimson-text/35 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white cursor-pointer transition-colors",
+        ),
+    };
+    let label = rsx! {
+        ChangingWords {
+            words: words.map(String::from).to_vec(),
+            showing,
+            working: working.to_string(),
+            icon,
+        }
+    };
+    let is_busy = state == Some(RemoteAlbumDownloadState::Downloading);
     rsx! {
         div { class: "flex flex-wrap items-center gap-[8px] pt-1",
-            match &state {
-                Some(RemoteAlbumDownloadState::Downloading) => rsx! {
-                    button {
-                        r#type: "button",
-                        disabled: true,
-                        class: "{ALBUM_BUTTON} bg-beet-leaf-surface border border-beet-leaf-solid/40 text-beet-leaf-text cursor-wait",
-                        IconLoader { size: 16, class: "animate-spin".to_string() }
-                        "{t.search_desktop_downloading()}"
-                    }
-                },
-                Some(RemoteAlbumDownloadState::Queued { .. }) => rsx! {
-                    span { class: "{ALBUM_BUTTON} bg-beet-leaf-surface border border-beet-leaf-solid/45 text-beet-leaf-text",
-                        IconCheck { size: 16 }
-                        "{t.search_desktop_queued_activity()}"
-                    }
-                },
-                Some(RemoteAlbumDownloadState::Failed(_)) => rsx! {
-                    button {
-                        r#type: "button",
-                        class: "{ALBUM_BUTTON} bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white cursor-pointer transition-colors",
-                        onclick: move |_| on_download.call(()),
-                        IconRefreshCw { size: 16 }
-                        "{t.search_desktop_retry_download()}"
-                    }
-                },
-                None => rsx! {
-                    button {
-                        r#type: "button",
-                        class: "{ALBUM_BUTTON} bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 cursor-pointer transition-[filter]",
-                        onclick: move |_| on_download.call(()),
-                        IconDownload { size: 16 }
-                        "{t.search_desktop_download_album()}"
-                    }
-                },
+            if matches!(state, Some(RemoteAlbumDownloadState::Queued { .. })) {
+                span { class: "{ALBUM_BUTTON} {look}", {label} }
+            } else {
+                button {
+                    r#type: "button",
+                    class: "{ALBUM_BUTTON} {look}",
+                    aria_busy: is_busy,
+                    onclick: move |_| {
+                        if !is_busy {
+                            on_download.call(());
+                        }
+                    },
+                    {label}
+                }
             }
             button {
                 r#type: "button",
-                class: "{ALBUM_BUTTON} bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/50 cursor-pointer transition-colors",
+                class: "{ALBUM_BUTTON} bg-beet-surface-high border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/50 cursor-pointer transition-colors",
                 onclick: move |_| on_options.call(()),
                 "{t.search_download_options()}"
             }

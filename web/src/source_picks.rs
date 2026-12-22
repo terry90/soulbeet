@@ -1,19 +1,83 @@
-//! Lets the Download options page reach the server.
+//! Lets the Download options pages reach the server, and keeps them while another view is shown.
+
+use std::collections::HashSet;
 
 use dioxus::prelude::*;
-use shared::download::DownloadQuery;
+use shared::download::{DownloadQuery, SentFileState};
 use shared::failure::Failure;
-use shared::source_pick::{request_failure, SendRequest};
-use ui::{use_source_pick, Pending, PickHandle, PickMessage, PickServer, Transfers};
+use shared::source_pick::{request_failure, SendRequest, Unanswered};
+use ui::{
+    use_pick_held, use_pick_notice, use_player, use_source_pick, Pending, PickHandle, PickHeld,
+    PickMessage, PickNotice, PickServer,
+};
 
 use api::models::user_settings::LossyFallback;
 
 use crate::auth::use_auth;
+use crate::views::SearchRouteQuery;
 use crate::web_player::use_studio;
 
-/// A page of the calling view, which says `on_message`. One that `stays` is not closed by a
-/// download.
-pub fn use_download_options(stays: bool, on_message: EventHandler<PickMessage>) -> PickHandle {
+/// The messages, 16 px above the player and above the bar of the page, where it has one.
+pub const NOTICES: &str = "fixed [--player:123.5px] sm:[--player:156px] md:[--player:143px] lg:[--player:85px] bottom-[calc(16px+var(--player)+var(--page-bar,0px)+env(safe-area-inset-bottom,0px))] inset-x-[14px] sm:inset-x-auto sm:right-[calc(1.25rem+env(safe-area-inset-right,0px))] flex flex-col-reverse gap-2 z-40 w-auto sm:w-80 md:w-96 max-w-[calc(100vw-1.5rem)]";
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct SourcePicks {
+    /// The page for an album or a song of the catalog.
+    pub album: PickHandle,
+    /// The results of Direct search, which stay after a download.
+    pub direct: PickHandle,
+    pub notice: PickNotice,
+    pub held: Memo<Option<PickHeld>>,
+    /// The services that are ticked for Direct search.
+    pub direct_services: Signal<HashSet<String>>,
+    /// What Search was last asked, so that a page that is still open has the same view around it.
+    searched: Signal<SearchRouteQuery>,
+}
+
+impl SourcePicks {
+    pub fn remember_search(self, asked: SearchRouteQuery) {
+        let mut searched = self.searched;
+        if *searched.peek() != asked {
+            searched.set(asked);
+        }
+    }
+
+    /// The search of the page that was left open, unless `asked` is another one.
+    pub fn left_open(self, asked: &SearchRouteQuery) -> Option<SearchRouteQuery> {
+        let searched = self.searched.peek().clone();
+        let is_direct = searched.mode.as_deref() == Some("direct");
+        let is_open = self.album.is_open_now() || (is_direct && self.direct.is_open_now());
+        let is_same = *asked == SearchRouteQuery::default() || asked.q == searched.q;
+        (is_open && is_same).then_some(searched)
+    }
+}
+
+/// Belongs to the shell, so an answer counts after its view was left, and the page is as it was
+/// when Search is shown again.
+pub fn use_source_picks() -> SourcePicks {
+    let studio = use_studio();
+    let player = use_player();
+    let notice = use_pick_notice();
+    let on_message = use_callback(move |message: PickMessage| notice.show(message));
+    let album = use_pick(false, on_message);
+    let direct = use_pick(true, on_message);
+    let held = use_pick_held(
+        move || player.offline_only(),
+        move || (studio.ws_connected)(),
+    );
+    let direct_services = use_signal(HashSet::new);
+    let searched = use_signal(SearchRouteQuery::default);
+    use_context_provider(|| SourcePicks {
+        album,
+        direct,
+        notice,
+        held,
+        direct_services,
+        searched,
+    })
+}
+
+fn use_pick(stays: bool, on_message: EventHandler<PickMessage>) -> PickHandle {
     let auth = use_auth();
     let studio = use_studio();
     let server = PickServer {
@@ -55,10 +119,18 @@ pub fn use_download_options(stays: bool, on_message: EventHandler<PickMessage>) 
                 (auth.call(api::download(request)).await).map_err(|error| request_refusal(&error))
             })
         }),
-        transfers: use_callback(move |()| Transfers {
-            rows: studio.downloads.peek().values().cloned().collect(),
-            loaded: *studio.downloads_loaded.peek() && *studio.ws_connected.peek(),
-        }),
+        sent: use_callback(
+            move |asked: Unanswered| -> Pending<Option<Vec<SentFileState>>> {
+                Box::pin(async move {
+                    let request = api::SentFilesRequest {
+                        files: asked.files,
+                        search_id: asked.search_id,
+                    };
+                    auth.call(api::sent_files(request)).await.ok()
+                })
+            },
+        ),
+        transfers: use_callback(move |()| studio.downloads.peek().values().cloned().collect()),
     };
     use_source_pick(server, stays, on_message)
 }
@@ -71,17 +143,4 @@ pub fn request_refusal(error: &ServerFnError) -> Option<Failure> {
         }
         _ => None,
     }
-}
-
-/// False while the connection to the server is gone. Before the first one nobody can say.
-pub fn use_is_connected() -> bool {
-    let studio = use_studio();
-    let mut was_connected = use_signal(|| false);
-    let is_connected = (studio.ws_connected)();
-    use_effect(move || {
-        if (studio.ws_connected)() {
-            was_connected.set(true);
-        }
-    });
-    is_connected || !was_connected()
 }

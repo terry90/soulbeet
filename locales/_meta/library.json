@@ -619,6 +619,17 @@
     "context": "No service that is on can search for a text",
     "android": "app"
   },
+  "search.held_offline": {
+    "context": "Why the buttons that need the server wait",
+    "android": "app"
+  },
+  "search.held_no_connection": {
+    "context": "Why the buttons that need the server wait",
+    "android": "app"
+  },
+  "search.held_connecting": {
+    "android": "app"
+  },
   "search.searching_sources": {
     "context": "Stands where the number of sources will be",
     "android": "app"
@@ -655,8 +666,12 @@
     "context": "Ticks every song of a source",
     "android": "app"
   },
-  "search.sources_unavailable": {
-    "context": "Behind the number of sources: the services that did not answer. {count} is how many are named",
+  "search.service_unavailable": {
+    "context": "Behind the number of sources: the only service that did not answer",
+    "android": "app"
+  },
+  "search.services_unavailable": {
+    "context": "Behind the number of sources: how many services did not answer",
     "android": "app"
   },
   "search.source_no_answer": {
@@ -749,10 +764,10 @@
   "search.reason_on_its_way_n": {
     "android": "app"
   },
-  "search.reason_not_in_transfers": {
+  "search.reason_never_arrived": {
     "android": "app"
   },
-  "search.reason_not_in_transfers_n": {
+  "search.reason_never_arrived_n": {
     "android": "app"
   },
   "search.reason_other": {

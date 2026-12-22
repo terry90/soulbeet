@@ -32,8 +32,6 @@
   "modal.select_all": "Select all",
   "modal.deselect_all": "Deselect all",
   "modal.clear_all": "Clear all",
-  "modal.select_deselect_all": "Select / Deselect All",
-  "modal.search_selected": "SEARCH SELECTED",
   "modal.show_label": "Show {label}",
   "modal.hide_label": "Hide {label}",
   "modal.unknown": "Unknown",
@@ -1017,9 +1015,10 @@
   "search.download_options": "Download options",
   "search.filters": "Filters",
   "search.filters_active": "Filters, {n} active",
-  "search.sources_unavailable": {
-    "one": "{names} is unavailable",
-    "other": "{names} are unavailable"
+  "search.service_unavailable": "{name} is unavailable",
+  "search.services_unavailable": {
+    "one": "{count} service is unavailable",
+    "other": "{count} services are unavailable"
   },
   "search.source_no_answer": "Did not answer",
   "search.state_not_shared": "Not shared",
@@ -1077,10 +1076,10 @@
     "one": "{count} song may be on its way. Check Transfers before you send it again.",
     "other": "These {count} songs may be on their way. Check Transfers before you send them again."
   },
-  "search.reason_not_in_transfers": "{title} is not in Transfers. You can send it again.",
-  "search.reason_not_in_transfers_n": {
-    "one": "{count} song is not in Transfers. You can send it again.",
-    "other": "These {count} songs are not in Transfers. You can send them again."
+  "search.reason_never_arrived": "{title} did not reach the server. You can send it again.",
+  "search.reason_never_arrived_n": {
+    "one": "{count} song did not reach the server. You can send it again.",
+    "other": "These {count} songs did not reach the server. You can send them again."
   },
   "search.reason_other": "{title}: {message}.",
   "search.reason_other_n": {
@@ -1101,6 +1100,9 @@
   "search.sort_sources_aria": "Sort sources",
   "search.sort_label": "Sort",
   "search.no_folder_download": "Choose a music folder in Settings > My Library before downloading.",
+  "search.held_offline": "Offline Only is on. Turn it off to download.",
+  "search.held_no_connection": "No connection to the server. You can download when it is back.",
+  "search.held_connecting": "Still connecting to your library. Try again in a moment.",
   "search.searching_sources": "Searching sources…",
   "search.no_results_found": "No results found",
   "search.n_sources": {

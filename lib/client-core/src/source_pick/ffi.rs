@@ -256,13 +256,12 @@ impl SourcePickHandle {
     }
 
     pub fn download(&self) {
-        self.page.send(|pick, known| pick.send_ticked(rows(known)));
+        self.page.download();
     }
 
     /// Sends the songs again that their source takes now.
     pub fn retry(&self) {
-        self.page
-            .send(|pick, known| pick.retry(super::clock(), rows(known)));
+        self.page.retry();
     }
 
     pub fn choose_other_source(&self) {
@@ -273,12 +272,6 @@ impl SourcePickHandle {
     pub fn leave_other_source(&self) -> Option<String> {
         self.page.change(|page| page.pick.leave_other_source())
     }
-}
-
-fn rows(
-    known: &crate::transfers::TransferSnapshot,
-) -> impl Iterator<Item = &shared::download::DownloadProgress> {
-    known.cards.iter().flat_map(|card| &card.rows)
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -293,6 +286,8 @@ pub struct FfiPickView {
     pub sources: u32,
     /// The services that did not answer.
     pub unavailable: Vec<FfiPickService>,
+    /// The names of all services that were asked.
+    pub asked: Vec<String>,
     pub sort: FfiPickSort,
     /// The id of the only service shown.
     pub service: Option<String>,
@@ -305,6 +300,8 @@ pub struct FfiPickView {
     pub earlier: Vec<FfiPickCard>,
     /// An answer is awaited: nothing can be ticked or sent.
     pub sending: bool,
+    /// It knows of songs that were sent and are not settled, so it must not be forgotten.
+    pub has_open_songs: bool,
     pub bar: FfiPickBar,
 }
 
@@ -323,6 +320,7 @@ impl From<PickView> for FfiPickView {
                     sources: 0,
                 })
                 .collect(),
+            asked: v.asked,
             sort: v.filters.sort.into(),
             service: v.filters.service,
             services: (v.filters.services.into_iter())
@@ -336,6 +334,7 @@ impl From<PickView> for FfiPickView {
             cards: v.cards.into_iter().map(Into::into).collect(),
             earlier: Vec::new(),
             sending: v.sending,
+            has_open_songs: v.has_open_songs,
             bar: v.bar.into(),
         }
     }
@@ -547,7 +546,7 @@ impl From<SongState> for FfiPickSongState {
                 RefusalReason::Busy => Self::Busy,
                 RefusalReason::Problem(_)
                 | RefusalReason::Code(_)
-                | RefusalReason::NotInTransfers => Self::NotSent,
+                | RefusalReason::NeverArrived => Self::NotSent,
             },
         }
     }
@@ -679,7 +678,8 @@ pub enum FfiPickWhy {
     Code {
         code: String,
     },
-    NotInTransfers,
+    /// The server knows nothing of it.
+    NeverArrived,
 }
 
 impl From<ReasonKind> for FfiPickWhy {
@@ -695,7 +695,7 @@ impl From<ReasonKind> for FfiPickWhy {
             ReasonKind::Code(code) => Self::Code {
                 code: code.as_str().to_string(),
             },
-            ReasonKind::NotInTransfers => Self::NotInTransfers,
+            ReasonKind::NeverArrived => Self::NeverArrived,
         }
     }
 }

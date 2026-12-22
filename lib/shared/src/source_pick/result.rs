@@ -63,7 +63,7 @@ pub enum ReasonKind {
     OtherListener,
     Problem(TransferProblem),
     Code(FailureCode),
-    NotInTransfers,
+    NeverArrived,
 }
 
 impl ReasonKind {
@@ -77,7 +77,7 @@ impl ReasonKind {
                 RefusalReason::Busy => Self::Busy,
                 RefusalReason::Problem(problem) => Self::Problem(problem),
                 RefusalReason::Code(code) => Self::Code(code),
-                RefusalReason::NotInTransfers => Self::NotInTransfers,
+                RefusalReason::NeverArrived => Self::NeverArrived,
             },
         })
     }

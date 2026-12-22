@@ -472,7 +472,7 @@ fn strip_source_id<'a>(backend: Option<&str>, stem: &'a str) -> &'a str {
         .unwrap_or(stem)
 }
 
-fn strip_track_number(stem: &str, in_album: bool) -> &str {
+pub(crate) fn strip_track_number(stem: &str, in_album: bool) -> &str {
     let stem = stem.trim();
     let rest = stem.trim_start_matches(|c: char| c.is_ascii_digit());
     let digits = stem.len() - rest.len();

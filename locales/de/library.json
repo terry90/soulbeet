@@ -32,8 +32,6 @@
   "modal.select_all": "Alle auswählen",
   "modal.deselect_all": "Auswahl aufheben",
   "modal.clear_all": "Alle entfernen",
-  "modal.select_deselect_all": "Alle auswählen / abwählen",
-  "modal.search_selected": "AUSWAHL SUCHEN",
   "modal.show_label": "{label} anzeigen",
   "modal.hide_label": "{label} ausblenden",
   "modal.unknown": "Unbekannt",
@@ -1017,9 +1015,10 @@
   "search.download_options": "Download-Optionen",
   "search.filters": "Filter",
   "search.filters_active": "Filter, {n} aktiv",
-  "search.sources_unavailable": {
-    "one": "{names} ist nicht erreichbar",
-    "other": "{names} sind nicht erreichbar"
+  "search.service_unavailable": "{name} ist nicht erreichbar",
+  "search.services_unavailable": {
+    "one": "{count} Dienst ist nicht erreichbar",
+    "other": "{count} Dienste sind nicht erreichbar"
   },
   "search.source_no_answer": "Keine Antwort",
   "search.state_not_shared": "Nicht mehr geteilt",
@@ -1077,10 +1076,10 @@
     "one": "{count} Titel ist vielleicht schon unterwegs. Sieh bei den Transfers nach, bevor du ihn erneut sendest.",
     "other": "Diese {count} Titel sind vielleicht schon unterwegs. Sieh bei den Transfers nach, bevor du sie erneut sendest."
   },
-  "search.reason_not_in_transfers": "{title} ist nicht bei den Transfers. Du kannst den Titel erneut senden.",
-  "search.reason_not_in_transfers_n": {
-    "one": "{count} Titel ist nicht bei den Transfers. Du kannst ihn erneut senden.",
-    "other": "Diese {count} Titel sind nicht bei den Transfers. Du kannst sie erneut senden."
+  "search.reason_never_arrived": "{title} ist nicht beim Server angekommen. Du kannst den Titel erneut senden.",
+  "search.reason_never_arrived_n": {
+    "one": "{count} Titel ist nicht beim Server angekommen. Du kannst ihn erneut senden.",
+    "other": "Diese {count} Titel sind nicht beim Server angekommen. Du kannst sie erneut senden."
   },
   "search.reason_other": "{title}: {message}.",
   "search.reason_other_n": {
@@ -1101,6 +1100,9 @@
   "search.sort_sources_aria": "Quellen sortieren",
   "search.sort_label": "Sortieren",
   "search.no_folder_download": "Wähle vor dem Download unter Einstellungen > Meine Mediathek einen Musikordner aus.",
+  "search.held_offline": "Nur Offline ist an. Schalte es aus, um herunterzuladen.",
+  "search.held_no_connection": "Keine Verbindung zum Server. Du kannst herunterladen, sobald sie wieder da ist.",
+  "search.held_connecting": "Die Verbindung zu deiner Bibliothek wird noch aufgebaut. Versuche es gleich noch einmal.",
   "search.searching_sources": "Quellen werden durchsucht…",
   "search.no_results_found": "Keine Ergebnisse gefunden",
   "search.n_sources": {

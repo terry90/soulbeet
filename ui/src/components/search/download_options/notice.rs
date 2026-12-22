@@ -3,9 +3,9 @@
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
-use super::PickMessage;
+use super::{words, PickMessage};
 use crate::sleep_ms;
-use crate::{IconAlertCircle, IconCheck, IconChevronRight, IconX};
+use crate::{ChangingWords, IconAlertCircle, IconCheck, IconChevronRight, IconX};
 
 const SHOWN_MS: u32 = 7000;
 
@@ -13,11 +13,22 @@ const SHOWN_MS: u32 = 7000;
 #[derive(Clone, Copy, PartialEq)]
 pub struct PickNotice {
     slot: Signal<(u64, Option<PickMessage>)>,
+    /// Counts down in the view that holds the message, not in the one that shows it.
+    hide_later: Callback<u64>,
 }
 
 pub fn use_pick_notice() -> PickNotice {
+    let mut slot = use_signal(|| (0, None));
     PickNotice {
-        slot: use_signal(|| (0, None)),
+        slot,
+        hide_later: use_callback(move |id| {
+            spawn(async move {
+                sleep_ms(SHOWN_MS).await;
+                if slot.peek().0 == id {
+                    slot.write().1 = None;
+                }
+            });
+        }),
     }
 }
 
@@ -26,12 +37,7 @@ impl PickNotice {
         let mut slot = self.slot;
         let id = slot.peek().0.wrapping_add(1);
         slot.set((id, Some(message)));
-        spawn(async move {
-            sleep_ms(SHOWN_MS).await;
-            if slot.peek().0 == id {
-                slot.write().1 = None;
-            }
-        });
+        self.hide_later.call(id);
     }
 
     pub fn is_shown(self) -> bool {
@@ -91,6 +97,24 @@ pub fn PickNoticeCard(notice: PickNotice, on_view_transfers: EventHandler) -> El
                 class: "w-[44px] h-[44px] inline-flex items-center justify-center rounded-full text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
                 onclick: move |_| notice.clear(),
                 IconX { size: 18 }
+            }
+        }
+    }
+}
+
+/// Why a song that was sent alone is not on its way. Its place is there from the start, so that
+/// nothing moves when the server refuses.
+#[component]
+pub fn OneSongRefusal(title: String, why: Option<String>) -> Element {
+    let t = use_i18n();
+    rsx! {
+        div {
+            role: "status",
+            class: "text-[13px] leading-[19px] text-beet-text-primary [overflow-wrap:anywhere]",
+            ChangingWords {
+                words: words::one_song_refusals(t, &title),
+                showing: why.unwrap_or_default(),
+                align: "items-center",
             }
         }
     }

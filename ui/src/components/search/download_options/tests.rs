@@ -5,11 +5,13 @@ use std::task::{Poll, Waker};
 use dioxus::core::ElementId;
 use shared::download::{
     DownloadQuery, DownloadableGroup, DownloadableItem, EnqueueStatus, FileFacts, QueuedDownload,
-    SearchResult, SearchState,
+    SearchResult, SearchState, SentFileState,
 };
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
-use shared::source_pick::{SendRequest, SourceSort};
+use shared::metadata::Track;
+use shared::source_pick::{SendRequest, SourceSort, Unanswered};
 
+use super::controller::AHEAD_MS;
 use super::*;
 
 const ARCHIVE: &str = shared::archive::BACKEND_ID;
@@ -30,6 +32,11 @@ thread_local! {
     static LOSSY: Cell<bool> = const { Cell::new(true) };
     static FOLDER: Cell<bool> = const { Cell::new(true) };
     static HOLD_SEARCHES: Cell<bool> = const { Cell::new(false) };
+    /// What the server says of files whose answer was lost, and how often it was asked.
+    static FATE: RefCell<Option<Vec<SentFileState>>> = const { RefCell::new(None) };
+    static FATE_ASKED: Cell<usize> = const { Cell::new(0) };
+    static IN_FRONT: RefCell<Option<Signal<bool>>> = const { RefCell::new(None) };
+    static HELD: Cell<Option<PickHeld>> = const { Cell::new(None) };
 }
 
 /// Three songs, named after their place in the album.
@@ -133,7 +140,13 @@ fn server() -> PickServer {
                     .collect())
             })
         }),
-        transfers: use_callback(|()| Transfers::default()),
+        sent: use_callback(|_: Unanswered| -> Pending<_> {
+            Box::pin(async {
+                FATE_ASKED.set(FATE_ASKED.get() + 1);
+                FATE.with(|fate| fate.borrow().clone())
+            })
+        }),
+        transfers: use_callback(|()| Vec::new()),
     }
 }
 
@@ -145,6 +158,9 @@ fn page(stays: bool) -> VirtualDom {
     LOSSY.set(true);
     FOLDER.set(true);
     HOLD_SEARCHES.set(false);
+    FATE.with(|fate| *fate.borrow_mut() = None);
+    FATE_ASKED.set(0);
+    AHEAD_MS.set(0);
     let mut dom = VirtualDom::new_with_props(
         |stays: bool| {
             let on_message = use_callback(|message| {
@@ -152,8 +168,12 @@ fn page(stays: bool) -> VirtualDom {
             });
             let pick = use_source_pick(server(), stays, on_message);
             use_hook(|| PICK.set(Some(pick)));
+            let in_front = use_signal(|| true);
+            use_hook(|| IN_FRONT.set(Some(in_front)));
             rsx! {
-                DownloadOptions { pick, embedded: stays, on_view_transfers: |_| {} }
+                if in_front() {
+                    DownloadOptions { pick, embedded: stays, held: HELD.get(), on_view_transfers: |_| {} }
+                }
             }
         },
         stays,
@@ -167,6 +187,31 @@ fn with_pick<T>(dom: &mut VirtualDom, act: impl FnOnce(PickHandle) -> T) -> T {
     let done = dom.in_scope(ScopeId::ROOT, || act(pick));
     crate::settle(dom);
     done
+}
+
+/// The section of the page, or another one in front of it.
+fn put_in_front(dom: &mut VirtualDom, page: bool) {
+    let mut in_front = IN_FRONT.with(|in_front| in_front.borrow().unwrap());
+    dom.in_scope(ScopeId::ROOT, || in_front.set(page));
+    crate::settle(dom);
+}
+
+fn album(title: &str) -> DownloadQuery {
+    DownloadQuery::new(vec![Track {
+        id: title.into(),
+        title: title.into(),
+        artist: "Static Harbor".into(),
+        album_id: None,
+        album_title: None,
+        release_date: None,
+        duration: None,
+        mbid: None,
+        release_mbid: None,
+    }])
+}
+
+fn open_album(dom: &mut VirtualDom, title: &str) {
+    with_pick(dom, |pick| pick.open(album(title), vec![]));
 }
 
 fn opened(stays: bool) -> VirtualDom {
@@ -235,12 +280,26 @@ fn html(dom: &VirtualDom) -> String {
     dioxus_ssr::render(dom)
 }
 
+/// Every text a reader finds.
 fn texts_in(html: &str) -> Vec<String> {
-    (html.split('<').skip(1))
-        .filter_map(|part| part.split_once('>'))
-        .map(|(_, text)| text.trim().replace("&#62;", ">"))
-        .filter(|text| !text.is_empty())
-        .collect()
+    let mut texts = Vec::new();
+    let mut hidden = 0;
+    for part in html.split('<').skip(1) {
+        let Some((tag, text)) = part.split_once('>') else {
+            continue;
+        };
+        let is_whole = tag.ends_with('/') || tag.starts_with("!--");
+        if tag.starts_with('/') {
+            hidden -= i32::from(hidden > 0);
+        } else if !is_whole && (hidden > 0 || tag.contains(r#"aria-hidden="true""#)) {
+            hidden += 1;
+        }
+        let text = text.trim().replace("&#62;", ">");
+        if hidden == 0 && !text.is_empty() {
+            texts.push(text);
+        }
+    }
+    texts
 }
 
 /// Every text, in its order.
@@ -316,6 +375,7 @@ async fn a_retry_sends_only_the_song_its_source_was_too_busy_for() {
         all_queued: true,
         detail: None,
         transfers: true,
+        opened_for: Some(DownloadQuery::new(vec![])),
     };
     assert_eq!(messages(), [message]);
     assert!(!html(&dom).contains("Download options"));
@@ -338,8 +398,8 @@ async fn a_song_no_longer_shared_is_sent_from_another_source() {
     with_pick(&mut dom, |pick| pick.choose_other_source());
     let shown = texts(&dom);
     assert_eq!(
-        shown[..2],
-        ["Choose another source", "For Rust and Salt"],
+        shown[..3],
+        ["Choose another source", "For", "Rust and Salt"],
         "{shown:?}"
     );
     assert!(shown
@@ -358,6 +418,9 @@ async fn a_song_no_longer_shared_is_sent_from_another_source() {
         pick.choose_other_source();
         pick.download();
     });
+    assert_eq!(sent(), [], "the second tap of a double tap");
+    AHEAD_MS.set(500);
+    with_pick(&mut dom, |pick| pick.download());
     let one = files("driftwood-codes", &["Rust and Salt"]);
     assert_eq!(sent(), [("in archive".to_string(), one)]);
     answer(&mut dom, Ok(vec![EnqueueStatus::Enqueued]));
@@ -413,6 +476,7 @@ async fn a_page_left_too_early_still_says_what_became_of_its_songs() {
         all_queued: false,
         detail: Some("Rust and Salt is no longer shared.".into()),
         transfers: true,
+        opened_for: Some(DownloadQuery::new(vec![])),
     };
     assert_eq!(messages(), [message]);
     assert_eq!(texts(&dom), Vec::<String>::new());
@@ -500,7 +564,7 @@ async fn lossy_services_are_left_out_for_a_listener_who_never_takes_them() {
             .any(|text| text.contains("only offer standard quality")),
         "{page:?}"
     );
-    assert_eq!(page.last().unwrap(), "Search again");
+    assert!(page.iter().any(|text| text == "Search again"), "{page:?}");
     assert!(!html(&dom).contains("download-bar"));
 }
 
@@ -572,6 +636,7 @@ async fn a_message_links_to_transfers_only_where_those_show_something() {
                 all_queued: transfers,
                 detail: None,
                 transfers,
+                opened_for: None,
             },
         );
         dom.rebuild_in_place();
@@ -579,4 +644,251 @@ async fn a_message_links_to_transfers_only_where_those_show_something() {
     };
     assert_eq!(said("Nothing was queued", false), ["Nothing was queued"]);
     assert_eq!(said("1 queued", true), ["1 queued", "View transfers"]);
+}
+
+const RESULT: [&str; 2] = [
+    "2 queued, 1 needs a source",
+    "Rust and Salt is no longer shared.",
+];
+
+/// The album of `title`, with two songs accepted and one no longer shared.
+fn needs_a_source(title: &str) -> VirtualDom {
+    let mut dom = page(false);
+    open_album(&mut dom, title);
+    with_pick(&mut dom, |pick| {
+        pick.toggle_all(SOULSEEK_CARD);
+        pick.download();
+    });
+    let queued = EnqueueStatus::Enqueued;
+    answer(&mut dom, Ok(vec![queued.clone(), not_shared(), queued]));
+    sent();
+    dom
+}
+
+#[tokio::test]
+async fn a_page_that_was_put_away_comes_back_as_it_was_and_sends_nothing_twice() {
+    let mut dom = needs_a_source("Driftwood Codes");
+    let as_it_was = texts(&dom);
+    assert_eq!(bar(&dom)[..2], RESULT);
+    let queued = |dom: &VirtualDom| texts(dom).iter().filter(|text| *text == "Queued").count();
+    // Two in the card that is open. The card of the other source is closed.
+    assert_eq!((boxes(&dom), queued(&dom)), (0, 2));
+
+    with_pick(&mut dom, |pick| pick.close());
+    open_album(&mut dom, "Driftwood Codes");
+    assert_eq!(texts(&dom), as_it_was);
+
+    with_pick(&mut dom, |pick| {
+        pick.toggle_card("archive::driftwood-codes::Driftwood Codes")
+    });
+    assert_eq!((boxes(&dom), queued(&dom)), (1, 4), "only the missing song");
+    with_pick(&mut dom, |pick| pick.close());
+    open_album(&mut dom, "Another Album");
+    assert_eq!((boxes(&dom), bar(&dom)), (3, vec!["Download".to_string()]));
+
+    open_album(&mut dom, "Driftwood Codes");
+    assert_eq!((boxes(&dom), queued(&dom)), (1, 4));
+    with_pick(&mut dom, |pick| {
+        pick.toggle_song("archive::driftwood-codes/Rust and Salt.flac::driftwood-codes")
+    });
+    open_album(&mut dom, "Another Album");
+    open_album(&mut dom, "Driftwood Codes");
+    assert_eq!(bar(&dom).last().unwrap(), "Download (1)", "with its tick");
+
+    with_pick(&mut dom, |pick| {
+        pick.toggle_all(SOULSEEK_CARD);
+        pick.toggle_all("archive::driftwood-codes::Driftwood Codes");
+        pick.toggle_all("archive::driftwood-codes::Driftwood Codes");
+        pick.download();
+    });
+    let one = files("driftwood-codes", &["Rust and Salt"]);
+    assert_eq!(sent(), [("in archive".to_string(), one)]);
+    answer(&mut dom, Ok(vec![EnqueueStatus::Enqueued]));
+    let said: Vec<String> = messages().into_iter().map(|message| message.text).collect();
+    assert_eq!(
+        said,
+        [r#"Queued "Driftwood Codes" (3 tracks) for download"#]
+    );
+
+    open_album(&mut dom, "Driftwood Codes");
+    assert_eq!(boxes(&dom), 3, "with everything told it starts anew");
+}
+
+#[tokio::test]
+async fn the_choice_of_another_source_comes_back_too() {
+    let mut dom = needs_a_source("Driftwood Codes");
+    with_pick(&mut dom, |pick| pick.choose_other_source());
+    let as_it_was = texts(&dom);
+    open_album(&mut dom, "Another Album");
+    open_album(&mut dom, "Driftwood Codes");
+    assert_eq!(texts(&dom), as_it_was);
+}
+
+#[tokio::test]
+async fn a_page_behind_another_section_tells_what_was_refused() {
+    let mut dom = page(false);
+    open_album(&mut dom, "Driftwood Codes");
+    with_pick(&mut dom, |pick| {
+        pick.toggle_all(SOULSEEK_CARD);
+        pick.download();
+    });
+    put_in_front(&mut dom, false);
+    let queued = EnqueueStatus::Enqueued;
+    answer(&mut dom, Ok(vec![queued.clone(), not_shared(), queued]));
+    let message = messages().pop().expect("the page tells it to nobody");
+    assert_eq!((&*message.text, message.all_queued), (RESULT[0], false));
+    assert_eq!(message.opened_for, Some(album("Driftwood Codes")));
+    put_in_front(&mut dom, true);
+    assert_eq!(bar(&dom)[..2], RESULT);
+    assert_eq!(messages(), []);
+}
+
+#[tokio::test]
+async fn a_filter_of_the_page_does_not_show_where_another_source_is_chosen() {
+    let mut dom = needs_a_source("Driftwood Codes");
+    with_pick(&mut dom, |pick| {
+        pick.set_sort(SourceSort::Fastest);
+        pick.set_service(Some(SOULSEEK.into()));
+    });
+    assert!(html(&dom).contains("Filters, 2 active"));
+    with_pick(&mut dom, |pick| pick.choose_other_source());
+    assert!(!html(&dom).contains("Filters"), "{}", html(&dom));
+    with_pick(&mut dom, |pick| pick.leave_other_source());
+    assert!(html(&dom).contains("Filters, 2 active"));
+}
+
+#[tokio::test]
+async fn an_answer_that_never_came_is_asked_for_and_only_then_the_song_is_not_sent() {
+    let mut dom = page(false);
+    open_album(&mut dom, "Driftwood Codes");
+    with_pick(&mut dom, |pick| {
+        pick.toggle_song("slskd::prism/Rust and Salt.flac::prism");
+        pick.download();
+    });
+    answer(&mut dom, Err(None));
+    with_pick(&mut dom, |pick| pick.look());
+    assert_eq!(
+        (bar(&dom)[0].as_str(), FATE_ASKED.get()),
+        ("1 not confirmed", 0)
+    );
+
+    // An older server does not know the question.
+    AHEAD_MS.set(3_600_000);
+    with_pick(&mut dom, |pick| pick.look());
+    assert_eq!(
+        (bar(&dom)[0].as_str(), FATE_ASKED.get()),
+        ("1 not confirmed", 1)
+    );
+
+    FATE.with(|fate| *fate.borrow_mut() = Some(vec![SentFileState::Unknown]));
+    AHEAD_MS.set(3_600_000 + 61_000);
+    with_pick(&mut dom, |pick| pick.look());
+    assert_eq!(
+        bar(&dom)[..3],
+        [
+            "Nothing was queued",
+            "Rust and Salt did not reach the server. You can send it again.",
+            "Retry 1"
+        ]
+    );
+    assert_eq!(messages(), []);
+}
+
+#[tokio::test]
+async fn an_answer_found_later_is_told_when_the_page_was_put_away() {
+    let mut dom = page(false);
+    open_album(&mut dom, "Driftwood Codes");
+    with_pick(&mut dom, |pick| {
+        pick.toggle_song("slskd::prism/Rust and Salt.flac::prism");
+        pick.download();
+    });
+    answer(&mut dom, Err(None));
+    open_album(&mut dom, "Another Album");
+    FATE.with(|fate| *fate.borrow_mut() = Some(vec![SentFileState::Queued]));
+    AHEAD_MS.set(11_000);
+    with_pick(&mut dom, |pick| pick.look());
+    let said: Vec<String> = messages().into_iter().map(|message| message.text).collect();
+    assert_eq!(said, ["Queued 1 track for download"]);
+    assert!(
+        html(&dom).contains("Download options"),
+        "the page in sight stays"
+    );
+}
+
+#[tokio::test]
+async fn a_direct_search_for_the_same_searches_anew_and_knows_what_was_sent() {
+    let mut dom = page(true);
+    open_album(&mut dom, "Driftwood Codes");
+    with_pick(&mut dom, |pick| {
+        pick.toggle_all(SOULSEEK_CARD);
+        pick.download();
+    });
+    let queued = EnqueueStatus::Enqueued;
+    answer(&mut dom, Ok(vec![queued.clone(), not_shared(), queued]));
+    let searches = || ASKED.with(|asked| asked.borrow().len());
+    let before = searches();
+    open_album(&mut dom, "Driftwood Codes");
+    assert_eq!(searches(), before + 3);
+    assert_eq!((boxes(&dom), bar(&dom)[0].as_str()), (0, RESULT[0]));
+}
+
+#[tokio::test]
+async fn what_holds_a_download_back_is_said_in_words() {
+    let whys = [
+        (
+            PickHeld::OfflineOnly,
+            "Offline Only is on. Turn it off to download.",
+        ),
+        (
+            PickHeld::NoConnection,
+            "No connection to the server. You can download when it is back.",
+        ),
+    ];
+    for (held, why) in whys {
+        HELD.set(Some(held));
+        let mut dom = opened(false);
+        with_pick(&mut dom, |pick| pick.toggle_all(SOULSEEK_CARD));
+        assert_eq!(bar(&dom), [why, "Download (3)"]);
+        let page = html(&dom);
+        let button = &page[page.rfind("<button").unwrap()..];
+        assert!(button.contains("aria-disabled=true"), "{button}");
+        HELD.set(None);
+    }
+    HELD.set(Some(PickHeld::NoConnection));
+    let dom = sent_all(vec![busy(); 3]);
+    assert_eq!(
+        bar(&dom)[1],
+        format!("The source of these 3 songs is busy. {}", whys[1].1)
+    );
+    HELD.set(None);
+}
+
+/// All the widths a button may need are there from the start, so it never changes.
+#[tokio::test]
+async fn a_button_of_the_bar_has_room_for_everything_it_may_say() {
+    let words_of = |dom: &VirtualDom, first: &str| {
+        let page = html(dom);
+        let bar = &page[page.find(r#"data-testid="download-bar""#).unwrap()..];
+        let button = (bar.split("<button").skip(1))
+            .find(|button| button.contains(&format!("{first}</span>")))
+            .unwrap_or_else(|| panic!("no {first} in {bar}"));
+        let mut words: Vec<String> = (button.split("</span>"))
+            .filter_map(|part| part.rsplit_once('>'))
+            .map(|(_, text)| text.to_string())
+            .filter(|text| !text.is_empty())
+            .collect();
+        words.sort();
+        words
+    };
+    let mut dom = opened(false);
+    let none = words_of(&dom, "Download");
+    with_pick(&mut dom, |pick| pick.toggle_all(SOULSEEK_CARD));
+    assert_eq!(words_of(&dom, "Download (3)"), none);
+    with_pick(&mut dom, |pick| pick.download());
+    assert_eq!(words_of(&dom, "Starting…"), none);
+
+    let mut dom = sent_all(vec![busy(), not_shared(), EnqueueStatus::Enqueued]);
+    let retry = words_of(&dom, "Retry 1");
+    with_pick(&mut dom, |pick| pick.retry());
+    assert_eq!(words_of(&dom, "Starting…"), retry);
 }

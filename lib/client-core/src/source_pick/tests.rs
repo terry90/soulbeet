@@ -19,6 +19,8 @@ struct Server {
     asked: Arc<Mutex<Vec<String>>>,
     sent: Arc<Mutex<Vec<Vec<String>>>>,
     says: Arc<Mutex<VecDeque<Value>>>,
+    /// What became of each file whose answer got lost. An older server cannot say.
+    knows: Arc<Mutex<Option<Value>>>,
 }
 
 struct Told(mpsc::UnboundedSender<Option<FfiPickQueued>>);
@@ -69,6 +71,7 @@ impl Server {
             .route("/api/download/search/start", post(Self::start))
             .route("/api/download/search/poll", post(Self::poll))
             .route("/api/downloads/queue", post(Self::queue))
+            .route("/api/downloads/sent", post(Self::became))
             .with_state(self)
     }
 
@@ -104,6 +107,16 @@ impl Server {
                 })
             });
         Json(Value::from(lines.collect::<Vec<_>>())).into_response()
+    }
+
+    async fn became(State(server): State<Self>, Json(body): Json<Value>) -> Response {
+        let files = body["req"]["files"].as_array().unwrap();
+        assert_eq!(body["req"]["search_id"], "slskd");
+        assert_eq!(files[0]["item"], "slskd/Tidal Memory.flac");
+        match server.knows.lock().unwrap().clone() {
+            Some(states) => Json(states).into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        }
     }
 
     fn says(&self, answers: Value) {
@@ -180,9 +193,14 @@ impl Opened {
         self.until(|view| !view.searching && view.sources > 0).await
     }
 
+    fn ahead(&self, ms: i64) {
+        let ahead_ms = &self.page.ahead_ms;
+        ahead_ms.store(ms, std::sync::atomic::Ordering::Relaxed);
+    }
+
     fn send_all_of(&self, card: &str) {
         self.page.change(|page| page.pick.toggle_all(card));
-        self.page.send(|pick, _| pick.send_ticked([]));
+        self.page.download();
     }
 
     async fn answer(&mut self) -> Option<FfiPickQueued> {
@@ -214,7 +232,7 @@ async fn retry_sends_only_the_song_its_source_was_too_busy_for() {
     assert_eq!(told.reasons[0].why, FfiPickWhy::Busy);
 
     opened.server.says(json!(["Enqueued"]));
-    (opened.page).send(|pick, _| pick.retry(clock(), []));
+    opened.page.retry();
     let queued = opened.answer().await.unwrap();
     assert_eq!(opened.server.sent()[1], ["slskd/Rust and Salt.flac"]);
     assert_eq!(queued.album.as_deref(), Some("Driftwood Codes"));
@@ -240,7 +258,11 @@ async fn a_song_no_longer_shared_is_sent_from_another_source() {
     assert_eq!(view.cards[0].songs[0].state, FfiPickSongState::Ticked);
 
     opened.server.says(json!(["Enqueued"]));
-    opened.page.send(|pick, _| pick.send_ticked([]));
+    opened.page.download();
+    let sent = opened.server.sent().len();
+    assert_eq!(sent, 1, "the second tap of a double tap");
+    opened.ahead(500);
+    opened.page.download();
     let queued = opened.answer().await.unwrap();
     assert_eq!(opened.server.sent()[1], ["archive/Rust and Salt.flac"]);
     let names = &queued.transfers;
@@ -272,6 +294,40 @@ async fn a_reply_that_got_lost_is_settled_by_transfers() {
     let queued = opened.answer().await.unwrap();
     assert_eq!(queued.queued, 3);
     assert_eq!(opened.server.sent().len(), 1);
+}
+
+#[tokio::test]
+async fn a_reply_that_got_lost_is_asked_for() {
+    let mut opened = open(None, &[]).await;
+    let view = opened.searched().await;
+    opened.send_all_of(&view.cards[0].key);
+    assert_eq!(opened.answer().await, None);
+
+    // An older server knows no answer, so nobody can say.
+    opened.ahead(3_600_000);
+    opened.page.look();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let view = FfiPickView::from(opened.page.view());
+    assert_eq!(result(&view).heading, FfiPickHeading::NotConfirmed);
+    assert_eq!((result(&view).retry, view.has_open_songs), (0, true));
+
+    let unknown = serde_json::to_value(shared::download::SentFileState::Unknown).unwrap();
+    let queued = serde_json::to_value(shared::download::SentFileState::Queued).unwrap();
+    *opened.server.knows.lock().unwrap() = Some(json!([queued, unknown, queued]));
+    opened.ahead(3_700_000);
+    opened.page.look();
+    assert_eq!(opened.answer().await, None);
+    let view = FfiPickView::from(opened.page.view());
+    let states: Vec<_> = view.cards[0].songs.iter().map(|song| song.state).collect();
+    use FfiPickSongState::{NotSent, Queued};
+    assert_eq!(states, [Queued, NotSent, Queued]);
+    assert_eq!(result(&view).retry, 1);
+    assert_eq!(result(&view).reasons[0].why, FfiPickWhy::NeverArrived);
+
+    opened.server.says(json!(["Enqueued"]));
+    opened.page.retry();
+    assert_eq!(opened.answer().await.unwrap().queued, 3);
+    assert_eq!(opened.server.sent()[1], ["slskd/Rust and Salt.flac"]);
 }
 
 #[tokio::test]

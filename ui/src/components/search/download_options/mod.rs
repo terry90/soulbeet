@@ -5,24 +5,25 @@
 //! narrow page can go from edge to edge and down to the player.
 
 use dioxus::prelude::*;
-use shared::source_pick::{LeftOut, PickBar, PickView};
+use shared::source_pick::{LeftOut, Missing, PickView, Service};
 use soulbeet_i18n::use_i18n;
 
 mod bar;
 mod card;
 mod controller;
 mod filters;
+mod focus;
 mod notice;
 #[cfg(test)]
 mod tests;
 mod words;
 
-pub use controller::{use_source_pick, Pending, PickHandle, PickMessage, PickServer, Transfers};
-pub use notice::{use_pick_notice, PickNotice, PickNoticeCard};
+pub use controller::{use_source_pick, Pending, PickHandle, PickMessage, PickServer};
+pub use notice::{use_pick_notice, OneSongRefusal, PickNotice, PickNoticeCard};
 pub use words::one_song_message;
 
 use crate::components::downloads::{DetailsDialog, RowDetails};
-use crate::{IconChevronDown, IconChevronLeft, IconChevronUp, IconLoader};
+use crate::{ChangingWords, IconChevronDown, IconChevronLeft, IconChevronUp, IconLoader};
 use bar::Bar;
 use card::SourceCard;
 use filters::{FilterButton, FilterLine};
@@ -34,39 +35,46 @@ const TITLE_ID: &str = "download-options-title";
 const RESULT_ID: &str = "download-options-result";
 /// Text that is a button, as large as a finger.
 const TEXT_BUTTON: &str = "min-h-[44px] shrink-0 inline-flex items-center text-[13px] font-medium whitespace-nowrap text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer aria-disabled:opacity-50 aria-disabled:cursor-default";
+/// The line under the title.
+const LINE: &str =
+    "w-full min-h-[44px] py-[8px] text-left text-[13px] leading-[20px] text-beet-text-secondary";
 
-fn focus_script(find: String) -> String {
-    format!(
-        "requestAnimationFrame(() => {{ \
-            const at = {find}; \
-            at?.focus({{ preventScroll: true }}); \
-            at?.scrollIntoView({{ block: 'nearest' }}); \
-        }})"
-    )
+/// Why nothing can be searched for or sent now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickHeld {
+    OfflineOnly,
+    NoConnection,
 }
 
-fn focus_id(id: &str) {
-    document::eval(&focus_script(format!("document.getElementById('{id}')")));
-}
-
-fn focus_song(key: &str) {
-    let key = serde_json::Value::from(key);
-    document::eval(&focus_script(format!(
-        "Array.from(document.querySelectorAll('[data-song]')).find((row) => row.dataset.song === {key})"
-    )));
+/// `live` is the connection the transfers come through. Before the first one nobody can say
+/// whether the server is there, so nothing is held back.
+pub fn use_pick_held(
+    offline_only: impl Fn() -> bool + 'static,
+    live: impl Fn() -> bool + 'static,
+) -> Memo<Option<PickHeld>> {
+    let mut was_live = use_hook(|| CopyValue::new(false));
+    use_memo(move || {
+        let is_live = live();
+        if is_live {
+            was_live.set(true);
+        }
+        match (offline_only(), is_live || !was_live()) {
+            (true, _) => Some(PickHeld::OfflineOnly),
+            (false, false) => Some(PickHeld::NoConnection),
+            (false, true) => None,
+        }
+    })
 }
 
 /// Shows what `pick` opened, and nothing while it is closed.
 #[component]
 pub fn DownloadOptions(
     pick: PickHandle,
-    /// Part of a page that has its own head.
+    /// Part of a page that has its own head and its own width.
     #[props(default)]
     embedded: bool,
     #[props(default)] footer_note: Option<String>,
-    /// False while the server is out of reach.
-    #[props(default = true)]
-    connected: bool,
+    #[props(default)] held: Option<PickHeld>,
     on_view_transfers: EventHandler,
 ) -> Element {
     let t = use_i18n();
@@ -76,13 +84,16 @@ pub fn DownloadOptions(
     // The song to go back to with the page, else its title.
     let mut return_to = use_signal(|| None::<String>);
 
+    use_hook(|| pick.came_into_sight());
+    use_drop(move || pick.went_out_of_sight());
+
     let mut seen = use_hook(|| CopyValue::new(pick.answers()));
     use_effect(move || {
         let answers = pick.answers();
         let is_new = seen() != answers;
         seen.set(answers);
         if is_new && answers > 0 {
-            focus_id(RESULT_ID);
+            focus::on_id(RESULT_ID);
         }
     });
 
@@ -95,31 +106,26 @@ pub fn DownloadOptions(
         true => {
             let song = pick.leave_other_source();
             match song {
-                Some(song) if embedded => focus_song(&song),
+                Some(song) if embedded => focus::on_song(&song),
                 song => return_to.set(song),
             }
         }
-        false => pick.close(),
+        false => pick.go_back(),
     };
     let title = match is_other {
         true => t.search_choose_other_source(),
         false => t.search_download_options(),
     };
-    let has_filters = !is_other && !view.cards.is_empty() || view.filters.active > 0;
-    let announced = match &view.bar {
-        PickBar::Result(result) => {
-            let heading = words::heading(t, result.heading);
-            format!("{heading}. {}", words::reasons(t, result, false))
-        }
-        PickBar::Choose { .. } => String::new(),
-    };
+    // They are for the sources of the page, not for those of a missing song.
+    let has_filters = !is_other && (!view.cards.is_empty() || view.filters.active > 0);
     let is_empty = view.nothing_found;
     let why_hidden =
         view.left_out == Some(LeftOut::Lossy) && !view.searching && !(is_empty && !is_other);
 
     rsx! {
         div {
-            class: "grow flex flex-col w-full max-w-[768px] mx-auto",
+            class: "grow flex flex-col w-full",
+            class: if !embedded { "max-w-[768px] mx-auto" },
             "data-testid": "download-options",
             onresize: move |e: Event<ResizeData>| {
                 let now = e.get_border_box_size().is_ok_and(|size| size.width >= WIDE_PX);
@@ -131,47 +137,30 @@ pub fn DownloadOptions(
                 Head { key: "{title}", title,
                     on_back: back,
                     on_shown: move |()| match return_to.take() {
-                        Some(song) => focus_song(&song),
-                        None => focus_id(TITLE_ID),
+                        Some(song) => focus::on_song(&song),
+                        None => focus::on_id(TITLE_ID),
                     },
                     if has_filters && !is_wide {
                         FilterButton { pick, filters: view.filters.clone(), title }
                     }
                 }
-            } else if has_filters && !is_wide {
-                div { class: "flex justify-end",
-                    FilterButton { pick, filters: view.filters.clone(), title: "" }
+            }
+            if let Some(missing) = &view.other_source {
+                ForSongs { missing: missing.clone() }
+            } else {
+                div { class: "flex items-start gap-[12px]",
+                    SourcesLine {
+                        view: view.clone(),
+                        open: unavailable_open(),
+                        on_toggle: move |()| unavailable_open.toggle(),
+                    }
+                    if embedded && has_filters && !is_wide {
+                        FilterButton { pick, filters: view.filters.clone(), title: "" }
+                    }
                 }
-            }
-            SourcesLine {
-                view: view.clone(),
-                open: unavailable_open(),
-                on_toggle: move |()| unavailable_open.toggle(),
-            }
-            if unavailable_open() && !view.unavailable.is_empty() {
-                ul { class: "mb-[16px] rounded-[12px] bg-beet-surface border border-beet-border-subtle divide-y divide-beet-border-subtle",
-                    for service in view.unavailable.clone() {
-                        li {
-                            key: "{service.id}",
-                            class: "flex items-center gap-[12px] min-h-[44px] text-[13px] leading-[19px] text-beet-text-secondary",
-                            class: if is_wide { "px-[16px]" } else { "px-[14px]" },
-                            span { class: "min-w-0 flex-1 [overflow-wrap:anywhere]",
-                                span { class: "font-medium text-beet-text-primary", "{service.name}" }
-                                " · {t.search_source_no_answer()}"
-                            }
-                            button {
-                                r#type: "button",
-                                class: TEXT_BUTTON,
-                                aria_label: "{t.downloads_try_again()}: {service.name}",
-                                aria_disabled: !connected,
-                                onclick: move |_| {
-                                    if connected {
-                                        pick.ask_again(service.id.clone());
-                                    }
-                                },
-                                "{t.downloads_try_again()}"
-                            }
-                        }
+                if unavailable_open() && !view.searching && !view.unavailable.is_empty() {
+                    div { class: "mb-[16px]",
+                        Unavailable { pick, services: view.unavailable.clone(), wide: is_wide, held }
                     }
                 }
             }
@@ -196,7 +185,13 @@ pub fn DownloadOptions(
                     }
                 }
                 if is_empty {
-                    NothingFound { pick, view: view.clone(), wide: is_wide, connected }
+                    NothingFound { pick, view: view.clone(), wide: is_wide, held }
+                }
+                // Below the sources, so that none of them moves when a search ends.
+                if is_other && view.searching {
+                    Searching {}
+                } else if is_other && !view.unavailable.is_empty() {
+                    Unavailable { pick, services: view.unavailable.clone(), wide: is_wide, held }
                 }
             }
             if why_hidden {
@@ -207,14 +202,14 @@ pub fn DownloadOptions(
             if let Some(note) = footer_note {
                 p { class: "mt-[12px] text-[12px] leading-[18px] text-beet-text-tertiary", "{note}" }
             }
-            p { class: "sr-only", role: "status", "{announced}" }
+            p { class: "sr-only", role: "status", "{words::announced(t, &view)}" }
             div { class: "h-[16px] shrink-0" }
             if is_other || !is_empty {
                 Bar {
                     pick,
                     view,
                     wide: is_wide,
-                    connected,
+                    held,
                     on_back: back,
                     on_view_transfers,
                 }
@@ -256,51 +251,103 @@ fn Head(
     }
 }
 
-/// Always there, so that the sources do not move when the search ends.
+#[component]
+fn Searching() -> Element {
+    let t = use_i18n();
+    rsx! {
+        span { class: "min-h-[28px] flex items-center gap-[8px] text-[13px] leading-[20px] text-beet-text-secondary",
+            IconLoader { size: 16 }
+            "{t.search_searching_sources()}"
+        }
+    }
+}
+
+/// How many sources there are. It is as high as its longest words from the start, so that the
+/// sources do not move when the search ends.
 #[component]
 fn SourcesLine(view: PickView, open: bool, on_toggle: EventHandler) -> Element {
     let t = use_i18n();
-    const LINE: &str =
-        "w-full min-h-[44px] py-[8px] flex items-center gap-[4px] text-left text-[13px] leading-[20px] text-beet-text-secondary";
-    if view.searching {
-        return rsx! {
-            div { class: "{LINE} !gap-[8px]", role: "status",
-                IconLoader { size: 16 }
-                "{t.search_searching_sources()}"
-            }
-        };
-    }
-    if let Some(missing) = view
-        .other_source
-        .as_ref()
-        .filter(|_| view.unavailable.is_empty())
-    {
-        return rsx! {
-            p { class: "{LINE} !text-[14px]", "{words::for_songs(t, missing)}" }
-        };
-    }
-    let line = match &view.other_source {
-        Some(missing) => words::for_songs(t, missing),
-        None => String::new(),
-    };
-    let sources = words::sources_line(t, &view);
-    rsx! {
-        if !line.is_empty() {
-            p { class: "{LINE} !text-[14px] !min-h-0 !pb-0", "{line}" }
+    let can_open = !view.searching && !view.unavailable.is_empty();
+    let line = rsx! {
+        span { class: "col-start-1 row-start-1 min-w-0 pr-[18px]",
+            ChangingWords { words: words::sources_lines(t, &view), showing: "" }
         }
-        if view.unavailable.is_empty() {
-            p { class: LINE, "{sources}" }
+        if view.searching {
+            span { class: "col-start-1 row-start-1", Searching {} }
         } else {
+            span { class: "col-start-1 row-start-1 min-w-0 flex items-center gap-[4px]",
+                span { class: "min-w-0 [overflow-wrap:anywhere]", "{words::sources_line(t, &view)}" }
+                if can_open && open {
+                    IconChevronUp { size: 14 }
+                } else if can_open {
+                    IconChevronDown { size: 14 }
+                }
+            }
+        }
+    };
+    rsx! {
+        if can_open {
             button {
                 r#type: "button",
-                class: "{LINE} cursor-pointer",
+                class: "{LINE} grid items-center cursor-pointer",
                 aria_expanded: open,
                 onclick: move |_| on_toggle.call(()),
-                span { class: "min-w-0 [overflow-wrap:anywhere]", "{sources}" }
-                if open {
-                    IconChevronUp { size: 14 }
-                } else {
-                    IconChevronDown { size: 14 }
+                {line}
+            }
+        } else {
+            div { class: "{LINE} grid items-center", {line} }
+        }
+    }
+}
+
+/// The songs another source is looked for.
+#[component]
+fn ForSongs(missing: Missing) -> Element {
+    let t = use_i18n();
+    let (before, song, after) = words::for_songs(t, &missing);
+    rsx! {
+        p { class: "{LINE} flex items-center !text-[14px]",
+            span { class: "min-w-0 [overflow-wrap:anywhere]",
+                "{before}"
+                span { class: "font-semibold text-beet-text-primary", "{song}" }
+                "{after}"
+            }
+        }
+    }
+}
+
+/// The services that did not answer.
+#[component]
+fn Unavailable(
+    pick: PickHandle,
+    services: Vec<Service>,
+    wide: bool,
+    held: Option<PickHeld>,
+) -> Element {
+    let t = use_i18n();
+    rsx! {
+        ul { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle divide-y divide-beet-border-subtle",
+            for service in services {
+                li {
+                    key: "{service.id}",
+                    class: "flex items-center gap-[12px] min-h-[44px] text-[13px] leading-[19px] text-beet-text-secondary",
+                    class: if wide { "px-[16px]" } else { "px-[14px]" },
+                    span { class: "min-w-0 flex-1 [overflow-wrap:anywhere]",
+                        span { class: "font-medium text-beet-text-primary", "{service.name}" }
+                        " · {t.search_source_no_answer()}"
+                    }
+                    button {
+                        r#type: "button",
+                        class: TEXT_BUTTON,
+                        aria_label: "{t.downloads_try_again()}: {service.name}",
+                        aria_disabled: held.is_some(),
+                        onclick: move |_| {
+                            if held.is_none() {
+                                pick.ask_again(service.id.clone());
+                            }
+                        },
+                        "{t.downloads_try_again()}"
+                    }
                 }
             }
         }
@@ -308,7 +355,7 @@ fn SourcesLine(view: PickView, open: bool, on_toggle: EventHandler) -> Element {
 }
 
 #[component]
-fn NothingFound(pick: PickHandle, view: PickView, wide: bool, connected: bool) -> Element {
+fn NothingFound(pick: PickHandle, view: PickView, wide: bool, held: Option<PickHeld>) -> Element {
     let t = use_i18n();
     let (title, more) = words::nothing_found(t, &view);
     rsx! {
@@ -321,13 +368,16 @@ fn NothingFound(pick: PickHandle, view: PickView, wide: bool, connected: bool) -
             }
             // With another source to choose the button is in the bar.
             if view.other_source.is_none() {
+                if let Some(held) = held {
+                    p { class: "text-[13px] leading-[19.5px] text-beet-text-secondary", "{words::held(t, held)}" }
+                }
                 button {
                     r#type: "button",
                     class: "mt-[14px] min-h-[44px] px-[20px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold",
-                    class: if connected { "cursor-pointer hover:brightness-105" } else { "opacity-50 cursor-default" },
-                    aria_disabled: !connected,
+                    class: if held.is_none() { "cursor-pointer hover:brightness-105" } else { "opacity-50 cursor-default" },
+                    aria_disabled: held.is_some(),
                     onclick: move |_| {
-                        if connected {
+                        if held.is_none() {
                             pick.search_again();
                         }
                     },

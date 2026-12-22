@@ -32,8 +32,6 @@
   "modal.select_all": "Выбрать все",
   "modal.deselect_all": "Снять выбор",
   "modal.clear_all": "Очистить все",
-  "modal.select_deselect_all": "Выбрать все / отменить все",
-  "modal.search_selected": "ИСКАТЬ ВЫБРАННОЕ",
   "modal.show_label": "Показать: {label}",
   "modal.hide_label": "Скрыть: {label}",
   "modal.unknown": "Неизвестно",
@@ -1109,11 +1107,12 @@
   "search.download_options": "Параметры загрузки",
   "search.filters": "Фильтры",
   "search.filters_active": "Фильтры, активно: {n}",
-  "search.sources_unavailable": {
-    "one": "{names} недоступен",
-    "few": "{names} недоступны",
-    "many": "{names} недоступны",
-    "other": "{names} недоступны"
+  "search.service_unavailable": "{name} недоступен",
+  "search.services_unavailable": {
+    "one": "{count} сервис недоступен",
+    "few": "{count} сервиса недоступны",
+    "many": "{count} сервисов недоступны",
+    "other": "{count} сервисов недоступны"
   },
   "search.source_no_answer": "Не отвечает",
   "search.state_not_shared": "Больше не раздается",
@@ -1193,12 +1192,12 @@
     "many": "Эти {count} треков, возможно, уже загружаются. Проверьте «Загрузки», прежде чем отправлять снова.",
     "other": "Эти {count} треков, возможно, уже загружаются. Проверьте «Загрузки», прежде чем отправлять снова."
   },
-  "search.reason_not_in_transfers": "{title}: этого трека нет в «Загрузках». Его можно отправить снова.",
-  "search.reason_not_in_transfers_n": {
-    "one": "{count} трека нет в «Загрузках». Его можно отправить снова.",
-    "few": "Этих {count} треков нет в «Загрузках». Их можно отправить снова.",
-    "many": "Этих {count} треков нет в «Загрузках». Их можно отправить снова.",
-    "other": "Этих {count} треков нет в «Загрузках». Их можно отправить снова."
+  "search.reason_never_arrived": "{title}: этот трек не дошёл до сервера. Его можно отправить снова.",
+  "search.reason_never_arrived_n": {
+    "one": "{count} трек не дошёл до сервера. Его можно отправить снова.",
+    "few": "Эти {count} трека не дошли до сервера. Их можно отправить снова.",
+    "many": "Эти {count} треков не дошли до сервера. Их можно отправить снова.",
+    "other": "Эти {count} треков не дошли до сервера. Их можно отправить снова."
   },
   "search.reason_other": "{title}: {message}.",
   "search.reason_other_n": {
@@ -1225,6 +1224,9 @@
   "search.sort_sources_aria": "Сортировать источники",
   "search.sort_label": "Сортировка",
   "search.no_folder_download": "Перед загрузкой выберите папку с музыкой в разделе «Настройки > Моя медиатека».",
+  "search.held_offline": "Включён режим «Только офлайн». Выключите его, чтобы скачивать.",
+  "search.held_no_connection": "Нет связи с сервером. Скачать можно будет, когда она восстановится.",
+  "search.held_connecting": "Подключение к вашей библиотеке ещё идёт. Повторите попытку чуть позже.",
   "search.searching_sources": "Поиск по источникам…",
   "search.no_results_found": "Ничего не найдено",
   "search.n_sources": {

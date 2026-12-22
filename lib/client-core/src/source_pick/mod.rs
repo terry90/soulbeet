@@ -6,10 +6,12 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use shared::download::{
-    DownloadQuery, DownloadableGroup, EnqueueStatus, QueuedDownload, SearchState,
+    DownloadProgress, DownloadQuery, DownloadableGroup, EnqueueStatus, QueuedDownload, SearchState,
 };
 use shared::failure::Failure;
-use shared::source_pick::{services_to_ask, PickView, SearchFor, SendRequest, SourcePick};
+use shared::source_pick::{
+    services_to_ask, PickView, SearchFor, SendRequest, SourcePick, Unanswered,
+};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 
@@ -20,6 +22,8 @@ pub use ffi::*;
 
 const POLL: Duration = Duration::from_millis(350);
 const LOOK: Duration = Duration::from_secs(1);
+/// Another source is ticked when its page opens. The second tap of a double tap must not send it.
+const SEEN_AFTER_MS: i64 = 400;
 
 type SendAnswer = Result<Vec<QueuedDownload>, Option<Failure>>;
 
@@ -30,7 +34,15 @@ struct Page {
     among: Vec<String>,
     /// What Transfers may call the songs that were sent.
     transfers: Vec<String>,
+    /// From when on the main button sends what the page shows.
+    seen_at_ms: i64,
     watching: bool,
+}
+
+impl Page {
+    fn waits(&self, now_ms: i64) -> bool {
+        self.pick.is_unsure() || self.pick.counts_down(now_ms)
+    }
 }
 
 /// One page. It outlives the sheet that shows it, and ends once nobody holds it.
@@ -41,10 +53,9 @@ struct Controller {
     transfers: watch::Receiver<TransferSnapshot>,
     runtime: Handle,
     listener: Box<dyn SourcePickListener>,
-}
-
-fn clock() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+    /// How far a test is ahead of the time.
+    #[cfg(test)]
+    ahead_ms: std::sync::atomic::AtomicI64,
 }
 
 impl Controller {
@@ -72,18 +83,28 @@ impl Controller {
                 query,
                 among,
                 transfers: Vec::new(),
+                seen_at_ms: 0,
                 watching: false,
             }),
             server,
             transfers,
             runtime,
             listener,
+            #[cfg(test)]
+            ahead_ms: Default::default(),
         });
         this.check_folder();
         if must_search {
             this.search(SearchFor::Page);
         }
         this
+    }
+
+    fn now(&self) -> i64 {
+        let now = chrono::Utc::now().timestamp_millis();
+        #[cfg(test)]
+        let now = now + self.ahead_ms.load(std::sync::atomic::Ordering::Relaxed);
+        now
     }
 
     fn page(&self) -> MutexGuard<'_, Page> {
@@ -93,7 +114,7 @@ impl Controller {
     }
 
     fn view(&self) -> PickView {
-        self.page().pick.view(clock())
+        self.page().pick.view(self.now())
     }
 
     /// Does `change`, then tells of it with nothing locked.
@@ -193,33 +214,53 @@ impl Controller {
         }
     }
 
-    fn whose(&self) -> SearchFor {
-        match self.view().other_source {
-            Some(_) => SearchFor::OtherSource,
-            None => SearchFor::Page,
-        }
-    }
-
     fn ask_again(self: &Arc<Self>, service: String) {
-        let whose = self.whose();
-        self.change(|page| page.pick.search_started(whose, [service.as_str()]));
+        let whose = self.change(|page| {
+            let whose = page.pick.asked_last();
+            page.pick.search_started(whose, [service.as_str()]);
+            whose
+        });
         self.ask(whose, service);
     }
 
     fn search_again(self: &Arc<Self>) {
-        let whose = self.whose();
-        self.change(|page| page.pick.search_opened(whose));
+        let whose = self.change(|page| {
+            let whose = page.pick.searches_for();
+            page.pick.search_opened(whose);
+            whose
+        });
         self.search(whose);
     }
 
     // Sending
 
+    fn download(self: &Arc<Self>) {
+        if self.now() >= self.page().seen_at_ms {
+            self.send(|pick, now, listed| pick.send_ticked(now, listed));
+        }
+    }
+
+    fn retry(self: &Arc<Self>) {
+        self.send(|pick, now, listed| pick.retry(now, listed));
+    }
+
+    fn listed(&self) -> Vec<DownloadProgress> {
+        let known = self.transfers.borrow();
+        let rows = known.cards.iter().flat_map(|card| &card.rows);
+        rows.cloned().collect()
+    }
+
     fn send(
         self: &Arc<Self>,
-        requests: impl FnOnce(&mut SourcePick, &TransferSnapshot) -> Vec<SendRequest>,
+        requests: impl FnOnce(&mut SourcePick, i64, &[DownloadProgress]) -> Vec<SendRequest>,
     ) {
-        let known = self.transfers.borrow().clone();
-        for request in self.change(|page| requests(&mut page.pick, &known)) {
+        let (now, listed) = (self.now(), self.listed());
+        let requests = self.change(|page| requests(&mut page.pick, now, &listed));
+        // Transfers may have known better, so that there was nothing left to send.
+        if requests.is_empty() {
+            self.settle();
+        }
+        for request in requests {
             // Held until the answer is there, also when the page is left meanwhile.
             let this = self.clone();
             self.runtime.spawn(async move {
@@ -227,9 +268,10 @@ impl Controller {
                     Some(server) => server.queue(&request.search_id, &request.items).await,
                     None => Err(None),
                 };
+                let now = this.now();
                 let done = this.change(|page| {
                     page.transfers.extend(transfers_of(&request, &answer));
-                    page.pick.answered(&request, answer, clock());
+                    page.pick.answered(&request, answer, now);
                     !page.pick.is_sending()
                 });
                 if done {
@@ -250,11 +292,13 @@ impl Controller {
         self.watch();
     }
 
-    /// Looks at Transfers each second, and at the clock, while a song waits for either.
+    /// Looks at Transfers and at the clock each second while a song waits for either, and asks the
+    /// server for the answers that never came.
     fn watch(self: &Arc<Self>) {
+        let now = self.now();
         {
             let mut page = self.page();
-            if page.watching || !page.pick.waits(clock()) {
+            if page.watching || !page.waits(now) {
                 return;
             }
             page.watching = true;
@@ -264,20 +308,47 @@ impl Controller {
             loop {
                 tokio::time::sleep(LOOK).await;
                 let Some(this) = this.upgrade() else { return };
-                let known = this.transfers.borrow().clone();
-                let (changed, waits) = this.change(|page| {
-                    let rows = known.cards.iter().flat_map(|card| &card.rows);
-                    let now = clock();
-                    let changed = (page.pick).compare_with_transfers(rows, known.connected, now);
-                    page.watching = page.pick.waits(now);
-                    (changed, page.watching)
-                });
-                if changed {
-                    this.settle();
-                }
-                if !waits {
+                this.look();
+                let now = this.now();
+                let mut page = this.page();
+                page.watching = page.waits(now);
+                if !page.watching {
                     return;
                 }
+            }
+        });
+    }
+
+    /// Tells of nothing unless there is news.
+    fn look(self: &Arc<Self>) {
+        let (now, listed) = (self.now(), self.listed());
+        let (is_news, asked) = {
+            let mut page = self.page();
+            let is_news = page.pick.compare_with_transfers(&listed, now);
+            (is_news, page.pick.ask(now))
+        };
+        if is_news {
+            self.listener.on_changed();
+            self.settle();
+        } else if self.page().pick.counts_down(now - LOOK.as_millis() as i64) {
+            self.listener.on_changed();
+        }
+        for asked in asked {
+            self.ask_what_became_of(asked);
+        }
+    }
+
+    fn ask_what_became_of(self: &Arc<Self>, asked: Unanswered) {
+        let (this, server) = (Arc::downgrade(self), self.server.clone());
+        self.runtime.spawn(async move {
+            let Some(server) = server else { return };
+            let Ok(states) = server.sent(&asked.search_id, &asked.files).await else {
+                return;
+            };
+            let Some(this) = this.upgrade() else { return };
+            let now = this.now();
+            if this.change(|page| page.pick.told(&asked, &states, now)) {
+                this.settle();
             }
         });
     }
@@ -285,12 +356,14 @@ impl Controller {
     // Another source
 
     fn choose_other_source(self: &Arc<Self>) {
+        let seen_at_ms = self.now() + SEEN_AFTER_MS;
         let must_search = self.change(|page| {
-            let none_found = page.pick.choose_other_source();
-            if none_found {
+            page.seen_at_ms = seen_at_ms;
+            let must_search = page.pick.choose_other_source();
+            if must_search {
                 page.pick.search_opened(SearchFor::OtherSource);
             }
-            none_found
+            must_search
         });
         if must_search {
             self.search(SearchFor::OtherSource);

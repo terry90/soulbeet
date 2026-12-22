@@ -13,11 +13,16 @@ pub struct PickView {
     pub left_out: Option<LeftOut>,
     /// How many sources were found, also those a filter hides.
     pub sources: usize,
+    /// The names of the services this was asked of, so that room can be kept for any of them.
+    pub asked: Vec<String>,
     pub unavailable: Vec<Service>,
     pub filters: Filters,
     pub cards: Vec<PickCard>,
     /// An answer is awaited: nothing can be ticked or sent.
     pub sending: bool,
+    /// Songs were sent and are not all queued yet, or not told of. Such a page is kept when it is
+    /// put away, as it knows what must not be sent again.
+    pub has_open_songs: bool,
     pub bar: PickBar,
 }
 

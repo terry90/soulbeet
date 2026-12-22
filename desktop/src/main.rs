@@ -512,12 +512,8 @@ fn DesktopShell() -> Element {
 
                     div {
                         class: "absolute right-[24px] w-[384px] z-40",
-                        // Above the bar of the page, which is only there with the page.
-                        style: if active_section == StudioNavSection::Search {
-                            "bottom: {picks.pick.bar_height() + 16.0}px"
-                        } else {
-                            "bottom: 16px"
-                        },
+                        // Above the bar of the page, which has no height without the page.
+                        style: "bottom: {picks.pick.bar_height() + 16.0}px",
                         PickNoticeCard {
                             notice: picks.notice,
                             on_view_transfers: move |_| source_picks::open_transfers(studio),

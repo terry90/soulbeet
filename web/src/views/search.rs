@@ -30,20 +30,20 @@ use soulbeet_i18n::{use_i18n, Translator};
 #[cfg(test)]
 use soulbeet_i18n::Locale;
 use ui::{
-    friendly_error, restore_focus_to_trigger, use_pick_notice, use_player, use_system_health,
-    AcquireStageBadge, ArtFallbackKind, AutoDownloadSignal, CoverImage, DownloadIcon,
-    DownloadOptions, DownloadRowState, FallbackToast, FallbackToastData, IconCheck,
-    IconChevronLeft, IconDisc3, IconDownload, IconLoader, IconMoreHorizontal, IconMusic, IconPlay,
-    IconRefreshCw, IconSearch, IconSlidersHorizontal, IconSparkles, IconWifiOff, IconX,
-    MenuTriggerRef, PickMessage, PickNoticeCard, PlayerTrack, SearchPrefill, SearchReset,
-    StudioMenu, SystemStatus, TrackIndex, TrackRow, TrackRowState,
+    friendly_error, restore_focus_to_trigger, use_player, use_system_health, AcquireStageBadge,
+    ArtFallbackKind, AutoDownloadSignal, CoverImage, DownloadIcon, DownloadOptions,
+    DownloadRowState, FallbackToast, FallbackToastData, IconCheck, IconChevronLeft, IconDisc3,
+    IconDownload, IconLoader, IconMoreHorizontal, IconMusic, IconPlay, IconRefreshCw, IconSearch,
+    IconSlidersHorizontal, IconSparkles, IconWifiOff, IconX, MenuTriggerRef, PickMessage,
+    PickNoticeCard, PlayerTrack, SearchPrefill, SearchReset, StudioMenu, SystemStatus, TrackIndex,
+    TrackRow, TrackRowState,
 };
 
 use crate::auth::use_auth;
 use crate::navidrome_web::{
     fetch_album_tracks, search_navidrome, NavidromeSearchHits, SubsonicAlbumSummary,
 };
-use crate::source_picks::{use_download_options, use_is_connected};
+use crate::source_picks::{SourcePicks, NOTICES};
 use crate::web_player::{acquire_key, use_studio, AcquireTrackState, ManualChoiceModalState};
 use crate::Route;
 
@@ -595,15 +595,19 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     let search_reset = try_use_context::<SearchReset>();
     let search_prefill = try_use_context::<SearchPrefill>();
     let auto_dl = try_use_context::<AutoDownloadSignal>();
+    let picks = use_context::<SourcePicks>();
+    let (sources, direct_sources) = (picks.album, picks.direct);
+    let left_open = use_hook(|| picks.left_open(&query));
+    let shown = left_open.as_ref().unwrap_or(&query);
 
-    let initial_q = query.q.clone().unwrap_or_default();
-    let initial_tab = query
+    let initial_q = shown.q.clone().unwrap_or_default();
+    let initial_tab = shown
         .tab
         .as_deref()
         .and_then(SearchFilter::from_slug)
         .unwrap_or(SearchFilter::All);
-    let initial_direct = query.mode.as_deref() == Some("direct");
-    let initial_scope = if query.scope.as_deref() == Some("files") {
+    let initial_direct = shown.mode.as_deref() == Some("direct");
+    let initial_scope = if shown.scope.as_deref() == Some("files") {
         DirectSearchScope::Files
     } else {
         DirectSearchScope::Folders
@@ -646,15 +650,24 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     let mut direct_mode = use_signal(move || initial_direct);
     let mut direct_scope = use_signal(move || initial_scope);
     let mut direct_results_scope = use_signal(move || initial_scope);
-    let mut direct_selected_backends = use_signal::<HashSet<String>>(HashSet::new);
-    let mut direct_backends_initialized = use_signal(|| false);
+    let mut direct_selected_backends = picks.direct_services;
+    let mut direct_backends_initialized = use_signal(move || {
+        direct_sources.is_open_now() && !direct_selected_backends.peek().is_empty()
+    });
     let mut direct_error = use_signal(String::new);
 
-    let queued_notice = use_pick_notice();
-    let on_queued = use_callback(move |message| queued_notice.show(message));
-    let sources = use_download_options(false, on_queued);
-    let direct_sources = use_download_options(true, on_queued);
-    let is_connected = use_is_connected();
+    let queued_notice = picks.notice;
+    use_effect(move || {
+        let asked = search().trim().to_string();
+        let is_direct = direct_mode();
+        picks.remember_search(SearchRouteQuery {
+            q: (!asked.is_empty()).then_some(asked),
+            tab: Some(filter_tab().as_slug().to_string()),
+            mode: is_direct.then(|| "direct".to_string()),
+            scope: (is_direct && direct_results_scope() == DirectSearchScope::Files)
+                .then(|| "files".to_string()),
+        });
+    });
 
     // Fetch user's single library folder
     use_future(move || async move {
@@ -774,6 +787,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                     all_queued: true,
                     detail,
                     transfers: true,
+                    opened_for: None,
                 });
             }
             spawn(async move {
@@ -808,6 +822,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                     all_queued: true,
                     detail: None,
                     transfers: true,
+                    opened_for: None,
                 });
             }
             spawn(async move {
@@ -1142,10 +1157,24 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     // Hydrate Search state from URL query params (supports direct deep links and Back/Forward).
     let mut last_applied_route_query = use_signal(|| None::<SearchRouteQuery>);
     use_effect(use_reactive(&query, move |incoming_q| {
-        if last_applied_route_query.peek().as_ref() == Some(&incoming_q) {
+        let applied = last_applied_route_query.peek().clone();
+        if applied.as_ref() == Some(&incoming_q) {
             return;
         }
         last_applied_route_query.set(Some(incoming_q.clone()));
+        // A page of sources that is open stays, with its search around it, until another is asked.
+        let left_open = match applied {
+            None => left_open.clone(),
+            Some(_) if sources.is_open_now() => picks.left_open(&incoming_q),
+            Some(_) => None,
+        };
+        if left_open.is_none() {
+            sources.close();
+            if applied.is_none() {
+                direct_sources.close();
+            }
+        }
+        let incoming_q = left_open.unwrap_or(incoming_q);
         close_detail();
 
         let next_tab = incoming_q
@@ -1706,7 +1735,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
             if sources.is_open() {
                 DownloadOptions {
                     pick: sources,
-                    connected: is_connected,
+                    held: (picks.held)(),
                     on_view_transfers: move |_| studio.open_downloads_drawer(),
                 }
             } else {
@@ -2063,7 +2092,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                 DirectSearchScope::Folders => t.search_direct_folder_hint(),
                                 DirectSearchScope::Files => t.search_direct_file_hint(),
                             },
-                            connected: is_connected,
+                            held: (picks.held)(),
                             on_view_transfers: move |_| studio.open_downloads_drawer(),
                         }
                     } else {
@@ -3430,9 +3459,8 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                 || !fallback_toasts.read().is_empty()
             {
                 div {
-                    // 16 px above the player and above the bar of the page, where it has one.
                     style: "--page-bar: {sources.bar_height() + direct_sources.bar_height()}px",
-                    class: "fixed [--player:123.5px] sm:[--player:156px] md:[--player:143px] lg:[--player:85px] bottom-[calc(16px+var(--player)+var(--page-bar)+env(safe-area-inset-bottom,0px))] inset-x-[14px] sm:inset-x-auto sm:right-[calc(1.25rem+env(safe-area-inset-right,0px))] flex flex-col-reverse gap-2 z-40 w-auto sm:w-80 md:w-96 max-w-[calc(100vw-1.5rem)]",
+                    class: NOTICES,
                     if let Some(err_notice) = auto_download_error.read().clone() {
                         div {
                             role: "alert",

@@ -6777,7 +6777,7 @@ impl DesktopStudio {
             }
             match result {
                 Ok(_) => {
-                    studio.show_album_queued(&album);
+                    studio.show_album_queued(album_key);
                     studio.notices.show(format!(
                         "Queued \"{}\" in Activity",
                         album.title
@@ -6796,8 +6796,7 @@ impl DesktopStudio {
     }
 
     /// The button of the album says for a moment that it is queued.
-    pub fn show_album_queued(&mut self, album: &RemoteCatalogAlbum) {
-        let album_key = remote_album_download_key(album);
+    pub fn show_album_queued(&mut self, album_key: String) {
         let queued = RemoteAlbumDownloadState::Queued {
             since: Instant::now(),
         };
@@ -10590,14 +10589,18 @@ pub fn acquired_track_matches(
 
 /// Stable key for tracking per-album download state in Desktop Search.
 pub fn remote_album_download_key(album: &RemoteCatalogAlbum) -> String {
-    let trimmed_id = album.id.trim();
+    album_download_key(&album.id, &album.artist, &album.title)
+}
+
+pub fn album_download_key(id: &str, artist: &str, title: &str) -> String {
+    let trimmed_id = id.trim();
     if !trimmed_id.is_empty() {
         return trimmed_id.to_lowercase();
     }
     format!(
         "{}::{}",
-        album.artist.trim().to_lowercase(),
-        album.title.trim().to_lowercase()
+        artist.trim().to_lowercase(),
+        title.trim().to_lowercase()
     )
 }
 

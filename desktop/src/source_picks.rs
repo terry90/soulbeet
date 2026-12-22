@@ -4,27 +4,24 @@ use client_core::models::RemoteCatalogAlbum;
 use client_core::sources::SourcesClient;
 use dioxus::prelude::*;
 use shared::download::DownloadQuery;
-use shared::source_pick::SendRequest;
+use shared::source_pick::{SendRequest, Unanswered};
 use ui::{
-    use_pick_notice, use_source_pick, Pending, PickHandle, PickMessage, PickNotice, PickServer,
-    StudioNavSection, Transfers,
+    use_pick_held, use_pick_notice, use_player, use_source_pick, Pending, PickHandle, PickHeld,
+    PickMessage, PickNotice, PickServer, StudioNavSection,
 };
 
-use crate::desktop_state::{use_desktop_studio, DesktopStudio};
+use crate::desktop_state::{album_download_key, use_desktop_studio, DesktopStudio};
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct SourcePicks {
     pub pick: PickHandle,
     pub notice: PickNotice,
-    /// What the page was opened for.
-    album: Signal<Option<RemoteCatalogAlbum>>,
+    pub held: Memo<Option<PickHeld>>,
 }
 
 impl SourcePicks {
     pub fn open_album(self, album: RemoteCatalogAlbum) {
         let query = DownloadQuery::new(Vec::new()).album((&album).into());
-        let mut opened_for = self.album;
-        opened_for.set(Some(album));
         self.pick.open(query, Vec::new());
     }
 }
@@ -32,23 +29,31 @@ impl SourcePicks {
 /// Belongs to the shell, so the page is as it was left when Search is shown again.
 pub fn use_source_picks() -> SourcePicks {
     let mut studio = use_desktop_studio();
+    let player = use_player();
     let notice = use_pick_notice();
-    let album = use_signal(|| None::<RemoteCatalogAlbum>);
     let server = pick_server(studio);
     let on_message = use_callback(move |message: PickMessage| {
         if message.all_queued {
-            if let Some(album) = album.peek().as_ref() {
-                studio.show_album_queued(album);
+            let query = message.opened_for.as_ref();
+            if let Some(album) = query.and_then(|query| query.album.as_ref()) {
+                let key = album_download_key(&album.id, &album.artist, &album.title);
+                studio.show_album_queued(key);
             }
         }
         notice.show(message);
     });
     let pick = use_source_pick(server, false, on_message);
-    use_context_provider(|| SourcePicks {
-        pick,
-        notice,
-        album,
-    })
+    let held = use_pick_held(
+        move || player.offline_only(),
+        move || studio.transfers_snapshot.read().connected,
+    );
+    // The pages of one server mean nothing to another.
+    let address = use_memo(move || studio.config.read().soulbeet_base_url.clone());
+    use_effect(move || {
+        address.read();
+        pick.forget();
+    });
+    use_context_provider(|| SourcePicks { pick, notice, held })
 }
 
 pub fn open_transfers(mut studio: DesktopStudio) {
@@ -106,14 +111,15 @@ fn pick_server(studio: DesktopStudio) -> PickServer {
                 sources.queue(&request.search_id, &request.items).await
             })
         }),
+        sent: use_callback(move |asked: Unanswered| -> Pending<_> {
+            Box::pin(ask(studio, |sources| async move {
+                sources.sent(&asked.search_id, &asked.files).await
+            }))
+        }),
         transfers: use_callback(move |()| {
             let snapshot = studio.transfers_snapshot.peek();
-            Transfers {
-                rows: (snapshot.cards.iter())
-                    .flat_map(|card| card.rows.iter().cloned())
-                    .collect(),
-                loaded: snapshot.connected,
-            }
+            let rows = snapshot.cards.iter().flat_map(|card| card.rows.iter());
+            rows.cloned().collect()
         }),
     }
 }
