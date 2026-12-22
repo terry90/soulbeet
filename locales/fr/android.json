@@ -805,6 +805,7 @@
   "android_share_dir_sent": "Envoyés",
   "android_share_loading_history": "Chargement de l'historique...",
   "android_share_empty_all": "Aucun titre partagé pour l'instant",
+  "android_share_empty_all_hint": "Touchez Partager sur un titre ou un album pour l'envoyer à un autre membre du foyer.",
   "android_share_empty_received": "Aucun partage reçu pour l'instant",
   "android_share_empty_sent": "Aucun partage envoyé pour l'instant",
   "android_share_preview_cd": "Aperçu de la musique partagée",

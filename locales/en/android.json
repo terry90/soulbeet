@@ -805,6 +805,7 @@
   "android_share_dir_sent": "Sent",
   "android_share_loading_history": "Loading share history...",
   "android_share_empty_all": "No shared tracks yet",
+  "android_share_empty_all_hint": "Tap Share on a track or album to share it with someone in your household.",
   "android_share_empty_received": "No received shares yet",
   "android_share_empty_sent": "No sent shares yet",
   "android_share_preview_cd": "Preview shared music",
