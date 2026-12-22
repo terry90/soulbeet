@@ -1161,6 +1161,7 @@ mod tests {
             batch.needs_decision_units = of(&[Item::NeedsDecision]);
             batch.failed_units = of(&[Item::Failed]);
             batch.imported_units = of(&[Item::Imported]);
+            batch.skipped_units = of(&[Item::Dismissed]);
             batch.completed_units = batch.total_units - of(&[Item::Pending, Item::Importing]);
             batch.updated_at = now;
         }
@@ -1227,8 +1228,12 @@ mod tests {
                     self.count(&batch);
                     ImportAnswer::Batch(Box::new(self.batch(&batch).clone()))
                 }
-                ImportCall::Resolve { item, .. } => {
-                    self.ends(item, Item::Imported);
+                ImportCall::Resolve { item, action } => {
+                    let status = match action {
+                        LibraryImportResolveAction::Dismiss => Item::Dismissed,
+                        _ => Item::Imported,
+                    };
+                    self.ends(item, status);
                     let batch = self.item(item).batch_id.clone();
                     self.detail(&batch, None, (0, 50))
                 }
@@ -1385,6 +1390,21 @@ mod tests {
         }
         assert_eq!(list.open_songs(), 0);
         assert_eq!(list.view(0).cards[0].imported, 3);
+    }
+
+    #[test]
+    fn a_song_taken_off_the_list_is_marked_and_never_imported() {
+        let mut server = Server::new(&songs(0, 1));
+        let mut list = open_page(&mut server);
+        let request = (list.remove("one", "one-0", SETTLES_MS)).expect("a request");
+        let item = "one-0".to_string();
+        let action = LibraryImportResolveAction::Dismiss;
+        assert_eq!(request.call, ImportCall::Resolve { item, action });
+        let answer = server.answer(&request.call);
+        assert_eq!(list.answer(&request, Ok(answer), SETTLES_MS), Ok(()));
+        let card = &list.view(SETTLES_MS).cards[0];
+        assert_eq!((card.imported, card.skipped), (0, 1));
+        assert_eq!(list.open_songs(), 0);
     }
 
     #[test]

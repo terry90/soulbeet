@@ -1233,12 +1233,13 @@ async fn a_new_language_tells_the_listener_of_the_imports_again() {
         .await
         .unwrap();
     let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
-    let mut next =
-        async || tokio::time::timeout(std::time::Duration::from_secs(10), told.recv()).await;
+    let mut within =
+        async |secs| tokio::time::timeout(std::time::Duration::from_secs(secs), told.recv()).await;
     handle.set_library_imports_listener(Some(Box::new(Told(tell))));
-    next().await.expect("told what there is").unwrap();
+    within(10).await.expect("told what there is").unwrap();
     handle.set_active_locale("de".into());
-    next().await.expect("told again").unwrap();
+    // After 5 s it tells by itself that the list is late.
+    within(2).await.expect("told again").unwrap();
 }
 
 #[tokio::test]
