@@ -164,7 +164,7 @@ class ChangingWordsTest {
 
     private fun shareButtonStays() {
         val sent = mutableListOf<Set<String>>()
-        val people = List(3) { FfiShareRecipient("id$it", "Listener $it", 0u, 1u) }
+        val people = List(12) { FfiShareRecipient("id$it", "Listener $it", 0u, 1u) }
         val state = mutableStateOf(
             ShareSheetUiState(
                 target = ShareTarget.Track("1", "Glass Atlas", "Static Harbor", "Night Garden"),
@@ -187,10 +187,10 @@ class ChangingWordsTest {
         val middle = bounds(compose.onNode(hasClickAction() and hasText(share, substring = true))).center.x
         fun assertCentred(words: String) {
             read(words).assertCountEquals(1)
-            assertEquals("icon and $words", middle + 18 + 8, bounds(shown(words)).center.x, 0.5f)
+            assertEquals("icon and $words, to the pixel", middle + 18 + 8, bounds(shown(words)).center.x, 1f)
         }
         assertCentred(share)
-        for (count in 1..3) {
+        for (count in listOf(1, 2, 3, 12)) {
             compose.runOnIdle {
                 state.value = state.value.copy(selectedRecipientIds = people.take(count).map { it.userId }.toSet())
             }

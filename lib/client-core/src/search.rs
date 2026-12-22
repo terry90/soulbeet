@@ -368,23 +368,9 @@ impl SearchEngine {
             .as_deref()
             .ok_or(CoreError::NotConfigured("soulbeet_base_url"))?;
         let url = format!("{}/api/download/album", base.trim_end_matches('/'));
-        let wire_album = WireAlbum {
-            id: album.id.clone(),
-            title: album.title.clone(),
-            artist: album.artist.clone(),
-            release_date: album.release_date.clone(),
-            mbid: album.mbid.clone(),
-            cover_url: album.cover_url.clone(),
-            release_types: if album.release_types.is_empty() {
-                None
-            } else {
-                Some(album.release_types.clone())
-            },
-            first_release_date: None,
-        };
         let mut req = self.http.post(&url).json(&json!({
             "req": {
-                "album": wire_album,
+                "album": WireAlbum::from(album),
                 "folder_id": Value::Null,
             }
         }));
@@ -693,6 +679,21 @@ fn convert_album(a: CatalogAlbum) -> RemoteCatalogAlbum {
         release_types: a.release_types.unwrap_or_default(),
         track_count: a.track_count,
         provider: a.provider.as_str().to_string(),
+    }
+}
+
+impl From<&RemoteCatalogAlbum> for WireAlbum {
+    fn from(album: &RemoteCatalogAlbum) -> Self {
+        Self {
+            id: album.id.clone(),
+            title: album.title.clone(),
+            artist: album.artist.clone(),
+            release_date: album.release_date.clone(),
+            mbid: album.mbid.clone(),
+            cover_url: album.cover_url.clone(),
+            release_types: (!album.release_types.is_empty()).then(|| album.release_types.clone()),
+            first_release_date: None,
+        }
     }
 }
 

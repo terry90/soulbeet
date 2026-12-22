@@ -1,12 +1,20 @@
 //! Expandable on-demand job decision audit trail and diagnostics panel.
-//! Lazy-fetches `api::get_job_diagnostics` only when expanded (zero extra requests when closed).
+//! Loads only when expanded (zero extra requests when closed).
+
+use std::future::Future;
+use std::pin::Pin;
 
 use dioxus::prelude::*;
 use shared::download::{DiagnosticAttempt, DiagnosticEvent, JobDiagnostics, SearchStats};
 use shared::failure::{Failure, RetryAdvice, Stage};
 use soulbeet_i18n::{use_i18n, Translator};
 
-use crate::{friendly_error, Auth, Disclosure, IconLoader};
+use super::call_with_auth;
+use crate::{friendly_error, friendly_failure_message, Auth, Disclosure, IconLoader};
+
+/// Asks for what the server recorded about the job with this id.
+pub type DiagnosticsLoader =
+    Callback<String, Pin<Box<dyn Future<Output = Result<JobDiagnostics, String>>>>>;
 
 fn reason_label(t: Translator, reason: &str) -> &str {
     match reason {
@@ -136,7 +144,17 @@ struct Diagnostics {
     fetch: Callback<()>,
 }
 
-fn use_diagnostics(job_id: &str) -> Diagnostics {
+fn use_diagnostics(job_id: &str, load: Option<DiagnosticsLoader>) -> Diagnostics {
+    let auth = try_use_context::<Auth>();
+    let from_page = use_callback(
+        move |job_id: String| -> Pin<Box<dyn Future<Output = Result<JobDiagnostics, String>>>> {
+            Box::pin(async move {
+                let answer = call_with_auth(auth, api::get_job_diagnostics(job_id)).await;
+                answer.map_err(|error| friendly_error(&error))
+            })
+        },
+    );
+    let load = load.unwrap_or(from_page);
     let mut current_job_id = use_signal(|| job_id.to_string());
     let mut loading = use_signal(|| false);
     let mut data = use_signal(|| None::<JobDiagnostics>);
@@ -151,7 +169,6 @@ fn use_diagnostics(job_id: &str) -> Diagnostics {
         }
     }));
 
-    let auth_ctx = try_use_context::<Auth>();
     let fetch = use_callback(move |()| {
         if *loading.peek() {
             return;
@@ -159,17 +176,15 @@ fn use_diagnostics(job_id: &str) -> Diagnostics {
         loading.set(true);
         error.set(None);
         let jid = current_job_id.peek().clone();
+        let answer = load.call(jid.clone());
         spawn(async move {
-            let result = match auth_ctx {
-                Some(auth) => auth.call(api::get_job_diagnostics(jid.clone())).await,
-                None => api::get_job_diagnostics(jid.clone()).await,
-            };
+            let result = answer.await;
             if *current_job_id.peek() != jid {
                 return;
             }
             match result {
                 Ok(diag) => data.set(Some(diag)),
-                Err(e) => error.set(Some(friendly_error(&e))),
+                Err(reason) => error.set(Some(reason)),
             }
             loading.set(false);
         });
@@ -198,7 +213,9 @@ fn DiagnosticsContent(
     } = diagnostics;
     rsx! {
         if loading() && data.read().is_none() {
-            div { class: "flex items-center gap-2 text-[12px] text-beet-text-secondary tabular-nums-mono",
+            div {
+                role: "status",
+                class: "flex items-center gap-2 text-[12px] text-beet-text-secondary tabular-nums-mono",
                 IconLoader { size: 14 }
                 span { "{t.downloads_diag_loading()}" }
             }
@@ -214,8 +231,12 @@ fn DiagnosticsContent(
 
 /// The diagnostics of a job, asked for as soon as they are shown.
 #[component]
-pub(super) fn JobDiagnosticsSection(job_id: String, said: Vec<String>) -> Element {
-    let diagnostics = use_diagnostics(&job_id);
+pub(super) fn JobDiagnosticsSection(
+    job_id: String,
+    said: Vec<String>,
+    load: Option<DiagnosticsLoader>,
+) -> Element {
+    let diagnostics = use_diagnostics(&job_id, load);
     use_effect(move || diagnostics.fetch.call(()));
     rsx! { DiagnosticsContent { diagnostics, said } }
 }
@@ -228,7 +249,7 @@ pub fn JobDiagnosticsPanel(
 ) -> Element {
     let t = use_i18n();
     let mut open = use_signal(|| false);
-    let diagnostics = use_diagnostics(&job_id);
+    let diagnostics = use_diagnostics(&job_id, None);
     let Diagnostics {
         loading,
         data,
@@ -302,10 +323,7 @@ fn DiagnosticsBody(diag: JobDiagnostics, said: Vec<String>) -> Element {
         div { class: "space-y-3",
             // 1. Plain-language failure summary
             if let Some(ref failure) = diag.failure {
-                FailureSummary {
-                    failure: failure.clone(),
-                    is_said: said.contains(&failure.message),
-                }
+                FailureSummary { failure: failure.clone(), said }
             }
 
             // 2. Tried sources / attempts
@@ -337,8 +355,9 @@ fn DiagnosticsBody(diag: JobDiagnostics, said: Vec<String>) -> Element {
 }
 
 #[component]
-fn FailureSummary(failure: Failure, is_said: bool) -> Element {
+fn FailureSummary(failure: Failure, said: Vec<String>) -> Element {
     let t = use_i18n();
+    let reason = friendly_failure_message(&failure, t);
     let stage = stage_label(t, failure.stage);
     let advice = retry_advice_label(t, failure.retry);
     rsx! {
@@ -354,9 +373,9 @@ fn FailureSummary(failure: Failure, is_said: bool) -> Element {
                     "· {advice}"
                 }
             }
-            if !is_said {
+            if !said.iter().any(|line| line.ends_with(&reason)) {
                 p { class: "text-[12px] text-beet-crimson-text leading-relaxed break-words",
-                    "{failure.message}"
+                    "{reason}"
                 }
             }
             if let Some(ref action) = failure.user_action {
@@ -636,9 +655,35 @@ mod tests {
         assert!(html.contains("peer_alpha"), "{html}");
         assert!(html.contains("25s"), "{html}");
         assert!(html.contains(message), "{html}");
-        // The details dialog says it above.
-        let html = body(vec![message.to_string()]);
-        assert!(!html.contains(message), "{html}");
-        assert!(html.contains("Try another source"), "{html}");
+        // The details dialog says it above, under the name of its song in an album.
+        for said in [message.to_string(), format!("Cold Frame: {message}")] {
+            let html = body(vec![said]);
+            assert!(!html.contains(message), "{html}");
+            assert!(html.contains("Try another source"), "{html}");
+        }
+    }
+
+    #[test]
+    fn a_reason_is_said_once_and_in_the_language_of_the_listener() {
+        let german = "Zeitüberschreitung bei der Dateiübertragung.";
+        let failure = Failure::new(
+            FailureCode::TransferTimedOut,
+            Stage::Transfer,
+            RetryAdvice::OtherSource,
+            "Peer stopped responding",
+        );
+        for (said, times) in [(vec![], 1), (vec![german.to_string()], 0)] {
+            let mut dom = VirtualDom::new_with_props(
+                |(failure, said): (Failure, Vec<String>)| {
+                    use_context_provider(|| Signal::new(soulbeet_i18n::Locale::De));
+                    rsx! { FailureSummary { failure, said } }
+                },
+                (failure.clone(), said),
+            );
+            dom.rebuild_in_place();
+            let html = dioxus_ssr::render(&dom);
+            assert_eq!(html.matches(german).count(), times, "{html}");
+            assert!(!html.contains("Peer stopped"), "{html}");
+        }
     }
 }

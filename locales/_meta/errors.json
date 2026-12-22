@@ -48,7 +48,14 @@
   "errors.invalid_credentials": {
     "slot": "error_banner",
     "max_chars": 64,
-    "context": "Login form error message for bad credentials"
+    "context": "Login form error message for bad credentials",
+    "android": "app"
+  },
+  "errors.sso_failed": {
+    "slot": "error_banner",
+    "max_chars": 104,
+    "context": "Sign-in screens when single sign-on failed for a reason the listener cannot fix",
+    "android": "app"
   },
   "errors.oauth.unknown_app": {
     "slot": "oauth_error",
@@ -80,7 +87,83 @@
     "context": "FailureCode::SlskdTooOld localized message",
     "protected_terms": [
       "slskd"
-    ]
+    ],
+    "android": "app"
+  },
+  "errors.code.invalid_input": {
+    "slot": "error_detail",
+    "context": "FailureCode::InvalidInput localized message",
+    "android": "app"
+  },
+  "errors.code.unknown_handle": {
+    "slot": "error_detail",
+    "context": "FailureCode::UnknownHandle localized message",
+    "android": "app"
+  },
+  "errors.code.expired_handle": {
+    "slot": "error_detail",
+    "context": "FailureCode::ExpiredHandle localized message",
+    "android": "app"
+  },
+  "errors.code.permission_not_granted": {
+    "slot": "error_detail",
+    "context": "FailureCode::PermissionNotGranted localized message",
+    "android": "app"
+  },
+  "errors.code.folder_required": {
+    "slot": "error_detail",
+    "context": "FailureCode::FolderRequired localized message",
+    "android": "app"
+  },
+  "errors.code.rate_limited": {
+    "slot": "error_detail",
+    "context": "FailureCode::RateLimited localized message",
+    "android": "app"
+  },
+  "errors.code.backend_not_configured": {
+    "slot": "error_detail",
+    "context": "FailureCode::BackendNotConfigured localized message",
+    "android": "app"
+  },
+  "errors.code.backend_unreachable": {
+    "slot": "error_detail",
+    "context": "FailureCode::BackendUnreachable localized message",
+    "android": "app"
+  },
+  "errors.code.backend_response_unreadable": {
+    "slot": "error_detail",
+    "context": "FailureCode::BackendResponseUnreadable localized message",
+    "android": "app"
+  },
+  "errors.code.settings_unreadable": {
+    "slot": "error_detail",
+    "context": "FailureCode::SettingsUnreadable localized message",
+    "android": "app"
+  },
+  "errors.code.search_lost": {
+    "slot": "error_detail",
+    "context": "FailureCode::SearchLost localized message",
+    "android": "app"
+  },
+  "errors.code.already_in_flight_other_user": {
+    "slot": "error_detail",
+    "context": "FailureCode::AlreadyInFlightOtherUser localized message",
+    "android": "app"
+  },
+  "errors.code.already_in_flight_other_folder": {
+    "slot": "error_detail",
+    "context": "FailureCode::AlreadyInFlightOtherFolder localized message",
+    "android": "app"
+  },
+  "errors.code.enqueue_failed": {
+    "slot": "error_detail",
+    "context": "FailureCode::EnqueueFailed localized message",
+    "android": "app"
+  },
+  "errors.code.import_target_unwritable": {
+    "slot": "error_detail",
+    "context": "FailureCode::ImportTargetUnwritable localized message",
+    "android": "app"
   },
   "errors.code.navidrome_unreachable": {
     "slot": "error_detail",

@@ -1,0 +1,367 @@
+use std::collections::VecDeque;
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde_json::{json, Value};
+use shared::download::DownloadProgress;
+use shared::transfers::transfer_cards;
+use tokio::sync::{mpsc, RwLock};
+
+use super::*;
+use crate::ffi::FfiAcquireChoiceCandidate;
+
+/// What the server is asked, and what it says to each request for songs.
+#[derive(Clone, Default)]
+struct Server {
+    asked: Arc<Mutex<Vec<String>>>,
+    sent: Arc<Mutex<Vec<Vec<String>>>>,
+    says: Arc<Mutex<VecDeque<Value>>>,
+}
+
+struct Told(mpsc::UnboundedSender<Option<FfiPickQueued>>);
+
+impl SourcePickListener for Told {
+    fn on_changed(&self) {}
+
+    fn on_answered(&self, queued: Option<FfiPickQueued>) {
+        let _ = self.0.send(queued);
+    }
+}
+
+const SONGS: [&str; 3] = ["Tidal Memory", "Rust and Salt", "Lighthouse Arithmetic"];
+
+fn item(service: &str, title: &str) -> Value {
+    json!({
+        "id": format!("{service}/{title}.flac"), "backend": service, "source": format!("{service}_peer"),
+        "title": title, "artist": "Static Harbor", "album": "Driftwood Codes", "size": 1000,
+        "duration": 200, "quality": "FLAC", "quality_score": 1.0,
+    })
+}
+
+fn group(service: &str) -> Value {
+    json!({
+        "source": format!("{service}_peer"), "group_id": service, "title": "Driftwood Codes",
+        "artist": "Static Harbor", "item_count": 3, "expected_count": 3, "total_size": 3000,
+        "quality": "FLAC", "score": if service == "slskd" { 0.9 } else { 0.8 },
+        "items": SONGS.map(|title| item(service, title)),
+    })
+}
+
+fn refused(code: &str, retry: &str) -> Value {
+    json!({ "Failed": {
+        "code": code, "stage": "enqueue", "message": "as the server says", "cause": null,
+        "retry": retry, "retry_after_seconds": null, "user_action": null,
+    } })
+}
+
+impl Server {
+    fn routes(self) -> Router {
+        Router::new()
+            .route(
+                "/api/backends/enabled",
+                get(|| async { Json(json!([{ "id": "slskd" }, { "id": "archive" }])) }),
+            )
+            .route("/api/settings", get(|| async { Json(json!({})) }))
+            .route("/api/folder", get(|| async { Json(json!({ "id": "f" })) }))
+            .route("/api/download/search/start", post(Self::start))
+            .route("/api/download/search/poll", post(Self::poll))
+            .route("/api/downloads/queue", post(Self::queue))
+            .with_state(self)
+    }
+
+    async fn start(State(server): State<Self>, Json(body): Json<Value>) -> Json<Value> {
+        let service = body["data"]["backend"].as_str().unwrap().to_string();
+        server.asked.lock().unwrap().push(service.clone());
+        Json(json!(service))
+    }
+
+    async fn poll(Json(body): Json<Value>) -> Json<Value> {
+        let service = body["input"]["search_id"].as_str().unwrap();
+        Json(json!({
+            "search_id": service, "groups": [group(service)], "has_more": false, "state": "Completed",
+        }))
+    }
+
+    async fn queue(State(server): State<Self>, Json(body): Json<Value>) -> Response {
+        let items = body["req"]["items"].as_array().unwrap().clone();
+        let ids = items
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_string());
+        server.sent.lock().unwrap().push(ids.collect());
+        let Some(says) = server.says.lock().unwrap().pop_front() else {
+            return StatusCode::BAD_GATEWAY.into_response();
+        };
+        let lines = items
+            .iter()
+            .zip(says.as_array().unwrap())
+            .map(|(item, status)| {
+                json!({
+                    "id": format!("transfer of {}", item["title"].as_str().unwrap()),
+                    "source": item["source"], "item": item["id"], "size": 1000, "status": status,
+                })
+            });
+        Json(Value::from(lines.collect::<Vec<_>>())).into_response()
+    }
+
+    fn says(&self, answers: Value) {
+        self.says.lock().unwrap().push_back(answers);
+    }
+
+    fn sent(&self) -> Vec<Vec<String>> {
+        self.sent.lock().unwrap().clone()
+    }
+
+    fn asked(&self) -> Vec<String> {
+        let mut asked = self.asked.lock().unwrap().clone();
+        asked.sort();
+        asked
+    }
+}
+
+struct Opened {
+    page: Arc<Controller>,
+    server: Server,
+    told: mpsc::UnboundedReceiver<Option<FfiPickQueued>>,
+    transfers: watch::Sender<TransferSnapshot>,
+}
+
+async fn open(found: Option<(String, Vec<DownloadableGroup>)>, among: &[&str]) -> Opened {
+    let server = Server::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let routes = server.clone().routes();
+    tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let client = SourcesClient::new(
+        crate::test_http_client(),
+        Some(base),
+        Arc::new(RwLock::new(None)),
+    );
+    let (transfers, known) = watch::channel(TransferSnapshot::default());
+    let (tell, told) = mpsc::unbounded_channel();
+    let page = Controller::open(
+        FfiPickTarget::Album {
+            id: "deezer:album:1".into(),
+            title: "Driftwood Codes".into(),
+            artist: "Static Harbor".into(),
+        }
+        .into(),
+        found,
+        among.iter().map(|id| id.to_string()).collect(),
+        Some(client),
+        known,
+        Handle::current(),
+        Box::new(Told(tell)),
+    );
+    Opened {
+        page,
+        server,
+        told,
+        transfers,
+    }
+}
+
+impl Opened {
+    /// Waits until the page is as `is` wants it.
+    async fn until(&self, is: impl Fn(&FfiPickView) -> bool) -> FfiPickView {
+        for _ in 0..500 {
+            let view = FfiPickView::from(self.page.view());
+            if is(&view) {
+                return view;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("still {:#?}", self.page.view());
+    }
+
+    async fn searched(&self) -> FfiPickView {
+        self.until(|view| !view.searching && view.sources > 0).await
+    }
+
+    fn send_all_of(&self, card: &str) {
+        self.page.change(|page| page.pick.toggle_all(card));
+        self.page.send(|pick, _| pick.send_ticked([]));
+    }
+
+    async fn answer(&mut self) -> Option<FfiPickQueued> {
+        let wait = Duration::from_secs(20);
+        (tokio::time::timeout(wait, self.told.recv()).await.unwrap()).unwrap()
+    }
+}
+
+fn result(view: &FfiPickView) -> FfiPickResult {
+    match &view.bar {
+        FfiPickBar::Result { result } => result.clone(),
+        bar => panic!("{bar:?}"),
+    }
+}
+
+#[tokio::test]
+async fn retry_sends_only_the_song_its_source_was_too_busy_for() {
+    let mut opened = open(None, &[]).await;
+    let view = opened.searched().await;
+    assert_eq!(opened.server.asked(), ["archive", "slskd"]);
+    assert_eq!(view.cards.len(), 2);
+
+    let busy = refused("transfer_rejected_peer_busy", "same_source_later");
+    opened.server.says(json!(["Enqueued", busy, "Enqueued"]));
+    opened.send_all_of(&view.cards[0].key);
+    assert_eq!(opened.answer().await, None);
+    let told = result(&FfiPickView::from(opened.page.view()));
+    assert_eq!((told.queued, told.songs, told.retry), (2, 1, 1));
+    assert_eq!(told.reasons[0].why, FfiPickWhy::Busy);
+
+    opened.server.says(json!(["Enqueued"]));
+    (opened.page).send(|pick, _| pick.retry(clock(), []));
+    let queued = opened.answer().await.unwrap();
+    assert_eq!(opened.server.sent()[1], ["slskd/Rust and Salt.flac"]);
+    assert_eq!(queued.album.as_deref(), Some("Driftwood Codes"));
+    for title in SONGS {
+        assert!(queued.transfers.contains(&format!("transfer of {title}")));
+        assert!(queued.transfers.contains(&format!("slskd/{title}.flac")));
+    }
+}
+
+#[tokio::test]
+async fn a_song_no_longer_shared_is_sent_from_another_source() {
+    let mut opened = open(None, &[]).await;
+    let view = opened.searched().await;
+    let gone = refused("transfer_rejected_not_shared", "other_source");
+    opened.server.says(json!(["Enqueued", gone, "Enqueued"]));
+    opened.send_all_of(&view.cards[0].key);
+    assert_eq!(opened.answer().await, None);
+
+    opened.page.choose_other_source();
+    let view = FfiPickView::from(opened.page.view());
+    let missing = view.other_source.unwrap();
+    assert_eq!(missing.title.as_deref(), Some("Rust and Salt"));
+    assert_eq!(view.cards[0].songs[0].state, FfiPickSongState::Ticked);
+
+    opened.server.says(json!(["Enqueued"]));
+    opened.page.send(|pick, _| pick.send_ticked([]));
+    let queued = opened.answer().await.unwrap();
+    assert_eq!(opened.server.sent()[1], ["archive/Rust and Salt.flac"]);
+    let names = &queued.transfers;
+    assert!(names.contains(&"archive/Rust and Salt.flac".to_string()));
+    assert!(!names.contains(&"slskd/Rust and Salt.flac".to_string()));
+}
+
+#[tokio::test]
+async fn a_reply_that_got_lost_is_settled_by_transfers() {
+    let mut opened = open(None, &[]).await;
+    let view = opened.searched().await;
+    opened.send_all_of(&view.cards[0].key);
+    assert_eq!(opened.answer().await, None);
+    let view = FfiPickView::from(opened.page.view());
+    let states: Vec<_> = view.cards[0].songs.iter().map(|song| song.state).collect();
+    assert_eq!(states, [FfiPickSongState::NotConfirmed; 3]);
+    assert_eq!(result(&view).retry, 0);
+
+    let rows = SONGS.map(|title| {
+        let item: shared::download::DownloadableItem =
+            serde_json::from_value(item("slskd", title)).unwrap();
+        DownloadProgress::queued(item.id.clone(), item.source.clone(), item.id, 1000)
+    });
+    opened.transfers.send_replace(TransferSnapshot {
+        connected: true,
+        cards: transfer_cards(rows.iter()),
+        ..TransferSnapshot::default()
+    });
+    let queued = opened.answer().await.unwrap();
+    assert_eq!(queued.queued, 3);
+    assert_eq!(opened.server.sent().len(), 1);
+}
+
+#[tokio::test]
+async fn a_page_that_was_let_go_of_still_tells_of_the_songs_on_their_way() {
+    let mut opened = open(None, &[]).await;
+    let view = opened.searched().await;
+    let done = json!(["Enqueued", "Enqueued", "Enqueued"]);
+    opened.server.says(done);
+    opened.send_all_of(&view.cards[0].key);
+    let page = Arc::downgrade(&opened.page);
+    drop(opened.page);
+    let queued = opened.told.recv().await.unwrap().unwrap();
+    assert_eq!(queued.queued, 3);
+    // Its listener goes with it.
+    assert_eq!(opened.told.recv().await, None);
+    assert!(page.upgrade().is_none());
+}
+
+fn candidate(service: &str, with_files: bool) -> FfiAcquireChoiceCandidate {
+    let group: DownloadableGroup = serde_json::from_value(group(service)).unwrap();
+    let candidate = FfiAcquireChoiceCandidate::from(group);
+    match with_files {
+        true => candidate,
+        false => FfiAcquireChoiceCandidate {
+            raw_items_json: Vec::new(),
+            ..candidate
+        },
+    }
+}
+
+#[tokio::test]
+async fn sources_the_server_found_need_no_search() {
+    let known = ffi::known_from(Some(FfiPickFound {
+        search_id: "s".into(),
+        candidates: vec![candidate("archive", true), candidate("slskd", false)],
+    }));
+    let opened = open(known.sources, &[]).await;
+    let view = FfiPickView::from(opened.page.view());
+    assert_eq!((view.sources, view.searching), (1, false));
+    assert_eq!(view.cards[0].songs.len(), 3);
+    assert_eq!(known.among, ["archive", "slskd"]);
+    assert_eq!(opened.server.asked(), [""; 0]);
+}
+
+#[tokio::test]
+async fn a_source_without_its_files_is_searched_for_in_its_own_service() {
+    let known = ffi::known_from(Some(FfiPickFound {
+        search_id: "s".into(),
+        candidates: vec![candidate("archive", false)],
+    }));
+    assert!(known.sources.is_none());
+    let earlier = &known.earlier[0];
+    assert_eq!(earlier.service, "Internet Archive");
+    assert_eq!((earlier.tracks, earlier.expected), (3, Some(3)));
+    let among: Vec<&str> = known.among.iter().map(String::as_str).collect();
+    let opened = open(None, &among).await;
+    opened.searched().await;
+    assert_eq!(opened.server.asked(), ["archive"]);
+}
+
+#[test]
+fn an_album_without_a_catalog_id_is_searched_by_its_name() {
+    let album = |id: &str| -> DownloadQuery {
+        FfiPickTarget::Album {
+            id: id.into(),
+            title: " Driftwood Codes ".into(),
+            artist: "Static Harbor".into(),
+        }
+        .into()
+    };
+    for id in ["deezer:album:12", "6f0e6a43-6d9c-4c7e-9a56-0c2a3a4b5c6d"] {
+        assert_eq!(album(id).album.unwrap().id, id);
+    }
+    for id in ["", "al-12", "deezer:album:x"] {
+        let direct = album(id).direct.unwrap();
+        assert_eq!(direct.query, "Static Harbor Driftwood Codes");
+    }
+}
+
+#[test]
+fn a_song_is_searched_with_its_length_and_recording() {
+    let query: DownloadQuery = FfiPickTarget::Song {
+        title: "Rust and Salt".into(),
+        artist: "Static Harbor".into(),
+        album: Some(" ".into()),
+        recording_mbid: None,
+        seconds: Some(247),
+    }
+    .into();
+    let song = &query.tracks[0];
+    assert_eq!(song.duration.as_deref(), Some("4:07"));
+    assert_eq!((&song.album_title, &song.mbid), (&None, &None));
+}

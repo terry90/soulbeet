@@ -9,9 +9,12 @@ use soulbeet_i18n::use_i18n;
 
 use super::{focus, kept_after};
 use crate::{
-    button_classes, friendly_error, sleep_ms, ButtonShape, ButtonSize, ButtonVariant, IconLoader,
-    Modal, Notices,
+    button_classes, friendly_error, sleep_ms, ButtonShape, ButtonSize, ButtonVariant,
+    ChangingWords, IconLoader, Modal, Notices,
 };
+
+/// One of each plural form, the last as wide as a number gets.
+const COUNTS: [u64; 4] = [1, 2, 5, 999];
 
 /// How long a confirmed discard may go without an answer.
 const ANSWER_WAIT_MS: u32 = 30_000;
@@ -104,7 +107,7 @@ impl Step {
 fn FileNames(names: Vec<String>) -> Element {
     rsx! {
         ul {
-            class: "max-h-[38dvh] overflow-y-auto studio-scrollbar rounded-[10px] bg-beet-surface border border-beet-border-subtle divide-y divide-beet-border-subtle",
+            class: "min-h-[38px] overflow-y-auto studio-scrollbar rounded-[10px] bg-beet-surface border border-beet-border-subtle divide-y divide-beet-border-subtle",
             tabindex: "0",
             for name in names {
                 li {
@@ -119,6 +122,9 @@ fn FileNames(names: Vec<String>) -> Element {
 
 /// Shows exactly what a discard would delete and deletes nothing before its listener says so. It
 /// sits beside the list, so an update of the row does not take it away.
+///
+/// It has one size in every state, so that the red button never comes up under a pointer that is
+/// about to press another.
 #[component]
 pub fn DiscardReview(
     target: DiscardTarget,
@@ -185,9 +191,32 @@ pub fn DiscardReview(
         Step::Left(report) => t.downloads_discard_left_title(report.left.len() as u64),
         _ => t.downloads_discard_heading().to_string(),
     };
+    let mut headings = vec![
+        t.downloads_discard_heading().to_string(),
+        t.downloads_discard_none_title(&title),
+    ];
+    headings.extend(COUNTS.map(|files| t.downloads_discard_title(files, &title)));
+    headings.extend(COUNTS.map(|files| t.downloads_discard_left_title(files)));
+
+    let (keep_files, closing) = (t.downloads_discard_keep(), t.modal_close());
     let undecided = matches!(
         step,
         Step::Checking | Step::Review { .. } | Step::Deleting(_)
+    );
+    let stop = t.downloads_discard_none_confirm();
+    let mut confirms = vec![stop.to_string()];
+    confirms.extend(COUNTS.map(|files| t.downloads_discard_confirm(files)));
+    let confirm = match &step {
+        Step::Review { preview, .. } | Step::Deleting(preview) => Some(match preview.files.len() {
+            0 => stop.to_string(),
+            files => t.downloads_discard_confirm(files as u64),
+        }),
+        _ => None,
+    };
+    let danger = button_classes(
+        ButtonVariant::DangerSolid,
+        ButtonSize::Lg,
+        ButtonShape::Pill,
     );
 
     rsx! {
@@ -195,11 +224,11 @@ pub fn DiscardReview(
             on_close: close,
             header: rsx! {
                 h2 { class: "text-base font-semibold text-beet-text-primary font-display leading-snug [overflow-wrap:anywhere]",
-                    "{heading}"
+                    ChangingWords { words: headings, showing: heading, align: "items-center justify-items-start" }
                 }
             },
             footer: rsx! {
-                div { class: "flex flex-wrap justify-end gap-2.5 max-sm:[&>button]:grow [&>button]:whitespace-nowrap",
+                div { class: "flex flex-wrap justify-end gap-2.5 whitespace-nowrap max-sm:[&>*]:grow",
                     button {
                         r#type: "button",
                         class: format!(
@@ -211,44 +240,33 @@ pub fn DiscardReview(
                         aria_disabled: deleting,
                         onmounted: move |e| keep.set(Some(e.data())),
                         onclick: move |_| close(()),
-                        if undecided {
-                            "{t.downloads_discard_keep()}"
-                        } else {
-                            "{t.modal_close()}"
+                        ChangingWords {
+                            words: vec![keep_files.to_string(), closing.to_string()],
+                            showing: if undecided { keep_files } else { closing },
                         }
                     }
-                    match &step {
-                        Step::Review { preview, .. } | Step::Deleting(preview) => rsx! {
+                    div { class: "relative",
+                        span { class: "{danger} invisible", aria_hidden: "true",
+                            ChangingWords { words: confirms, showing: "" }
+                        }
+                        if let Some(confirm) = confirm {
                             button {
                                 r#type: "button",
-                                class: button_classes(ButtonVariant::DangerSolid, ButtonSize::Lg, ButtonShape::Pill),
+                                class: "{danger} absolute inset-0 size-full",
                                 disabled: deleting,
                                 aria_busy: deleting,
                                 onclick: move |_| discard.call(()),
                                 if deleting {
                                     IconLoader { size: 15 }
                                 }
-                                if preview.files.is_empty() {
-                                    "{t.downloads_discard_none_confirm()}"
-                                } else {
-                                    "{t.downloads_discard_confirm(preview.files.len() as u64)}"
-                                }
+                                "{confirm}"
                             }
-                        },
-                        Step::Unconfirmed | Step::Refused(_) => rsx! {
-                            button {
-                                r#type: "button",
-                                class: button_classes(ButtonVariant::Accent, ButtonSize::Lg, ButtonShape::Pill),
-                                onclick: move |_| check.call(()),
-                                "{t.downloads_discard_check_again()}"
-                            }
-                        },
-                        _ => rsx! {},
+                        }
                     }
                 }
             },
             div {
-                class: "space-y-3 text-[14px] leading-relaxed text-beet-text-secondary",
+                class: "h-[232px] flex flex-col items-start gap-[12px] overflow-y-auto [&>ul]:w-full text-[14px] leading-relaxed text-beet-text-secondary",
                 aria_live: "polite",
                 match step {
                     Step::Checking => rsx! {
@@ -272,10 +290,30 @@ pub fn DiscardReview(
                     },
                     Step::Gone => rsx! { p { "{t.downloads_discard_gone()}" } },
                     Step::Unsupported => rsx! { p { "{t.downloads_discard_unsupported()}" } },
-                    Step::Unconfirmed => rsx! { p { "{t.downloads_discard_unconfirmed()}" } },
-                    Step::Refused(reason) => rsx! { p { "{reason}" } },
+                    Step::Unconfirmed => rsx! {
+                        p { "{t.downloads_discard_unconfirmed()}" }
+                        CheckAgain { on_check: check }
+                    },
+                    Step::Refused(reason) => rsx! {
+                        p { "{reason}" }
+                        CheckAgain { on_check: check }
+                    },
                 }
             }
+        }
+    }
+}
+
+/// Not beside "Keep files": the red button comes up there.
+#[component]
+fn CheckAgain(on_check: Callback) -> Element {
+    let t = use_i18n();
+    rsx! {
+        button {
+            r#type: "button",
+            class: "{button_classes(ButtonVariant::Accent, ButtonSize::Lg, ButtonShape::Pill)} shrink-0",
+            onclick: move |_| on_check.call(()),
+            "{t.downloads_discard_check_again()}"
         }
     }
 }
@@ -359,8 +397,12 @@ mod tests {
             Self { dom, actions }
         }
 
+        /// Without the words that only keep room.
         fn html(&self) -> String {
             dioxus_ssr::render(&self.dom)
+                .split("</span>")
+                .filter_map(|part| part.split("invisible\" aria-hidden=\"true\">").next())
+                .collect()
         }
 
         fn asked(&self) -> Vec<String> {
@@ -478,6 +520,9 @@ mod tests {
         let html = dialog.html();
         assert!(html.contains("may already be deleted"), "{html}");
         assert_eq!(check.len(), 1, "only Check again");
+        // The red button takes no place of another.
+        let foot = html.find("autofocus").unwrap();
+        assert!(html.find("Check again").unwrap() < foot, "{html}");
         crate::click(&mut dialog.dom, check[0]);
         assert!(dialog.html().contains("Nothing is waiting here any more"));
         assert_eq!(dialog.asked(), ["preview a", "discard a s1", "preview a"]);

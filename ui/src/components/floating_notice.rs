@@ -79,8 +79,11 @@ pub fn use_notices() -> Notices {
 }
 
 impl Notices {
+    /// The player can be gone, as when an answer comes after signing out.
     fn post(mut self, message: Message) {
-        let mut slot = self.slot.write();
+        let Ok(mut slot) = self.slot.try_write() else {
+            return;
+        };
         slot.0 = slot.0.wrapping_add(1);
         slot.1 = Some(message);
     }
@@ -234,6 +237,32 @@ mod tests {
         assert_eq!(html.matches("beet-notice-check").count(), 1);
         assert!(html.contains("Second"));
         assert!(!html.contains("First"));
+    }
+
+    #[test]
+    fn an_answer_after_signing_out_is_said_nowhere() {
+        thread_local!(static KEPT: std::cell::Cell<Option<Notices>> = const { std::cell::Cell::new(None) });
+        #[component]
+        fn Player() -> Element {
+            KEPT.set(Some(use_notices()));
+            rsx! {}
+        }
+        let mut dom = VirtualDom::new(|| {
+            let is_signed_in = use_context_provider(|| Signal::new(true));
+            rsx! {
+                if is_signed_in() {
+                    Player {}
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        dom.in_scope(ScopeId::APP, || consume_context::<Signal<bool>>().set(false));
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        let notices = KEPT.take().unwrap();
+        dom.in_scope(ScopeId::ROOT, || {
+            assert!(notices.slot.try_peek().is_err());
+            notices.show("Too late".into());
+        });
     }
 
     #[test]

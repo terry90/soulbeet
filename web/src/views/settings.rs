@@ -9,12 +9,12 @@ use ui::settings::{
     DeletionChecksPanel, DiscoverySettingsPanel, FolderAdminPanel, LibrarySettingsPanel,
     LinkDevicePanel, NavidromeAdminServicePanel, NumberStepper, RemoteAccessPanel,
     SecurityStatusPanel, SegmentOption, SegmentedControl, SettingBadge, SettingList, SettingRow,
-    SettingsSection, Toggle, UserManager,
+    SettingsSection, UserManager,
 };
 use ui::{
     friendly_error, use_player, use_settings, use_system_health, IconDiscover, IconLibrary,
     IconLoader, IconLogOut, IconRefreshCw, IconSettings, IconSlidersHorizontal,
-    SystemReadinessPanel,
+    SystemReadinessPanel, Toggle,
 };
 
 use crate::views::{set_web_oled_mode, OledMode};
@@ -669,7 +669,7 @@ fn BrowserNotificationsPanel() -> Element {
 fn SessionSignOutPanel() -> Element {
     let t = ui::use_i18n();
     let mut auth = crate::auth::use_auth();
-    let mut studio = crate::web_player::use_studio();
+    let studio = crate::web_player::use_studio();
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let username = auth
@@ -707,7 +707,7 @@ fn SessionSignOutPanel() -> Element {
                             busy.set(true);
                             error.set(None);
                             spawn(async move {
-                                studio.flush_pending_drops_now(auth).await;
+                                studio.undo.flush().await;
                                 crate::push_bridge::best_effort_unregister_push_on_server(1500)
                                     .await;
                                 match auth.logout().await {

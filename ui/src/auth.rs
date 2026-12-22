@@ -40,6 +40,8 @@ fn write_logged_out_flag(logged_out: bool) {
 pub struct Auth {
     state: Signal<Option<AuthResponse>>,
     logged_out: Signal<bool>,
+    /// The server stopped accepting a session that was in use here.
+    ended: Signal<bool>,
     generation: Signal<u64>,
 }
 
@@ -48,6 +50,7 @@ impl Auth {
         Self {
             state,
             logged_out: Signal::new(read_logged_out_flag()),
+            ended: Signal::new(false),
             generation: Signal::new(0),
         }
     }
@@ -81,6 +84,7 @@ impl Auth {
 
     pub fn login(&mut self, response: AuthResponse) {
         self.set_logged_out(false);
+        self.ended.set(false);
         self.replace_session(Some(response));
     }
 
@@ -107,6 +111,7 @@ impl Auth {
     fn signed_out(&mut self, server: Result<(), ServerFnError>) -> Result<(), ServerFnError> {
         server?;
         self.set_logged_out(true);
+        self.ended.set(false);
         self.replace_session(None);
         Ok(())
     }
@@ -115,6 +120,12 @@ impl Auth {
     /// preventing automatic reverse-proxy login from creating a sign-out loop.
     pub fn explicitly_logged_out(&self) -> bool {
         *self.logged_out.read()
+    }
+
+    /// True once the server ended the session on its own, until the next
+    /// sign-in. Never after Sign out.
+    pub fn session_ended(&self) -> bool {
+        *self.ended.read()
     }
 
     /// Check if a server error is an authentication error.
@@ -126,6 +137,9 @@ impl Auth {
             ServerFnError::ServerError { code: 401, .. }
                 | ServerFnError::Request(dioxus::fullstack::RequestError::Status(_, 401))
         ) {
+            if self.state.peek().is_some() {
+                self.ended.set(true);
+            }
             self.replace_session(None);
             return true;
         }
@@ -314,6 +328,41 @@ mod tests {
             });
             assert!(futures::executor::block_on(old_call).is_err());
             assert!(auth.is_logged_in());
+        });
+    }
+
+    #[test]
+    fn only_a_session_the_server_ended_asks_to_continue() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let user = AuthResponse {
+                username: "ann".into(),
+                user_id: "u1".into(),
+                navidrome_status: Default::default(),
+                role: Default::default(),
+                rename_allowed: false,
+                password_change_required: false,
+            };
+            let unauthorized = ServerFnError::ServerError {
+                message: "Unauthorized".into(),
+                code: 401,
+                details: None,
+            };
+            let mut auth = Auth::new(Signal::new(None));
+            auth.handle_error(&unauthorized);
+            assert!(!auth.session_ended(), "nobody was signed in");
+
+            auth.login(user.clone());
+            auth.handle_error(&unauthorized);
+            assert!(auth.session_ended());
+
+            auth.login(user);
+            assert!(!auth.session_ended());
+
+            auth.signed_out(Ok(())).unwrap();
+            // A late answer to a request from before the sign-out.
+            auth.handle_error(&unauthorized);
+            assert!(!auth.session_ended());
         });
     }
 

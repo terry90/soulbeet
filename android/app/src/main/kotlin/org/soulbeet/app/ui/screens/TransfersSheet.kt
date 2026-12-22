@@ -31,11 +31,13 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
@@ -55,6 +57,7 @@ import org.soulbeet.app.UiNotice
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiMatchCandidate
 import org.soulbeet.core.FfiMatchChoices
+import org.soulbeet.core.FfiTransferGroup
 import org.soulbeet.core.FfiTransferItem
 import org.soulbeet.core.FfiTransferSection
 
@@ -89,6 +92,15 @@ fun TransfersSheet(
         snapshot?.connected != true
     val groups = snapshot?.groups.orEmpty()
     val open = groups.filter { it.section != FfiTransferSection.COMPLETED }
+
+    // Kept here, as the list goes while the connection is down.
+    var openAlbums by rememberSaveable { mutableStateOf(emptySet<String>()) }
+
+    // They stay, as they were last known, until they are closed.
+    var detailedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastDetailed by remember { mutableStateOf<FfiTransferGroup?>(null) }
+    val detailed = groups.find { it.groupId == detailedId } ?: lastDetailed?.takeIf { it.groupId == detailedId }
+    SideEffect { lastDetailed = detailed }
 
     // A discarded import leaves the list with the button that opened its review.
     var reviewed by remember { mutableIntStateOf(-1) }
@@ -192,7 +204,12 @@ fun TransfersSheet(
 
                     else -> TransferList(
                         groups = groups,
-                        matchPicker = state.matchPickerState,
+                        state = TransferListState(
+                            matchPicker = state.matchPickerState,
+                            stopping = state.stoppingTransfers,
+                            refusals = state.transferRefusals,
+                            openAlbums = openAlbums,
+                        ),
                         focusNext = focusNext,
                         onFocused = { focusNext = -1 },
                         actions = TransferListActions(
@@ -203,12 +220,16 @@ fun TransfersSheet(
                             findMatches = onFindMatches,
                             closeMatches = onCloseMatchPicker,
                             import = onResolveImportChoice,
+                            showDetails = { detailedId = it },
+                            showSongs = { id, show -> openAlbums = if (show) openAlbums + id else openAlbums - id },
                         ),
                     )
                 }
             }
         }
     }
+
+    detailed?.let { TransferDetailsDialog(it, onClose = { detailedId = null }) }
 
     state.discardReview?.let { review ->
         DiscardReviewDialog(
@@ -326,10 +347,19 @@ private fun EmptyTransfersCard(
 }
 
 @Composable
-internal fun MatchPickerSection(choices: FfiMatchChoices, busy: Boolean, onChoose: (FfiImportChoice) -> Unit) {
+internal fun MatchPickerSection(
+    choices: FfiMatchChoices,
+    busy: Boolean,
+    /** Why the last choice was refused. */
+    refusal: String?,
+    isOld: Boolean,
+    onChoose: (FfiImportChoice) -> Unit,
+) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     var mbQuery by remember { mutableStateOf("") }
+    // The release tried last. The reason stands under it, as the list can be longer than the screen.
+    var tried by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
@@ -357,8 +387,12 @@ internal fun MatchPickerSection(choices: FfiMatchChoices, busy: Boolean, onChoos
             MatchCandidateRow(
                 candidate = cand,
                 enabled = !busy,
-                onSelect = { onChoose(FfiImportChoice.Candidate(dataSource = cand.dataSource, id = cand.id)) },
+                onSelect = {
+                    tried = cand.id
+                    onChoose(FfiImportChoice.Candidate(dataSource = cand.dataSource, id = cand.id))
+                },
             )
+            if (refusal != null && tried == cand.id) TransferReason(refusal, isOld)
         }
 
         Row(
@@ -389,7 +423,10 @@ internal fun MatchPickerSection(choices: FfiMatchChoices, busy: Boolean, onChoos
             OutlinedButton(
                 onClick = {
                     val trimmed = mbQuery.trim()
-                    if (trimmed.isNotEmpty()) onChoose(FfiImportChoice.MusicBrainz(query = trimmed))
+                    if (trimmed.isNotEmpty()) {
+                        tried = null
+                        onChoose(FfiImportChoice.MusicBrainz(query = trimmed))
+                    }
                 },
                 enabled = !busy && mbQuery.trim().isNotEmpty(),
                 shape = SoulbeetShapes.full,
@@ -400,6 +437,7 @@ internal fun MatchPickerSection(choices: FfiMatchChoices, busy: Boolean, onChoos
                 Text(stringResource(R.string.android_common_apply), style = type.bodySm, color = colors.accentText)
             }
         }
+        if (refusal != null && tried == null) TransferReason(refusal, isOld)
     }
 }
 

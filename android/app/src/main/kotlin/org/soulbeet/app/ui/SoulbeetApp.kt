@@ -61,7 +61,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -102,19 +104,24 @@ import kotlinx.coroutines.flow.StateFlow
 import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ContainerKind
+import org.soulbeet.app.LibraryCategory
+import org.soulbeet.app.LibraryTracksQueue
 import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.PlaybackOrigin
 import org.soulbeet.app.R
-import org.soulbeet.app.data.friendlyDiscoveryProfileLabel
-import org.soulbeet.app.data.rollingMixFor
+import org.soulbeet.app.data.DiscoverStudioMode
+import org.soulbeet.app.withoutLeavingSongs
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.CompactStarBadge
 import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
+import org.soulbeet.app.ui.components.LocalPageEnd
 import org.soulbeet.app.ui.components.MultiListenerGuardSheet
 import org.soulbeet.app.ui.components.MiniPlayerMint
+import org.soulbeet.app.ui.components.PickNoticeCard
+import org.soulbeet.app.ui.components.PickNoticePopup
 import org.soulbeet.app.ui.components.PlayControlIcon
 import org.soulbeet.app.ui.components.PlaybackDeviceLabel
 import org.soulbeet.app.ui.components.PlaybackNoticeLine
@@ -123,22 +130,26 @@ import org.soulbeet.app.ui.components.SeamLightBar
 import org.soulbeet.app.ui.components.SoulbeetPixelLogo
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.FloatingNotice
-import org.soulbeet.app.ui.components.UndoDropSnackbar
+import org.soulbeet.app.ui.components.UndoNoticeBar
 import org.soulbeet.app.ui.components.hidesSongTools
 import org.soulbeet.app.ui.components.playControl
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.screens.AddToPlaylistSheet
+import org.soulbeet.app.ui.screens.AlbumEditionsSheet
 import org.soulbeet.app.ui.screens.ConnectDevicesSheet
 import org.soulbeet.app.ui.screens.ContainerDetailSheet
 import org.soulbeet.app.ui.screens.DiscoverScreen
 import org.soulbeet.app.ui.screens.DiscoveryMixSettings
+import org.soulbeet.app.ui.screens.DownloadOptionsSheet
 import org.soulbeet.app.ui.screens.ForegroundShareBannerCard
 import org.soulbeet.app.ui.screens.HomeScreen
 import org.soulbeet.app.ui.screens.LibraryScreen
-import org.soulbeet.app.ui.screens.ManualSourcePickerSheet
+import org.soulbeet.app.ui.screens.LinkDeviceSheet
 import org.soulbeet.app.ui.screens.MixDetailSheet
+import org.soulbeet.app.ui.screens.MoodBar
 import org.soulbeet.app.ui.screens.NotificationsInboxSheet
 import org.soulbeet.app.ui.screens.NowPlayingSheet
+import org.soulbeet.app.ui.screens.QueueActions
 import org.soulbeet.app.ui.screens.OnboardingScreen
 import org.soulbeet.app.ui.screens.RemoteAlbumDetailSheet
 import org.soulbeet.app.ui.screens.RemoteArtistDetailSheet
@@ -157,10 +168,11 @@ import kotlin.math.abs
 @Composable
 fun SoulbeetApp(
     viewModel: MainViewModel,
-    onLaunchCustomTab: (String) -> Unit = {},
+    onLaunchCustomTab: (String) -> Boolean = { false },
     onPromptNotificationPermissionOnce: () -> Unit = {},
 ) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val everything by viewModel.uiState.collectAsStateWithLifecycle()
+    val state by remember { derivedStateOf { everything.withoutLeavingSongs() } }
     val pairingState by viewModel.pairingState.collectAsStateWithLifecycle()
     val oidcState by viewModel.oidcState.collectAsStateWithLifecycle()
     val shareCaptureState by viewModel.shareCaptureState.collectAsStateWithLifecycle()
@@ -209,12 +221,15 @@ fun SoulbeetApp(
             !state.config.isConfigured -> {
                 OnboardingScreen(
                     initialServerUrl = state.config.serverUrl,
-                    isConnecting = state.isConnecting,
-                    errorMessage = state.connectError,
+                    connecting = state.connecting,
+                    failed = state.failedSignIn,
                     pairingState = pairingState,
                     oidcState = oidcState,
                     hasPendingSharedLink = shareCaptureState.pendingSharedTextWhileSignedOut != null,
                     onServerUrlChanged = viewModel::probeServerSsoOptions,
+                    onAddressEdited = viewModel::forgetSignInFailure,
+                    onPairingEdited = viewModel::forgetPairingFailure,
+                    onRetryOptions = viewModel::retrySignInOptions,
                     onOpenQrScanner = { _ -> viewModel.openQrScanner() },
                     onDismissQrScanner = viewModel::dismissQrScanner,
                     onQrScanned = viewModel::onQrScanned,
@@ -271,7 +286,7 @@ fun SoulbeetApp(
                 onPlayTrackNow = viewModel::playSharedTrackNow,
                 onAddOwnedTrackToQueue = viewModel::addOwnedSharedTrackToQueue,
                 onAddTrackToLibrary = viewModel::addSharedTrackToLibrary,
-                onImportCollection = viewModel::importSharedCollection,
+                playlistImport = viewModel.playlistImport,
             )
         }
     }
@@ -310,6 +325,10 @@ internal fun StudioScaffold(
     }
 }
 
+/** Above the lowest bar of the page, whichever bars it has. */
+internal fun Modifier.undoNoticePlace(page: PaddingValues): Modifier =
+    padding(start = 16.dp, end = 16.dp, bottom = page.calculateBottomPadding() + 16.dp)
+
 @Composable
 private fun MainStudioShell(
     state: AppUiState,
@@ -318,17 +337,21 @@ private fun MainStudioShell(
 ) {
     val context = LocalContext.current
     val hasMiniPlayer = state.effectivePlayback.currentTrackId != null || state.isRemoteControlling
+    val sourcePick by viewModel.sourcePicks.shown.collectAsStateWithLifecycle()
+    val pickNotice by viewModel.sourcePicks.notice.collectAsStateWithLifecycle()
+    val viewTransfers = { viewModel.setShowTransfersSheet(true) }
     val hasOpenOverlay = vibeStudioState.hasOpenModal ||
-        state.activeSourcePicker != null ||
+        sourcePick != null ||
         state.sharedBatch.isOpen ||
         state.notificationsInbox.isOpen ||
         state.shareHistory.isOpen ||
         state.shareSheet != null ||
-        state.albumGuardSheetPreview != null ||
-        state.guardSheetPreview != null ||
+        state.albumDeletion != null ||
+        state.albumEditions != null ||
+        state.songRemoval != null ||
         state.remoteAlbumDetail != null ||
         state.remoteArtistDetail != null ||
-        state.addToPlaylistTrack != null ||
+        state.addToPlaylist != null ||
         state.selectedContainer != null ||
         state.selectedMixDetail != null ||
         state.showChangePasswordDialog ||
@@ -345,14 +368,16 @@ private fun MainStudioShell(
         when {
             vibeStudioState.soundSheetSeed != null -> viewModel.dismissTrackSoundSheet()
             vibeStudioState.showSaveMixSheet || vibeStudioState.editingMix != null -> viewModel.dismissLivingMixEditor()
-            state.activeSourcePicker != null -> if (!state.activeSourcePicker.isSubmitting) viewModel.dismissManualSourcePicker()
-            state.addToPlaylistTrack != null -> viewModel.dismissAddToPlaylist()
+            sourcePick != null ->
+                if (state.showTransfersSheet) viewModel.setShowTransfersSheet(false) else viewModel.sourcePicks.hide()
+            state.addToPlaylist != null -> viewModel.dismissAddToPlaylist()
             state.sharedBatch.isOpen -> viewModel.closeSharedBatch()
             state.notificationsInbox.isOpen -> viewModel.closeNotificationsInbox()
             state.shareHistory.isOpen -> viewModel.closeShareHistory()
             state.shareSheet != null -> if (!state.shareSheet.isSubmitting) viewModel.closeShareSheet()
-            state.albumGuardSheetPreview != null -> if (!state.albumDeleteInFlight) viewModel.dismissAlbumGuardSheet()
-            state.guardSheetPreview != null -> viewModel.dismissGuardSheet()
+            state.albumEditions != null -> viewModel.dismissAlbumEditions()
+            state.albumDeletion != null -> if (!state.albumDeleteInFlight) viewModel.dismissAlbumGuardSheet()
+            state.songRemoval != null -> viewModel.dismissGuardSheet()
             state.remoteAlbumDetail != null -> viewModel.closeRemoteAlbum()
             state.remoteArtistDetail != null -> viewModel.closeRemoteArtist()
             state.selectedContainer != null -> viewModel.closeContainerDetail()
@@ -390,13 +415,33 @@ private fun MainStudioShell(
             )
         },
         bottomBar = {
+            val online = state.config.isConfigured && !state.config.offlineOnly
+            val shapingMood = state.selectedTab == AppTab.DISCOVER &&
+                vibeStudioState.discoverMode == DiscoverStudioMode.PLAY_A_MOOD
             Column(Modifier.fillMaxWidth()) {
                 val safeEdges = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
-                if (state.pendingDrop != null) {
-                    UndoDropSnackbar(
-                        pending = state.pendingDrop,
-                        onUndo = viewModel::undoPendingDrop,
-                        modifier = Modifier.windowInsetsPadding(safeEdges).padding(bottom = 8.dp),
+                pickNotice?.takeIf { !hasOpenOverlay }?.let { notice ->
+                    PickNoticeCard(
+                        notice = notice,
+                        onViewTransfers = viewTransfers,
+                        onDismiss = viewModel.sourcePicks::dismissNotice,
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .windowInsetsPadding(safeEdges)
+                            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                    )
+                }
+                if (shapingMood) {
+                    MoodBar(
+                        stage = vibeStudioState.moodStage(online),
+                        online = online,
+                        starting = vibeStudioState.startingMood != null,
+                        editing = vibeStudioState.tuningMix != null,
+                        onPlay = { viewModel.playMood() },
+                        onRetry = viewModel::retryMood,
+                        onReset = viewModel::resetMoodFilter,
+                        onSave = viewModel::openSaveLivingMixSheet,
+                        modifier = Modifier.windowInsetsPadding(safeEdges),
                     )
                 }
 
@@ -437,7 +482,7 @@ private fun MainStudioShell(
             }
         },
     ) { contentPadding ->
-        Box(Modifier.fillMaxSize()) {
+        CompositionLocalProvider(LocalPageEnd provides contentPadding.calculateBottomPadding()) {
             when (state.selectedTab) {
                 AppTab.HOME -> {
                     val quickPlayLabel = stringResource(R.string.android_home_quick_play)
@@ -481,11 +526,7 @@ private fun MainStudioShell(
                         viewModel.dropDiscoveryTrackWithUndo(
                             trackId = songId,
                             title = card.discovery.title,
-                            artist = card.discovery.artist,
                             discoveryTrackId = card.discovery.id,
-                            sourceLabel = state.contextualMixes
-                                .rollingMixFor(card.discovery.profileSlug, card.discovery.mixSlug)?.title
-                                ?: friendlyDiscoveryProfileLabel(card.discovery.profileSlug, card.discovery.mixSlug),
                         )
                     },
                     onOpenCultureEditor = { viewModel.setShowCultureEditor(true) },
@@ -511,9 +552,7 @@ private fun MainStudioShell(
                     onQuickPlayMoodPreset = viewModel::quickPlayMoodPreset,
                     onUpdateMoodFilter = viewModel::updateMoodFilter,
                     onResetMoodFilter = viewModel::resetMoodFilter,
-                    onPlayCurrentMoodNow = viewModel::playCurrentMoodNow,
                     onPlayMoodPreviewTrack = viewModel::playMoodPreviewTrack,
-                    onOpenSaveLivingMix = viewModel::openSaveLivingMixSheet,
                     onClearTuningLivingMix = viewModel::clearTuningLivingMix,
                     onDismissLivingMixEditor = viewModel::dismissLivingMixEditor,
                     onSaveVibeAsLivingMix = viewModel::saveVibeAsLivingMix,
@@ -528,7 +567,6 @@ private fun MainStudioShell(
                     onJumpYourSoundEra = viewModel::jumpFromYourSoundToEra,
                     onJumpYourSoundStyle = viewModel::jumpFromYourSoundToStyle,
                     onClickRisingArtist = viewModel::openRisingArtistFromYourSound,
-                    onRetryVibeCapabilities = viewModel::retryVibeCapabilities,
                     onRetryLivingMixDefinitions = viewModel::retryLivingMixDefinitions,
                     onRetryYourSoundPortrait = viewModel::retryYourSoundPortrait,
                 )
@@ -558,6 +596,8 @@ private fun MainStudioShell(
                     onOpenRemoteAlbum = { album -> viewModel.openRemoteAlbum(album) },
                     onOpenRemoteArtist = viewModel::openRemoteArtist,
                     onSearchDeepCatalog = viewModel::searchDeepCatalogMusicBrainz,
+                    onOpenMix = viewModel::openMixDetail,
+                    onPlayMix = viewModel::playContextualMix,
                 )
 
                 AppTab.LIBRARY -> LibraryScreen(
@@ -587,25 +627,39 @@ private fun MainStudioShell(
                     onGoToTrackAlbum = viewModel::openAlbumForTrack,
                     onGoToTrackArtist = viewModel::openArtistForTrack,
                     onCreatePlaylist = { name, comment -> viewModel.createPlaylist(name, comment) },
+                    onImportPlaylist = viewModel::openPlaylistImport,
                     onKeepDiscovery = { disc ->
                         val songId = disc.songId ?: return@LibraryScreen
                         viewModel.keepDiscoveryTrack(songId, disc.id, disc.title)
                     },
                     onDropDiscovery = { disc ->
                         val songId = disc.songId ?: return@LibraryScreen
-                        viewModel.dropDiscoveryTrackWithUndo(songId, disc.title, disc.artist, disc.id)
+                        viewModel.dropDiscoveryTrackWithUndo(songId, disc.title, disc.id)
                     },
-                    onLibraryTrackQueryChange = viewModel::setLibraryTrackQuery,
-                    onSelectLibraryTrackSort = viewModel::setLibraryTrackSort,
-                    onToggleLibraryTrackSortOrder = viewModel::toggleLibraryTrackSortOrder,
-                    onLoadMoreLibraryTracks = viewModel::loadMoreLibraryTracks,
-                    onRetryLibraryTracks = viewModel::retryLibraryTracks,
-                    onPlayAllLibraryTracks = viewModel::playAllLibraryTracks,
-                    onPlayShuffledLibraryTracks = viewModel::playShuffledLibraryTracks,
+                    onLibraryTrackQueryChange = viewModel.libraryTracks::type,
+                    onSelectLibraryTrackSort = viewModel.libraryTracks::sortBy,
+                    onToggleLibraryTrackSortOrder = viewModel.libraryTracks::reverse,
+                    onLoadMoreLibraryTracks = viewModel.libraryTracks::loadMore,
+                    onRetryLibraryTracks = viewModel.libraryTracks::retry,
+                    onPlayAllLibraryTracks = { viewModel.libraryTracks.play(LibraryTracksQueue.PLAY_ALL) },
+                    onPlayShuffledLibraryTracks = { viewModel.libraryTracks.play(LibraryTracksQueue.SHUFFLE) },
+                    onSubmitLibraryTrackQuery = viewModel.libraryTracks::submit,
+                    onPlayLibraryTrack = viewModel::playLibraryTrack,
                     onPlayAllStarredTracks = viewModel::playAllStarredTracks,
                     onPlayShuffledStarredTracks = viewModel::playShuffledStarredTracks,
                     onOpenMix = viewModel::openMixDetail,
-                    onTriggerSync = { viewModel.triggerManualSync() },
+                    onTriggerSync = {
+                        viewModel.triggerManualSync(
+                            aboveTracks = viewModel.uiState.value.libraryCategory == LibraryCategory.TRACKS,
+                        )
+                    },
+                )
+            }
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                UndoNoticeBar(
+                    notice = state.undoNotice.takeUnless { state.showNowPlayingSheet },
+                    onUndo = viewModel::undo,
+                    modifier = Modifier.undoNoticePlace(contentPadding),
                 )
             }
         }
@@ -636,9 +690,7 @@ private fun MainStudioShell(
                 viewModel.dropDiscoveryTrackWithUndo(
                     trackId = id,
                     title = pb.title,
-                    artist = pb.artist,
                     discoveryTrackId = state.effectiveDiscoveryInfo?.id,
-                    sourceLabel = pb.sourceLabel ?: "Discovery",
                 )
             },
             onStarToggle = {
@@ -683,19 +735,29 @@ private fun MainStudioShell(
             onFetchLyrics = viewModel::fetchCurrentTrackLyrics,
             onOpenQueue = { viewModel.setShowQueueSheet(true) },
             onDismissQueue = { viewModel.setShowQueueSheet(false) },
-            onPlayQueueIndex = viewModel::playQueueIndex,
-            onRemoveQueueIndex = viewModel::removeQueueItemAt,
-            onMoveQueueItem = viewModel::moveQueueItem,
-            onClearQueue = viewModel::clearQueue,
-            onSetEndlessEnabled = viewModel::setEndlessEnabled,
-            onSetEndlessFeel = viewModel::setEndlessFeel,
-            onRefreshEndless = viewModel::refreshEndlessQueue,
-            onPromoteEndlessItem = viewModel::promoteEndlessItem,
+            queueActions = remember(viewModel) {
+                QueueActions(
+                    onPlay = { index ->
+                        viewModel.playQueueIndex(index)
+                        viewModel.setShowQueueSheet(false)
+                    },
+                    onRemove = viewModel::removeQueueItemAt,
+                    onMove = viewModel::moveQueueItem,
+                    onPromote = viewModel::promoteEndlessItem,
+                    onClearUpNext = viewModel::clearUpNext,
+                    onUndo = viewModel::undo,
+                    onOpenSave = viewModel::startSavingQueue,
+                    onSave = viewModel::saveQueue,
+                    onCloseSave = viewModel::closeSaveQueue,
+                    onSetEndless = viewModel::setEndlessEnabled,
+                    onSetEndlessFeel = viewModel::setEndlessFeel,
+                    onRefreshEndless = viewModel::refreshEndlessQueue,
+                )
+            },
             onOpenConnect = { viewModel.setShowConnectSheet(true) },
             onClaimActiveDevice = viewModel::claimActiveConnectDevice,
             onSetRemoteVolume = viewModel::setRemoteVolume,
             onToggleRemoteMute = viewModel::toggleRemoteMute,
-            onUndoPendingDrop = viewModel::undoPendingDrop,
             onDismissNotice = viewModel::dismissNotice,
             onSelectSleepTimerMinutes = viewModel::setSleepTimerMinutes,
             onSelectSleepTimerEndOfTrack = viewModel::setSleepTimerEndOfTrack,
@@ -780,6 +842,7 @@ private fun MainStudioShell(
             onOpenShareHistory = viewModel::openShareHistory,
             onToggleShareNotifications = viewModel::setShareNotificationsEnabled,
             onOpenChangePassword = viewModel::openChangePasswordDialog,
+            onOpenLinkDevice = viewModel::openLinkDevice,
             onDismissChangePassword = viewModel::dismissChangePasswordDialog,
             onSubmitChangePassword = viewModel::submitChangePassword,
             onTriggerSync = { viewModel.triggerManualSync() },
@@ -788,6 +851,17 @@ private fun MainStudioShell(
             onSignOut = viewModel::disconnectSession,
             notice = state.notice,
             onDismissNotice = viewModel::dismissNotice,
+        )
+    }
+
+    val linkDevice by viewModel.linkDeviceState.collectAsStateWithLifecycle()
+    linkDevice?.let { link ->
+        LinkDeviceSheet(
+            state = link,
+            onClose = viewModel::closeLinkDevice,
+            onAgain = viewModel::linkDeviceAgain,
+            onDone = viewModel::finishLinkDevice,
+            onCheck = viewModel::checkLinkCodeAgain,
         )
     }
 
@@ -828,6 +902,11 @@ private fun MainStudioShell(
             },
             onSteer = { option -> viewModel.steerSeasonalPack(mixDetail.mix.slug, option) },
             onTogglePin = viewModel::togglePin,
+            onKeepOffline = viewModel::keepOffline,
+            onRefreshMix = { viewModel.refreshMix(mixDetail.mix.slug) },
+            onSaveAsPlaylist = { name, comment ->
+                viewModel.createPlaylist(name, comment, mixDetail.tracks.map { it.id })
+            },
             onStarTrack = { track -> viewModel.toggleStarTrack(track.id, track.starred) },
             onAddToPlaylist = viewModel::openAddToPlaylist,
             onShareTrack = viewModel::openShareTrack,
@@ -841,6 +920,7 @@ private fun MainStudioShell(
     }
 
     state.selectedContainer?.let { detail ->
+        val copyName = stringResource(R.string.library_copy_suffix, detail.title)
         ContainerDetailSheet(
             detail = detail,
             state = state,
@@ -924,6 +1004,17 @@ private fun MainStudioShell(
             onTogglePin = {
                 detail.pinTarget?.let { target -> viewModel.togglePin(target, detail.title) }
             },
+            onKeepOffline = {
+                detail.pinTarget?.let { target -> viewModel.keepOffline(target, detail.title) }
+            },
+            onAddAllToQueue = { viewModel.enqueueTracksLast(detail.tracks, sourceLabel = detail.title) },
+            onAddAllToPlaylist = {
+                viewModel.addSongsToPlaylist(detail.title, detail.artist, detail.tracks.map { it.id })
+            },
+            onOpenEditions = { viewModel.openAlbumEditions(detail.id, detail.title, detail.artist) },
+            onDuplicatePlaylist = {
+                viewModel.createPlaylist(copyName, detail.comment, detail.tracks.map { it.id })
+            },
             onStarTrack = { track -> viewModel.toggleStarTrack(track.id, track.starred) },
             onAddToPlaylist = viewModel::openAddToPlaylist,
             onShareTrack = viewModel::openShareTrack,
@@ -947,7 +1038,7 @@ private fun MainStudioShell(
                 viewModel.deletePlaylist(detail.id, detail.title)
             },
             onDeleteAlbum = {
-                viewModel.requestAlbumDeletion(detail.id, detail.title, detail.subtitle)
+                viewModel.requestAlbumDeletion(detail.id, detail.title, detail.artist)
             },
         )
     }
@@ -972,6 +1063,9 @@ private fun MainStudioShell(
         )
     }
 
+    val noticeInSheet = @Composable {
+        PickNoticePopup(pickNotice, viewTransfers, viewModel.sourcePicks::dismissNotice)
+    }
     val remoteAlbum = state.remoteAlbumDetail
     val remoteArtist = state.remoteArtistDetail
     if (remoteAlbum != null) {
@@ -984,7 +1078,9 @@ private fun MainStudioShell(
             onOpenArtist = viewModel::openRemoteArtist,
             onSearchArtist = viewModel::searchArtistByName,
             onDownloadAlbum = { viewModel.downloadRemoteAlbum(remoteAlbum.album) },
+            onDownloadOptions = { viewModel.openDownloadOptions(remoteAlbum.album) },
             onAcquireTrack = viewModel::acquireAndPlayTrack,
+            pickNotice = noticeInSheet,
         )
     } else if (remoteArtist != null) {
         RemoteArtistDetailSheet(
@@ -998,34 +1094,46 @@ private fun MainStudioShell(
                 val currentArtist = remoteArtist.detail?.artist ?: remoteArtist.artist
                 viewModel.openRemoteAlbum(album, returnToArtist = currentArtist)
             },
+            pickNotice = noticeInSheet,
         )
     }
 
-    state.activeSourcePicker?.let { picker ->
-        ManualSourcePickerSheet(
-            picker = picker,
+    sourcePick?.let { shown ->
+        DownloadOptionsSheet(
+            shown = shown,
+            isLive = state.transferSnapshot?.connected == true,
+            onViewTransfers = viewTransfers,
+            onDismiss = viewModel.sourcePicks::hide,
             notice = state.notice,
             onDismissNotice = viewModel::dismissNotice,
-            onDismiss = viewModel::dismissManualSourcePicker,
-            onSelectGroup = viewModel::submitManualSourceChoice,
-            onRetrySearch = viewModel::retryManualSourceSearch,
         )
     }
 
-    state.guardSheetPreview?.let { preview ->
+    state.songRemoval?.let { removal ->
         MultiListenerGuardSheet(
-            preview = preview,
+            removal = removal,
             onDismiss = viewModel::dismissGuardSheet,
-            onConfirm = { viewModel.confirmGuardedRemoval(preview) },
+            onConfirm = { removal.preview?.let(viewModel::confirmGuardedRemoval) },
         )
     }
 
-    state.albumGuardSheetPreview?.let { preview ->
+    state.albumEditions?.let { album ->
+        AlbumEditionsSheet(
+            album = album,
+            onDismiss = viewModel::dismissAlbumEditions,
+            onPick = viewModel::openAlbumEdition,
+            onRetry = { viewModel.openAlbumEditions(album.albumId, album.title, album.artist) },
+            notice = state.notice,
+            onDismissNotice = viewModel::dismissNotice,
+        )
+    }
+
+    state.albumDeletion?.let { deletion ->
         AlbumDeleteGuardSheet(
-            preview = preview,
+            deletion = deletion,
             busy = state.albumDeleteInFlight,
             onDismiss = viewModel::dismissAlbumGuardSheet,
-            onConfirm = { viewModel.confirmAlbumDeletion(preview) },
+            onConfirm = { deletion.preview?.let(viewModel::confirmAlbumDeletion) },
         )
     }
 
@@ -1053,7 +1161,7 @@ private fun MainStudioShell(
             onSelectDirection = viewModel::setShareHistoryDirection,
             onRefresh = viewModel::refreshShareHistory,
             onOpenEntry = viewModel::openSharedBatchFromHistory,
-            offlineOnly = state.config.offlineOnly,
+            onGoOnline = { if (state.config.offlineOnly) viewModel.toggleOfflineOnly() },
         )
     }
 
@@ -1091,23 +1199,23 @@ private fun MainStudioShell(
         )
     }
 
-    state.addToPlaylistTrack?.let { track ->
+    state.addToPlaylist?.let { songs ->
         AddToPlaylistSheet(
-            track = track,
+            songs = songs,
             playlists = state.editableUserPlaylists,
             artAuthority = viewModel.artAuthority,
             isBusy = state.playlistMutationInFlight,
             notice = state.notice,
             onDismissNotice = viewModel::dismissNotice,
             onDismiss = viewModel::dismissAddToPlaylist,
-            onSelectPlaylist = { playlist -> viewModel.addTrackToPlaylist(playlist, track) },
+            onSelectPlaylist = { playlist -> viewModel.addToPlaylist(playlist, songs) },
             onCreatePlaylistWithTrack = { name, comment ->
-                viewModel.createPlaylist(name = name, comment = comment, initialTrack = track)
+                viewModel.createPlaylist(name, comment, songs.songIds)
             },
         )
     }
 
-    if (!hasOpenOverlay && state.pendingDrop == null && state.foregroundShareBanner == null) {
+    if (!hasOpenOverlay && state.foregroundShareBanner == null) {
         FloatingNotice(state.notice, viewModel::dismissNotice)
     }
 

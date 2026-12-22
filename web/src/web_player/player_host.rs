@@ -1244,6 +1244,13 @@ pub(super) fn dispatch_local_player_command(
                 }
             }
         }
+        // The song ended while the queue was cleared: the restored songs go on from there.
+        PlayerCommand::RestoreToQueue(_) if resume_on_endless_append.peek().is_some() => {
+            resume_on_endless_append.set(None);
+            let _ = player_state
+                .write()
+                .advance_after_endless_append(&mut pos, &mut dur);
+        }
         PlayerCommand::ReplaceUpcoming { .. } => {
             if resume_on_endless_append.peek().is_some() {
                 resume_on_endless_append.set(None);
@@ -1455,6 +1462,8 @@ pub(super) fn dispatch_local_player_command(
             | PlayerCommand::SetEndlessFeel(_)
             | PlayerCommand::RefreshEndless
             | PlayerCommand::PromoteToManual(_)
+            | PlayerCommand::ClearUpNext
+            | PlayerCommand::ReleaseEndless
             | PlayerCommand::SetEndlessLoading(_) => {
                 sync_engine_up_next(engine, &next_state, nav_snap.as_ref(), &studio);
             }
@@ -1652,6 +1661,8 @@ pub(super) fn dispatch_local_player_command(
                 | PlayerCommand::AppendEndless { .. }
                 | PlayerCommand::RefreshEndless
                 | PlayerCommand::PromoteToManual(_)
+                | PlayerCommand::ClearUpNext
+                | PlayerCommand::RestoreToQueue(_)
         ) {
             persist_from_engine(
                 auth,
@@ -1728,6 +1739,7 @@ pub(super) fn use_endless_effects(
         let (
             endless,
             endless_feel,
+            held,
             repeat,
             is_remote,
             offline_only,
@@ -1743,6 +1755,7 @@ pub(super) fn use_endless_effects(
             (
                 st.endless,
                 st.endless_feel,
+                st.endless_held,
                 st.repeat,
                 st.remote_device_id.is_some(),
                 st.offline_only,
@@ -1778,6 +1791,7 @@ pub(super) fn use_endless_effects(
         // is loading. Refilling now would invalidate the pending replacement.
         let hydrating = (studio.connect_hydration_gen)() == Some((studio.transfer_gen)());
         if !endless
+            || held
             || hydrating
             || repeat != RepeatMode::Off
             || is_remote

@@ -4,7 +4,7 @@ pub use api::models::track_share::ShareDirection;
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
-use crate::{IconAlertTriangle, IconCloudOff, IconShare2, ListMessage};
+use crate::{IconAlertTriangle, IconCloudOff, IconShare2, ListHint, ListMessage};
 
 /// Says why no shared music is listed, at one height for every reason.
 #[component]
@@ -20,6 +20,12 @@ pub fn SharedMusicMessage(
     /// Why it could not be loaded. Keep it while it is tried again, so that Retry stays.
     failure: Option<String>,
     on_retry: EventHandler<()>,
+    /// Ends Offline Only.
+    #[props(default)]
+    on_go_online: Option<EventHandler<()>>,
+    /// The id of what takes the keyboard focus when a list comes in its place.
+    #[props(default)]
+    then_focus: Option<&'static str>,
 ) -> Element {
     let t = use_i18n();
     let failure = failure.filter(|_| !no_server && !offline_only);
@@ -45,9 +51,17 @@ pub fn SharedMusicMessage(
             ShareDirection::Outgoing => (t.activity_no_shares_sent(), None),
         }
     };
+    let offline = offline_only && !no_server;
+    let action = if failed {
+        Some(t.modal_retry().to_string())
+    } else {
+        on_go_online
+            .filter(|_| offline)
+            .map(|_| t.player_go_online().to_string())
+    };
     let icon = if failed {
         rsx! { IconAlertTriangle { size: 28 } }
-    } else if offline_only && !no_server {
+    } else if offline {
         rsx! { IconCloudOff { size: 28 } }
     } else {
         rsx! { IconShare2 { size: 28 } }
@@ -57,11 +71,30 @@ pub fn SharedMusicMessage(
             icon,
             title,
             line,
-            action: failed.then(|| t.modal_retry().to_string()),
-            on_action: on_retry,
+            action,
+            on_action: move |_| {
+                if failed {
+                    on_retry.call(());
+                } else if let Some(on_go_online) = on_go_online {
+                    on_go_online.call(());
+                }
+            },
             busy,
             failed,
             room_for: t.activity_err_load_shares(),
+            room_for_hints: vec![
+                ListHint {
+                    title: t.modal_offline_only().to_string(),
+                    line: t.activity_shares_offline_hint().to_string(),
+                    has_button: true,
+                },
+                ListHint {
+                    title: t.activity_no_shares_all().to_string(),
+                    line: t.activity_no_shares_all_hint().to_string(),
+                    has_button: false,
+                },
+            ],
+            then_focus,
         }
     }
 }
@@ -70,7 +103,7 @@ pub fn SharedMusicMessage(
 mod tests {
     use super::*;
     use crate::{click, listeners};
-    use std::{cell::Cell, rc::Rc};
+    use std::{cell::RefCell, rc::Rc};
 
     const CLOUD_OFF: &str = "m2 2 20 20";
     const FAILURE: &str = "Could not load shared music history";
@@ -84,9 +117,12 @@ mod tests {
         failure: Option<String>,
     }
 
-    fn message(shown: Shown, retries: Rc<Cell<u32>>) -> VirtualDom {
+    type Asked = Rc<RefCell<Vec<&'static str>>>;
+
+    fn message(shown: Shown, asked: Asked) -> VirtualDom {
         VirtualDom::new_with_props(
-            |(shown, retries): (Shown, Rc<Cell<u32>>)| {
+            |(shown, asked): (Shown, Asked)| {
+                let online = asked.clone();
                 rsx! {
                     SharedMusicMessage {
                         direction: shown.direction,
@@ -94,23 +130,24 @@ mod tests {
                         offline_only: shown.offline_only,
                         loading: shown.loading,
                         failure: shown.failure,
-                        on_retry: move |_| retries.set(retries.get() + 1),
+                        on_retry: move |_| asked.borrow_mut().push("again"),
+                        on_go_online: move |_| online.borrow_mut().push("online"),
                     }
                 }
             },
-            (shown, retries),
+            (shown, asked),
         )
     }
 
-    /// Everything but the hidden room for the failure.
+    /// Everything but the hidden room.
     fn seen(shown: Shown) -> String {
         let mut dom = message(shown, Rc::default());
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
-        let (before, rest) = html.split_once("<p class=\"invisible").unwrap();
-        let (room, after) = rest.split_once("</p>").unwrap();
-        assert!(room.ends_with(FAILURE), "{room}");
-        format!("{before}{after}")
+        assert!(
+            html.matches(FAILURE).count() > 0 && html.matches("Turn this mode off").count() > 0
+        );
+        crate::seen(&html)
     }
 
     #[test]
@@ -129,18 +166,23 @@ mod tests {
     }
 
     #[test]
-    fn retry_loads_the_list_again_once() {
-        for (loading, asked) in [(false, 1), (true, 0)] {
-            let retries = Rc::new(Cell::new(0));
+    fn the_button_asks_for_what_helps() {
+        for (offline_only, loading, answer) in [
+            (false, false, vec!["again"]),
+            (false, true, vec![]),
+            (true, true, vec!["online"]),
+        ] {
+            let asked = Asked::default();
             let shown = Shown {
+                offline_only,
                 loading,
                 failure: Some("Timed out".into()),
                 ..Shown::default()
             };
-            let mut dom = message(shown, retries.clone());
+            let mut dom = message(shown, asked.clone());
             let button = listeners(&mut dom, "click")[0];
             click(&mut dom, button);
-            assert_eq!(retries.get(), asked);
+            assert_eq!(asked.take(), answer);
         }
     }
 
@@ -152,13 +194,18 @@ mod tests {
             failure: Some("Timed out".into()),
             ..Shown::default()
         });
-        for part in ["Offline Only", "Turn this mode off", CLOUD_OFF] {
+        for part in [
+            "Offline Only",
+            "Turn this mode off",
+            CLOUD_OFF,
+            "Go online</button>",
+        ] {
             assert!(html.contains(part), "{part} in {html}");
         }
         for part in [
             FAILURE,
             "Timed out",
-            "<button",
+            "Retry",
             "text-beet-gold",
             "animate-spin",
         ] {

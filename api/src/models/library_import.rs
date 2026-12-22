@@ -863,7 +863,11 @@ pub(crate) async fn update_item_result_with_remaining_tx(
 /// items on terminal batches (`completed`, `cancelled`, `failed`) to `needs_decision` while
 /// recalculating their batch counters so no item is ever orphaned.
 pub async fn recover_interrupted_in(db: &SqlitePool) -> Result<(u64, u64), String> {
-    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+    // The lock comes first: a read before a write fails at once when another task writes between.
+    let mut tx = db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
 
     let terminal_batch_ids: Vec<(String,)> = sqlx::query_as(
         "SELECT DISTINCT batch_id FROM library_import_items \
@@ -912,4 +916,42 @@ pub async fn recover_interrupted_in(db: &SqlitePool) -> Result<(u64, u64), Strin
         batches_res.rows_affected(),
         active_items_res.rows_affected() + terminal_items_res.rows_affected(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connection::test_util::behind_a_writer;
+
+    // Other startup tasks already write. The recovery reads first, so a plain BEGIN fails here.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_interrupted_import_is_recovered_while_another_startup_task_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_db::migrated_file(dir.path()).await;
+        let folder = crate::core::folder_of(&db, "alice").await;
+        let batch = NewLibraryImportBatch {
+            id: "b1".into(),
+            user_id: "alice".into(),
+            target_folder_id: folder,
+            target_path: "/music/alice".into(),
+            source_path: "/music/alice".into(),
+            mode: LibraryImportMode::TagInPlace,
+            status: LibraryImportBatchStatus::Running,
+            total_units: 0,
+            total_files: 0,
+            already_indexed_files: 0,
+            origin: LibraryImportOrigin::Ui,
+        };
+        create_batch_with_items_in(&db, &batch, &[]).await.unwrap();
+
+        let recovered = behind_a_writer(&db, {
+            let db = db.clone();
+            async move { recover_interrupted_in(&db).await }
+        })
+        .await;
+
+        assert_eq!(recovered, Ok((1, 0)));
+        let batch = get_batch_in(&db, "b1").await.unwrap().unwrap();
+        assert_eq!(batch.status, LibraryImportBatchStatus::Paused);
+    }
 }
