@@ -61,7 +61,11 @@ pub fn CollectionActions(
     let mut room = use_signal(|| f64::INFINITY);
     let mut words = use_signal(|| 0.0);
     let mut extra_width = use_signal(|| 0.0);
-    let width = |e: &Event<ResizeData>| e.get_border_box_size().map(|size| size.width);
+    // The desktop app would hand the size on to the elements around it.
+    let width = |e: &Event<ResizeData>| {
+        e.stop_propagation();
+        e.get_border_box_size().map(|size| size.width)
+    };
     // Sizes are rounded to fractions of a pixel.
     let fits = use_memo(move || words() + extra_width() <= room() + 0.5);
     let button = "cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
@@ -180,6 +184,17 @@ mod tests {
             assert_eq!(shuffle.contains(r#"title="Shuffle""#), !fits, "{width}: {shuffle}");
             assert!(!button(&html, "Play").contains("sr-only"), "{html}");
         }
+    }
+
+    /// The desktop app hands every event on to the elements around it.
+    #[test]
+    fn the_room_of_the_row_is_not_mistaken_for_the_size_of_what_is_in_it() {
+        let mut dom = VirtualDom::new(row);
+        let sizes = listeners(&mut dom, "resize");
+        for (target, width) in [(0, 600.0), (1, 252.0), (2, 100.0)] {
+            resize(&mut dom, sizes[target], width);
+        }
+        assert!(!button(&dioxus_ssr::render(&dom), "Shuffle</span>").contains("sr-only"));
     }
 
     #[test]
