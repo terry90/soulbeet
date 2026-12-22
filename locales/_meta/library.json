@@ -785,10 +785,36 @@
     "context": "The same button when every song is saved on this device. The library keeps the music",
     "android": "app"
   },
-  "library.desktop_connect_share_alb": {
-    "protected_terms": [
-      "Soulbeet"
-    ]
+  "library.offline_ready_toast": {
+    "context": "Notice after Keep offline when every song is on the device. {name} is an album, a playlist or a mix",
+    "android": "app"
+  },
+  "library.offline_queued_toast": {
+    "context": "Notice after Keep offline",
+    "android": "app"
+  },
+  "library.offline_later_toast": {
+    "context": "Notice after Keep offline while Offline Only is on",
+    "android": "app"
+  },
+  "library.offline_keep_failed_toast": {
+    "context": "Notice after Keep offline",
+    "android": "app"
+  },
+  "library.offline_partly_toast": {
+    "context": "Notice when some songs could not be saved, desktop only"
+  },
+  "library.offline_removed_toast": {
+    "context": "Notice after Remove offline copy",
+    "android": "app"
+  },
+  "library.offline_remove_failed_toast": {
+    "context": "Notice after Remove offline copy",
+    "android": "app"
+  },
+  "library.desktop_keep_before_share": {
+    "context": "Under Share Album when every song of the album is still a suggestion",
+    "android": "app"
   },
   "library.empty_connected_playlists": {
     "slot": "body",
@@ -876,7 +902,7 @@
     "android": "app"
   },
   "guard.check_failed": {
-    "context": "Short message when an album could not be checked for other listeners before deleting it",
+    "context": "Short message when the files of an album or a song could not be checked before deleting them",
     "android": "app"
   },
   "modal.applying": {

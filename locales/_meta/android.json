@@ -689,18 +689,6 @@
     "context": "Shuffle playback button label",
     "android": "app"
   },
-  "android_common_download": {
-    "slot": "android_button",
-    "max_chars": 18,
-    "context": "Download for offline button label",
-    "android": "app"
-  },
-  "android_common_downloaded": {
-    "slot": "android_button",
-    "max_chars": 18,
-    "context": "Downloaded offline state label",
-    "android": "app"
-  },
   "android_common_share": {
     "slot": "android_button",
     "max_chars": 16,
@@ -945,12 +933,6 @@
     "slot": "android_badge",
     "max_chars": 16,
     "context": "Waiting for offline downloads or mix preparation to start",
-    "android": "app"
-  },
-  "android_common_incomplete": {
-    "slot": "android_badge",
-    "max_chars": 18,
-    "context": "Offline download stopped before all tracks were saved. Some tracks may be available.",
     "android": "app"
   },
   "android_common_skip": {
@@ -4804,30 +4786,6 @@
     "slot": "android_a11y",
     "max_chars": 52,
     "context": "Accessibility label to start offline download",
-    "android": "app"
-  },
-  "android_comp_cancel_dl_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility label to cancel download",
-    "android": "app"
-  },
-  "android_comp_remove_dl_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility label to remove download",
-    "android": "app"
-  },
-  "android_comp_downloading_progress": {
-    "slot": "android_button",
-    "max_chars": 36,
-    "context": "Offline download progress button text",
-    "android": "app"
-  },
-  "android_comp_downloading": {
-    "slot": "android_button",
-    "max_chars": 22,
-    "context": "Indeterminate offline download button text",
     "android": "app"
   },
   "android_comp_seasonal_spotlight": {

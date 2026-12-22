@@ -8,7 +8,7 @@
     <string name="android_app_transfers_active_cd">Transferencias: %1$s activas</string>
     <string name="android_app_transfers_attention_cd">Transferencias: %1$s requieren atención</string>
     <string name="android_app_transfers_both_cd">Transferencias: %1$s activas, %2$s requieren atención</string>
-    <string name="android_common_add_to_playlist">Añadir a Playlist</string>
+    <string name="android_common_add_to_playlist">Añadir a playlist</string>
     <string name="android_common_add_to_queue">Añadir a la cola</string>
     <string name="android_common_all_caught_up">Todo al día</string>
     <string name="android_common_apply">Aplicar</string>
@@ -20,14 +20,11 @@
     <string name="android_common_deleting">Eliminando...</string>
     <string name="android_common_description_optional">Descripción (opcional)</string>
     <string name="android_common_done">Listo</string>
-    <string name="android_common_download">Descargar</string>
-    <string name="android_common_downloaded">Descargado</string>
     <string name="android_common_edit">Editar</string>
     <string name="android_common_get">Obtener</string>
     <string name="android_common_in_library">En biblioteca</string>
     <string name="android_common_in_library_upper">EN BIBLIOTECA</string>
     <string name="android_common_in_your_library">En tu biblioteca</string>
-    <string name="android_common_incomplete">Incompleto</string>
     <string name="android_common_loading">Cargando...</string>
     <string name="android_common_loading_tracks">Cargando canciones...</string>
     <string name="android_common_more_options_item_cd">Más opciones para %1$s</string>
@@ -62,13 +59,10 @@
     <string name="android_comp_acquire_upper">OBTENER</string>
     <string name="android_comp_acquiring_upper">OBTENIENDO...</string>
     <string name="android_comp_available_offline_cd">Disponible sin conexión</string>
-    <string name="android_comp_cancel_dl_cd">Cancelar descarga</string>
     <string name="android_comp_cancel_dl_target_cd">Cancelar descarga offline de %1$s</string>
     <string name="android_comp_cancel_queued_dl_cd">Cancelar descarga en cola de %1$s</string>
     <string name="android_comp_deleting_track">Eliminando «%1$s» de la biblioteca</string>
     <string name="android_comp_download_target_cd">Descargar %1$s sin conexión</string>
-    <string name="android_comp_downloading">Descargando...</string>
-    <string name="android_comp_downloading_progress">Descargando %1$s/%2$s</string>
     <string name="android_comp_drop_discovery_cd">Descartar descubrimiento</string>
     <string name="android_comp_drop_upper">DESCARTAR</string>
     <string name="android_comp_dropped_track">Se descartó «%1$s»</string>
@@ -81,7 +75,6 @@
     <string name="android_comp_not_cached">%1$s · Sin caché</string>
     <string name="android_comp_rate_stars_cd">Valorar con %1$s estrellas</string>
     <string name="android_comp_rated_stars_cd">Valorado con %1$s de 5 estrellas</string>
-    <string name="android_comp_remove_dl_cd">Quitar descarga</string>
     <string name="android_comp_remove_dl_target_cd">Quitar descarga offline de %1$s</string>
     <string name="android_comp_remove_incomplete_dl_cd">Eliminar descarga incompleta de %1$s</string>
     <string name="android_comp_seasonal_blend_sub">%1$s · %2$s · Toca para ajustar</string>
@@ -240,7 +233,7 @@
     <string name="android_library_cat_tracks">Canciones</string>
     <string name="android_library_clear_filter_cd">Limpiar filtro</string>
     <string name="android_library_delete_album">Eliminar álbum</string>
-    <string name="android_library_delete_playlist">Eliminar Playlist</string>
+    <string name="android_library_delete_playlist">Eliminar playlist</string>
     <string name="android_library_delete_playlist_body">¿Eliminar «%1$s»? Tus archivos de audio seguirán seguros en tu biblioteca.</string>
     <string name="android_library_delete_playlist_q">¿Eliminar Playlist?</string>
     <string name="android_library_desc_short">DESC</string>
@@ -964,6 +957,7 @@
     <string name="android_widget_tap_play_resume">Toca Reproducir para continuar</string>
     <string name="android_widget_your_library">Tu biblioteca</string>
     <string name="app_name">Soulbeet</string>
+    <string name="discover_offline_only_active">El modo Solo sin conexión está activo.</string>
     <string name="downloads_adding_to_library">Añadiendo a la biblioteca</string>
     <string name="downloads_already_in">%1$d ya en tu biblioteca</string>
     <string name="downloads_batch_cancelled">%1$d canceladas</string>
@@ -1050,7 +1044,7 @@
         <item quantity="one">El álbum seguirá en la biblioteca. Quitarás %1$d canción de tus favoritos y le darás 1 estrella.</item>
         <item quantity="other">El álbum seguirá en la biblioteca. Quitarás las %1$d canciones de tus favoritos y darás 1 estrella a cada una.</item>
     </plurals>
-    <string name="guard_check_failed">No se pudo comprobar el álbum. No se ha eliminado nada.</string>
+    <string name="guard_check_failed">No se pudieron comprobar los archivos. No se ha eliminado nada.</string>
     <string name="guard_checking_album">Comprobando archivos del álbum...</string>
     <string name="guard_checking_album_body">Verificando canciones en disco y en playlists...</string>
     <string name="guard_checking_file">Comprobando archivo de biblioteca...</string>
@@ -1060,11 +1054,18 @@
     <string name="library_added_to_playlist_toast">Añadido a \"%1$s\"</string>
     <string name="library_copy_suffix">%1$s (Copia)</string>
     <string name="library_created_playlist_toast">Playlist \"%1$s\" creada</string>
+    <string name="library_desktop_keep_before_share">Guarda al menos una canción de este álbum antes de compartir</string>
     <string name="library_duplicate">Duplicar</string>
     <string name="library_offline_incomplete">Descargar el resto (%1$s de %2$s)</string>
     <string name="library_offline_keep">Guardar sin conexión</string>
+    <string name="library_offline_keep_failed_toast">No se pudo guardar \"%1$s\" sin conexión. Inténtalo de nuevo.</string>
+    <string name="library_offline_later_toast">\"%1$s\" se descargará cuando vuelvas a tener conexión</string>
     <string name="library_offline_loading">Detener la descarga (%1$s de %2$s)</string>
+    <string name="library_offline_queued_toast">Descargando \"%1$s\" en este dispositivo</string>
+    <string name="library_offline_ready_toast">\"%1$s\" está disponible sin conexión</string>
     <string name="library_offline_remove">Quitar la copia sin conexión</string>
+    <string name="library_offline_remove_failed_toast">No se pudo quitar la copia sin conexión de \"%1$s\". Inténtalo de nuevo.</string>
+    <string name="library_offline_removed_toast">Copia sin conexión de \"%1$s\" eliminada</string>
     <string name="library_offline_waiting">Detener la descarga (en espera)</string>
     <string name="mix_detail_actions_menu_aria">Acciones del mix</string>
     <string name="mix_detail_refresh_failed_toast">Error al actualizar: %1$s</string>

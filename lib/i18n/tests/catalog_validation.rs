@@ -144,6 +144,23 @@ fn metadata_max_chars_and_protected_terms_hold_for_all_locales() {
 }
 
 #[test]
+fn the_same_entry_of_a_menu_reads_the_same_on_every_client() {
+    let same = [
+        ("player.add_to_queue", "android_common_add_to_queue"),
+        ("track_row.add_to_playlist", "android_common_add_to_playlist"),
+        ("guard.delete_album_btn", "android_library_delete_album"),
+        ("library.rename_edit", "android_library_rename_edit"),
+        ("library.delete_playlist", "android_library_delete_playlist"),
+    ];
+    for code in ["en", "de", "fr", "es", "ru"] {
+        let words = load_json_dir::<serde_json::Value>(&locales_dir().join(code));
+        for (web, android) in same {
+            assert_eq!(words[web], words[android], "{code}: {web}");
+        }
+    }
+}
+
+#[test]
 fn french_pluralization_treats_zero_and_one_as_singular() {
     assert_eq!(plural_category(Locale::Fr, 0), PluralCategory::One);
     assert_eq!(plural_category(Locale::Fr, 1), PluralCategory::One);

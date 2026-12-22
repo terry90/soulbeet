@@ -565,5 +565,9 @@
     "max_chars": 32,
     "context": "Listener settings",
     "android": "app"
+  },
+  "discover.offline_only_active": {
+    "context": "Also under a menu entry that needs the server, as the reason why it is off",
+    "android": "app"
   }
 }

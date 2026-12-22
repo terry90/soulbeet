@@ -20,14 +20,11 @@
     <string name="android_common_deleting">Удаление...</string>
     <string name="android_common_description_optional">Описание (необязательно)</string>
     <string name="android_common_done">Готово</string>
-    <string name="android_common_download">Загрузить</string>
-    <string name="android_common_downloaded">Загружен</string>
     <string name="android_common_edit">Изменить</string>
     <string name="android_common_get">Скачать</string>
     <string name="android_common_in_library">В медиатеке</string>
     <string name="android_common_in_library_upper">В МЕДИАТЕКЕ</string>
     <string name="android_common_in_your_library">В вашей медиатеке</string>
-    <string name="android_common_incomplete">Не завершено</string>
     <string name="android_common_loading">Загрузка...</string>
     <string name="android_common_loading_tracks">Загрузка треков...</string>
     <string name="android_common_more_options_item_cd">Другие действия: %1$s</string>
@@ -62,13 +59,10 @@
     <string name="android_comp_acquire_upper">ЗАГРУЗИТЬ</string>
     <string name="android_comp_acquiring_upper">ЗАГРУЗКА...</string>
     <string name="android_comp_available_offline_cd">Доступно офлайн</string>
-    <string name="android_comp_cancel_dl_cd">Отменить загрузку</string>
     <string name="android_comp_cancel_dl_target_cd">Отменить офлайн-загрузку для %1$s</string>
     <string name="android_comp_cancel_queued_dl_cd">Отменить загрузку в очереди для %1$s</string>
     <string name="android_comp_deleting_track">Удаление «%1$s» из медиатеки</string>
     <string name="android_comp_download_target_cd">Скачать %1$s для офлайна</string>
-    <string name="android_comp_downloading">Загрузка...</string>
-    <string name="android_comp_downloading_progress">Загрузка %1$s/%2$s</string>
     <string name="android_comp_drop_discovery_cd">Убрать трек из обзора</string>
     <string name="android_comp_drop_upper">УБРАТЬ</string>
     <string name="android_comp_dropped_track">Трек «%1$s» убран</string>
@@ -81,7 +75,6 @@
     <string name="android_comp_not_cached">%1$s · Не в кэше</string>
     <string name="android_comp_rate_stars_cd">Поставить %1$s из 5</string>
     <string name="android_comp_rated_stars_cd">Оценка %1$s из 5 звёзд</string>
-    <string name="android_comp_remove_dl_cd">Удалить загрузку</string>
     <string name="android_comp_remove_dl_target_cd">Удалить офлайн-загрузку для %1$s</string>
     <string name="android_comp_remove_incomplete_dl_cd">Удалить неполную загрузку для %1$s</string>
     <string name="android_comp_seasonal_blend_sub">%1$s · %2$s · Нажмите для настройки</string>
@@ -273,7 +266,7 @@
     <string name="android_library_refresh_failed">Не удалось обновить медиатеку. Попробуйте ещё раз.</string>
     <string name="android_library_refresh_offline">Чтобы обновить медиатеку, выключите режим офлайн.</string>
     <string name="android_library_remove_from_playlist">Убрать из плейлиста</string>
-    <string name="android_library_rename_edit">Переименовать / изменить</string>
+    <string name="android_library_rename_edit">Переименовать / Изменить</string>
     <string name="android_library_show_all_tracks">Показать все треки (%1$d)</string>
     <string name="android_library_show_top_tracks">Показать популярные</string>
     <string name="android_library_sort_album">Альбом</string>
@@ -1002,6 +995,7 @@
     <string name="android_widget_tap_play_resume">Нажмите «Играть», чтобы продолжить</string>
     <string name="android_widget_your_library">Ваша медиатека</string>
     <string name="app_name">Soulbeet</string>
+    <string name="discover_offline_only_active">Включен режим «Только офлайн».</string>
     <string name="downloads_adding_to_library">Добавление в медиатеку</string>
     <string name="downloads_already_in">Уже в медиатеке: %1$d</string>
     <string name="downloads_batch_cancelled">Отменено: %1$d</string>
@@ -1100,7 +1094,7 @@
         <item quantity="many">Альбом останется в медиатеке. Вы уберёте из избранного %1$d треков и поставите каждому 1 звезду.</item>
         <item quantity="other">Альбом останется в медиатеке. Вы уберёте из избранного %1$d трека и поставите каждому 1 звезду.</item>
     </plurals>
-    <string name="guard_check_failed">Не удалось проверить альбом. Ничего не удалено.</string>
+    <string name="guard_check_failed">Не удалось проверить файлы. Ничего не удалено.</string>
     <string name="guard_checking_album">Проверка файлов альбома...</string>
     <string name="guard_checking_album_body">Проверка треков на диске и в плейлистах...</string>
     <string name="guard_checking_file">Проверка файла в медиатеке...</string>
@@ -1110,11 +1104,18 @@
     <string name="library_added_to_playlist_toast">Добавлено в «%1$s»</string>
     <string name="library_copy_suffix">%1$s (копия)</string>
     <string name="library_created_playlist_toast">Плейлист «%1$s» создан</string>
+    <string name="library_desktop_keep_before_share">Сохраните хотя бы один трек из альбома перед отправкой</string>
     <string name="library_duplicate">Дублировать</string>
     <string name="library_offline_incomplete">Загрузить остальное (%1$s из %2$s)</string>
     <string name="library_offline_keep">Сохранить офлайн</string>
+    <string name="library_offline_keep_failed_toast">Не удалось сохранить «%1$s» офлайн. Попробуйте еще раз.</string>
+    <string name="library_offline_later_toast">«%1$s» загрузится, когда вы снова будете онлайн</string>
     <string name="library_offline_loading">Остановить загрузку (%1$s из %2$s)</string>
+    <string name="library_offline_queued_toast">«%1$s» загружается на это устройство</string>
+    <string name="library_offline_ready_toast">«%1$s» теперь доступно офлайн</string>
     <string name="library_offline_remove">Удалить офлайн-копию</string>
+    <string name="library_offline_remove_failed_toast">Не удалось удалить офлайн-копию «%1$s». Попробуйте еще раз.</string>
+    <string name="library_offline_removed_toast">Офлайн-копия «%1$s» удалена</string>
     <string name="library_offline_waiting">Остановить загрузку (в очереди)</string>
     <string name="mix_detail_actions_menu_aria">Действия с миксом</string>
     <string name="mix_detail_refresh_failed_toast">Ошибка обновления: %1$s</string>
