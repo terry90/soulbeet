@@ -20,8 +20,6 @@ import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.HorizontalDivider
@@ -35,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -44,6 +43,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -58,7 +59,16 @@ import org.soulbeet.app.R
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
+import org.soulbeet.app.ui.components.PlayControl
+import org.soulbeet.app.ui.components.PlayControlIcon
+import org.soulbeet.app.ui.components.PlaybackNoticeLine
+import org.soulbeet.app.ui.components.playControl
+import org.soulbeet.app.ui.components.standsBehind
 import org.soulbeet.core.FfiTrack
+import org.soulbeet.media.FailureAction
+import org.soulbeet.media.MediaPlaybackUiState
+import org.soulbeet.media.PlaybackFailure
+import org.soulbeet.media.PlaybackNotice
 
 internal fun AppUiState.tvNextTrack(): FfiTrack? {
     val index = playback.currentIndex
@@ -79,11 +89,18 @@ internal fun AppUiState.tvNextTrack(): FfiTrack? {
     return queueTracks.getOrNull(slot)?.takeIf { it.id == ids.getOrNull(slot) }
 }
 
+/** The TV has no settings to open, so it asks again. */
+private val MediaPlaybackUiState.tvNotice: PlaybackNotice?
+    get() = notice?.let {
+        if (it == PlaybackNotice.Failed(PlaybackFailure.NO_SERVER)) PlaybackNotice.Failed(PlaybackFailure.LOAD) else it
+    }
+
 @Composable
 internal fun TvPlayer(
     state: AppUiState,
     onPrevious: () -> Unit,
     onToggle: () -> Unit,
+    onRecover: (FailureAction) -> Unit,
     onNext: () -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -113,20 +130,29 @@ internal fun TvPlayer(
                     maxLines = if (compact) 1 else 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (pb.artist.isNotBlank()) {
-                    Text(
-                        text = pb.artist,
+                val showAlbum = !short && pb.album.isNotBlank()
+                if (pb.artist.isNotBlank() || pb.notice != null) {
+                    val artistStyle = type.body.copy(fontSize = if (compact) 18.sp else 22.sp, lineHeight = 1.2.em)
+                    PlaybackNoticeLine(
+                        notice = pb.notice,
+                        song = pb.title,
+                        style = artistStyle,
                         modifier = Modifier.padding(top = if (compact) 2.dp else 6.dp),
-                        style = type.body.copy(fontSize = if (compact) 18.sp else 22.sp, lineHeight = 1.2.em),
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                        maxLines = if (showAlbum) 2 else 1,
+                    ) {
+                        Text(
+                            text = pb.artist,
+                            style = artistStyle,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-                if (!short && pb.album.isNotBlank()) {
+                if (showAlbum) {
                     Text(
                         text = pb.album,
-                        modifier = Modifier.padding(top = 2.dp),
+                        modifier = Modifier.padding(top = 2.dp).standsBehind(pb.notice),
                         style = type.body.copy(fontSize = 17.sp),
                         color = colors.textSecondary,
                         maxLines = 1,
@@ -138,9 +164,10 @@ internal fun TvPlayer(
                 TvTimeRail(pb.positionMs, pb.durationMs)
                 Spacer(Modifier.height(if (compact) 6.dp else 10.dp))
                 TvTransport(
-                    showPause = pb.tvPlaybackActive,
+                    play = playControl(pb.tvNotice, pb.title, pb.tvPlaybackActive),
                     onPrevious = onPrevious,
                     onToggle = onToggle,
+                    onRecover = onRecover,
                     onNext = onNext,
                 )
                 if (next != null && !short) {
@@ -176,33 +203,43 @@ private fun TvTimeRail(positionMs: Long, durationMs: Long) {
 }
 
 @Composable
-private fun TvTransport(showPause: Boolean, onPrevious: () -> Unit, onToggle: () -> Unit, onNext: () -> Unit) {
+private fun TvTransport(
+    play: PlayControl,
+    onPrevious: () -> Unit,
+    onToggle: () -> Unit,
+    onRecover: (FailureAction) -> Unit,
+    onNext: () -> Unit,
+) {
     val center = remember { FocusRequester() }
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TvControl(Icons.Filled.SkipPrevious, stringResource(R.string.android_player_prev_cd), onPrevious)
+        TvSkip(Icons.Filled.SkipPrevious, stringResource(R.string.android_player_prev_cd), onPrevious)
         TvControl(
-            icon = if (showPause) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-            label = stringResource(if (showPause) R.string.android_player_pause_cd else R.string.android_player_play_cd),
-            onClick = onToggle,
-            modifier = Modifier.focusRequester(center),
+            onClick = { play.press(onToggle, onRecover) },
+            // A control that is off keeps the focus, or the remote has no place to start from.
+            modifier = Modifier.focusRequester(center).semantics { if (!play.enabled) disabled() },
             primary = true,
-        )
-        TvControl(Icons.Filled.SkipNext, stringResource(R.string.android_player_next_cd), onNext)
+        ) { tint -> PlayControlIcon(play, tint, if (play.action == null) 34.dp else 30.dp, Modifier.alpha(play.alpha)) }
+        TvSkip(Icons.Filled.SkipNext, stringResource(R.string.android_player_next_cd), onNext)
     }
-    LaunchedEffect(center) { center.requestFocus() }
+    // OK on the remote tries again, without looking for the button first.
+    LaunchedEffect(center, play.action != null) { center.requestFocus() }
+}
+
+@Composable
+private fun TvSkip(icon: ImageVector, label: String, onClick: () -> Unit) {
+    TvControl(onClick) { tint -> Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(30.dp)) }
 }
 
 @Composable
 private fun TvControl(
-    icon: ImageVector,
-    label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     primary: Boolean = false,
+    icon: @Composable (tint: Color) -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
     var focused by remember { mutableStateOf(false) }
@@ -217,12 +254,7 @@ private fun TvControl(
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = if (focused) colors.leafInk else colors.textPrimary,
-            modifier = Modifier.size(if (primary) 34.dp else 30.dp),
-        )
+        icon(if (focused) colors.leafInk else colors.textPrimary)
     }
 }
 

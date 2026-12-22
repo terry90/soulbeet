@@ -52,6 +52,7 @@ import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.media.FailureAction
 import org.soulbeet.media.MediaPlaybackUiState
 import java.io.File
 
@@ -83,6 +84,7 @@ class NowPlayingSmallScreenComposeTest {
 
     private val seeks = mutableListOf<Long>()
     private var lyricRequests = 0
+    private val recovered = mutableListOf<FailureAction>()
 
     private fun showPlayer(fontScale: Float, state: AppUiState = playingState) {
         // The player sheet is a window of its own that reads the system font scale, so set
@@ -97,6 +99,7 @@ class NowPlayingSmallScreenComposeTest {
                     artAuthority = "test.art",
                     onDismiss = {},
                     onTogglePlayPause = {},
+                    onRecover = { recovered += it },
                     onSkipNext = {},
                     onSkipPrevious = {},
                     onSeekTo = { seeks += it },

@@ -21,6 +21,8 @@ import org.soulbeet.app.SoulbeetApplication
 import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.MediaPlaybackUiState
+import org.soulbeet.media.PlaybackFailure
+import org.soulbeet.media.PlaybackNotice
 import org.soulbeet.media.SleepTimerMode
 import org.soulbeet.media.SoulbeetMediaRepository
 import java.io.File
@@ -40,6 +42,7 @@ data class WidgetPlaybackSnapshot(
     val isPendingDiscovery: Boolean = false,
     val isStarred: Boolean = false,
     val sleepTimerBadge: String = "",
+    val notice: PlaybackNotice? = null,
 )
 
 object SoulbeetWidgetPrefs {
@@ -53,6 +56,23 @@ object SoulbeetWidgetPrefs {
     val KEY_IS_PENDING_DISCOVERY: Preferences.Key<Boolean> = booleanPreferencesKey("widget_is_pending_discovery")
     val KEY_IS_STARRED: Preferences.Key<Boolean> = booleanPreferencesKey("widget_is_starred")
     val KEY_SLEEP_TIMER_BADGE: Preferences.Key<String> = stringPreferencesKey("widget_sleep_timer_badge")
+    val KEY_NOTICE: Preferences.Key<String> = stringPreferencesKey("widget_notice")
+
+    private const val TRYING = "trying"
+    private const val RETRYING = "retrying"
+
+    fun noticeKey(notice: PlaybackNotice?): String = when (notice) {
+        null -> ""
+        PlaybackNotice.Trying -> TRYING
+        PlaybackNotice.Retrying -> RETRYING
+        is PlaybackNotice.Failed -> notice.cause.name
+    }
+
+    private fun notice(key: String?): PlaybackNotice? = when (key) {
+        TRYING -> PlaybackNotice.Trying
+        RETRYING -> PlaybackNotice.Retrying
+        else -> PlaybackFailure.entries.firstOrNull { it.name == key }?.let(PlaybackNotice::Failed)
+    }
 
     fun readSnapshot(prefs: Preferences): WidgetPlaybackSnapshot = WidgetPlaybackSnapshot(
         isSignedIn = prefs[KEY_IS_SIGNED_IN] ?: false,
@@ -65,6 +85,7 @@ object SoulbeetWidgetPrefs {
         isPendingDiscovery = prefs[KEY_IS_PENDING_DISCOVERY] ?: false,
         isStarred = prefs[KEY_IS_STARRED] ?: false,
         sleepTimerBadge = prefs[KEY_SLEEP_TIMER_BADGE].orEmpty(),
+        notice = notice(prefs[KEY_NOTICE]),
     )
 }
 
@@ -103,6 +124,7 @@ object SoulbeetWidgetUpdater {
             isPendingDiscovery = state.isPendingDiscovery,
             isStarred = state.isStarred,
             sleepTimerBadge = sleepBadge,
+            notice = state.notice,
         )
     }
 
@@ -116,6 +138,7 @@ object SoulbeetWidgetUpdater {
                 isSignedIn = true,
                 isPlaying = false,
                 sleepTimerBadge = "",
+                notice = null,
             )
         }
         return incoming
@@ -229,6 +252,7 @@ object SoulbeetWidgetUpdater {
                                 this[SoulbeetWidgetPrefs.KEY_IS_PENDING_DISCOVERY] = effective.isPendingDiscovery
                                 this[SoulbeetWidgetPrefs.KEY_IS_STARRED] = effective.isStarred
                                 this[SoulbeetWidgetPrefs.KEY_SLEEP_TIMER_BADGE] = effective.sleepTimerBadge
+                                this[SoulbeetWidgetPrefs.KEY_NOTICE] = SoulbeetWidgetPrefs.noticeKey(effective.notice)
                             }
                         }
                     }

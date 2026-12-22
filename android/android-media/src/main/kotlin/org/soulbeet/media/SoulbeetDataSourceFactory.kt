@@ -378,7 +378,9 @@ internal class SoulbeetDataSource(
             throw IOException("Could not check playback session", e)
         } ?: throw IOException("Timed out checking playback session")
         if (core.isOfflineOnly()) throw OfflineTrackUnavailableException("Offline mode enabled during seek")
-        if (headers.isEmpty()) throw StreamPolicyException("Playback session unavailable", dataSpec)
+        if (headers.isEmpty()) {
+            throw StreamPolicyException("Playback session unavailable", dataSpec, PlaybackFailure.NO_SERVER)
+        }
         return headers
     }
 
@@ -473,7 +475,7 @@ internal class SoulbeetDataSource(
                 } else {
                     httpDataSourceFactory
                 }
-                val httpSource = factory.createDataSource()
+                val httpSource = AnswerCheckDataSource(factory.createDataSource())
                 for (header in headers) {
                     httpSource.setRequestProperty(header.name, header.value)
                 }

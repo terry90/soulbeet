@@ -923,4 +923,32 @@ class SameOriginHttpDataSourceTest {
         // Media3 maps (ERROR_CODE_IO_UNSPECIFIED, TYPE_OPEN) to ERROR_CODE_IO_NETWORK_CONNECTION_FAILED.
         assertEquals(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, err.reason)
     }
+
+    @Test
+    fun aRefusalWithStatus200NamesItsCause() {
+        val answers = mapOf(
+            "/gone" to ("application/json" to """{"subsonic-response":{"error":{"code":70,"message":"no"}}}"""),
+            "/login" to ("text/xml; charset=utf-8" to """<error code="40" message="Wrong password"/>"""),
+            "/page" to ("text/html" to "<html>A proxy</html>"),
+            "/song" to ("audio/wav" to "sound"),
+        )
+        TinyHttpServer { req ->
+            val (type, body) = answers.getValue(req.path)
+            "HTTP/1.1 200 OK\r\nContent-Type: $type\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body"
+                .toByteArray()
+        }.use { server ->
+            val factory = SameOriginHttpDataSource.Factory()
+            fun open(path: String): Long = AnswerCheckDataSource(factory.createDataSource())
+                .open(DataSpec(Uri.parse("http://127.0.0.1:${server.port}$path")))
+            for ((path, cause) in mapOf(
+                "/gone" to PlaybackFailure.MISSING,
+                "/login" to PlaybackFailure.NO_SERVER,
+                "/page" to PlaybackFailure.LOAD,
+            )) {
+                val error = assertThrows(StreamPolicyException::class.java) { open(path) }
+                assertEquals(path, cause, error.failure)
+            }
+            assertEquals(5L, open("/song"))
+        }
+    }
 }

@@ -1196,6 +1196,9 @@
   .min-h-full {
     min-height: 100%;
   }
+  .w-0 {
+    width: 0px;
+  }
   .w-1 {
     width: var(--spacing);
   }
@@ -1670,6 +1673,9 @@
   .shrink-\[999\] {
     flex-shrink: 999;
   }
+  .shrink-\[9999\] {
+    flex-shrink: 9999;
+  }
   .flex-grow {
     flex-grow: 1;
   }
@@ -1882,6 +1888,9 @@
   }
   .grid-cols-\[auto_minmax\(0\,1fr\)\] {
     grid-template-columns: auto minmax(0,1fr);
+  }
+  .grid-cols-\[minmax\(0\,1fr\)\] {
+    grid-template-columns: minmax(0,1fr);
   }
   .grid-cols-\[repeat\(auto-fit\,minmax\(min\(100\%\,17rem\)\,1fr\)\)\] {
     grid-template-columns: repeat(auto-fit,minmax(min(100%, 17rem),1fr));
@@ -3374,6 +3383,9 @@
   }
   .pr-\[calc\(var\(--beet-window-edge\,0px\)\+env\(safe-area-inset-right\,0px\)\)\] {
     padding-right: calc(var(--beet-window-edge,0px) + env(safe-area-inset-right,0px));
+  }
+  .pr-px {
+    padding-right: 1px;
   }
   .safe-right {
     padding-right: env(safe-area-inset-right, 0px);

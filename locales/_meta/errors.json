@@ -30,7 +30,8 @@
   "errors.retry": {
     "slot": "button",
     "max_chars": 18,
-    "context": "Button label to retry a failed request"
+    "context": "Button label to retry a failed request",
+    "android": "media"
   },
   "errors.session_expired": {
     "slot": "error_banner",

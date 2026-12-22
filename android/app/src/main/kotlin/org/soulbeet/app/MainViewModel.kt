@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -159,6 +160,7 @@ import org.soulbeet.media.AutoBrowseTree
 import org.soulbeet.media.AutoCustomActions
 import org.soulbeet.media.CoverArtContentProvider
 import org.soulbeet.app.ui.LocaleManager
+import org.soulbeet.media.FailureAction
 import org.soulbeet.media.LibrarySecondaryAction
 import org.soulbeet.media.LocalizedContext
 import org.soulbeet.media.DEFAULT_ENDLESS_BATCH_SIZE
@@ -172,6 +174,8 @@ import org.soulbeet.media.ReplayGainMode
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.ManualPinDownloads
 import org.soulbeet.media.PinDownloadPhase
+import org.soulbeet.media.PlaybackNotice
+import org.soulbeet.media.R as MediaR
 import org.soulbeet.media.SoulbeetMediaRepository
 import org.soulbeet.media.DiscoveryPlayWorker
 import org.soulbeet.media.SoulbeetWorkScheduler
@@ -840,7 +844,7 @@ data class AppUiState(
                 endlessTriggerRemaining = playback.endlessTriggerRemaining,
                 endlessIncludeDiscovery = playback.endlessIncludeDiscovery,
                 isRemoteControlling = true,
-                lastError = null,
+                notice = null,
             )
         }
     val effectiveShuffleEnabled: Boolean
@@ -1483,6 +1487,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     _uiState.update { state -> state.copy(playback = pb) }
                 }
+            }
+        }
+
+        viewModelScope.launch {
+            SoulbeetMediaRepository.shared.skippedToSaved.collect { title ->
+                showNotice(LocalizedContext.wrapSaved(appContext).getString(MediaR.string.player_skipped_to_saved, title))
             }
         }
 
@@ -5669,6 +5679,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun togglePlayPause() {
         if (sendRemoteCommand(FfiConnectCommand.TogglePlay)) return
         mediaBridge.togglePlayPause()
+    }
+
+    /** Does what helps, while the song that does not play still waits for it. */
+    fun recoverPlayback(action: FailureAction) {
+        val failed = _uiState.value.playback
+        fun waits() = SoulbeetMediaRepository.shared.playbackState.value.run {
+            notice is PlaybackNotice.Failed && currentTrackId == failed.currentTrackId && currentIndex == failed.currentIndex
+        }
+        if (_uiState.value.isRemoteControlling || !waits()) return
+        when (action) {
+            FailureAction.RETRY -> mediaBridge.play()
+            FailureAction.GO_ONLINE -> {
+                if (_uiState.value.config.offlineOnly) toggleOfflineOnly()
+                viewModelScope.launch {
+                    SoulbeetMediaRepository.shared.playbackState.first { !it.offlineOnly }
+                    if (waits()) mediaBridge.play()
+                }
+            }
+            FailureAction.OPEN_SETTINGS -> {
+                setShowNowPlayingSheet(false)
+                setShowSettingsSheet(true)
+            }
+        }
     }
 
     fun skipNext() {

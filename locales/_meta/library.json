@@ -598,6 +598,11 @@
   "downloads.picker_track_stamp_tags": {
     "protected_terms": ["MusicBrainz"]
   },
+  "search.open_settings": {
+    "slot": "button",
+    "context": "Opens the settings, also from the player when no server is connected",
+    "android": "media"
+  },
   "search.filters": {
     "slot": "android_button",
     "max_chars": 12,

@@ -1,3 +1,4 @@
+use crate::{FailureAction, PlaybackFailure, PlaybackNotice, Recovery};
 use dioxus::prelude::*;
 use shared::endless::{EndlessFeel, QueueItemOrigin};
 use shared::replaygain::{sanitize_preamp_db, ReplayGainInfo, ReplayGainMode};
@@ -14,7 +15,9 @@ pub enum PlaybackStatus {
     Playing,
     Paused,
     Buffering,
-    Error(String),
+    /// The same song is being loaded again after it failed.
+    Recovering(Recovery),
+    Error(PlaybackFailure),
 }
 
 impl PlaybackStatus {
@@ -23,11 +26,16 @@ impl PlaybackStatus {
     }
 
     pub fn is_active(&self) -> bool {
-        matches!(self, Self::Playing | Self::Loading | Self::Buffering)
+        self.is_playing() || self.is_busy()
     }
 
     pub fn is_busy(&self) -> bool {
-        matches!(self, Self::Loading | Self::Buffering)
+        matches!(self, Self::Loading | Self::Buffering | Self::Recovering(_))
+    }
+
+    /// The listener asked for sound and the song still has to be loaded.
+    pub fn is_starting(&self) -> bool {
+        matches!(self, Self::Loading | Self::Recovering(Recovery::Retry))
     }
 }
 
@@ -907,15 +915,20 @@ impl PlayerState {
                 self.autoplay_blocked = false;
                 match self.status {
                     PlaybackStatus::Playing => self.status = PlaybackStatus::Paused,
-                    PlaybackStatus::Loading | PlaybackStatus::Buffering => {
+                    PlaybackStatus::Loading
+                    | PlaybackStatus::Buffering
+                    | PlaybackStatus::Recovering(_) => {
                         if self.current_track.is_some() {
                             self.status = PlaybackStatus::Paused;
                         }
                     }
                     PlaybackStatus::Paused => self.status = PlaybackStatus::Playing,
-                    PlaybackStatus::Error(_) => {
-                        if self.current_track.is_some() {
-                            self.status = PlaybackStatus::Loading;
+                    PlaybackStatus::Error(failure) => {
+                        let arrived = self.current_track.as_ref().is_some_and(|track| {
+                            failure == PlaybackFailure::NotReady && !track.id.trim().is_empty()
+                        });
+                        if self.current_track.is_some() && (failure.action().is_some() || arrived) {
+                            self.status = PlaybackStatus::Recovering(Recovery::Retry);
                         }
                     }
                     PlaybackStatus::Idle => {
@@ -2388,6 +2401,24 @@ impl PlayerContext {
         self.dispatch(PlayerCommand::TogglePlayPause);
     }
 
+    /// Runs the button of a failed song. A press that comes too late, because the song already
+    /// plays again or another one was chosen, does nothing.
+    pub fn recover_playback(&self, action: FailureAction) {
+        let offered = self
+            .state
+            .peek()
+            .playback_notice()
+            .and_then(PlaybackNotice::failure)
+            .and_then(PlaybackFailure::action);
+        if offered != Some(action) || action == FailureAction::OpenSettings {
+            return;
+        }
+        if action == FailureAction::GoOnline {
+            self.set_offline_only(false);
+        }
+        self.toggle_play_pause();
+    }
+
     pub fn next(&self) {
         self.dispatch(PlayerCommand::Next);
     }
@@ -2848,11 +2879,13 @@ mod tests {
         let mut unindexed = track("", 120);
         unindexed.is_discovery = true;
         state.apply_local_command(&PlayerCommand::PlayTrack(unindexed), &mut pos, &mut dur);
-        state.status = PlaybackStatus::Error("network".into());
+        state.status = PlaybackStatus::Error(PlaybackFailure::Load);
 
-        // Retrying errored track transitions cleanly back to Loading
+        // A failed song starts again as a retry, a second press pauses it.
         state.apply_local_command(&PlayerCommand::TogglePlayPause, &mut pos, &mut dur);
-        assert_eq!(state.status, PlaybackStatus::Loading);
+        assert_eq!(state.status, PlaybackStatus::Recovering(Recovery::Retry));
+        state.apply_local_command(&PlayerCommand::TogglePlayPause, &mut pos, &mut dur);
+        assert_eq!(state.status, PlaybackStatus::Paused);
 
         // Empty song_id never mutates unindexed tracks
         state.apply_curation_update("", Some(true), Some(5), true);
@@ -3040,7 +3073,7 @@ mod tests {
             &mut pos,
             &mut dur,
         );
-        state.status = PlaybackStatus::Error("stream failed".into());
+        state.status = PlaybackStatus::Error(PlaybackFailure::Load);
         state.apply_local_command(&PlayerCommand::RemoveFromQueue(0), &mut pos, &mut dur);
         assert_eq!(state.current_track.as_ref().map(|t| t.id.as_str()), Some("y"));
         assert_eq!(state.status, PlaybackStatus::Paused);
