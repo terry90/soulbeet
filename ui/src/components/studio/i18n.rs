@@ -25,7 +25,7 @@ pub const AUTOPLAY_BLOCKED_RESUME_TOOLTIP: &str =
 
 /// Safely resolves the active Dioxus [`Translator`] if called inside a Dioxus runtime,
 /// falling back to English (`Locale::En`) in unit tests or non-UI contexts.
-pub(crate) fn active_translator() -> Translator {
+pub fn active_translator() -> Translator {
     dioxus::core::Runtime::try_current()
         .and_then(|_| dioxus::prelude::try_consume_context::<dioxus::prelude::Signal<Locale>>())
         .map(|sig| Translator(sig()))

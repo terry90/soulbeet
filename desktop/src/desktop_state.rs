@@ -659,18 +659,18 @@ fn collection_queue(
     offline_only: bool,
     start_index: usize,
 ) -> (Vec<PlayerTrack>, usize) {
-    let index = if offline_only {
-        tracks
-            .iter()
-            .take(start_index)
-            .filter(|track| track.is_offline_cached)
-            .count()
-    } else {
-        start_index
+    let playable = |track: &&PlayerTrack| {
+        has_song(track) && (!offline_only || track.is_offline_cached)
     };
-    let playable = filter_tracks_for_offline_play(tracks, offline_only);
-    let index = index.min(playable.len().saturating_sub(1));
-    (playable, index)
+    let index = tracks.iter().take(start_index).filter(playable).count();
+    let queue: Vec<_> = tracks.iter().filter(playable).cloned().collect();
+    let index = index.min(queue.len().saturating_sub(1));
+    (queue, index)
+}
+
+/// A New pick without a song yet only carries the id of the pick itself.
+fn has_song(track: &PlayerTrack) -> bool {
+    !track.id.is_empty() && track.discovery_track_id.as_deref() != Some(track.id.as_str())
 }
 
 /// Live reactive snapshot pushed from the main Studio window to the `360×110` Mini-Player.
@@ -3413,6 +3413,26 @@ impl DesktopStudio {
         }
         player.play_queue(filtered, idx);
         player.set_playback_source(mix_slug, playlist_id);
+    }
+
+    /// Plays New picks from the pressed one, or all of them. What plays now goes on when the
+    /// pressed one has no song yet.
+    pub fn play_picks(
+        &mut self,
+        player: PlayerContext,
+        picks: Vec<PlayerTrack>,
+        pressed: Option<usize>,
+    ) {
+        let t = ui::i18n::active_translator();
+        let ready = match pressed {
+            Some(index) => picks.get(index).is_some_and(has_song),
+            None => picks.iter().any(has_song),
+        };
+        if ready {
+            self.play_collection(player, picks, pressed.unwrap_or(0), t.discover_new_picks_heading());
+        } else {
+            self.notices.show(t.discover_preview_pending().to_string());
+        }
     }
 
     /// Shuffles `tracks` (respecting `player.offline_only()`) and starts playback from the top.
@@ -12721,6 +12741,22 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(remaining, ["b"]);
+    }
+
+    #[test]
+    fn picks_without_a_song_never_reach_the_player() {
+        let pick = |song: &str, own: &str| PlayerTrack {
+            id: song.to_string(),
+            discovery_track_id: Some(own.to_string()),
+            is_discovery: true,
+            ..Default::default()
+        };
+        let picks = vec![pick("dt-1", "dt-1"), pick("song-2", "dt-2"), pick("", "dt-3"), pick("song-4", "dt-4")];
+        let ready = vec![picks[1].clone(), picks[3].clone()];
+
+        assert_eq!(picks.iter().map(has_song).collect::<Vec<_>>(), [false, true, false, true]);
+        assert_eq!(collection_queue(picks.clone(), false, 3), (ready.clone(), 1));
+        assert_eq!(collection_queue(picks, false, 0), (ready, 0));
     }
 
     #[tokio::test]
