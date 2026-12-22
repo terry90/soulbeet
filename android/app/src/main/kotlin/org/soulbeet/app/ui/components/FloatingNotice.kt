@@ -33,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -41,12 +42,13 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
@@ -82,11 +84,13 @@ internal fun FloatingNotice(notice: UiNotice?, onDismiss: () -> Unit) {
     ) {
         val arrival = remember(notice) { Animatable(0f) }
         LaunchedEffect(notice) { arrival.animateTo(1f, tween(160)) }
+        val textScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val screen = LocalConfiguration.current.screenHeightDp.dp
         Surface(
             modifier = Modifier
                 .padding(horizontal = 16.dp, vertical = 10.dp)
-                .widthIn(max = 340.dp)
-                .heightIn(max = LocalConfiguration.current.screenHeightDp.dp / 3)
+                .widthIn(max = 340.dp * textScale)
+                .heightIn(max = if (notice.isError) screen / 3 else screen * 2 / 3)
                 .graphicsLayer {
                     alpha = arrival.value
                     translationY = -8.dp.toPx() * (1f - arrival.value)
@@ -111,28 +115,49 @@ internal fun FloatingNotice(notice: UiNotice?, onDismiss: () -> Unit) {
                 } else if (notice.isError) {
                     Icon(Icons.Filled.ErrorOutline, null, Modifier.size(21.dp), tint = colors.crimsonSolid)
                 }
-                Text(
-                    text = notice.message,
-                    style = type.body,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.canvas,
-                    maxLines = if (notice.isError) Int.MAX_VALUE else 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                notice.action?.let { action ->
-                    TextButton(
-                        onClick = {
-                            onDismiss()
-                            action.run()
-                        },
-                        colors = ButtonDefaults.textButtonColors(contentColor = colors.canvas),
-                        modifier = Modifier.heightIn(min = 48.dp),
+                val action = notice.action
+                val words = @Composable { modifier: Modifier ->
+                    Text(notice.message, modifier, style = type.body, fontWeight = FontWeight.SemiBold, color = colors.canvas)
+                }
+                if (action == null) {
+                    words(Modifier.weight(1f, fill = false))
+                } else {
+                    WordsAndButton(
+                        modifier = Modifier.weight(1f, fill = false),
+                        words = { words(Modifier.verticalScroll(key(notice) { rememberScrollState() })) },
                     ) {
-                        Text(action.label, style = type.body, fontWeight = FontWeight.SemiBold, textDecoration = TextDecoration.Underline)
+                        TextButton(
+                            onClick = {
+                                onDismiss()
+                                action.run()
+                            },
+                            colors = ButtonDefaults.textButtonColors(contentColor = colors.canvas),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(action.label, style = type.body, fontWeight = FontWeight.SemiBold, textDecoration = TextDecoration.Underline)
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+/** Side by side where both are whole on one line, else the button below, so that it never takes room from the words. */
+@Composable
+private fun WordsAndButton(modifier: Modifier, words: @Composable () -> Unit, button: @Composable () -> Unit) {
+    Layout(contents = listOf(words, button), modifier = modifier) { (text, action), constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val gap = 9.dp.roundToPx()
+        val press = action.single().measure(loose)
+        val beside = text.single().maxIntrinsicWidth(Constraints.Infinity) + gap + press.width <= loose.maxWidth
+        val room = if (beside) loose.offset(horizontal = -gap - press.width) else loose.offset(vertical = -press.height)
+        val said = text.single().measure(room)
+        val width = if (beside) said.width + gap + press.width else maxOf(said.width, press.width)
+        val height = if (beside) maxOf(said.height, press.height) else said.height + press.height
+        layout(width, height) {
+            said.placeRelative(0, if (beside) (height - said.height) / 2 else 0)
+            press.placeRelative(width - press.width, if (beside) (height - press.height) / 2 else said.height)
         }
     }
 }
