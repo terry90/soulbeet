@@ -632,9 +632,9 @@ for (const { what, entry, check, drop, answers } of removals) {
       const albumDots = await openAlbum(context, page);
       const dots = what === 'an album' ? albumDots
         : page.getByRole('main').getByRole('button', { name: 'More actions for Song 1', exact: true });
-      let [release, found]: [() => void, unknown] = [() => {}, null];
+      let [release, found, checks]: [() => void, unknown, number] = [() => {}, null, 0];
       await page.route(check, async (route) => {
-        await new Promise<void>((resolve) => { release = resolve; });
+        await new Promise<void>((resolve) => { release = resolve; checks += 1; });
         return route.fulfill({ json: found });
       });
       const sent: string[] = [];
@@ -698,7 +698,7 @@ for (const { what, entry, check, drop, answers } of removals) {
         expect.soft(lines, 'the number and its unit stay together').toBe(1);
       }
 
-      // It stays where it is while it works and after it failed.
+      // It stays where it is while it works, when the dialog can only be left, and after it failed.
       const before = await places();
       let fail = () => {};
       await page.route(`**${drop}`, async (route) => {
@@ -706,15 +706,74 @@ for (const { what, entry, check, drop, answers } of removals) {
         return route.fulfill({ status: 500, json: { message: 'offline' } });
       });
       await actions.last().click();
-      await expect(actions.last()).toHaveText('Deleting...', { useInnerText: true });
+      await expect(actions).toHaveText(['Close', 'Deleting...'], { useInnerText: true });
       expect(await places()).toEqual(before);
       await expect.poll(() => sent.length).toBe(1);
+      const checked = checks;
       fail();
+      if (what === 'an album') {
+        // Some of it can be gone, so it is looked at again before it is offered again.
+        await expect.poll(() => checks).toBe(checked + 1);
+        await expect(actions.last()).toHaveText('Deleting...', { useInnerText: true });
+        release();
+      }
       await expect(actions.last()).toHaveText(answers[0][0], { useInnerText: true });
       expect(await places()).toEqual(before);
     });
   }
 }
+
+test('a deletion that runs can be left, and its end leaves the next question alone', async ({ context, page }) => {
+  const dots = await openAlbum(context, page);
+  const row = page.getByRole('main').getByRole('button', { name: 'More actions for Song 1', exact: true });
+  const [ofAlbum, ofSong] = removals;
+  await page.route(ofAlbum.check, (route) => route.fulfill({ json: ofAlbum.answers[0][1] }));
+  await page.route(ofSong.check, (route) => route.fulfill({ json: ofSong.answers[0][1] }));
+  let end = () => {};
+  await page.route(`**${ofAlbum.drop}`, async (route) => {
+    await new Promise<void>((resolve) => { end = resolve; });
+    return route.fulfill({ status: 409, json: { message: 'The file is in use', code: 409 } });
+  });
+  const dialog = page.getByRole('dialog');
+
+  await dots.click();
+  await page.getByRole('menuitem', { name: ofAlbum.entry }).click();
+  await dialog.getByRole('button', { name: 'Delete Album' }).click();
+  await expect(dialog.getByRole('button', { name: 'Deleting...' })).toBeVisible();
+  // The other Close is the cross in the corner.
+  await dialog.locator('button').filter({ hasText: 'Close' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(dots).toBeFocused();
+
+  await row.click();
+  await page.getByRole('menuitem', { name: ofSong.entry }).click();
+  const remove = dialog.getByRole('button', { name: 'Delete Permanently' });
+  await expect(remove).toBeEnabled();
+  end();
+  await expect(page.getByText('Night Garden: The file is in use')).toBeVisible();
+  await expect(remove).toBeEnabled();
+});
+
+test('a deletion whose answer is lost is over when the album is gone', async ({ context, page }) => {
+  const dots = await openAlbum(context, page);
+  const [album] = removals;
+  let gone = false;
+  await page.route(album.check, (route) => route.fulfill(gone
+    ? { status: 409, json: { message: 'no such album', code: 409, data: { ServerError: {
+      message: 'no such album', code: 409,
+      details: { code: 'unknown_handle', stage: 'input', message: 'no such album', retry: 'not_retryable' },
+    } } } }
+    : { json: album.answers[0][1] }));
+  await page.route(`**${album.drop}`, (route) => {
+    gone = true;
+    return route.fulfill({ status: 504, body: '' });
+  });
+  await dots.click();
+  await page.getByRole('menuitem', { name: album.entry }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete Album' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByText('Deleted “Night Garden”')).toBeVisible();
+});
 
 test('an album without songs says why nothing can be done with it', async ({ context, page }) => {
   await openLibrary(context, page);

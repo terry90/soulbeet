@@ -527,10 +527,6 @@ fn DesktopShell() -> Element {
                     on_refresh_guard: move |song_id| studio.audit_delete_guard(song_id),
                     on_open_guard_modal: move |track: ui::PlayerTrack| {
                         let id = track.id.clone();
-                        studio.guard_preview.set(Some(fail_closed_guard_preview(
-                            id.clone(),
-                            t.guard_inspecting_protection().into(),
-                        )));
                         studio.guard_modal_track.set(Some(track));
                         studio.audit_delete_guard(id);
                     },

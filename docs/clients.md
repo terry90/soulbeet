@@ -164,7 +164,7 @@ When the window is too short for the menu, it opens as a sheet.
 
 On shared Navidrome servers, deleting or dropping a library track runs the Multi-Listener Deletion Guard before touching disk. Any track starred, rated above 1 star, or kept in a playlist by another household listener is protected. When a track is protected or cannot be verified safely, the UI opens a guard preview modal explaining which listeners or checks blocked deletion.
 
-**Delete Album** opens this check first. You cannot confirm anything until the server has answered. If the check fails, nothing is deleted.
+**Delete Album** opens this check first. You cannot confirm anything until the server has answered. If the check fails, nothing is deleted. You can close the dialog while the deletion runs. It goes on, and a message tells you how it ended.
 
 When you choose **Hide from my mixes**, the music stays in the library for everyone. Soulbeet removes the song from your favorites and sets your rating to one star. If you hide an album, this applies to every song on it.
 

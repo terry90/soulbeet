@@ -99,6 +99,22 @@ pub fn is_refusal(error: &ServerFnError) -> bool {
     )
 }
 
+/// Whether the server, or a proxy before it, gave no clear answer: what was asked for can be done
+/// or not.
+pub fn leaves_open_what_happened(error: &ServerFnError) -> bool {
+    match error {
+        ServerFnError::ServerError { code, .. }
+        | ServerFnError::Request(dioxus::fullstack::RequestError::Status(_, code)) => *code >= 500,
+        _ => matches!(error, ServerFnError::Request(_) | ServerFnError::Deserialization(_)),
+    }
+}
+
+/// Whether the server has nothing by the id it was asked about.
+pub fn is_gone(error: &ServerFnError) -> bool {
+    matches!(error, ServerFnError::ServerError { details: Some(details), .. }
+        if details.get("code") == Some(&serde_json::json!(FailureCode::UnknownHandle)))
+}
+
 /// Localized, human-readable summary for a structured [`FailureCode`].
 pub fn failure_code_message(code: FailureCode, t: Translator) -> &'static str {
     match code {
@@ -249,6 +265,40 @@ mod tests {
             code,
             details: None,
         }
+    }
+
+    #[test]
+    fn only_an_answer_of_the_server_itself_says_what_happened() {
+        use dioxus::fullstack::RequestError;
+        for unclear in [
+            server_error(500, "beets"),
+            server_error(504, ""),
+            ServerFnError::Request(RequestError::Status("Bad Gateway".into(), 502)),
+            ServerFnError::Request(RequestError::Timeout("120 s".into())),
+            ServerFnError::Request(RequestError::Request("connection reset".into())),
+        ] {
+            assert!(leaves_open_what_happened(&unclear), "{unclear:?}");
+        }
+        for clear in [
+            server_error(api::REFUSAL_CODE, "in use"),
+            server_error(401, ""),
+            ServerFnError::Request(RequestError::Status("Not Found".into(), 404)),
+        ] {
+            assert!(!leaves_open_what_happened(&clear), "{clear:?}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_handle_is_gone_and_another_refusal_is_not() {
+        let refused = |code| api::failure_error(shared::failure::Failure::new(
+            code,
+            shared::failure::Stage::Input,
+            shared::failure::RetryAdvice::NotRetryable,
+            "no",
+        ));
+        assert!(is_gone(&refused(FailureCode::UnknownHandle)));
+        assert!(!is_gone(&refused(FailureCode::DeleteInUse)));
+        assert!(!is_gone(&server_error(500, "not found")));
     }
 
     #[test]

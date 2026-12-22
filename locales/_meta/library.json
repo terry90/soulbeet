@@ -804,6 +804,10 @@
   "library.offline_partly_toast": {
     "context": "Notice when some songs could not be saved, desktop only"
   },
+  "library.album_deleted_toast": {
+    "context": "Notice after an album was deleted from the server",
+    "android": "app"
+  },
   "library.offline_removed_toast": {
     "context": "Notice after Remove offline copy",
     "android": "app"

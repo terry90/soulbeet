@@ -1801,14 +1801,11 @@ private fun RemovalActions(
     val applying = stringResource(R.string.modal_applying)
     HorizontalDivider(color = colors.borderSubtle)
     EqualWidthActions(fillWidth = true, reverseWhenStacked = true) {
-        TextButton(
-            onClick = onDismiss,
-            enabled = !busy,
-            modifier = Modifier.heightIn(min = 48.dp),
-        ) {
+        TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
             ChangingWords(
                 words = listOf(cancel, close),
-                showing = if (label == null && !checking) close else cancel,
+                // A deletion that runs is not called off by leaving.
+                showing = if (busy || (label == null && !checking)) close else cancel,
                 style = type.body.copy(color = colors.textSecondary),
             )
         }
@@ -1870,7 +1867,6 @@ private fun formatAlbumBytes(bytes: Long): String {
 @Composable
 fun AlbumDeleteGuardSheet(
     deletion: AlbumDeletionUi,
-    busy: Boolean,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -1882,7 +1878,7 @@ fun AlbumDeleteGuardSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
-        onDismissRequest = { if (!busy) onDismiss() },
+        onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = colors.surfaceHigh,
         contentColor = colors.textPrimary,
@@ -1909,7 +1905,7 @@ fun AlbumDeleteGuardSheet(
                     },
                     checking = preview == null,
                     destructive = isDestructive,
-                    busy = busy,
+                    busy = deletion.busy,
                     onDismiss = onDismiss,
                     onConfirm = onConfirm,
                 )

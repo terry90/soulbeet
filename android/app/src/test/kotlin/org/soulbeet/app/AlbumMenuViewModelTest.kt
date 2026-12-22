@@ -2,6 +2,7 @@ package org.soulbeet.app
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -29,7 +30,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.soulbeet.app.data.AlbumCurationResultUi
+import org.soulbeet.app.data.AlbumDeleteGuardPreviewUi
 import org.soulbeet.app.data.PersistedAppConfig
+import org.soulbeet.app.data.ServerRefusedException
 import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.core.FfiAlbum
@@ -193,6 +197,92 @@ class AlbumMenuViewModelTest {
         assertTrue(after.notice!!.isError)
         assertEquals("Couldn’t check the files. Nothing was deleted.", after.notice!!.message)
         assertTrue(asked.none { "drop" in it.first })
+    }
+
+    /** The library of this phone. A sync brings [afterSync]. */
+    private class Library(var albums: Set<String>, val afterSync: Set<String> = albums) :
+        CoreClient by ConnectRemoteControlTest.StubCoreClient(emptyMap()) {
+        override suspend fun getAlbum(albumId: String): FfiAlbum? = albumId.takeIf { it in albums }?.let {
+            FfiAlbum(
+                id = it, name = "Night Garden", artistId = null, artistName = "Hollow Pines", year = null, genre = null,
+                songCount = 4L, durationSecs = 500L, coverArtId = null, starred = false, createdAt = null, updatedAt = 0L,
+            )
+        }
+
+        override suspend fun syncNow(forceFull: Boolean): FfiSyncReport {
+            albums = afterSync
+            throw FfiException.Http("the rest of the sync is not needed here")
+        }
+    }
+
+    private val found = AlbumDeleteGuardPreviewUi(
+        albumId = "al-1", albumName = "Night Garden", artist = "Hollow Pines", totalTracks = 4, deletableTracks = 4,
+        pendingDiscoveryTracks = 0, protectedTracks = 0, hardBlockedTracks = 0, deletableBytes = 1000L,
+        otherListeners = emptyList(), ownPlaylists = emptyList(), blockReasons = emptyList(),
+    )
+
+    private fun MainViewModel.askToDelete(preview: AlbumDeleteGuardPreviewUi) = updateUiStateForTest {
+        it.copy(notice = null, albumDeletion = AlbumDeletionUi(preview.albumId, preview.albumName, preview.artist, preview))
+    }
+
+    @Test
+    fun aDeletionWhoseAnswerIsLostIsOverWhenTheAlbumIsGone() = runTest(main) {
+        val vm = viewModel()
+        vm.coreClientProvider = { Library(setOf("al-1", "al-2"), afterSync = setOf("al-2")) }
+        vm.askToDelete(found)
+        // The server answers with 500, as a proxy does that gives up.
+        vm.confirmAlbumDeletion(found)
+        assertTrue(vm.uiState.value.albumDeletion!!.busy)
+        val after = vm.uiState.first { it.albumDeletion == null && it.notice != null }
+        assertEquals("Deleted “Night Garden”", after.notice!!.message)
+        assertFalse(after.notice!!.isError)
+    }
+
+    @Test
+    fun aDeletionThatFailedIsCheckedAgainAndARefusalSaysWhy() = runTest(main) {
+        val vm = viewModel()
+        vm.coreClientProvider = { Library(setOf("al-1")) }
+        answers[check("al-1")] = checked("al-1", "Night Garden").replace("\"deletable_tracks\": 4", "\"deletable_tracks\": 1")
+        vm.askToDelete(found)
+        vm.confirmAlbumDeletion(found)
+        val open = vm.uiState.first { it.notice != null && it.albumDeletion?.busy == false }
+        assertTrue(open.notice!!.isError)
+        assertTrue(open.notice!!.message, open.notice!!.message.startsWith("Night Garden: "))
+        assertEquals("the old numbers are gone", 1, open.albumDeletion!!.preview!!.deletableTracks)
+
+        vm.dropAlbumAction = { _, _, _, _ -> Result.failure(ServerRefusedException("The files are in use")) }
+        vm.askToDelete(found)
+        vm.confirmAlbumDeletion(found)
+        val refused = vm.uiState.first { it.notice != null && it.albumDeletion?.busy == false }
+        assertEquals("Night Garden: The files are in use", refused.notice!!.message)
+        assertEquals(found, refused.albumDeletion!!.preview)
+        assertEquals("a refusal needs no second check", 1, asked.count { it.first == check("al-1") })
+    }
+
+    @Test
+    fun aDeletionThatIsLeftGoesOnAndAnswersOnlyItsOwnSheet() = runTest(main) {
+        val vm = viewModel()
+        vm.coreClientProvider = { Library(setOf("al-1", "al-2")) }
+        val answer = CompletableDeferred<Result<AlbumCurationResultUi>>()
+        vm.dropAlbumAction = { _, _, _, _ -> answer.await() }
+        vm.askToDelete(found)
+        vm.confirmAlbumDeletion(found)
+        testScheduler.advanceUntilIdle()
+        vm.dismissAlbumGuardSheet()
+        assertNull("it can be left while it runs", vm.uiState.value.albumDeletion)
+
+        val other = found.copy(albumId = "al-2", albumName = "Glasshouse", artist = "Mira Vale")
+        vm.askToDelete(other)
+        val asked = vm.uiState.value.albumDeletion
+        answer.complete(
+            Result.success(
+                AlbumCurationResultUi("al-1", "Night Garden", 4, 0, 0, 0, emptyList(), emptyList(), emptyList(), "Deleted Night Garden"),
+            ),
+        )
+        val after = vm.uiState.first { it.notice != null }
+        assertEquals("Deleted Night Garden", after.notice!!.message)
+        testScheduler.advanceUntilIdle()
+        assertEquals(asked, vm.uiState.value.albumDeletion)
     }
 
     @Test

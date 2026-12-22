@@ -350,7 +350,7 @@ private fun MainStudioShell(
             state.shareHistory.isOpen -> viewModel.closeShareHistory()
             state.shareSheet != null -> if (!state.shareSheet.isSubmitting) viewModel.closeShareSheet()
             state.albumEditions != null -> viewModel.dismissAlbumEditions()
-            state.albumDeletion != null -> if (!state.albumDeleteInFlight) viewModel.dismissAlbumGuardSheet()
+            state.albumDeletion != null -> viewModel.dismissAlbumGuardSheet()
             state.songRemoval != null -> viewModel.dismissGuardSheet()
             state.remoteAlbumDetail != null -> viewModel.closeRemoteAlbum()
             state.remoteArtistDetail != null -> viewModel.closeRemoteArtist()
@@ -1052,7 +1052,6 @@ private fun MainStudioShell(
     state.albumDeletion?.let { deletion ->
         AlbumDeleteGuardSheet(
             deletion = deletion,
-            busy = state.albumDeleteInFlight,
             onDismiss = viewModel::dismissAlbumGuardSheet,
             onConfirm = { deletion.preview?.let(viewModel::confirmAlbumDeletion) },
         )

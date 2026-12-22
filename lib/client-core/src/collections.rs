@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::json;
-use shared::client::{AlbumCurationResult, AlbumDeleteGuardPreview, DropAlbumRequest};
+use shared::client::{
+    AlbumCurationResult, AlbumDeleteGuardPreview, DeleteGuardPreview, DropAlbumRequest,
+};
 use shared::metadata::AlbumEdition;
 use uuid::Uuid;
 
@@ -30,6 +32,16 @@ impl SoulbeetCore {
         let preview: AlbumDeleteGuardPreview = self.ask(&path, |http, url| http.get(url)).await?;
         if preview.album_id != album_id {
             return Err(CoreError::InvalidInput("the answer is about another album".into()));
+        }
+        Ok(preview)
+    }
+
+    /// Who else listens to a song, and what deleting it would do. Changes nothing.
+    pub async fn song_delete_preview(&self, song_id: &str) -> CoreResult<DeleteGuardPreview> {
+        let path = ["api", "curation", "guard-preview", song_id];
+        let preview: DeleteGuardPreview = self.ask(&path, |http, url| http.get(url)).await?;
+        if preview.song_id != song_id {
+            return Err(CoreError::InvalidInput("the answer is about another song".into()));
         }
         Ok(preview)
     }
@@ -290,6 +302,43 @@ mod tests {
         let core = self::core(&dir, routes, true).await;
         assert!(matches!(core.drop_album("n/1", false).await, Err(CoreError::Offline(_))));
         assert!(matches!(core.album_editions("a", "b").await, Err(CoreError::Offline(_))));
+    }
+
+    #[tokio::test]
+    async fn the_check_of_a_song_is_only_about_that_song() {
+        let routes = Router::new().route(
+            "/api/curation/guard-preview/{id}",
+            get(|Path(id): Path<String>| async move {
+                let song = if id == "wrong" { "t1".to_string() } else { id };
+                Json(json!({
+                    "song_id": song, "is_pending_discovery": false, "can_delete": true, "sole_owner": true
+                }))
+            }),
+        );
+        let dir = TempDir::new().unwrap();
+        let core = core(&dir, routes, false).await;
+        assert!(core.song_delete_preview("t/1").await.unwrap().can_delete);
+        assert!(core.song_delete_preview("wrong").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn only_a_refusal_tells_that_nothing_was_deleted() {
+        let routes = Router::new().route(
+            "/api/curation/drop-album",
+            post(|Json(body): Json<Value>| async move {
+                let status: u16 = body["req"]["album_id"].as_str().unwrap().parse().unwrap();
+                StatusCode::from_u16(status).unwrap()
+            }),
+        );
+        let dir = TempDir::new().unwrap();
+        let core = core(&dir, routes, false).await;
+        for (status, open) in [("403", false), ("409", false), ("500", true), ("504", true)] {
+            let failed = core.drop_album(status, false).await.unwrap_err();
+            assert_eq!(failed.leaves_open_what_happened(), open, "{status}: {failed}");
+        }
+        let unanswered = reqwest::get("http://127.0.0.1:1/").await.unwrap_err();
+        assert!(CoreError::from(unanswered).leaves_open_what_happened());
+        assert!(!CoreError::Offline("no server".into()).leaves_open_what_happened());
     }
 
     #[tokio::test]

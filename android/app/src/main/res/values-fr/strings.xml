@@ -1053,6 +1053,7 @@
     <string name="guard_hide_from_mixes">Masquer de mes mix</string>
     <string name="guard_protected_body">Le titre reste dans la bibliothèque. Vous le retirerez de vos favoris et lui donnerez 1 étoile.</string>
     <string name="library_added_to_playlist_toast">Ajouté à « %1$s »</string>
+    <string name="library_album_deleted_toast">« %1$s » supprimé</string>
     <string name="library_copy_suffix">%1$s (copie)</string>
     <string name="library_created_playlist_toast">Playlist « %1$s » créée</string>
     <string name="library_desktop_keep_before_share">Conservez au moins un titre de cet album avant de partager</string>

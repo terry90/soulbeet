@@ -278,6 +278,9 @@ data class AlbumEditionUi(
     )
 }
 
+/** The server answered that it did nothing. After every other failure it can have done what was asked. */
+class ServerRefusedException(message: String) : IOException(message)
+
 data class AlbumCurationResultUi(
     val albumId: String,
     val albumName: String,
@@ -670,7 +673,8 @@ class SoulbeetApiClient(
             dropClient.newCall(request).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw IOException(extractErrorMessage(raw) ?: "Album delete HTTP ${response.code}")
+                    val message = extractErrorMessage(raw) ?: "Album delete HTTP ${response.code}"
+                    throw if (response.code in 400..499) ServerRefusedException(message) else IOException(message)
                 }
                 val obj = JSONObject(raw)
                 fun parseIdArray(key: String): List<String> {

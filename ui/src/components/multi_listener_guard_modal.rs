@@ -83,22 +83,19 @@ fn GuardDialog(
     children: Element,
 ) -> Element {
     let t = use_i18n();
-    let cancel = move || {
-        if !busy {
-            on_cancel.call(());
-        }
-    };
     let words = || {
         let working = [t.modal_deleting(), t.modal_applying()];
         offers.iter().cloned().chain(working.map(String::from)).collect::<Vec<_>>()
     };
-    let leaves = if confirm.is_none() && !checking { t.modal_close() } else { t.modal_cancel() };
+    // A deletion that runs is not called off by leaving.
+    let closes = busy || (confirm.is_none() && !checking);
+    let leaves = if closes { t.modal_close() } else { t.modal_cancel() };
     const TITLE: &str = "text-[17px] font-semibold leading-tight";
     const BUTTON: &str = "grow sm:grow-0 max-w-full min-h-[44px] sm:min-h-[36px] px-4 py-2 rounded-[8px]";
 
     rsx! {
         Modal {
-            on_close: move |_| cancel(),
+            on_close: move |_| on_cancel.call(()),
             header: rsx! {
                 div { class: "flex items-center gap-3",
                     div {
@@ -140,9 +137,8 @@ fn GuardDialog(
                 div { class: "flex flex-wrap-reverse items-center justify-end gap-2 text-[13px]",
                     button {
                         r#type: "button",
-                        aria_disabled: busy,
-                        class: "{BUTTON} font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high aria-disabled:opacity-50 aria-disabled:pointer-events-none transition-colors cursor-pointer",
-                        onclick: move |_| cancel(),
+                        class: "{BUTTON} font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
+                        onclick: move |_| on_cancel.call(()),
                         ChangingWords {
                             words: vec![t.modal_cancel().to_string(), t.modal_close().to_string()],
                             showing: leaves,
@@ -373,6 +369,20 @@ pub struct AlbumDeletion {
     /// What the check found, `None` while it runs.
     pub preview: Option<AlbumDeleteGuardPreview>,
     pub busy: bool,
+}
+
+impl AlbumDeletion {
+    /// Closes the dialog about `album_id` without `found`, and offers it again otherwise. The
+    /// listener can have left it by now, and asked about another album.
+    pub fn answer(asked: &mut Option<Self>, album_id: &str, found: Option<AlbumDeleteGuardPreview>) {
+        if asked.as_ref().is_some_and(|asked| asked.album_id == album_id) {
+            *asked = asked.take().filter(|_| found.is_some()).map(|asked| Self {
+                preview: found,
+                busy: false,
+                ..asked
+            });
+        }
+    }
 }
 
 /// Deletes an album from disk and Beets: the check of who else listens to it, then what it found,
@@ -805,6 +815,52 @@ mod tests {
         assert!(html.contains("Night Garden · Hollow Pines"), "{html}");
         assert_eq!(buttons(&html), ["Cancel"]);
         assert!(!html.contains("Delete"), "{html}");
+    }
+
+    #[test]
+    fn a_deletion_that_runs_can_be_left_and_answers_only_its_own_dialog() {
+        let preview = AlbumDeleteGuardPreview {
+            album_id: "al1".into(),
+            album_name: "Night Garden".into(),
+            artist: "Hollow Pines".into(),
+            total_tracks: 2,
+            deletable_tracks: 2,
+            pending_discovery_tracks: 0,
+            protected_tracks: 0,
+            hard_blocked_tracks: 0,
+            deletable_bytes: 0,
+            other_listeners: vec![],
+            own_playlists: vec![],
+            block_reasons: vec![],
+            tracks: vec![],
+        };
+        let html = seen(&render_deletion(Some(preview.clone()), true));
+        assert_eq!(buttons(&html), ["Close", "Deleting..."]);
+        let (leave, act) = footer(&html).split_once("</button>").unwrap();
+        assert!(!leave.contains("aria-disabled"), "{leave}");
+        assert!(act.contains("aria-disabled=true"), "{act}");
+
+        let running = |album_id: &str| {
+            Some(AlbumDeletion {
+                album_id: album_id.into(),
+                album_name: "Night Garden".into(),
+                artist: "Hollow Pines".into(),
+                preview: Some(preview.clone()),
+                busy: true,
+            })
+        };
+        let mut asked = running("al1");
+        AlbumDeletion::answer(&mut asked, "al1", Some(preview.clone()));
+        assert!(asked.as_ref().is_some_and(|asked| !asked.busy && asked.preview.is_some()));
+        AlbumDeletion::answer(&mut asked, "al1", None);
+        assert_eq!(asked, None);
+        AlbumDeletion::answer(&mut asked, "al1", Some(preview.clone()));
+        assert_eq!(asked, None, "a dialog that was left stays closed");
+        for found in [None, Some(preview.clone())] {
+            let mut other = running("al2");
+            AlbumDeletion::answer(&mut other, "al1", found);
+            assert_eq!(other, running("al2"));
+        }
     }
 
     #[test]

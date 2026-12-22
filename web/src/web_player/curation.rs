@@ -4,12 +4,13 @@
 use dioxus::logger::tracing::warn;
 use dioxus::prelude::*;
 use shared::client::{
-    CurationAction, DropAlbumRequest, DropTrackRequest, KeepTrackRequest, RateTrackRequest,
-    StarTrackRequest,
+    CurationAction, DeleteGuardPreview, DropAlbumRequest, DropTrackRequest, KeepTrackRequest,
+    RateTrackRequest, StarTrackRequest,
 };
 use ui::{
-    classify_album_guard_mode, classify_guard_mode, current_translator, friendly_error, AlbumDeletion,
-    AlbumGuardModalMode, Auth, GuardModalMode, PendingDropItem, PlayerContext, PlayerTrack,
+    classify_album_guard_mode, classify_guard_mode, current_translator, friendly_error, is_gone,
+    leaves_open_what_happened, AlbumDeletion, AlbumGuardModalMode, Auth, GuardModalMode,
+    PendingDropItem, PlayerContext, PlayerTrack,
 };
 
 use super::studio_context::{spawn_with_state, WebStudioContext};
@@ -774,7 +775,7 @@ impl WebStudioContext {
                         .await;
                     match (unstar, rate_down) {
                         (Ok(_), Ok(_)) => {
-                            studio.guard_modal.set(None);
+                            studio.answer_song_removal(&track.id, None);
                             if !track.id.is_empty() {
                                 player.state_signal().write().apply_curation_update(
                                     &track.id,
@@ -797,9 +798,7 @@ impl WebStudioContext {
                             );
                         }
                         (Err(e), _) | (_, Err(e)) => {
-                            if let Some(m) = studio.guard_modal.write().as_mut() {
-                                m.busy = false;
-                            }
+                            studio.answer_song_removal(&track.id, Some(preview));
                             studio.show_toast(format!(
                                 "Could not hide track: {}",
                                 friendly_error(&e)
@@ -817,16 +816,12 @@ impl WebStudioContext {
                     match auth.call(api::curation_drop(req)).await {
                         Ok(res) => match res.action {
                             CurationAction::ConfirmationRequired => {
-                                if let Some(m) = studio.guard_modal.write().as_mut() {
-                                    m.busy = false;
-                                    if let Some(updated_preview) = res.guard_preview {
-                                        m.preview = Some(updated_preview);
-                                    }
-                                }
+                                let found = res.guard_preview.unwrap_or(preview);
+                                studio.answer_song_removal(&track.id, Some(found));
                                 studio.show_toast(res.message);
                             }
                             CurationAction::DroppedDiscovery => {
-                                studio.guard_modal.set(None);
+                                studio.answer_song_removal(&track.id, None);
                                 studio.prune_triage_entry(
                                     &track.id,
                                     track.discovery_track_id.as_deref(),
@@ -842,7 +837,7 @@ impl WebStudioContext {
                                 studio.show_toast(res.message);
                             }
                             CurationAction::DeletedFromLibrary => {
-                                studio.guard_modal.set(None);
+                                studio.answer_song_removal(&track.id, None);
                                 if !track.id.is_empty() {
                                     studio.mark_song_deleted(&track.id);
                                     studio.starred_tracks.write().retain(|t| t.id != track.id);
@@ -855,7 +850,7 @@ impl WebStudioContext {
                                 studio.show_toast(res.message);
                             }
                             CurationAction::ProtectedAndUnstarred => {
-                                studio.guard_modal.set(None);
+                                studio.answer_song_removal(&track.id, None);
                                 if !track.id.is_empty() {
                                     player.state_signal().write().apply_curation_update(
                                         &track.id,
@@ -880,23 +875,41 @@ impl WebStudioContext {
                                 studio.show_toast(res.message);
                             }
                             _ => {
-                                studio.guard_modal.set(None);
+                                studio.answer_song_removal(&track.id, None);
                                 studio.show_toast(res.message);
                             }
                         },
                         Err(e) => {
-                            if let Some(m) = studio.guard_modal.write().as_mut() {
-                                m.busy = false;
-                            }
-                            studio.show_toast(friendly_error(&e));
+                            studio.answer_song_removal(&track.id, Some(preview));
+                            studio.show_toast(format!("{}: {}", track.title, friendly_error(&e)));
                         }
                     }
                 }
                 GuardModalMode::HardBlocked => {
-                    studio.guard_modal.set(None);
+                    studio.answer_song_removal(&track.id, None);
                 }
             }
         });
+    }
+
+    /// Closes the dialog about `song_id` without `found`, and offers it again otherwise. The
+    /// listener can have left it by now, and asked about another song.
+    fn answer_song_removal(&mut self, song_id: &str, found: Option<DeleteGuardPreview>) {
+        let mut asked = self.guard_modal.write();
+        if asked.as_ref().is_some_and(|asked| asked.track.id == song_id) {
+            *asked = asked.take().filter(|_| found.is_some()).map(|asked| GuardModalState {
+                preview: found,
+                busy: false,
+                ..asked
+            });
+        }
+    }
+
+    fn forget_deleted_song(&mut self, player: PlayerContext, song_id: &str) {
+        self.mark_song_deleted(song_id);
+        self.starred_tracks.write().retain(|t| t.id != song_id);
+        player.remove_track_from_queue(song_id);
+        self.notify_mix_drop_committed(song_id, None);
     }
 
     pub fn mark_song_deleted(&mut self, song_id: &str) {
@@ -977,12 +990,12 @@ impl WebStudioContext {
         });
     }
 
-    /// Whoever leaves the page meant to leave the question too. A deletion that runs is shown to its end.
+    /// Whoever leaves the page meant to leave the question too. A deletion that runs goes on.
     pub fn leave_removal_dialogs(&mut self) {
-        if self.guard_modal.peek().as_ref().is_some_and(|asked| !asked.busy) {
+        if self.guard_modal.peek().is_some() {
             self.guard_modal.set(None);
         }
-        if self.album_guard_modal.peek().as_ref().is_some_and(|asked| !asked.busy) {
+        if self.album_guard_modal.peek().is_some() {
             self.album_guard_modal.set(None);
         }
     }
@@ -1006,7 +1019,8 @@ impl WebStudioContext {
         }
 
         let mut studio = *self;
-        let album_id = preview.album_id;
+        let album_id = current_modal.album_id;
+        let album_name = current_modal.album_name;
         let protect_only = mode == AlbumGuardModalMode::ProtectAll;
         spawn(async move {
             let req = DropAlbumRequest {
@@ -1017,12 +1031,9 @@ impl WebStudioContext {
             };
             match auth.call(api::curation_drop_album(req)).await {
                 Ok(res) => {
-                    studio.album_guard_modal.set(None);
+                    AlbumDeletion::answer(&mut studio.album_guard_modal.write(), &album_id, None);
                     for sid in &res.deleted_song_ids {
-                        studio.mark_song_deleted(sid);
-                        studio.starred_tracks.write().retain(|t| t.id != *sid);
-                        player.remove_track_from_queue(sid);
-                        studio.notify_mix_drop_committed(sid, None);
+                        studio.forget_deleted_song(player, sid);
                     }
                     for sid in &res.protected_song_ids {
                         player.state_signal().write().apply_curation_update(
@@ -1047,10 +1058,26 @@ impl WebStudioContext {
                     studio.show_toast(res.message);
                 }
                 Err(e) => {
-                    if let Some(m) = studio.album_guard_modal.write().as_mut() {
-                        m.busy = false;
+                    let mut found = Some(preview);
+                    if leaves_open_what_happened(&e) {
+                        let again = api::curation_album_guard_preview(album_id.clone());
+                        match auth.call(again).await {
+                            // What the first check found can be too much by now.
+                            Ok(preview) => found = Some(preview),
+                            Err(e) if is_gone(&e) => {
+                                AlbumDeletion::answer(&mut studio.album_guard_modal.write(), &album_id, None);
+                                for song in found.iter().flat_map(|preview| &preview.tracks) {
+                                    studio.forget_deleted_song(player, &song.song_id);
+                                }
+                                studio.mark_album_deleted(&album_id);
+                                studio.show_toast(current_translator().library_album_deleted_toast(&album_name));
+                                return;
+                            }
+                            Err(_) => found = None,
+                        }
                     }
-                    studio.show_toast(friendly_error(&e));
+                    AlbumDeletion::answer(&mut studio.album_guard_modal.write(), &album_id, found);
+                    studio.show_toast(format!("{album_name}: {}", friendly_error(&e)));
                 }
             }
         });

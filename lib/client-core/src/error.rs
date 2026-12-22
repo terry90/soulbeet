@@ -51,6 +51,13 @@ pub enum CoreError {
     InvalidInput(String),
 }
 
+impl CoreError {
+    /// The server, or a proxy before it, gave no clear answer: what was asked for can be done or not.
+    pub fn leaves_open_what_happened(&self) -> bool {
+        matches!(self, Self::Http(_) | Self::ServerHttp { status: 500.., .. })
+    }
+}
+
 impl From<reqwest::Error> for CoreError {
     fn from(err: reqwest::Error) -> Self {
         // Always strip request URLs (which carry Subsonic `t=`/`s=` auth query parameters)

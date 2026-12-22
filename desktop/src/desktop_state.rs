@@ -58,6 +58,7 @@ use crate::audio_mpv::{
     ensure_c_numeric_locale, AudioTelemetry, MpvCommand, MpvEngine, MpvEvent, MpvPlaybackSource,
     MpvPlaybackState, ReplayGainMode,
 };
+use crate::local_album::no_server_reason;
 use crate::media_controls::{
     extract_windows_hwnd, MediaControlsBridge, MediaKeyAction, MediaTrackMeta, OsMediaCommand,
 };
@@ -6353,10 +6354,6 @@ impl DesktopStudio {
                 player.remove_track_from_queue(&track.id);
             }
         } else {
-            self.guard_preview.set(Some(fail_closed_guard_preview(
-                track.id.clone(),
-                "Inspecting household listener protection…".into(),
-            )));
             self.guard_modal_track.set(Some(track.clone()));
             self.audit_delete_guard(track.id);
         }
@@ -7495,71 +7492,38 @@ impl DesktopStudio {
         });
     }
 
-    /// Calls the real Soulbeet delete-guard endpoint: `GET {base}/api/curation/guard-preview/{song_id}`.
-    /// Strictly fails CLOSED on offline mode, missing server URL, or any HTTP/network error.
+    /// Asks the server who else listens to a song. Without an answer it can not be deleted.
     pub fn audit_delete_guard(&mut self, song_id: String) {
+        let t = self.settings_translator();
         let cfg = self.config.peek().clone();
-        if cfg.offline_only {
-            self.guard_loading.set(false);
-            self.guard_preview.set(Some(fail_closed_guard_preview(
-                song_id,
-                "Multi-listener guard audit requires an online Soulbeet connection.".into(),
-            )));
-            return;
-        }
-        let Some(base) = cfg.soulbeet_base_url.clone() else {
-            self.guard_loading.set(false);
-            self.guard_preview.set(Some(fail_closed_guard_preview(
-                song_id,
-                "Connect a Soulbeet server to inspect household listener protection.".into(),
-            )));
+        let blocked = |song_id: &str, reason: &str| {
+            Some(fail_closed_guard_preview(song_id.to_string(), reason.to_string()))
+        };
+        let no_server = no_server_reason(t, cfg.soulbeet_base_url.is_some(), cfg.offline_only);
+        let core = self.core.peek().clone().filter(|_| no_server.is_none());
+        self.guard_loading.set(core.is_some());
+        let waiting = no_server.unwrap_or_else(|| t.guard_inspecting_protection());
+        self.guard_preview.set(blocked(&song_id, waiting));
+        let Some(core) = core else {
             return;
         };
-        let auth = cfg.soulbeet_auth();
-        let client = self.http_client();
-        self.guard_loading.set(true);
-        self.guard_preview.set(Some(fail_closed_guard_preview(
-            song_id.clone(),
-            "Inspecting household listener protection…".into(),
-        )));
         let mut studio = *self;
         spawn_studio_task(self.guard_loading, async move {
-            let encoded_id = percent_encode_param(&song_id);
-            let url = format!(
-                "{}/api/curation/guard-preview/{encoded_id}",
-                base.trim_end_matches('/')
-            );
-            let mut req = client.get(&url);
-            if let Some(a) = auth {
-                let (k, v) = a.header_name_and_value();
-                req = req.header(k, v);
+            let checked = core.song_delete_preview(&song_id).await;
+            // Another song is asked about by now.
+            if studio.guard_preview.peek().as_ref().is_none_or(|asked| asked.song_id != song_id) {
+                return;
             }
-            match req.send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    match resp.json::<DeleteGuardPreview>().await {
-                        Ok(preview) => studio.guard_preview.set(Some(preview)),
-                        Err(err) => {
-                            studio.guard_preview.set(Some(fail_closed_guard_preview(
-                                song_id,
-                                format!("Could not decode guard preview: {err}"),
-                            )));
-                        }
-                    }
-                }
-                Ok(resp) => {
-                    let status = resp.status().as_u16();
-                    studio.guard_preview.set(Some(fail_closed_guard_preview(
-                        song_id,
-                        format!("Delete guard audit failed (HTTP {status}); deletion blocked for safety."),
-                    )));
-                }
+            studio.guard_preview.set(match checked {
+                Ok(preview) => Some(preview),
                 Err(err) => {
-                    studio.guard_preview.set(Some(fail_closed_guard_preview(
-                        song_id,
-                        format!("Could not verify household listener protection: {err}"),
-                    )));
+                    tracing::warn!("Song check failed: {err}");
+                    blocked(&song_id, match err {
+                        CoreError::Http(_) | CoreError::Offline(_) => t.errors_server_unreachable(),
+                        _ => t.guard_check_failed(),
+                    })
                 }
-            }
+            });
             studio.guard_loading.set(false);
         });
     }

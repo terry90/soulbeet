@@ -19,6 +19,7 @@ import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
@@ -128,9 +129,30 @@ class RemovalSheetsTest {
 
     private fun albumStays(font: Float = 1f, name: String? = null) = cancelStays(albumAnswers, font, name) { found ->
         AlbumDeleteGuardSheet(
-            AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", found), busy = false,
+            AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", found),
             onDismiss = { done += "cancel" }, onConfirm = { done += "remove" },
         )
+    }
+
+    @Test
+    fun aDeletionThatRunsCanBeLeftWhereCancelWas() {
+        val busy = mutableStateOf(false)
+        compose.setContent {
+            SoulbeetTheme {
+                AlbumDeleteGuardSheet(
+                    AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", album(deletable = 24), busy = busy.value),
+                    onDismiss = { done += "leave" }, onConfirm = { done += "remove" },
+                )
+            }
+        }
+        compose.focusSheet()
+        val cancel = buttons().first().boundsInRoot
+        compose.runOnIdle { busy.value = true }
+        compose.waitForIdle()
+        assertEquals("Close", buttons().first().words())
+        assertEquals(cancel, buttons().first().boundsInRoot)
+        button("Close").performClick()
+        compose.runOnIdle { assertEquals(listOf("leave"), done) }
     }
 
     private fun songStays(font: Float = 1f, name: String? = null) = cancelStays(songAnswers, font, name) { found ->
@@ -145,7 +167,7 @@ class RemovalSheetsTest {
         val found = mutableStateOf<AlbumDeleteGuardPreviewUi?>(null)
         compose.setContent {
             SoulbeetTheme {
-                AlbumDeleteGuardSheet(AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", found.value), false, {}, {})
+                AlbumDeleteGuardSheet(AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", found.value), {}, {})
             }
         }
         val heading = compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
@@ -159,7 +181,7 @@ class RemovalSheetsTest {
     fun theCountOfFilesKeepsItsUnitAndItsDistance() {
         compose.setContent {
             SoulbeetTheme {
-                AlbumDeleteGuardSheet(AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", album(deletable = 24)), false, {}, {})
+                AlbumDeleteGuardSheet(AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", album(deletable = 24)), {}, {})
             }
         }
         val label = compose.onNodeWithText("Permanent delete from disk", substring = true).getUnclippedBoundsInRoot()

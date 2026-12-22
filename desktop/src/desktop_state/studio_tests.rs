@@ -3,6 +3,7 @@
 use super::*;
 use dioxus::core::{ElementId, Mutation, NoOpMutations};
 use serde_json::{json, Value};
+use shared::client::DeleteGuardPreview;
 use std::cell::Cell;
 use std::rc::Rc;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -13,6 +14,7 @@ struct Library {
     playlists: Vec<(String, String, String, Vec<String>)>,
     /// The mix the server lists, by the id of its playlist.
     mixes: Vec<(&'static str, &'static str)>,
+    album: Vec<&'static str>,
     /// Songs that can not be downloaded.
     broken: HashSet<&'static str>,
     /// What a path answers instead.
@@ -36,6 +38,12 @@ impl Library {
             json!({ "id": id, "name": name, "comment": "", "public": false, "song_count": 1, "duration": 60 })
         };
         let song = |id: &String| json!({ "id": id, "title": id, "artist": "Band", "duration": 60 });
+        let lp = json!({ "id": "lp", "name": "LP", "artist": "Band", "songCount": self.album.len(), "duration": 60 });
+        let album: Vec<Value> = self.album.iter()
+            .map(|id| {
+                json!({ "id": id, "title": id, "artist": "Band", "album": "LP", "albumId": "lp", "duration": 60 })
+            })
+            .collect();
         let answer = match path {
             "/api/playlists/create" => {
                 self.playlists.push(("new".into(), name.clone(), String::new(), ids().collect()));
@@ -81,8 +89,15 @@ impl Library {
                 json!({ "playlist": { "id": id, "name": id, "songCount": entry.len(), "duration": 60, "entry": entry } })
             }
             "/rest/search3" => {
-                let songs: Vec<Value> = self.playlists.iter().flat_map(|p| &p.3).map(song).collect();
+                let mut songs: Vec<Value> = self.playlists.iter().flat_map(|p| &p.3).map(song).collect();
+                songs.extend(album);
                 json!({ "searchResult3": { "song": songs } })
+            }
+            "/rest/getAlbumList2" if !album.is_empty() => json!({ "albumList2": { "album": [lp] } }),
+            "/rest/getAlbum" if !album.is_empty() => {
+                let mut lp = lp;
+                lp["song"] = json!(album);
+                json!({ "album": lp })
             }
             _ if path.starts_with("/rest/") => json!({}),
             _ => return (404, json!(null)),
@@ -185,7 +200,7 @@ async fn reply(
 struct Shared {
     config: DesktopConfig,
     page: fn() -> Element,
-    studio: Cell<Option<(DesktopStudio, Signal<bool>)>>,
+    studio: Cell<Option<(DesktopStudio, PlayerContext, Signal<bool>)>>,
     page_scope: Cell<Option<ScopeId>>,
 }
 
@@ -195,15 +210,17 @@ fn Studio() -> Element {
     let media_controls = use_signal(|| Arc::new(Mutex::new(MediaControlsBridge::default())));
     let mini_actions = use_signal(|| mpsc::unbounded_channel().0);
     let studio = use_studio(shared.config.clone(), media_controls, mini_actions);
-    let state = use_signal(PlayerState::default);
+    let mut state = use_signal(PlayerState::default);
     let (position, duration) = (use_signal(|| 0.0), use_signal(|| 0.0));
     let offline_only = ui::use_offline_only_memo(state);
-    let command = use_callback(|_| {});
+    let command = use_callback(move |command| {
+        state.write().apply_local_command(&command, &mut 0.0, &mut 0.0);
+    });
     let player = PlayerContext::new(state, position, duration, offline_only, command);
     use_context_provider(|| studio);
     use_context_provider(|| player);
     let showing = use_signal(|| true);
-    use_hook(|| shared.studio.set(Some((studio, showing))));
+    use_hook(|| shared.studio.set(Some((studio, player, showing))));
     rsx! {
         ui::FloatingNotice { notices: studio.notices, dialog: None }
         if showing() {
@@ -222,6 +239,7 @@ fn Page() -> Element {
 struct App {
     dom: VirtualDom,
     studio: DesktopStudio,
+    player: PlayerContext,
     showing: Signal<bool>,
     page: ScopeId,
     core: Arc<SoulbeetCore>,
@@ -268,9 +286,9 @@ impl App {
         let mut dom = VirtualDom::new(Studio);
         dom.provide_root_context(shared.clone());
         dom.rebuild_in_place();
-        let (studio, showing) = shared.studio.get().unwrap();
+        let (studio, player, showing) = shared.studio.get().unwrap();
         let page = shared.page_scope.get().unwrap();
-        let mut app = Self { dom, studio, showing, page, core, server, buttons: Vec::new(), _dir: dir };
+        let mut app = Self { dom, studio, player, showing, page, core, server, buttons: Vec::new(), _dir: dir };
         let core = app.core.clone();
         app.on_page(|mut studio| {
             studio.core.set(Some(core));
@@ -632,6 +650,145 @@ async fn a_copy_with_a_song_that_fails_stays_incomplete_while_it_is_looked_at_ag
     app.server.library().broken.clear();
     app.on_page(|mut studio| studio.pin_target_offline(mine, "Mine".into()));
     app.until("the rest is here", |app| app.saved_songs("mine") == (2, 2)).await;
+}
+
+fn song_check(song_id: &str) -> Value {
+    json!(DeleteGuardPreview {
+        can_delete: true,
+        sole_owner: true,
+        block_reason: None,
+        ..fail_closed_guard_preview(song_id.into(), String::new())
+    })
+}
+
+#[tokio::test]
+async fn the_check_of_a_song_answers_only_for_the_song_that_is_asked_about() {
+    let mut library = two_playlists();
+    library.replies.insert("/api/curation/guard-preview/a", (200, song_check("a")));
+    library.replies.insert("/api/curation/guard-preview/z", (200, song_check("z")));
+    library.replies.insert("/api/curation/guard-preview/wrong", (200, song_check("a")));
+    library.replies.insert("/api/curation/guard-preview/broken", (500, json!({ "message": "SQL state 42" })));
+    let mut app = App::new(library).await;
+    let t = app.t();
+    let found = |app: &App| {
+        app.dom.in_scope(ScopeId::APP, || {
+            assert!(!*app.studio.guard_loading.peek());
+            let found = app.studio.guard_preview.peek().clone().unwrap();
+            (found.song_id, found.can_delete, found.block_reason)
+        })
+    };
+
+    app.server.held.send_replace(Some("/api/curation/guard-preview/a"));
+    app.on_page(|mut studio| studio.audit_delete_guard("a".into()));
+    app.until("the first check", |app| app.server.was_asked("/api/curation/guard-preview/a") == 1).await;
+    let waiting = app.dom.in_scope(ScopeId::APP, || app.studio.guard_preview.peek().clone().unwrap());
+    assert!(!waiting.can_delete);
+    app.on_page(|mut studio| studio.audit_delete_guard("z".into()));
+    app.until("the second check", |app| !*app.studio.guard_loading.peek()).await;
+    app.server.held.send_replace(None);
+    app.rest().await;
+    assert_eq!(found(&app), ("z".into(), true, None));
+
+    for (song, reason) in [("wrong", t.guard_check_failed()), ("broken", t.guard_check_failed())] {
+        app.on_page(|mut studio| studio.audit_delete_guard(song.into()));
+        app.until(song, |app| !*app.studio.guard_loading.peek()).await;
+        assert_eq!(found(&app), (song.into(), false, Some(reason.to_string())));
+    }
+    app.on_page(|mut studio| {
+        studio.config.write().offline_only = true;
+        studio.audit_delete_guard("a".into());
+    });
+    assert_eq!(found(&app), ("a".into(), false, Some(t.discover_offline_only_active().to_string())));
+    app.on_page(|mut studio| {
+        let mut config = studio.config.write();
+        config.offline_only = false;
+        config.soulbeet_base_url = None;
+        drop(config);
+        studio.audit_delete_guard("a".into());
+    });
+    let (_, can_delete, reason) = found(&app);
+    assert!(!can_delete);
+    assert_eq!(reason.as_deref(), no_server_reason(t, false, false));
+}
+
+fn album_library() -> Library {
+    let mut library = two_playlists();
+    library.album = vec!["one", "two"];
+    let track = |id: &str| json!({
+        "song_id": id, "title": id, "can_delete": true, "is_pending_discovery": false,
+        "protected_by_other_listener": false
+    });
+    library.replies.insert("/api/curation/album-guard-preview/lp", (200, json!({
+        "album_id": "lp", "album_name": "LP", "artist": "Band", "total_tracks": 2, "deletable_tracks": 2,
+        "pending_discovery_tracks": 0, "protected_tracks": 0, "hard_blocked_tracks": 0,
+        "tracks": [track("one"), track("two")]
+    })));
+    library
+}
+
+/// Asks to delete the album, and confirms it.
+async fn delete_album(app: &mut App) {
+    let album = app.core.get_album("lp").await.unwrap().unwrap();
+    let player = app.player;
+    app.on_page(|mut studio| {
+        let song = |id: &str| PlayerTrack { id: id.into(), ..Default::default() };
+        player.state_signal().write().hydrate_restored_session(
+            vec![song("one"), song("z"), song("two")],
+            1,
+            PlaybackStatus::Paused,
+        );
+        studio.ask_album_deletion(&album);
+    });
+    app.until("the check", |app| {
+        app.studio.collections.album_deletion.peek().as_ref().is_some_and(|asked| asked.preview.is_some())
+    })
+    .await;
+    app.on_page(|mut studio| studio.confirm_album_deletion(player));
+    app.until("the server is asked", |app| app.server.was_asked("/api/curation/drop-album") == 1).await;
+}
+
+#[tokio::test]
+async fn a_deletion_whose_answer_is_lost_is_over_when_the_album_is_gone() {
+    let mut library = album_library();
+    library.replies.insert("/api/curation/drop-album", (504, json!(null)));
+    let mut app = App::new(library).await;
+    app.server.held.send_replace(Some("/api/curation/drop-album"));
+    delete_album(&mut app).await;
+    app.server.library().album.clear();
+    app.server.held.send_replace(None);
+    app.until("the dialog closes", |app| app.studio.collections.album_deletion.peek().is_none()).await;
+    app.turn().await;
+    let deleted = app.t().library_album_deleted_toast("LP");
+    assert!(app.html().contains(&deleted), "{}", app.html());
+    let queue: Vec<_> = app.dom.in_scope(ScopeId::APP, || {
+        app.player.state_signal().peek().queue.iter().map(|song| song.id.clone()).collect()
+    });
+    assert_eq!(queue, ["z"]);
+}
+
+#[tokio::test]
+async fn a_deletion_that_failed_is_checked_again_and_can_be_left_while_it_runs() {
+    for leaves in [false, true] {
+        let mut library = album_library();
+        library.replies.insert("/api/curation/drop-album", (500, json!(null)));
+        let mut app = App::new(library).await;
+        app.server.held.send_replace(Some("/api/curation/drop-album"));
+        delete_album(&mut app).await;
+        if leaves {
+            app.on_page(|studio| {
+                let mut asked = studio.collections.album_deletion;
+                asked.set(None);
+            });
+        }
+        app.server.held.send_replace(None);
+        let path = "/api/curation/album-guard-preview/lp";
+        app.until("it is checked again", |app| app.server.was_asked(path) == 2).await;
+        app.rest().await;
+        let asked = app.dom.in_scope(ScopeId::APP, || app.studio.collections.album_deletion.peek().clone());
+        assert_eq!(asked.map(|asked| (asked.busy, asked.preview.is_some())), (!leaves).then_some((false, true)));
+        assert!(app.html().contains("LP: "), "{}", app.html());
+        assert!(app.core.get_album("lp").await.unwrap().is_some());
+    }
 }
 
 #[tokio::test]

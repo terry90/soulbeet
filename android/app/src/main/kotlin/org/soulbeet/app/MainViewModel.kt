@@ -69,6 +69,7 @@ import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.ResolvedShareUrlUi
 import org.soulbeet.app.data.RisingArtistPortraitUi
 import org.soulbeet.app.data.SaveVibeMixRequestUi
+import org.soulbeet.app.data.ServerRefusedException
 import org.soulbeet.app.data.ShareCaptureController
 import org.soulbeet.app.data.ShareCaptureUiState
 import org.soulbeet.app.data.ShareController
@@ -314,6 +315,7 @@ data class AlbumDeletionUi(
     val albumName: String,
     val artist: String,
     val preview: AlbumDeleteGuardPreviewUi? = null,
+    val busy: Boolean = false,
 )
 
 /** A song the listener asked to remove. [preview] is null while the server checks who else listens to it. */
@@ -788,7 +790,6 @@ data class AppUiState(
     val remoteArtistDetail: RemoteArtistDetailUi? = null,
     val songRemoval: SongRemovalUi? = null,
     val albumDeletion: AlbumDeletionUi? = null,
-    val albumDeleteInFlight: Boolean = false,
     val pendingDrop: PendingDropAction? = null,
     val shareSheet: ShareSheetUiState? = null,
     val shareHistory: ShareHistoryUiState = ShareHistoryUiState(),
@@ -6582,7 +6583,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showNotice(LocalizedContext.wrapSaved(appContext).getString(R.string.discover_offline_only_active), isError = true)
             return
         }
-        if (_uiState.value.albumDeleteInFlight) return
         albumGuardPreviewJob?.cancel()
         val gen = albumGuardPreviewGen.incrementAndGet()
         _uiState.update { it.copy(albumDeletion = AlbumDeletionUi(albumId, albumName, artistName)) }
@@ -6598,8 +6598,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** A deletion that runs goes on. */
     fun dismissAlbumGuardSheet() {
-        if (_uiState.value.albumDeleteInFlight) return
         albumGuardPreviewJob?.cancel()
         albumGuardPreviewJob = null
         albumGuardPreviewGen.incrementAndGet()
@@ -6616,13 +6616,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showNotice(LocalizedContext.wrapSaved(appContext).getString(R.string.discover_offline_only_active), isError = true)
             return
         }
-        if (_uiState.value.albumDeleteInFlight) return
-        _uiState.update { it.copy(albumDeleteInFlight = true) }
+        if (_uiState.value.albumDeletion?.busy == true) return
+        _uiState.update { it.copy(albumDeletion = it.albumDeletion?.copy(busy = true)) }
         val protectOnly = preview.isProtectAll
+        val session = sessionGen.get()
         viewModelScope.launch {
+            var found: AlbumDeleteGuardPreviewUi? = null
             try {
                 val idempotencyKey = "drop-album-${preview.albumId}-${System.currentTimeMillis()}"
-                val result = dropAlbumAction(cfg, preview.albumId, idempotencyKey, protectOnly)
+                val answer = dropAlbumAction(cfg, preview.albumId, idempotencyKey, protectOnly)
+                if (sessionGen.get() != session) return@launch
+                val refused = answer.exceptionOrNull() is ServerRefusedException
+                val result = if (answer.isSuccess || refused) answer else answer.recoverCatching { deletedAfterAll(preview) ?: throw it }
+                if (sessionGen.get() != session) return@launch
                 result.fold(
                     onSuccess = { res ->
                         val deletedSet = res.deletedSongIds.toSet()
@@ -6690,8 +6696,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                             }
                             state.copy(
-                                albumDeletion = null,
-                                albumDeleteInFlight = false,
                                 albums = if (fullAlbumRemoved) {
                                     state.albums.filterNot { it.id == preview.albumId }
                                 } else {
@@ -6747,22 +6751,64 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     state.offlineTrackIds
                                 },
                                 selectedContainer = nextContainer,
+                                albumDeletion = state.albumDeletion?.takeUnless { it.albumId == preview.albumId },
                             )
                         }
                         showNotice(res.message)
                         refreshLibrarySnapshot()
                     },
                     onFailure = { err ->
-                        _uiState.update { it.copy(albumDeleteInFlight = false) }
-                        showNotice(
-                            err.localizedMessage ?: "Album deletion failed",
-                            isError = true,
-                        )
+                        android.util.Log.w("SoulbeetAlbum", "Deleting ${preview.albumId} failed", err)
+                        // What the first check found can be too much by now.
+                        found = if (refused) {
+                            preview
+                        } else {
+                            apiClient.fetchAlbumGuardPreview(cfg, preview.albumId, preview.albumName, preview.artist)
+                                .getOrNull()?.takeIf { it.albumId == preview.albumId }
+                        }
+                        if (sessionGen.get() != session) return@launch
+                        val tryAgain = LocalizedContext.wrapSaved(appContext).getString(R.string.errors_try_again)
+                        val reason = err.message.takeIf { refused } ?: tryAgain
+                        showNotice("${preview.albumName}: $reason", isError = true)
                     },
                 )
             } finally {
-                _uiState.update { it.copy(albumDeleteInFlight = false) }
+                // The listener can have left the sheet by now, and asked about another album.
+                _uiState.update { state ->
+                    val asked = state.albumDeletion?.takeIf { it.busy && it.albumId == preview.albumId }
+                    if (asked == null || sessionGen.get() != session) return@update state
+                    state.copy(albumDeletion = found?.let { asked.copy(preview = it, busy = false) })
+                }
             }
+        }
+    }
+
+    /**
+     * What a deletion did whose answer got lost: the server, or a proxy before it, can give up while
+     * the songs are still being deleted. Null while the album is still there.
+     */
+    private suspend fun deletedAfterAll(preview: AlbumDeleteGuardPreviewUi): AlbumCurationResultUi? {
+        val core = coreClientProvider() ?: return null
+        val songs = withContext(ioDispatcher) {
+            val songs = core.listTracksByAlbum(preview.albumId).map { it.id }
+            runCatching { SoulbeetWorkScheduler.syncLibrary(appContext, core) }
+            songs.takeIf { core.getAlbum(preview.albumId) == null }
+        }
+        refreshLibrarySnapshot()
+        return songs?.let {
+            AlbumCurationResultUi(
+                albumId = preview.albumId,
+                albumName = preview.albumName,
+                deletedTracks = it.size,
+                droppedDiscoveryTracks = 0,
+                protectedTracks = 0,
+                blockedTracks = 0,
+                deletedSongIds = it,
+                protectedSongIds = emptyList(),
+                blockedSongIds = emptyList(),
+                message = LocalizedContext.wrapSaved(appContext)
+                    .getString(R.string.library_album_deleted_toast, preview.albumName),
+            )
         }
     }
 

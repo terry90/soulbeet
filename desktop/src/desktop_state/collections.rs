@@ -170,7 +170,7 @@ impl DesktopStudio {
 
     pub fn confirm_album_deletion(&mut self, player: PlayerContext) {
         let mut asked = self.collections.album_deletion;
-        let Some(AlbumDeletion { album_id, preview: Some(preview), busy: false, .. }) =
+        let Some(AlbumDeletion { album_id, album_name, preview: Some(preview), busy: false, .. }) =
             asked.peek().clone()
         else {
             return;
@@ -192,9 +192,9 @@ impl DesktopStudio {
             if !studio.is_current_core(&core) {
                 return;
             }
-            match done {
+            let err = match done {
                 Ok(done) => {
-                    asked.set(None);
+                    AlbumDeletion::answer(&mut asked.write(), &album_id, None);
                     for id in &done.deleted_song_ids {
                         player.remove_track_from_queue(id);
                     }
@@ -208,20 +208,35 @@ impl DesktopStudio {
                     studio.show_notice(done.message);
                     studio.refresh_cache_and_playlists().await;
                     studio.bump_library();
+                    return;
                 }
-                Err(err) => {
-                    tracing::warn!("Album deletion failed: {err}");
-                    if let Some(asked) = asked.write().as_mut() {
-                        asked.busy = false;
+                Err(err) => err,
+            };
+            tracing::warn!("Album deletion failed: {err}");
+            let songs: Vec<String> = preview.tracks.iter().map(|song| song.song_id.clone()).collect();
+            let mut found = Some(preview);
+            if err.leaves_open_what_happened() {
+                let _ = studio.sync_changed_songs(Some(core.clone())).await;
+                let gone = matches!(core.get_album(&album_id).await, Ok(None));
+                // What the first check found can be too much by now.
+                found = if gone { None } else { core.album_delete_preview(&album_id).await.ok() };
+                if !studio.is_current_core(&core) {
+                    return;
+                }
+                if gone {
+                    AlbumDeletion::answer(&mut asked.write(), &album_id, None);
+                    for id in &songs {
+                        player.remove_track_from_queue(id);
                     }
-                    let reason = discard_error(studio.settings_translator(), &err);
-                    studio.show_notice(reason);
-                    // Without an answer the server may still have removed some of the songs.
-                    if matches!(err, CoreError::Http(_)) {
-                        let _ = studio.sync_changed_songs(Some(core)).await;
-                    }
+                    studio.push_mini_snapshot(player);
+                    let t = studio.settings_translator();
+                    studio.show_notice(t.library_album_deleted_toast(&album_name));
+                    return;
                 }
             }
+            AlbumDeletion::answer(&mut asked.write(), &album_id, found);
+            let reason = discard_error(studio.settings_translator(), &err);
+            studio.show_notice(format!("{album_name}: {reason}"));
         });
     }
 
