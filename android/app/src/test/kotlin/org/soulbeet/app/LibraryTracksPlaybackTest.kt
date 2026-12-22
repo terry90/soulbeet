@@ -141,6 +141,9 @@ class LibraryTracksPlaybackTest {
                 assertNull("$what $whose", vm.preparing)
             }
         }
+        // The preferences are the same for every test after this one, and a write left halfway blocks them.
+        assertTrue(vm.uiState.value.config.offlineOnly)
+        vm.toggleOfflineOnly().join()
     }
 
     @Test

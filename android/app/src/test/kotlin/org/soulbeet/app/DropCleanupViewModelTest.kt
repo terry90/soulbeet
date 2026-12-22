@@ -5,6 +5,7 @@ import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -349,11 +350,23 @@ class DropCleanupViewModelTest {
         advanceTimeBy(1_000)
         vm.dropDiscoveryTrackWithUndo("fourth", "Fourth", "d4")
         advanceTimeBy(1_000)
-        assertEquals("only the older Drop is sent early", listOf("third"), core.enqueuedMutations.map(::songOf))
+        assertEquals("only the older Drop is sent early", listOf("third"), songsSent(core, 1))
 
         vm.undo("removal:first")
         advanceUntilIdle()
-        assertEquals(listOf("third", "second", "fourth"), core.enqueuedMutations.map(::songOf))
+        assertEquals(setOf("third", "second", "fourth"), songsSent(core, 3).toSet())
+        assertEquals(3, core.enqueuedMutations.size)
+    }
+
+    /** Waits until [count] songs were sent. A commit starts on a real thread, outside the test scheduler. */
+    private fun TestScope.songsSent(core: ConnectRemoteControlTest.StubCoreClient, count: Int): List<String> {
+        val end = System.nanoTime() + 5_000_000_000
+        runCurrent()
+        while (core.enqueuedMutations.size < count && System.nanoTime() < end) {
+            Thread.sleep(5)
+            runCurrent()
+        }
+        return core.enqueuedMutations.map(::songOf)
     }
 
     private fun songOf(mutation: FfiOutboxMutation) = (mutation as FfiOutboxMutation.Drop).songId
