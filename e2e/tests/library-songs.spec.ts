@@ -67,14 +67,14 @@ test('songs of the search before play nothing until the answer is there', async 
   // Before the pause in typing has even sent a request.
   await field(page).pressSequentially('adagio', { delay: 5 });
   await expect(button(page, 'Play All')).toHaveAttribute('aria-disabled', 'true');
-  await button(page, 'Play All').click();
+  await button(page, 'Play All').click({ force: true });
   await button(page, 'Shuffle').focus();
   await page.keyboard.press('Enter');
   const search = await next();
   expect(search.query.query).toBe('adagio');
   await expect(line(page)).toContainText('Searching for “adagio”…');
-  await button(page, 'Play All').click();
-  await first.getByText('Kiln Weather').click();
+  await button(page, 'Play All').click({ force: true });
+  await first.getByText('Kiln Weather').click({ force: true });
   await nothingPlays(page);
   expect((await first.boundingBox())!.y).toBe(top);
 
@@ -127,9 +127,10 @@ test('a failed search and a failed refresh keep the songs and say which they are
   await line(page).getByRole('button', { name: 'Retry' }).click();
   await expect(line(page)).toBeFocused();
   await (await next()).fail();
+  // The whole list is still there and needs no answer.
   await line(page).getByRole('button', { name: 'Clear filter' }).click();
-  await (await next()).answer(songs);
   await expect(line(page)).toContainText('4 tracks');
+  await expect(button(page, 'Shuffle')).not.toHaveAttribute('aria-disabled', 'true');
 
   await field(page).press('Enter');
   await (await next()).fail();
