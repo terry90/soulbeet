@@ -8,7 +8,9 @@ mod discovery_play;
 pub mod endless;
 pub mod error;
 pub mod ffi;
+mod hearts;
 mod history;
+mod insights;
 pub mod locale;
 mod mixes;
 pub mod resume;
@@ -26,6 +28,7 @@ pub mod transfers;
 pub use crate::endless::{EndlessEngine, EndlessSettings, EndlessState, EndlessSync};
 pub use crate::ffi::FfiDiscoveryHistory as DiscoveryHistory;
 pub use crate::ffi::FfiDiscoveryPlay as DiscoveryPlay;
+pub use crate::hearts::{HeartRefusal, RefusedHeart};
 pub use crate::mixes::{
     FfiDiscoveryMix as DiscoveryMix, FfiDiscoveryMixSettings as DiscoveryMixSettings,
 };
@@ -336,6 +339,11 @@ impl SoulbeetCore {
     pub async fn set_navidrome_credentials(&self, mut creds: NavidromeCredentials) {
         creds.resolve_against_server(self.config.soulbeet_base_url.as_deref());
         *self.navidrome.write().await = Some(creds);
+    }
+
+    /// The account has a music server, so there are songs to ask for.
+    pub async fn has_music_server(&self) -> bool {
+        self.navidrome.read().await.is_some()
     }
 
     pub async fn clear_navidrome_credentials(&self) {
@@ -649,6 +657,16 @@ impl SoulbeetCore {
         db::library_stats(&self.pool).await
     }
 
+    /// The whole library was fetched at least once, so a list without songs is really empty.
+    pub async fn has_synced(&self) -> CoreResult<bool> {
+        Ok(db::get_cursor(&self.pool, sync::CURSOR_LAST_FULL_SYNC).await?.is_some())
+    }
+
+    /// What the Stats section of Library shows, counted in the local copy.
+    pub async fn library_insights(&self) -> CoreResult<shared::navidrome::LibraryStats> {
+        insights::library_insights(&self.pool).await
+    }
+
     // --- Playback, Cache & Cover Art ---
 
     /// Refreshes the credentials on a pinned stream without changing its encoding or byte layout.
@@ -886,6 +904,11 @@ impl SoulbeetCore {
 
     pub async fn retry_dead_letters(&self) -> CoreResult<usize> {
         self.outbox.retry_dead_letters().await
+    }
+
+    /// The hearts that went back since the last call, each told once.
+    pub async fn take_refused_hearts(&self) -> CoreResult<Vec<RefusedHeart>> {
+        hearts::take_refused(&self.pool).await
     }
 
     pub async fn drain_outbox(&self) -> CoreResult<DrainReport> {

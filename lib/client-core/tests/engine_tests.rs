@@ -41,6 +41,8 @@ use tokio::sync::{Mutex, Notify};
 
 #[path = "engine/discovery_play.rs"]
 mod discovery_play;
+#[path = "engine/hearts.rs"]
+mod hearts;
 
 #[derive(Default)]
 struct StubState {
@@ -49,6 +51,7 @@ struct StubState {
     static_playlist_fetch_count: AtomicUsize,
     remote_search_hits: AtomicUsize,
     fail_star_409_retryable: AtomicBool,
+    refuse_star_404: AtomicBool,
     fail_rate_once: AtomicBool,
     fail_drop_409_permanent: AtomicBool,
     curation_log: Mutex<Vec<String>>,
@@ -597,6 +600,9 @@ async fn handle_curation_star(
                 }
             })),
         );
+    }
+    if st.refuse_star_404.load(Ordering::SeqCst) {
+        return (StatusCode::NOT_FOUND, Json(json!({ "message": "data not found" })));
     }
     let id = req["song_id"].as_str().unwrap_or_default();
     let starred = req["starred"].as_bool().unwrap_or(false);

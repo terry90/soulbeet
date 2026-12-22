@@ -382,7 +382,8 @@ async fn library_queries_auto_browse_voice_search_and_outbox_roundtrip() {
         .unwrap();
 
     let summary = handle.outbox_summary().await.unwrap();
-    assert_eq!(summary.pending_count, 4);
+    // The second press on the heart took the place of the first.
+    assert_eq!(summary.pending_count, 3);
     assert_eq!(summary.dead_letter_count, 0);
     assert!(summary.oldest_pending_at.is_some());
 

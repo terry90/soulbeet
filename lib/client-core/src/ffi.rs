@@ -11,6 +11,8 @@ use tokio::task::JoinHandle;
 
 use crate::connect::ConnectState;
 use crate::endless::{EndlessSettings, FfiEndlessSync};
+use crate::hearts::RefusedHeart;
+use crate::insights::FfiLibraryInsights;
 use crate::error::CoreError;
 pub use crate::mixes::{FfiDiscoveryMix, FfiDiscoveryMixSettings};
 use crate::models::{
@@ -4477,6 +4479,35 @@ impl SoulbeetCoreHandle {
             Ok(stats.into())
         })
         .await
+    }
+
+    pub async fn library_insights(&self) -> Result<FfiLibraryInsights, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move {
+            Ok(core.library_insights().await.map_err(FfiError::from)?.into())
+        })
+        .await
+    }
+
+    /// The whole library was fetched at least once, so a list without songs is really empty.
+    pub async fn has_synced(&self) -> Result<bool, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move { core.has_synced().await.map_err(FfiError::from) })
+            .await
+    }
+
+    /// The account has a music server, so there are songs to ask for.
+    pub async fn has_music_server(&self) -> Result<bool, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move { Ok(core.has_music_server().await) })
+            .await
+    }
+
+    /// The hearts that went back since the last call, each told once.
+    pub async fn take_refused_hearts(&self) -> Result<Vec<RefusedHeart>, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move { core.take_refused_hearts().await.map_err(FfiError::from) })
+            .await
     }
 
     // --- Playback, Cache & Cover Art ---

@@ -14,6 +14,7 @@ use crate::cache::CacheManager;
 use crate::db::{delete_tracks_local_tx, now_unix, now_unix_millis};
 use crate::discovery_play::classify_song;
 use crate::error::{CoreError, CoreResult};
+use crate::hearts::{self, HeartRefusal};
 use crate::models::{
     DrainReport, NavidromeCredentials, OutboxMutation, OutboxRow, OutboxSummary, SoulbeetAuth,
 };
@@ -113,7 +114,6 @@ impl MutationOutbox {
             }
         }
         let now = now_unix();
-        let payload_json = serde_json::to_string(&mutation)?;
         let kind = mutation.kind_name();
         let song_id = mutation.song_id().to_string();
 
@@ -131,7 +131,7 @@ impl MutationOutbox {
         } else {
             None
         };
-        let mut tx = if auth.is_some() {
+        let mut tx = if auth.is_some() || matches!(mutation, OutboxMutation::Star { .. }) {
             self.pool.begin_with("BEGIN IMMEDIATE").await?
         } else {
             self.pool.begin().await?
@@ -163,6 +163,7 @@ impl MutationOutbox {
             }
         }
 
+        let (payload_json, replaced) = hearts::press(&mut tx, &mutation).await?;
         let res = sqlx::query(
             r#"
             INSERT OR IGNORE INTO mutation_outbox (
@@ -191,6 +192,7 @@ impl MutationOutbox {
         }
 
         let seq = res.last_insert_rowid();
+        hearts::forget(&mut tx, replaced).await?;
 
         // Apply immediate optimistic local update inside the same transaction.
         let mut drop_cleanup: Option<(bool, Vec<String>)> = None;
@@ -622,6 +624,17 @@ impl MutationOutbox {
                 report.remaining += total - idx;
                 break;
             }
+            if matches!(mutation, OutboxMutation::Star { .. }) {
+                // A newer press took its place after this round had read the queue.
+                let waits: bool =
+                    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mutation_outbox WHERE seq = ?)")
+                        .bind(row.seq)
+                        .fetch_one(&self.pool)
+                        .await?;
+                if !waits {
+                    continue;
+                }
+            }
             match self.dispatch(&row.idempotency_key, &mutation).await {
                 Ok(()) => {
                     sqlx::query("DELETE FROM mutation_outbox WHERE seq = ?")
@@ -664,6 +677,9 @@ impl MutationOutbox {
                         .bind(row.seq)
                         .execute(&self.pool)
                         .await?;
+                        if matches!(mutation, OutboxMutation::Star { .. }) {
+                            hearts::refuse(&self.pool, &row, HeartRefusal::Unsent).await?;
+                        }
                         report.failed += 1;
                         continue;
                     }
@@ -711,6 +727,9 @@ impl MutationOutbox {
                     .bind(row.seq)
                     .execute(&self.pool)
                     .await?;
+                    if matches!(mutation, OutboxMutation::Star { .. }) {
+                        hearts::refuse(&self.pool, &row, HeartRefusal::of(&err)).await?;
+                    }
                     report.failed += 1;
                 }
             }
