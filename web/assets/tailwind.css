@@ -9,7 +9,6 @@
     --color-black: #000;
     --color-white: #fff;
     --spacing: 0.25rem;
-    --container-xs: 20rem;
     --container-sm: 24rem;
     --container-md: 28rem;
     --container-lg: 32rem;
@@ -613,11 +612,20 @@
   .mt-6 {
     margin-top: calc(var(--spacing) * 6);
   }
+  .mt-\[4px\] {
+    margin-top: 4px;
+  }
   .mt-\[8px\] {
     margin-top: 8px;
   }
+  .mt-\[12px\] {
+    margin-top: 12px;
+  }
   .mt-\[14px\] {
     margin-top: 14px;
+  }
+  .mt-\[20px\] {
+    margin-top: 20px;
   }
   .mt-auto {
     margin-top: auto;
@@ -1416,6 +1424,9 @@
   }
   .max-w-\[272px\] {
     max-width: 272px;
+  }
+  .max-w-\[384px\] {
+    max-width: 384px;
   }
   .max-w-\[400px\] {
     max-width: 400px;
@@ -3019,6 +3030,12 @@
   .px-\[16px\] {
     padding-inline: 16px;
   }
+  .px-\[20px\] {
+    padding-inline: 20px;
+  }
+  .px-\[24px\] {
+    padding-inline: 24px;
+  }
   .py-0\.5 {
     padding-block: calc(var(--spacing) * 0.5);
   }
@@ -3087,6 +3104,9 @@
   }
   .py-\[20px\] {
     padding-block: 20px;
+  }
+  .py-\[48px\] {
+    padding-block: 48px;
   }
   .pt-0\.5 {
     padding-top: calc(var(--spacing) * 0.5);
@@ -4938,6 +4958,9 @@
   }
   .aria-disabled\:cursor-wait[aria-disabled="true"] {
     cursor: wait;
+  }
+  .aria-disabled\:opacity-50[aria-disabled="true"] {
+    opacity: 50%;
   }
   .aria-expanded\:bg-beet-surface[aria-expanded="true"] {
     background-color: var(--color-beet-surface);
