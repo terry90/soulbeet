@@ -3839,7 +3839,7 @@
   "android_onboarding_link_instructions": {
     "slot": "android_subtitle",
     "max_chars": 112,
-    "context": "Instructions to open Link a Device on desktop/web",
+    "context": "Instructions to open Link a Device on any device that is signed in",
     "android": "app"
   },
   "android_onboarding_scan_qr": {
@@ -5708,7 +5708,7 @@
   "android_tv_link_steps": {
     "slot": "android_hint",
     "max_chars": 112,
-    "context": "Guide the listener to Settings and Account in the signed-in web app",
+    "context": "Guide the listener to Settings and Account on a device that is signed in",
     "android": "app",
     "protected_terms": [
       "Soulbeet"

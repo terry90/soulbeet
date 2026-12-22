@@ -231,6 +231,12 @@
       "Navidrome"
     ]
   },
+  "downloads.try_again": {
+    "slot": "android_button",
+    "max_chars": 20,
+    "context": "Asks again for what did not work",
+    "android": "app"
+  },
   "downloads.clear_history": {
     "slot": "android_button",
     "max_chars": 28,
