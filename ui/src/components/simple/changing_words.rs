@@ -68,7 +68,9 @@ mod tests {
 
     /// The opening tag of the element that holds `word`.
     fn tag_of<'a>(html: &'a str, word: &str) -> &'a str {
-        let end = html.find(&format!("{word}</span>")).unwrap_or_else(|| panic!("{word} in {html}"));
+        let end = html
+            .find(&format!("{word}</span>"))
+            .unwrap_or_else(|| panic!("{word} in {html}"));
         let start = html[..end].rfind("<span class=\"col-start-1").unwrap();
         &html[start..end]
     }
@@ -78,11 +80,17 @@ mod tests {
         let html = render("Save", None);
         for word in ["Save", "Try again"] {
             assert_eq!(html.matches(word).count(), 1, "{word} in {html}");
-            assert!(tag_of(&html, word).contains("col-start-1 row-start-1"), "{html}");
+            assert!(
+                tag_of(&html, word).contains("col-start-1 row-start-1"),
+                "{html}"
+            );
         }
         assert!(!tag_of(&html, "Save").contains("aria-hidden"), "{html}");
         assert!(!tag_of(&html, "Save").contains("invisible"), "{html}");
-        assert!(tag_of(&html, "Try again").contains("aria-hidden=\"true\""), "{html}");
+        assert!(
+            tag_of(&html, "Try again").contains("aria-hidden=\"true\""),
+            "{html}"
+        );
         assert!(tag_of(&html, "Try again").contains("invisible"), "{html}");
         for focusable in ["tabindex", "<button", "<a", "<input"] {
             assert!(!html.contains(focusable), "{focusable} in {html}");
@@ -93,14 +101,29 @@ mod tests {
     fn the_word_with_the_spinner_keeps_its_room_and_does_not_turn_while_hidden() {
         let resting = render("Save", Some("Saving..."));
         assert!(!resting.contains("<svg"), "{resting}");
-        assert!(tag_of(&resting, "Saving...").contains("size-[16px] shrink-0"), "{resting}");
-        assert!(tag_of(&resting, "Saving...").contains("gap-[8px]"), "{resting}");
-        assert!(tag_of(&resting, "Saving...").contains("aria-hidden=\"true\""), "{resting}");
+        assert!(
+            tag_of(&resting, "Saving...").contains("size-[16px] shrink-0"),
+            "{resting}"
+        );
+        assert!(
+            tag_of(&resting, "Saving...").contains("gap-[8px]"),
+            "{resting}"
+        );
+        assert!(
+            tag_of(&resting, "Saving...").contains("aria-hidden=\"true\""),
+            "{resting}"
+        );
 
         let working = render("Saving...", Some("Saving..."));
         assert_eq!(working.matches("Saving...").count(), 1, "{working}");
-        assert!(tag_of(&working, "Saving...").contains("width=\"16\""), "{working}");
-        assert!(tag_of(&working, "Saving...").contains("gap-[8px]"), "{working}");
+        assert!(
+            tag_of(&working, "Saving...").contains("width=\"16\""),
+            "{working}"
+        );
+        assert!(
+            tag_of(&working, "Saving...").contains("gap-[8px]"),
+            "{working}"
+        );
         assert!(tag_of(&working, "Save").contains("invisible"), "{working}");
     }
 
@@ -108,7 +131,10 @@ mod tests {
     fn a_place_with_nothing_to_say_keeps_its_words_hidden() {
         let html = render("", None);
         for word in ["Save", "Try again"] {
-            assert!(tag_of(&html, word).contains("invisible"), "{word} in {html}");
+            assert!(
+                tag_of(&html, word).contains("invisible"),
+                "{word} in {html}"
+            );
         }
     }
 }

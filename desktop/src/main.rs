@@ -31,8 +31,8 @@ use ui::{
     classify_local_playlist_category, use_player, CommandPalette, DrawerTab, IconCheck, IconDisc3,
     IconListMusic, IconLoader, IconMusic, IconPlus, IconShare2, Modal, MultiListenerGuardModal,
     PaletteCategory, PaletteCommand, PlayerTrack, ShareButtonWords, ShareModalTarget,
-    ShortcutsModal, StudioMobileNav, StudioNavSection, StudioPlayerBar, StudioRightDrawer, StudioSidebar,
-    StudioTopBar, UndoSnackbar,
+    ShortcutsModal, StudioMobileNav, StudioNavSection, StudioPlayerBar, StudioRightDrawer,
+    StudioSidebar, StudioTopBar, UndoSnackbar,
 };
 
 use crate::assets::StudioAssets;

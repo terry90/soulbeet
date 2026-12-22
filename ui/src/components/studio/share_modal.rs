@@ -724,7 +724,11 @@ mod tests {
     #[test]
     fn the_share_button_keeps_room_for_every_number_of_people() {
         let words = |sharing: bool, selected: usize| {
-            let props = ShareButtonWordsProps { sharing, selected, available: 3 };
+            let props = ShareButtonWordsProps {
+                sharing,
+                selected,
+                available: 3,
+            };
             let mut dom = VirtualDom::new_with_props(ShareButtonWords, props);
             dom.rebuild_in_place();
             dioxus_ssr::render(&dom)
@@ -732,13 +736,19 @@ mod tests {
         let some = words(false, 2);
         assert!(some.contains(">Share with 2 users</span>"), "{some}");
         for kept in ["Share", "Share with 3 users", "Sharing..."] {
-            assert!(some.contains(&format!("aria-hidden=\"true\">{kept}</span>")), "{kept} in {some}");
+            assert!(
+                some.contains(&format!("aria-hidden=\"true\">{kept}</span>")),
+                "{kept} in {some}"
+            );
         }
         assert!(!some.contains("animate-spin"), "{some}");
         let sending = words(true, 2);
         assert!(sending.contains("animate-spin"), "{sending}");
         assert!(sending.contains(">Sharing...</span>"), "{sending}");
-        assert!(sending.contains("aria-hidden=\"true\">Share with 2 users</span>"), "{sending}");
+        assert!(
+            sending.contains("aria-hidden=\"true\">Share with 2 users</span>"),
+            "{sending}"
+        );
     }
 
     fn sample_entry(

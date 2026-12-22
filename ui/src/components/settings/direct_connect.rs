@@ -444,7 +444,10 @@ mod tests {
         let html = dioxus_ssr::render(&dom);
         let submit_button = crate::opening_tag(&html, "type=\"submit\"");
         assert!(submit_button.contains("aria-busy=true"), "{submit_button}");
-        assert!(submit_button.contains("aria-disabled=true"), "{submit_button}");
+        assert!(
+            submit_button.contains("aria-disabled=true"),
+            "{submit_button}"
+        );
         assert!(!submit_button.contains(" disabled="), "{submit_button}");
         assert!(html.contains("Saving...</span>"), "{html}");
         assert!(
