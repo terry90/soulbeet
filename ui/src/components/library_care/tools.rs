@@ -364,7 +364,8 @@ pub(super) fn DuplicatesTool(
                                     rsx! {
                                         label {
                                             key: "{copy.song_id}",
-                                            class: "flex items-start gap-[12px] min-h-[56px] p-[12px] rounded-[10px] border has-[:focus-visible]:shadow-[var(--beet-focus-ring)] {border}",
+                                            // As in the replace list: the hidden checkbox stays in its row.
+                                            class: "relative flex items-start gap-[12px] min-h-[56px] p-[12px] rounded-[10px] border has-[:focus-visible]:shadow-[var(--beet-focus-ring)] {border}",
                                             class: if !held { "cursor-pointer" },
                                             input {
                                                 r#type: "checkbox",

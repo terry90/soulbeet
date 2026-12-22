@@ -275,8 +275,9 @@ pub(super) fn ReplaceDialog(
 #[component]
 fn PickRow(on: bool, held: bool, on_toggle: EventHandler, children: Element) -> Element {
     rsx! {
+        // relative keeps the hidden checkbox in its row, or focus scrolls the whole window to it.
         label {
-            class: "flex items-center gap-[12px] min-h-[56px] px-[12px] py-[6px] has-[:focus-visible]:shadow-[var(--beet-focus-ring)]",
+            class: "relative flex items-center gap-[12px] min-h-[56px] px-[12px] py-[6px] has-[:focus-visible]:shadow-[var(--beet-focus-ring)]",
             class: if held { "opacity-50" } else { "cursor-pointer hover:bg-beet-surface-high/45" },
             input {
                 r#type: "checkbox",
