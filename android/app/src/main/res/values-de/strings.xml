@@ -502,8 +502,8 @@
         <item quantity="other">%1$d Titel werden übersprungen. %2$s</item>
     </plurals>
     <plurals name="android_plural_share_with_users">
-        <item quantity="one">Mit %1$d Person teilen</item>
-        <item quantity="other">Mit %1$d Personen teilen</item>
+        <item quantity="one">Teilen (%1$d)</item>
+        <item quantity="other">Teilen (%1$d)</item>
     </plurals>
     <plurals name="android_plural_shared_tracks_title">
         <item quantity="one">%1$d geteilter Titel</item>
@@ -751,7 +751,7 @@
     <string name="android_share_mark_all_read">Alle gelesen</string>
     <string name="android_share_migrated_note">Aus altem Ordner migriert</string>
     <string name="android_share_no_longer_in_lib">Nicht mehr in deiner Mediathek</string>
-    <string name="android_share_no_recipients">Keine Haushaltsempfänger verfügbar. Andere Nutzer benötigen einen Mediathek-Ordner und aktivierte Freigaben.</string>
+    <string name="android_share_no_recipients">Andere Nutzer benötigen einen Mediathek-Ordner und aktivierte Freigaben.</string>
     <string name="android_share_open_album">Album öffnen</string>
     <string name="android_share_preview_cd">Geteilte Musik ansehen</string>
     <string name="android_share_recipients_upper">HAUSHALTSMITGLIEDER</string>
@@ -1427,7 +1427,9 @@
     </plurals>
     <string name="share_added_queue_single">Zur Warteschlange hinzugefügt</string>
     <string name="share_capture_edit_link">Link ändern</string>
+    <string name="share_no_recipients_title">Keine Empfänger verfügbar</string>
     <string name="share_playing_next_single">Läuft als Nächstes</string>
+    <string name="share_recipients_failed">Empfänger konnten nicht geladen werden</string>
     <string name="share_target_label">In Soulbeet importieren</string>
     <string name="share_title_album">Album teilen</string>
     <string name="undo_deleting">„%1$s“ wird aus der Mediathek gelöscht</string>

@@ -353,14 +353,14 @@
   "share.sharing": "Отправка...",
   "share.share_btn": "Поделиться",
   "share.share_with_n": {
-    "one": "Поделиться с {count} пользователем",
-    "few": "Поделиться с {count} пользователями",
-    "many": "Поделиться с {count} пользователями",
-    "other": "Поделиться с {count} пользователями"
+    "one": "Поделиться ({count})",
+    "few": "Поделиться ({count})",
+    "many": "Поделиться ({count})",
+    "other": "Поделиться ({count})"
   },
   "share.shared_pill": "Отправлено: {count}",
-  "share.checking_recipients": "Проверка медиатеки и получателей...",
   "share.loading_recipients": "Загрузка получателей...",
+  "share.recipients_failed": "Не удалось загрузить получателей",
   "share.cannot_share_album": "Нельзя поделиться этим альбомом",
   "share.cannot_share_track": "Нельзя поделиться этим треком",
   "share.not_eligible": "Этим элементом нельзя поделиться из вашей личной медиатеки.",
@@ -932,6 +932,7 @@
   "dashboard.deletion_loading": "Загрузка истории удалений...",
   "dashboard.deletion_error": "Не удалось загрузить историю удалений",
   "dashboard.deletion_empty": "История удалений пуста",
+  "dashboard.deletion_offline_hint": "Отключите этот режим, чтобы загрузить историю удалений с вашего сервера.",
   "downloads.pick_source": "Выбрать источник",
   "downloads.none_active": "Нет активных передач",
   "downloads.close_aria": "Закрыть загрузки",

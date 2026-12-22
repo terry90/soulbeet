@@ -234,10 +234,10 @@
     "other": "Осталось {count}"
   },
   "android_plural_share_with_users": {
-    "one": "Поделиться с {count} участником",
-    "few": "Поделиться с {count} участниками",
-    "many": "Поделиться с {count} участниками",
-    "other": "Поделиться с {count} участниками"
+    "one": "Поделиться ({count})",
+    "few": "Поделиться ({count})",
+    "many": "Поделиться ({count})",
+    "other": "Поделиться ({count})"
   },
   "android_plural_share_skipped": {
     "one": "Будет пропущен {count} трек. {detail}",
@@ -743,7 +743,7 @@
   "android_share_cannot_album": "Нельзя поделиться этим альбомом",
   "android_share_cannot_track": "Нельзя поделиться этим треком",
   "android_share_ineligible_fallback": "Этим элементом нельзя поделиться из вашей личной медиатеки.",
-  "android_share_no_recipients": "Нет доступных получателей. Другим пользователям нужна папка медиатеки и включённый приём музыки.",
+  "android_share_no_recipients": "Другим пользователям нужна папка медиатеки и включённый приём музыки.",
   "android_share_skipped_fallback": "Некоторые треки нельзя отправить, они будут пропущены.",
   "android_share_recipients_upper": "УЧАСТНИКИ",
   "android_share_clear_all": "Снять всё",

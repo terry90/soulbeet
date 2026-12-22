@@ -15,6 +15,7 @@ mod queue_panel;
 mod queue_row;
 pub mod right_drawer;
 pub mod share_modal;
+pub mod share_people;
 pub mod shared_music;
 pub mod shell;
 pub mod shortcuts_modal;
@@ -48,6 +49,7 @@ pub use playback_failure::{
 pub use player_bar::{ConnectHubStatus, StudioPlayerBar};
 pub use right_drawer::{use_is_overlay_viewport, DrawerTab, StudioRightDrawer};
 pub use share_modal::{ShareButton, ShareModal, ShareModalTarget};
+pub use share_people::{ShareOutcome, SharePeople, SharePeopleState, SharePerson};
 pub use shared_music::{ShareDirection, SharedMusicMessage};
 pub use shell::{
     classify_local_playlist_category, classify_playlist_category, PlaylistCategory,

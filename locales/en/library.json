@@ -339,8 +339,8 @@
     "other": "Share with {count} users"
   },
   "share.shared_pill": "{count} shared",
-  "share.checking_recipients": "Checking library and recipients...",
   "share.loading_recipients": "Loading recipients...",
+  "share.recipients_failed": "Could not load recipients",
   "share.cannot_share_album": "Cannot share this album",
   "share.cannot_share_track": "Cannot share this track",
   "share.not_eligible": "This item is not eligible for sharing from your personal library.",
@@ -844,6 +844,7 @@
   "dashboard.deletion_loading": "Loading deletion history...",
   "dashboard.deletion_error": "Could not load deletion history",
   "dashboard.deletion_empty": "No deletion history yet",
+  "dashboard.deletion_offline_hint": "Turn this mode off to load deletion history from your server.",
   "downloads.pick_source": "Pick source",
   "downloads.none_active": "No active transfers",
   "downloads.close_aria": "Close downloads",

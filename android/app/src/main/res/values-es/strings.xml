@@ -502,8 +502,8 @@
         <item quantity="other">Se omitirán %1$d canciones. %2$s</item>
     </plurals>
     <plurals name="android_plural_share_with_users">
-        <item quantity="one">Compartir con %1$d usuario</item>
-        <item quantity="other">Compartir con %1$d usuarios</item>
+        <item quantity="one">Compartir (%1$d)</item>
+        <item quantity="other">Compartir (%1$d)</item>
     </plurals>
     <plurals name="android_plural_shared_tracks_title">
         <item quantity="one">%1$d canción compartida</item>
@@ -751,7 +751,7 @@
     <string name="android_share_mark_all_read">Marcar todo leído</string>
     <string name="android_share_migrated_note">Migrado desde carpeta anterior</string>
     <string name="android_share_no_longer_in_lib">Ya no está en tu biblioteca</string>
-    <string name="android_share_no_recipients">No hay destinatarios disponibles. Otros usuarios necesitan una carpeta de biblioteca y aceptar compartidos.</string>
+    <string name="android_share_no_recipients">Otros usuarios necesitan una carpeta de biblioteca y aceptar compartidos.</string>
     <string name="android_share_open_album">Abrir álbum</string>
     <string name="android_share_preview_cd">Ver música compartida</string>
     <string name="android_share_recipients_upper">MIEMBROS DEL HOGAR</string>
@@ -1427,7 +1427,9 @@
     </plurals>
     <string name="share_added_queue_single">Añadido a la cola</string>
     <string name="share_capture_edit_link">Editar enlace</string>
+    <string name="share_no_recipients_title">No hay destinatarios disponibles</string>
     <string name="share_playing_next_single">A continuación</string>
+    <string name="share_recipients_failed">No se pudieron cargar los destinatarios</string>
     <string name="share_target_label">Importar a Soulbeet</string>
     <string name="share_title_album">Compartir álbum</string>
     <string name="undo_deleting">Eliminando «%1$s» de la biblioteca</string>

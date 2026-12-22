@@ -335,12 +335,12 @@
   "share.sharing": "Partage...",
   "share.share_btn": "Partager",
   "share.share_with_n": {
-    "one": "Partager avec {count} utilisateur",
-    "other": "Partager avec {count} utilisateurs"
+    "one": "Partager ({count})",
+    "other": "Partager ({count})"
   },
   "share.shared_pill": "{count} partagé(s)",
-  "share.checking_recipients": "Vérification de la bibliothèque et des destinataires...",
   "share.loading_recipients": "Chargement des destinataires...",
+  "share.recipients_failed": "Impossible de charger les destinataires",
   "share.cannot_share_album": "Impossible de partager cet album",
   "share.cannot_share_track": "Impossible de partager ce titre",
   "share.not_eligible": "Cet élément ne peut pas être partagé depuis votre bibliothèque personnelle.",
@@ -844,6 +844,7 @@
   "dashboard.deletion_loading": "Chargement de l'historique des suppressions...",
   "dashboard.deletion_error": "Impossible de charger l'historique des suppressions",
   "dashboard.deletion_empty": "Aucun historique de suppression",
+  "dashboard.deletion_offline_hint": "Désactivez ce mode pour charger l'historique des suppressions depuis votre serveur.",
   "downloads.pick_source": "Choisir source",
   "downloads.none_active": "Aucun transfert actif",
   "downloads.close_aria": "Fermer les téléchargements",

@@ -335,12 +335,12 @@
   "share.sharing": "Wird geteilt...",
   "share.share_btn": "Teilen",
   "share.share_with_n": {
-    "one": "Mit {count} Benutzer teilen",
-    "other": "Mit {count} Benutzern teilen"
+    "one": "Teilen ({count})",
+    "other": "Teilen ({count})"
   },
   "share.shared_pill": "{count} geteilt",
-  "share.checking_recipients": "Mediathek und Empfänger werden geprüft...",
   "share.loading_recipients": "Empfänger werden geladen...",
+  "share.recipients_failed": "Empfänger konnten nicht geladen werden",
   "share.cannot_share_album": "Dieses Album kann nicht geteilt werden",
   "share.cannot_share_track": "Dieser Titel kann nicht geteilt werden",
   "share.not_eligible": "Dieses Element kann nicht aus deiner persönlichen Mediathek geteilt werden.",
@@ -844,6 +844,7 @@
   "dashboard.deletion_loading": "Löschverlauf wird geladen...",
   "dashboard.deletion_error": "Löschverlauf konnte nicht geladen werden",
   "dashboard.deletion_empty": "Noch kein Löschverlauf",
+  "dashboard.deletion_offline_hint": "Schalte diesen Modus aus, um den Löschverlauf von deinem Server zu laden.",
   "downloads.pick_source": "Quelle wählen",
   "downloads.none_active": "Keine aktiven Transfers",
   "downloads.close_aria": "Downloads schließen",

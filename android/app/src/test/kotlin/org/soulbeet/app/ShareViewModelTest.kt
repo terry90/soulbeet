@@ -277,6 +277,10 @@ class ShareViewModelTest {
         advanceUntilIdle()
         assertTrue(h.state.value.shareSheet!!.selectedRecipientIds.isEmpty())
         assertEquals("boom", h.state.value.shareSheet!!.recipientsError)
+
+        h.controller.retryLoadShareRecipients()
+        assertTrue(h.state.value.shareSheet!!.isLoadingRecipients)
+        assertEquals("it stays while it is tried again", "boom", h.state.value.shareSheet!!.recipientsError)
     }
 
     @Test
@@ -559,12 +563,19 @@ class ShareViewModelTest {
         advanceUntilIdle()
         assertNull(h.state.value.shareHistory.error)
         assertFalse(h.state.value.shareHistory.isLoading)
+        assertTrue(h.state.value.shareHistory.offline)
         assertEquals(1, asked)
 
         h.state.update { it.copy(config = it.config.copy(offlineOnly = false)) }
+        assertTrue("not an empty list before it loads", h.state.value.shareHistory.offline)
         h.controller.onReturnOnline()
+        assertFalse(h.state.value.shareHistory.offline)
+        assertTrue(h.state.value.shareHistory.isLoading)
         advanceUntilIdle()
         assertEquals("the open sheet loads again", 2, asked)
+
+        h.controller.onEnterOfflineMode()
+        assertTrue("from the moment the mode is on", h.state.value.shareHistory.offline)
     }
 
     @Test

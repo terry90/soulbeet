@@ -699,7 +699,7 @@
   "android_share_cannot_album": "Cannot share this album",
   "android_share_cannot_track": "Cannot share this track",
   "android_share_ineligible_fallback": "This item is not eligible for sharing from your personal library.",
-  "android_share_no_recipients": "No household recipients available. Other users need a library folder and incoming shares enabled.",
+  "android_share_no_recipients": "Other users need a library folder and incoming shares enabled.",
   "android_share_skipped_fallback": "Some tracks cannot be shared and will be skipped.",
   "android_share_recipients_upper": "HOUSEHOLD RECIPIENTS",
   "android_share_clear_all": "Clear all",

@@ -526,10 +526,10 @@
         <item quantity="other">Будут пропущены %1$d трека. %2$s</item>
     </plurals>
     <plurals name="android_plural_share_with_users">
-        <item quantity="one">Поделиться с %1$d участником</item>
-        <item quantity="few">Поделиться с %1$d участниками</item>
-        <item quantity="many">Поделиться с %1$d участниками</item>
-        <item quantity="other">Поделиться с %1$d участниками</item>
+        <item quantity="one">Поделиться (%1$d)</item>
+        <item quantity="few">Поделиться (%1$d)</item>
+        <item quantity="many">Поделиться (%1$d)</item>
+        <item quantity="other">Поделиться (%1$d)</item>
     </plurals>
     <plurals name="android_plural_shared_tracks_title">
         <item quantity="one">%1$d общий трек</item>
@@ -787,7 +787,7 @@
     <string name="android_share_mark_all_read">Отметить прочитанными</string>
     <string name="android_share_migrated_note">Перенесено из старой папки</string>
     <string name="android_share_no_longer_in_lib">Больше нет в вашей медиатеке</string>
-    <string name="android_share_no_recipients">Нет доступных получателей. Другим пользователям нужна папка медиатеки и включённый приём музыки.</string>
+    <string name="android_share_no_recipients">Другим пользователям нужна папка медиатеки и включённый приём музыки.</string>
     <string name="android_share_open_album">Открыть альбом</string>
     <string name="android_share_preview_cd">Открыть общую музыку</string>
     <string name="android_share_recipients_upper">УЧАСТНИКИ</string>
@@ -1559,7 +1559,9 @@
     </plurals>
     <string name="share_added_queue_single">Добавлено в очередь</string>
     <string name="share_capture_edit_link">Изменить ссылку</string>
+    <string name="share_no_recipients_title">Нет доступных получателей</string>
     <string name="share_playing_next_single">Будет следующим</string>
+    <string name="share_recipients_failed">Не удалось загрузить получателей</string>
     <string name="share_target_label">Импорт в Soulbeet</string>
     <string name="share_title_album">Поделиться альбомом</string>
     <string name="undo_deleting">Удаление «%1$s» из медиатеки</string>

@@ -751,7 +751,7 @@
     <string name="android_share_mark_all_read">Mark all read</string>
     <string name="android_share_migrated_note">Migrated from legacy folder</string>
     <string name="android_share_no_longer_in_lib">No longer in your library</string>
-    <string name="android_share_no_recipients">No household recipients available. Other users need a library folder and incoming shares enabled.</string>
+    <string name="android_share_no_recipients">Other users need a library folder and incoming shares enabled.</string>
     <string name="android_share_open_album">Open Album</string>
     <string name="android_share_preview_cd">Preview shared music</string>
     <string name="android_share_recipients_upper">HOUSEHOLD RECIPIENTS</string>
@@ -1427,7 +1427,9 @@
     </plurals>
     <string name="share_added_queue_single">Added to queue</string>
     <string name="share_capture_edit_link">Edit link</string>
+    <string name="share_no_recipients_title">No recipients available</string>
     <string name="share_playing_next_single">Playing next</string>
+    <string name="share_recipients_failed">Could not load recipients</string>
     <string name="share_target_label">Import to Soulbeet</string>
     <string name="share_title_album">Share Album</string>
     <string name="undo_deleting">Deleting “%1$s” from Library</string>

@@ -1150,7 +1150,7 @@ private fun MainStudioShell(
             onSelectDirection = viewModel::setShareHistoryDirection,
             onRefresh = viewModel::refreshShareHistory,
             onOpenEntry = viewModel::openSharedBatchFromHistory,
-            offlineOnly = state.config.offlineOnly,
+            onGoOnline = { if (state.config.offlineOnly) viewModel.toggleOfflineOnly() },
         )
     }
 

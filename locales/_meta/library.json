@@ -1311,6 +1311,25 @@
     "slot": "body",
     "context": "Line under the title No shared tracks yet, on the website and in the desktop app"
   },
+  "dashboard.deletion_offline_hint": {
+    "slot": "body",
+    "context": "Line under the title Offline Only in place of the deletion history"
+  },
+  "share.no_recipients_title": {
+    "slot": "title",
+    "context": "Title in place of the people in the Share dialog",
+    "android": "app"
+  },
+  "share.recipients_failed": {
+    "slot": "title",
+    "context": "Title in place of the people in the Share dialog, over the reason",
+    "android": "app"
+  },
+  "share.share_with_n": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Share button of the dialog, with the number of chosen people"
+  },
   "activity.shares_offline_hint": {
     "slot": "body",
     "context": "Line under the title Offline Only in place of the shares list",

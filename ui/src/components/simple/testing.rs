@@ -4,8 +4,9 @@ use std::{any::Any, rc::Rc};
 
 use dioxus::core::{AttributeValue, ElementId, Mutation};
 use dioxus::html::{
-    geometry::PixelsSize, Code, Location, PlatformEventData, SerializedFormData,
-    SerializedFormObject, SerializedKeyboardData, SerializedMouseData, SerializedResizeData,
+    geometry::PixelsSize, Code, Location, PlatformEventData, SerializedFocusData,
+    SerializedFormData, SerializedFormObject, SerializedKeyboardData, SerializedMouseData,
+    SerializedResizeData,
 };
 use dioxus::prelude::*;
 use futures::FutureExt;
@@ -47,6 +48,12 @@ fn fire(dom: &mut VirtualDom, name: &str, data: PlatformEventData, target: Eleme
 pub(crate) fn click(dom: &mut VirtualDom, target: ElementId) {
     let data = PlatformEventData::new(Box::<SerializedMouseData>::default());
     fire(dom, "click", data, target);
+}
+
+/// Gives `target` the keyboard focus and runs what that starts.
+pub(crate) fn give_focus(dom: &mut VirtualDom, target: ElementId) {
+    let data = PlatformEventData::new(Box::<SerializedFocusData>::default());
+    fire(dom, "focus", data, target);
 }
 
 /// Presses Escape at `target` and runs what that starts.
@@ -118,6 +125,16 @@ pub(crate) fn submit_form(dom: &mut VirtualDom, form: ElementId, fields: &[(&str
         .collect();
     let data = PlatformEventData::new(Box::new(SerializedFormData::new(String::new(), fields)));
     fire(dom, "submit", data, form)
+}
+
+/// Rendered HTML without the hidden parts that only keep room.
+pub(crate) fn seen(html: &str) -> String {
+    let mut parts = html.split("<div class=\"invisible");
+    let mut seen = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        seen += part.split_once("</div>").expect("a closed part").1;
+    }
+    seen
 }
 
 /// The opening tag of the first element whose attributes include `marker`.
