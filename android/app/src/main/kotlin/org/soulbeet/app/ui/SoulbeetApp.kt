@@ -732,6 +732,7 @@ private fun MainStudioShell(
         )
     }
 
+    val linkDevice by viewModel.linkDeviceState.collectAsStateWithLifecycle()
     if (state.showSettingsSheet) {
         val history by viewModel.discoveryHistory.collectAsStateWithLifecycle()
         SettingsSheet(
@@ -773,6 +774,7 @@ private fun MainStudioShell(
             onOpenShareHistory = viewModel::openShareHistory,
             onToggleShareNotifications = viewModel::setShareNotificationsEnabled,
             onOpenChangePassword = viewModel::openChangePasswordDialog,
+            linkDeviceOpen = linkDevice != null,
             onOpenLinkDevice = viewModel::openLinkDevice,
             onDismissChangePassword = viewModel::dismissChangePasswordDialog,
             onSubmitChangePassword = viewModel::submitChangePassword,
@@ -785,13 +787,11 @@ private fun MainStudioShell(
         )
     }
 
-    val linkDevice by viewModel.linkDeviceState.collectAsStateWithLifecycle()
     linkDevice?.let { link ->
         LinkDeviceSheet(
             state = link,
             onClose = viewModel::closeLinkDevice,
             onAgain = viewModel::linkDeviceAgain,
-            onDone = viewModel::finishLinkDevice,
             onCheck = viewModel::checkLinkCodeAgain,
         )
     }

@@ -1313,7 +1313,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         onRefused = { reason -> showNotice(reason, isError = true) },
     )
 
-    private fun savedLanguageString(id: Int): String = LocalizedContext.wrapSaved(appContext).getString(id)
+    private fun savedLanguageString(id: Int, vararg values: Any): String =
+        LocalizedContext.wrapSaved(appContext).getString(id, *values)
 
     private val devicePairingController = DevicePairingController(apiClient = apiClient)
     val pairingState: StateFlow<DevicePairingUiState> = devicePairingController.state
@@ -3049,8 +3050,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun linkDeviceAgain() = linkDeviceController.again()
 
-    fun finishLinkDevice() = linkDeviceController.done()
-
     fun checkLinkCodeAgain() = linkDeviceController.checkAgain()
 
     fun submitChangePassword(currentPassword: String, newPassword: String) {
@@ -4679,6 +4678,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (!cfg.isConfigured) {
                         devicePairingController.openSheet()
                         onQrScanned(route.rawUri)
+                    } else {
+                        val name = cfg.username.ifBlank { savedLanguageString(R.string.android_settings_connected_account) }
+                        showNotice(savedLanguageString(R.string.android_qr_already_signed_in, name))
                     }
                 }
             }
