@@ -261,7 +261,7 @@ const editions = {
   kind: 'Album', missing_tags: false,
   candidates: [['a1', 'Night Garden', 4], ['a2', 'Night Garden (Live)', 5]].map(([id, title, matched]) => ({
     data_source: 'MusicBrainz', id, artist: 'Hollow Pines', title, album: null, year: 2021, country: 'US',
-    disambig: 'Studio edition', per_mille: 845, differs: ['album', 'missing_tracks'], length_secs: null,
+    disambig: 'Studio edition', per_mille: 845, differs: ['album', 'missing tracks'], length_secs: null,
     tracks: { matched, total: 5, extra_files: 1 },
   })),
 };

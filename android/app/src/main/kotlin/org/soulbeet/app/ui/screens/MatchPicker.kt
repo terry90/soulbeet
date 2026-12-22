@@ -290,6 +290,7 @@ private fun Choice(
     val ring = if (isPicked) colors.leafSolid else colors.textMuted
     Row(
         horizontalArrangement = Arrangement.spacedBy(24.dp),
+        verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
             .clip(SoulbeetShapes.sm)
