@@ -1775,9 +1775,9 @@ fn ManualSourceChoiceModal(
                     }
                 }
                 if let Some(title) = longest_title {
-                    // In sight below a long list too, over the empty end of the window.
+                    // In its place at the end of the window, and in sight there over a longer list.
                     div {
-                        class: "sticky bottom-0 -mb-10 pb-10 pt-1",
+                        class: "sticky -bottom-10 -mb-10 pb-10 pt-1",
                         class: if err_msg().is_some() { "bg-beet-surface-low" } else { "pointer-events-none" },
                         OneSongRefusal { title, why: err_msg() }
                     }
