@@ -1,4 +1,5 @@
 mod button;
+mod changing_words;
 mod checkbox;
 mod chevron;
 mod choice_list;
@@ -11,6 +12,7 @@ mod text_tabs;
 mod toggle;
 
 pub use button::{button_classes, Button, ButtonShape, ButtonSize, ButtonVariant};
+pub use changing_words::ChangingWords;
 pub use checkbox::Checkbox;
 pub use chevron::Chevron;
 pub use choice_list::{Choice, ChoiceList};
