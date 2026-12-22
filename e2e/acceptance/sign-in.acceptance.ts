@@ -17,11 +17,27 @@ test('a Navidrome that never answers keeps nobody out', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Open Command Palette' })).toBeVisible();
 });
 
-test('a wrong password stays wrong while Navidrome never answers', async ({ page }) => {
+test('a password that Navidrome never judged is not called wrong', async ({ page }) => {
+  const alert = page.getByRole('alert');
+  const username = page.getByPlaceholder('Enter username');
+  const password = page.getByPlaceholder('Enter password');
   await page.goto('/login');
   await setNavidromeSilent(true);
-  await page.getByPlaceholder('Enter username').fill('admin');
-  await page.getByPlaceholder('Enter password').fill('definitely-wrong');
-  await page.getByPlaceholder('Enter password').press('Enter');
-  await expect(page.getByRole('alert')).toHaveText('Invalid username or password', { timeout: 15_000 });
+  // The same for an account and for a name nobody has here.
+  for (const name of ['nobody-here', 'admin']) {
+    await username.fill(name);
+    await password.fill('changed-in-navidrome');
+    await password.press('Enter');
+    await expect(page.getByRole('button', { name: 'Signing in...', exact: true })).toBeVisible();
+    await expect(alert).toHaveText('Soulbeet couldn’t sign you in right now. Try again in a moment.', { timeout: 15_000 });
+    await expect(password).toHaveValue('changed-in-navidrome');
+  }
+
+  await setNavidromeSilent(false);
+  await page.getByRole('button', { name: 'Try again', exact: true }).click();
+  await expect(alert).toHaveText('Invalid username or password');
+  await expect(password).toHaveValue('');
+  await password.fill(mcpAdminPassword);
+  await password.press('Enter');
+  await expect(page).toHaveURL(/\/$/);
 });

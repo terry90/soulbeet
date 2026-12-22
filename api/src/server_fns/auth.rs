@@ -10,7 +10,7 @@ use crate::{
     models,
     server_fns::{
         rate_limited_error, refusal_error, refusal_error_with, server_error, sign_in_wait_error,
-        unauthorized_error,
+        unauthorized_error, unavailable_error,
     },
     AuthSession, PasswordChangeSession,
 };
@@ -446,6 +446,10 @@ fn on_hold(block: LoginBlock) -> ServerFnError {
 ///
 /// For an account linked to Navidrome, Navidrome's refusal is final; its
 /// local password counts only while Navidrome is unreachable or not set up.
+///
+/// Without Navidrome's verdict a password that is not the local one may still
+/// be right, so it is not called wrong. Navidrome is asked about every name
+/// and every name gets this answer, which tells nothing about its account.
 #[cfg(feature = "server")]
 async fn authenticate_in(
     db: &sqlx::SqlitePool,
@@ -500,7 +504,12 @@ async fn authenticate_in(
         !(refused_by_navidrome && u.navidrome_token.is_some()) && u.password_matches(password)
     }) else {
         attempt.failed(clock());
-        return Err(unauthorized_error("Invalid username or password"));
+        return Err(match result {
+            NavidromeAuthResult::Unreachable => {
+                unavailable_error("This sign-in cannot be checked right now. Try again in a moment.")
+            }
+            _ => unauthorized_error("Invalid username or password"),
+        });
     };
     attempt.succeeded();
     // Without Navidrome the status stays Unknown ("not configured") so the UI
@@ -1702,7 +1711,11 @@ mod tests {
                     .await
                     .err()
                     .unwrap();
-                assert_eq!(code(&refused), 401, "{password:?}, {result:?}");
+                let expected = match result {
+                    NavidromeAuthResult::Unreachable => 503,
+                    _ => 401,
+                };
+                assert_eq!(code(&refused), expected, "{password:?}, {result:?}");
             }
         }
 
@@ -1721,6 +1734,61 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(signed_in, Credentials::Local { user, .. } if user.id == sso.id));
+    }
+
+    #[tokio::test]
+    async fn without_a_verdict_no_password_is_called_wrong_and_no_name_told_from_another() {
+        let db = test_db::migrated().await;
+        // Bob changed his password in Navidrome, ann never linked, carol has
+        // only her Navidrome password, and nobody knows ghost here yet.
+        linked_bob(&db, "before").await;
+        User::create_in(&db, "ann", "own").await.unwrap();
+        let carol = User::create_oidc_in(&db, "carol", "https://id.example.com", "sub-carol")
+            .await
+            .unwrap();
+        User::link_navidrome_in(&db, &carol.id, "enc", "connected")
+            .await
+            .unwrap();
+        let now = Instant::now();
+        for (result, status) in [
+            (NavidromeAuthResult::Unreachable, 503),
+            (NavidromeAuthResult::AuthFailed, 401),
+            (NavidromeAuthResult::NotConfigured, 401),
+        ] {
+            let limiter = LoginLimiter::new();
+            let mut answers = std::collections::BTreeSet::new();
+            for name in ["bob", "ann", "carol", "ghost"] {
+                for _ in 0..=FREE_FAILURES {
+                    let err = sign_in(&db, &limiter, name, "typed", now, result)
+                        .await
+                        .err()
+                        .unwrap();
+                    assert_eq!(code(&err), status, "{name}, {result:?}");
+                    answers.insert(format!("{err:?}"));
+                }
+                // It counts like any other failure, and the wait keeps its own answer.
+                let held = sign_in(&db, &limiter, name, "typed", now, result)
+                    .await
+                    .err()
+                    .unwrap();
+                assert_eq!(code(&held), RATE_LIMITED_CODE, "{name}, {result:?}");
+            }
+            assert_eq!(answers.len(), 1, "{answers:?}");
+        }
+
+        // The stored password still signs in meanwhile.
+        for (name, password) in [("bob", "before"), ("ann", "own")] {
+            let signed_in = sign_in(
+                &db,
+                &LoginLimiter::new(),
+                name,
+                password,
+                now,
+                NavidromeAuthResult::Unreachable,
+            )
+            .await;
+            assert!(matches!(signed_in, Ok(Credentials::Local { .. })), "{name}");
+        }
     }
 
     #[tokio::test]
