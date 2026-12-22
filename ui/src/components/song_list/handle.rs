@@ -8,7 +8,7 @@ use dioxus::prelude::*;
 use shared::navidrome::LibrarySongSort;
 
 use super::{
-    merge_library_song_page, QueuePlan, SongList, SongQuery, SongRow, SongRun, SongSource,
+    merge_library_song_page, QueuePlan, SongList, SongLoad, SongQuery, SongRow, SongRun, SongSource,
 };
 use crate::use_player;
 
@@ -267,10 +267,7 @@ pub fn use_song_list<R: SongRow, F: Future<Output = Option<SongPage<R>>> + 'stat
     let line = use_signal(|| None);
     let play_songs = use_callback(play);
 
-    let load = use_callback(move |()| {
-        let Some(load) = list.write().start() else {
-            return;
-        };
+    let send = use_callback(move |load: SongLoad| {
         spawn(async move {
             let mut next = Some(load);
             while let Some(load) = next.take() {
@@ -293,6 +290,13 @@ pub fn use_song_list<R: SongRow, F: Future<Output = Option<SongPage<R>>> + 'stat
         });
     });
 
+    let load = use_callback(move |()| {
+        let load = list.write().start();
+        if let Some(load) = load {
+            send.call(load);
+        }
+    });
+
     let load_after_pause = use_callback(move |()| {
         let run = list.peek().run();
         spawn(async move {
@@ -304,25 +308,10 @@ pub fn use_song_list<R: SongRow, F: Future<Output = Option<SongPage<R>>> + 'stat
     });
 
     let load_more = use_callback(move |()| {
-        let Some(more) = list.write().start_more() else {
-            return;
-        };
-        spawn(async move {
-            let answer = collect(
-                fetch,
-                &more.query,
-                more.offset,
-                more.count,
-                limits.request,
-                || list.peek().waits_for(&more),
-            )
-            .await;
-            if let Some((songs, complete)) = answer {
-                list.write()
-                    .finish(&more, complete.then_some(songs), clock());
-                load.call(());
-            }
-        });
+        let more = list.write().start_more();
+        if let Some(more) = more {
+            send.call(more);
+        }
     });
 
     let mut pressed = use_hook(|| CopyValue::new((0, None)));
@@ -731,6 +720,29 @@ mod tests {
             .await;
         screen.answer(0, page(0, 200, 300)).await;
         assert_eq!((played(), asked().len()), (vec![], 0));
+    }
+
+    #[tokio::test]
+    async fn load_more_waits_for_a_refresh_and_runs_then() {
+        let mut screen = Screen::open().await;
+        screen.answer(0, page(0, 100, 400)).await;
+        for (refreshed, loaded) in [(true, 100), (false, 200)] {
+            screen.act(|list| list.refresh()).await;
+            screen.act(|list| list.load_more()).await;
+            assert_eq!(asked(), [(String::new(), 0, loaded as u32)]);
+            assert!(screen.list(SongList::loading_more), "the press is seen at once");
+            let answer = refreshed.then(|| page(0, loaded, 400)).flatten();
+            screen.answer(0, answer).await;
+            assert_eq!(asked(), [(String::new(), loaded as u32, 100)], "also after a failed one");
+            screen.answer(0, page(loaded, 100, 400)).await;
+            assert!(!screen.list(SongList::loading_more));
+            assert_eq!((screen.songs(), asked().len()), (loaded + 100, 0));
+        }
+
+        screen.act(|list| list.refresh()).await;
+        screen.act(|list| list.load_more()).await;
+        screen.act(|list| list.reverse()).await;
+        assert!(!screen.list(SongList::loading_more), "not for another question");
     }
 
     #[tokio::test]
