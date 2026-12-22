@@ -6,11 +6,12 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::error::{CoreError, CoreResult};
-use crate::{SoulbeetAuth, SoulbeetCore};
+use crate::SoulbeetCore;
 
 #[derive(Default)]
 struct Rule {
-    auth: Option<SoulbeetAuth>,
+    /// Counts the sign-ins.
+    session: u64,
     user_id: String,
     /// None: the server did not say, so it may be on.
     on: Option<bool>,
@@ -31,19 +32,12 @@ impl OneStarRule {
         rule.started
     }
 
-    pub(crate) fn answered(
-        &self,
-        question: u64,
-        auth: &Option<SoulbeetAuth>,
-        user_id: &str,
-        on: Option<bool>,
-    ) {
+    pub(crate) fn answered(&self, question: u64, user_id: &str, on: Option<bool>) {
         let mut rule = self.0.lock().unwrap();
         if question < rule.floor {
             return;
         }
         rule.floor = question;
-        rule.auth = auth.clone();
         rule.user_id = user_id.to_string();
         rule.on = on.filter(|_| !user_id.is_empty());
     }
@@ -57,22 +51,38 @@ impl OneStarRule {
         }
     }
 
-    /// From here on only what is asked later counts.
-    fn doubt(&self) {
+    /// Somebody else signed in, or nobody. No answer to an older question counts.
+    pub(crate) fn forget(&self) {
         let mut rule = self.0.lock().unwrap();
-        rule.started += 1;
-        rule.floor = rule.started;
-        rule.on = None;
+        rule.session += 1;
+        rule.user_id.clear();
+        rule.doubt();
     }
 
-    fn known(&self, auth: &Option<SoulbeetAuth>) -> Option<bool> {
+    fn account(&self) -> Option<(u64, String)> {
         let rule = self.0.lock().unwrap();
-        rule.on.filter(|_| rule.auth == *auth)
+        (!rule.user_id.is_empty()).then(|| (rule.session, rule.user_id.clone()))
     }
 
-    fn account(&self, auth: &Option<SoulbeetAuth>) -> Option<String> {
-        let rule = self.0.lock().unwrap();
-        (!rule.user_id.is_empty() && rule.auth == *auth).then(|| rule.user_id.clone())
+    /// The server has a new setting, or may have it: `on` is None then. False when somebody else
+    /// signed in meanwhile.
+    fn changed(&self, session: u64, on: Option<bool>) -> bool {
+        let mut rule = self.0.lock().unwrap();
+        let same = rule.session == session;
+        if same {
+            rule.doubt();
+            rule.on = on;
+        }
+        same
+    }
+}
+
+impl Rule {
+    /// From here on only what is asked later counts.
+    fn doubt(&mut self) {
+        self.started += 1;
+        self.floor = self.started;
+        self.on = None;
     }
 }
 
@@ -89,8 +99,7 @@ impl SoulbeetCore {
         if self.is_offline_only() {
             return None;
         }
-        let auth = self.soulbeet_auth.try_read().ok()?;
-        self.sync.one_star.known(&auth)
+        self.sync.one_star.0.lock().unwrap().on
     }
 
     /// Asks the server. None when it does not know the setting.
@@ -117,8 +126,10 @@ impl SoulbeetCore {
             .ok_or(CoreError::NotConfigured("soulbeet_base_url"))?;
         let rule = &self.sync.one_star;
         let auth = self.soulbeet_auth.read().await.clone();
-        let user_id = rule.account(&auth).ok_or_else(changed)?;
-        rule.doubt();
+        let (session, user_id) = rule.account().ok_or_else(changed)?;
+        if !rule.changed(session, None) {
+            return Err(changed());
+        }
         let mut request = self
             .sync
             .http
@@ -140,11 +151,10 @@ impl SoulbeetCore {
             });
         }
         let saved = response.json::<Saved>().await?;
-        if saved.user_id != user_id || saved.auto_delete_enabled != on {
+        let as_asked = saved.user_id == user_id && saved.auto_delete_enabled == on;
+        if !as_asked || !rule.changed(session, Some(on)) {
             return Err(changed());
         }
-        rule.doubt();
-        rule.answered(rule.ask(), &auth, &user_id, Some(on));
         Ok(on)
     }
 }
@@ -156,7 +166,7 @@ fn changed() -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{ClientConfig, DevicePlatform};
+    use crate::models::{ClientConfig, DevicePlatform, SoulbeetAuth};
     use axum::{extract::State, http::StatusCode, routing::get, Json, Router};
     use serde_json::{json, Value};
     use std::sync::Arc;
@@ -263,6 +273,15 @@ mod tests {
         assert_eq!(core.one_star_deletion(), None, "another sign-in");
         assert!(core.set_one_star_deletion(false).await.is_err());
         assert!(server.writes.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn it_stays_known_while_another_answer_is_being_stored() {
+        let (core, server, _dir) = core().await;
+        server.says(Some(settings(false)));
+        core.refresh_one_star_deletion().await.unwrap();
+        let _storing = core.soulbeet_auth.write().await;
+        assert_eq!(core.one_star_deletion(), Some(false));
     }
 
     #[tokio::test]

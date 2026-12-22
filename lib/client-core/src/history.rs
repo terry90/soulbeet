@@ -226,6 +226,7 @@ impl SoulbeetCore {
         let mut current = self.soulbeet_auth.write().await;
         if *current != auth || auth.is_none() {
             *current = auth;
+            self.sync.one_star.forget();
             self.sync.history.invalidate(&self.pool).await?;
         }
         Ok(())
@@ -374,12 +375,9 @@ impl SoulbeetCore {
             self.sync.history.invalidate(&self.pool).await?;
             return Err(stale());
         };
-        self.sync.one_star.answered(
-            question,
-            &current,
-            &reply.user_id,
-            auto_delete_enabled,
-        );
+        self.sync
+            .one_star
+            .answered(question, &reply.user_id, auto_delete_enabled);
         if let Some((expected, enabled)) = change {
             if reply.user_id != expected.user_id
                 || reply.scrobble_discovery_previews != Some(enabled)

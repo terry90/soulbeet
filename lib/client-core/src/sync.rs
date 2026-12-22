@@ -381,7 +381,7 @@ impl SyncEngine {
             );
         }
         self.one_star
-            .answered(one_star, &auth, &dto.user_id, dto.auto_delete_enabled);
+            .answered(one_star, &dto.user_id, dto.auto_delete_enabled);
         drop(current);
         set_cursor(
             &self.pool,
