@@ -90,8 +90,8 @@ class SheetScrollingTest {
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         val text = layouts.single()
         assertEquals(label, 1, text.lineCount)
-        val width = text.getLineRight(0) - text.getLineLeft(0)
-        assertTrue(label, !text.didOverflowHeight && !text.isLineEllipsized(0) && width <= text.size.width)
+        val wants = text.multiParagraph.maxIntrinsicWidth
+        assertTrue("$label: $wants in ${text.size}", wants <= text.size.width + 1f && !text.isLineEllipsized(0))
     }
 
     @Test

@@ -4,20 +4,28 @@ import android.provider.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -130,6 +138,37 @@ class RemovalSheetsTest {
             SongRemovalUi("s1", "Cold Frame", "Hollow Pines", found),
             onDismiss = { done += "cancel" }, onConfirm = { done += "remove" },
         )
+    }
+
+    @Test
+    fun theResultOfTheCheckIsReadOut() {
+        val found = mutableStateOf<AlbumDeleteGuardPreviewUi?>(null)
+        compose.setContent {
+            SoulbeetTheme {
+                AlbumDeleteGuardSheet(AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", found.value), false, {}, {})
+            }
+        }
+        val heading = compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+        heading.assertTextEquals("Checking album files...")
+        compose.runOnIdle { found.value = album(protected = 24) }
+        heading.assertTextEquals("Shared Library Album")
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun theCountOfFilesKeepsItsUnitAndItsDistance() {
+        compose.setContent {
+            SoulbeetTheme {
+                AlbumDeleteGuardSheet(AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", album(deletable = 24)), false, {}, {})
+            }
+        }
+        val label = compose.onNodeWithText("Permanent delete from disk", substring = true).getUnclippedBoundsInRoot()
+        val count = compose.onNode(hasText("24 (", substring = true) and hasText("MB)", substring = true))
+        val layouts = mutableListOf<TextLayoutResult>()
+        count.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertEquals(1, layouts.single().lineCount)
+        val gap = count.getUnclippedBoundsInRoot().left - label.right
+        assertTrue("$gap", gap >= 8.dp - 0.5.dp)
     }
 
     @Test
