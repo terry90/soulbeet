@@ -42,8 +42,8 @@ use crate::desktop_state::{
 };
 use crate::views::settings::{settings_commands, SettingsTarget};
 use crate::views::{
-    ActivityTab, ActivityView, DiscoverView, HomeView, LibraryView, SearchView, SettingsView,
-    SetupView,
+    ActivityTab, ActivityView, DesktopTransfersDrawer, DiscoverView, HomeView, LibraryView,
+    SearchView, SettingsView, SetupView,
 };
 use crate::window_chrome::DesktopWindowFrame;
 
@@ -173,6 +173,8 @@ fn DesktopShell() -> Element {
     let mut save_queue_ids = use_signal(|| None::<Vec<String>>);
     let mut shortcuts_open = use_signal(|| false);
     let mut settings_target = use_signal(|| None::<SettingsTarget>);
+    let mut transfers_open = use_signal(|| false);
+    let mut transfers_toggle = use_signal(|| None);
     let navigate = use_callback(move |section: StudioNavSection| {
         settings_target.set(None);
         studio.activity_tab.set(ActivityTab::default());
@@ -256,7 +258,9 @@ fn DesktopShell() -> Element {
                     const role = active ? active.getAttribute("role") : null;
                     const lowerRole = role ? role.toLowerCase() : "";
                     const editable = !!(active && active.isContentEditable);
-                    const dialogOpen = !!document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]:not([inert])');
+                    const nativeDialogOpen = !!document.querySelector("dialog[open]");
+                    const dialogOpen = nativeDialogOpen
+                        || !!document.querySelector('[role="dialog"][aria-modal="true"]:not([inert])');
                     const ctrlOrMeta = !!(evt.ctrlKey || evt.metaKey);
                     const key = evt.key || "";
 
@@ -324,6 +328,7 @@ fn DesktopShell() -> Element {
                         role,
                         editable,
                         dialog_open: dialogOpen,
+                        native_dialog_open: nativeDialogOpen,
                     });
                 };
                 window.addEventListener("keydown", window.__soulbeetKeyHandler);
@@ -340,6 +345,10 @@ fn DesktopShell() -> Element {
                 let editable = val.get("editable").and_then(|v| v.as_bool()).unwrap_or(false);
                 let dialog_open = val
                     .get("dialog_open")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let native_dialog_open = val
+                    .get("native_dialog_open")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
                 let cmdk_open = *st.cmdk_open.peek();
@@ -371,6 +380,11 @@ fn DesktopShell() -> Element {
                         }
                     } else if st.guard_modal_track.peek().is_some() {
                         st.guard_modal_track.set(None);
+                    } else if *transfers_open.peek() {
+                        // A dialog over the drawer closes by itself.
+                        if !native_dialog_open {
+                            transfers_open.set(false);
+                        }
                     } else if !dialog_open && st.active_drawer.peek().is_some() {
                         st.active_drawer.set(None);
                     }
@@ -479,13 +493,15 @@ fn DesktopShell() -> Element {
                         show_offline_toggle: true,
                         hide_search_bar: active_section == StudioNavSection::Search,
                         on_open_palette: move |_| studio.cmdk_open.set(true),
-                        on_open_downloads: move |_| studio.active_section.set(StudioNavSection::Activity),
+                        on_open_downloads: move |_| transfers_open.toggle(),
+                        on_downloads_toggle_mounted: move |toggle| transfers_toggle.set(Some(toggle)),
                         on_open_settings: Some(EventHandler::new(move |_| {
                             settings_target.set(None);
                             studio.active_section.set(StudioNavSection::Settings);
                         })),
                         on_logout: Some(EventHandler::new(move |_| studio.disconnect_server(player))),
-                        active_transfers_count: total_active_badge,
+                        // What the drawer lists. Changes that wait for the server are on the page.
+                        active_transfers_count: transfers_snap.active_count as usize,
                         needs_attention_count: needs_attention_badge,
                         culture_badge: Some(t.library_desktop_volume_badge(
                             localized_replaygain_label(cfg.replaygain, t),
@@ -604,6 +620,12 @@ fn DesktopShell() -> Element {
                         studio.active_section.set(StudioNavSection::Discover);
                     })),
                 }
+            }
+
+            DesktopTransfersDrawer {
+                is_open: transfers_open,
+                return_focus_to: transfers_toggle,
+                on_open_activity: move |()| studio.open_activity(ActivityTab::Transfers),
             }
 
             // Persistent 84px Studio Bottom Player Bar (+ Desktop Mini-Player Pop-Out)

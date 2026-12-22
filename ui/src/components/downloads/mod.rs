@@ -449,7 +449,8 @@ pub fn TransfersDrawer(
 
     rsx! {
       div {
-        class: "fixed inset-0 z-50 flex justify-end duration-200 ease-out {modal_opacity} {visibility}",
+        // Below the title bar of the desktop window.
+        class: "fixed top-[var(--beet-window-top,0px)] right-[var(--beet-window-edge,0px)] bottom-[var(--beet-window-edge,0px)] left-[var(--beet-window-edge,0px)] z-50 flex justify-end duration-200 ease-out {modal_opacity} {visibility}",
         "inert": (!open).then_some(true),
         onkeydown: move |evt: KeyboardEvent| {
             if open && evt.key() == Key::Escape {
@@ -683,6 +684,16 @@ mod tests {
         // Shown at once, so its close button can take focus.
         assert!(open.contains(" transition-opacity"), "{open}");
         assert!(!open.contains("visibility"), "{open}");
+    }
+
+    #[test]
+    fn the_drawer_leaves_the_title_bar_of_a_window_free_and_has_a_straight_edge() {
+        let html = empty(true);
+        assert!(html.contains("top-[var(--beet-window-top,0px)]"), "{html}");
+        let panel = &html[html.find("downloads-drawer-panel").unwrap()..];
+        let panel = &panel[..panel.find('>').unwrap()];
+        assert!(panel.contains(" border-l "), "{panel}");
+        assert!(!panel.contains("rounded"), "{panel}");
     }
 
     thread_local! {

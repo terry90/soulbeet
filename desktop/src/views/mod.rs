@@ -6,7 +6,7 @@ pub mod search;
 pub mod settings;
 pub mod setup;
 
-pub use activity::{ActivityTab, ActivityView};
+pub use activity::{ActivityTab, ActivityView, DesktopTransfersDrawer};
 pub use discover::DiscoverView;
 pub use home::HomeView;
 pub use library::LibraryView;

@@ -14,6 +14,7 @@ use ui::{
     TabBadgeTone, TabStrip, Translator,
 };
 
+pub use self::transfers::DesktopTransfersDrawer;
 use self::transfers::ServerTransfers;
 use crate::desktop_state::{use_desktop_studio, SyncUiStatus};
 

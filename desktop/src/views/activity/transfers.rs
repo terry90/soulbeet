@@ -2,24 +2,25 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::rc::Rc;
 
 use dioxus::prelude::*;
 use shared::download::{ImportChoice, JobDiagnostics, MatchCandidate, MatchChoices};
 use ui::{
     use_hosted_list, use_i18n, use_player, AcquireHandlers, DiscardAnswer, DiscardRequests,
-    HostedList, HostedTransfers, IconCheck, MatchesShown, TransferRequests, TransfersEmptyState,
-    Translator,
+    HostedList, HostedTransfers, IconCheck, MatchesShown, TransferRequests, TransfersDrawer,
+    TransfersEmptyState, Translator,
 };
 
 use crate::desktop_state::use_desktop_studio;
 
 /// The downloads of the server, or why there are none.
-pub(crate) struct DesktopTransfers {
-    pub list: HostedList,
-    pub empty: Element,
+struct DesktopTransfers {
+    list: HostedList,
+    empty: Element,
 }
 
-pub(crate) fn use_desktop_transfers() -> DesktopTransfers {
+fn use_desktop_transfers() -> DesktopTransfers {
     let t = use_i18n();
     let studio = use_desktop_studio();
     let player = use_player();
@@ -92,6 +93,19 @@ pub(super) fn ServerTransfers() -> Element {
         section { aria_label: t.activity_tab_transfers(),
             HostedTransfers { hosted: list, empty }
         }
+    }
+}
+
+/// The same downloads over the page that is open.
+#[component]
+pub fn DesktopTransfersDrawer(
+    is_open: Signal<bool>,
+    return_focus_to: ReadSignal<Option<Rc<MountedData>>>,
+    on_open_activity: EventHandler,
+) -> Element {
+    let DesktopTransfers { list, empty } = use_desktop_transfers();
+    rsx! {
+        TransfersDrawer { is_open, return_focus_to, on_open_activity, hosted: list, empty }
     }
 }
 
