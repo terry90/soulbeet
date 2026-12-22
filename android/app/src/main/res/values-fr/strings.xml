@@ -1050,7 +1050,100 @@
     <string name="guard_protected_body">Le titre reste dans la bibliothèque. Vous le retirerez de vos favoris et lui donnerez 1 étoile.</string>
     <string name="library_added_to_playlist_toast">Ajouté à « %1$s »</string>
     <string name="library_created_playlist_toast">Playlist « %1$s » créée</string>
+    <string name="library_imported_playlist_toast">« %1$s » importée : %2$s en bibliothèque, %3$s en file.</string>
     <string name="modal_applying">Application...</string>
+    <string name="modal_back">Retour</string>
+    <string name="playlists_checking_library">Vérification de la bibliothèque...</string>
+    <string name="playlists_enter_name">Saisissez un nom pour la playlist.</string>
+    <string name="playlists_folder_missing_banner">Avant l\'importation, choisissez un dossier de musique dans Paramètres &gt; Ma bibliothèque.</string>
+    <string name="playlists_import_title">Importer une playlist</string>
+    <string name="playlists_importing">Importation...</string>
+    <string name="playlists_name_label">Nom de la playlist</string>
+    <string name="playlists_name_placeholder">Ma playlist</string>
+    <string name="playlists_preview_btn">Aperçu</string>
+    <string name="playlists_public_only_hint">Playlists publiques uniquement. Les titres déjà présents sont ajoutés immédiatement et les manquants sont téléchargés automatiquement.</string>
+    <string name="playlists_review_check_again">Vérifier à nouveau</string>
+    <string name="playlists_review_clear">Tout désélectionner</string>
+    <string name="playlists_review_fact_library">%1$d dans votre bibliothèque</string>
+    <string name="playlists_review_fact_queued">%1$d en file</string>
+    <string name="playlists_review_fact_running">%1$d en téléchargement</string>
+    <string name="playlists_review_failed">L\'importation n\'a pas pu démarrer. Réessayez.</string>
+    <plurals name="playlists_review_first_songs">
+        <item quantity="one">%1$d premier titre seulement</item>
+        <item quantity="other">%1$d premiers titres seulement</item>
+    </plurals>
+    <plurals name="playlists_review_import">
+        <item quantity="one">Importer %1$d titre</item>
+        <item quantity="other">Importer %1$d titres</item>
+    </plurals>
+    <string name="playlists_review_import_none">Importer des titres</string>
+    <string name="playlists_review_library_away">Soulbeet n\'a pas pu vérifier votre bibliothèque.</string>
+    <string name="playlists_review_link_away">Le service de musique ne répond pas. Réessayez dans un instant.</string>
+    <string name="playlists_review_link_unusable">Ce lien ne peut pas être ouvert. Vérifiez qu\'il est complet et public.</string>
+    <string name="playlists_review_match_note">Le plus proche dans la bibliothèque : %1$s. L\'importation peut télécharger une autre version.</string>
+    <string name="playlists_review_name_taken">Vous avez déjà une playlist de ce nom. Choisissez un autre nom.</string>
+    <string name="playlists_review_no_answer">Pas de réponse du serveur. L\'importation a peut-être commencé. Vérifier à nouveau n\'importe jamais deux fois.</string>
+    <string name="playlists_review_none_started">Aucun titre n\'a pu démarrer</string>
+    <string name="playlists_review_offline">Le mode Hors ligne uniquement est actif. Désactivez-le pour importer.</string>
+    <plurals name="playlists_review_open_refused">
+        <item quantity="one">Vérifier le titre</item>
+        <item quantity="other">Vérifier les titres</item>
+    </plurals>
+    <string name="playlists_review_others_continue">Les autres continuent.</string>
+    <string name="playlists_review_reason_library">Votre bibliothèque n\'a pas répondu pour ce titre.</string>
+    <string name="playlists_review_reason_limit">Vous avez trop de téléchargements en cours. Réessayez quand certains seront terminés.</string>
+    <string name="playlists_review_reason_other">Soulbeet n\'a pas pu démarrer ce titre.</string>
+    <plurals name="playlists_review_refused">
+        <item quantity="one">%1$d titre n\'a pas pu démarrer</item>
+        <item quantity="other">%1$d titres n\'ont pas pu démarrer</item>
+    </plurals>
+    <plurals name="playlists_review_refused_hint">
+        <item quantity="one">Vérifiez le titre avant de réessayer.</item>
+        <item quantity="other">Vérifiez les titres avant de réessayer.</item>
+    </plurals>
+    <plurals name="playlists_review_retry">
+        <item quantity="one">Réessayer %1$d titre</item>
+        <item quantity="other">Réessayer %1$d titres</item>
+    </plurals>
+    <string name="playlists_review_retry_failed">Cela n\'a pas fonctionné. Réessayez.</string>
+    <string name="playlists_review_retry_gone">Cette importation n\'est plus conservée. Cherchez les titres pour les ajouter.</string>
+    <string name="playlists_review_retry_none">Réessayer des titres</string>
+    <string name="playlists_review_retry_note">Chaque titre garde sa place dans la playlist.</string>
+    <string name="playlists_review_retrying">Nouvel essai...</string>
+    <string name="playlists_review_select_all">Tout sélectionner</string>
+    <plurals name="playlists_review_selected">
+        <item quantity="one">%1$d sélectionné</item>
+        <item quantity="other">%1$d sélectionnés</item>
+    </plurals>
+    <plurals name="playlists_review_songs">
+        <item quantity="one">%1$d titre</item>
+        <item quantity="other">%1$d titres</item>
+    </plurals>
+    <plurals name="playlists_review_started">
+        <item quantity="one">%2$s titre sur %1$d ajouté ou mis en file</item>
+        <item quantity="other">%2$s titres sur %1$d ajoutés ou mis en file</item>
+    </plurals>
+    <string name="playlists_review_state_download">À télécharger</string>
+    <string name="playlists_review_state_library">Dans la bibliothèque</string>
+    <string name="playlists_review_state_match">Version à vérifier</string>
+    <string name="playlists_review_state_unchecked">Non vérifié</string>
+    <string name="playlists_review_toast_failed">« %1$s » n\'a pas pu être importée. Réessayez.</string>
+    <plurals name="playlists_review_toast_refused">
+        <item quantity="one">« %2$s » importée. %1$d titre n\'a pas pu démarrer.</item>
+        <item quantity="other">« %2$s » importée. %1$d titres n\'ont pas pu démarrer.</item>
+    </plurals>
+    <string name="playlists_review_toast_unknown">Pas de réponse pour « %1$s ». Regardez vos playlists avant de l\'importer à nouveau.</string>
+    <string name="playlists_review_total_download">%1$d à télécharger</string>
+    <string name="playlists_review_total_library">%1$d dans la bibliothèque</string>
+    <plurals name="playlists_review_total_possible">
+        <item quantity="one">%1$d correspondance possible</item>
+        <item quantity="other">%1$d correspondances possibles</item>
+    </plurals>
+    <string name="playlists_review_total_unchecked">%1$d non vérifiés</string>
+    <string name="playlists_select_one_track">Sélectionnez au moins un titre à importer.</string>
+    <string name="playlists_url_label">URL de la playlist</string>
+    <string name="playlists_url_placeholder">Collez un lien de playlist Spotify, YouTube Music, Deezer ou ListenBrainz</string>
+    <string name="playlists_view_activity">Voir l\'activité</string>
     <string name="settings_advanced_changed">Afficher les paramètres modifiés</string>
     <string name="settings_advanced_mixes">Mix Découverte</string>
     <string name="settings_advanced_queue">File d\'attente et radio</string>
@@ -1101,6 +1194,7 @@
         <item quantity="other">%1$d titres ajoutés à la suite</item>
     </plurals>
     <string name="share_added_queue_single">Ajouté à la file</string>
+    <string name="share_capture_edit_link">Modifier le lien</string>
     <string name="share_playing_next_single">À suivre</string>
     <string name="share_target_label">Importer dans Soulbeet</string>
     <plurals name="vibe_modal_song_count">

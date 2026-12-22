@@ -12,10 +12,10 @@ use soulbeet_i18n::{use_i18n, Locale, Translator};
 use ui::{
     dashboard::StatsOverview, friendly_error, normalize_mix_slug, resolve_playlist_mix_sleeve_slug,
     restore_focus_to_trigger, use_player, web_cover_art_url, ArtFallbackKind, ConfirmModal,
-    CoverImage, IconChevronDown, IconChevronUp, IconFolderInput, IconListMusic, IconListPlus,
-    IconLoader, IconMoreHorizontal, IconPencil, IconPlay, IconPlus, IconRefreshCw, IconSearch,
-    IconShuffle, IconTrash2, IconX, LibraryCareStudio, LibraryImportModal, MenuTriggerRef,
-    PlayerTrack, PlaylistArtwork, PlaylistCategory, PlaylistImportModal, SelectOption, StudioMenu,
+    CoverImage, IconChevronDown, IconChevronUp, IconFolderInput, IconListMusic, IconLoader,
+    IconMoreHorizontal, IconPencil, IconPlay, IconRefreshCw, IconSearch, IconShuffle, IconTrash2,
+    IconX, LibraryCareStudio, LibraryImportModal, MenuTriggerRef, PlayerTrack, PlaylistArtwork,
+    PlaylistCategory, PlaylistImportModal, PlaylistLibraryButtons, SelectOption, StudioMenu,
     StudioSelect, TrackRow, TrackRowState,
 };
 
@@ -24,6 +24,7 @@ use crate::navidrome_web::{
     fetch_album_list, fetch_album_tracks, fetch_artists, fetch_playlist_tracks, AlbumListSort,
     SubsonicAlbumSummary, SubsonicArtistSummary, SubsonicPlaylistSummary, ALBUM_LIST_PAGE_SIZE,
 };
+use crate::playlist_imports::use_import_service;
 use crate::views::SearchRouteQuery;
 use crate::web_player::use_studio;
 use crate::Route;
@@ -445,6 +446,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
     let mut open_playlist_menu = use_signal(|| None::<String>);
     let mut delete_playlist_target = use_signal(|| None::<(String, String)>);
     let mut deleting_playlist = use_signal(|| false);
+    let import_service = use_import_service(|_| {});
     let on_view_activity = use_callback(move |()| {
         import_modal_open.set(false);
         navigator.push(Route::ActivityPage {
@@ -1397,21 +1399,9 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                     }
                 }
                 if active_tab() == LibraryTab::Playlists {
-                    div { class: "flex flex-wrap items-center gap-2",
-                        button {
-                            r#type: "button",
-                            class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-4 rounded-full border border-transparent bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[color,background-color,border-color,filter] cursor-pointer",
-                            onclick: move |_| studio.open_create_playlist("", Vec::new()),
-                            IconPlus { size: 15 }
-                            span { "{t.playlists_new_title()}" }
-                        }
-                        button {
-                            r#type: "button",
-                            class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-4 rounded-full bg-beet-accent-surface border border-beet-accent-solid/45 hover:bg-beet-accent-solid hover:text-beet-text-primary text-beet-accent-text text-[13px] font-medium transition-colors cursor-pointer",
-                            onclick: move |_| import_modal_open.set(true),
-                            IconListPlus { size: 15 }
-                            span { "{t.playlists_import_title()}" }
-                        }
+                    PlaylistLibraryButtons {
+                        on_new: move |()| studio.open_create_playlist("", Vec::new()),
+                        on_import: move |()| import_modal_open.set(true),
                     }
                 }
             }
@@ -2638,16 +2628,9 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
 
             if import_modal_open() {
                 PlaylistImportModal {
+                    service: import_service.clone(),
                     on_close: move |_| import_modal_open.set(false),
-                    on_imported: move |resp: shared::playlist_import::CommitPlaylistImportResponse| {
-                        studio.show_toast(t.library_imported_playlist_toast(
-                            &resp.playlist_name,
-                            resp.already_in_library,
-                            resp.queued_for_download,
-                        ));
-                        studio.refresh_playlists();
-                    },
-                    on_view_activity: Some(on_view_activity),
+                    on_view_activity,
                 }
             }
 

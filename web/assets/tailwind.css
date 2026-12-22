@@ -433,9 +433,6 @@
   .bottom-\[calc\(var\(--beet-bottom-chrome-h\)\+env\(safe-area-inset-bottom\,0px\)\)\] {
     bottom: calc(var(--beet-bottom-chrome-h) + env(safe-area-inset-bottom,0px));
   }
-  .bottom-\[var\(--beet-bottom-chrome-h\)\] {
-    bottom: var(--beet-bottom-chrome-h);
-  }
   .bottom-\[var\(--beet-window-edge\,0px\)\] {
     bottom: var(--beet-window-edge,0px);
   }

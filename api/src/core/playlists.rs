@@ -20,6 +20,7 @@ use crate::core::time;
 
 pub mod fill;
 pub mod import;
+pub(crate) mod import_outcomes;
 pub mod smart;
 
 /// Most song ids one playlist write takes.

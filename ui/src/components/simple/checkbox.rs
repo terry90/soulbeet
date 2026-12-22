@@ -9,11 +9,11 @@ pub struct Props {
 pub fn Checkbox(props: Props) -> Element {
     rsx! {
       div {
-        class: "w-5 h-5 border rounded-[6px] flex items-center justify-center transition-colors duration-200",
-        class: if props.is_selected { "border-beet-leaf-solid bg-beet-leaf-solid text-beet-leaf-ink" } else { "border-beet-border-strong bg-transparent" },
+        class: "w-[20px] h-[20px] rounded-[6px] flex items-center justify-center transition-colors duration-200",
+        class: if props.is_selected { "bg-beet-leaf-solid text-beet-leaf-ink" } else { "border-[1.5px] border-beet-text-tertiary" },
         if props.is_selected {
           svg {
-            class: "w-3 h-3",
+            class: "w-[12px] h-[12px]",
             fill: "none",
             stroke: "currentColor",
             view_box: "0 0 24 24",

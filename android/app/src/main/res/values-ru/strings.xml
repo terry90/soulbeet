@@ -1100,7 +1100,122 @@
     <string name="guard_protected_body">Трек останется в медиатеке. Вы уберёте его из избранного и поставите ему 1 звезду.</string>
     <string name="library_added_to_playlist_toast">Добавлено в «%1$s»</string>
     <string name="library_created_playlist_toast">Плейлист «%1$s» создан</string>
+    <string name="library_imported_playlist_toast">Плейлист «%1$s» импортирован: %2$s в медиатеке, %3$s в очереди.</string>
     <string name="modal_applying">Применение...</string>
+    <string name="modal_back">Назад</string>
+    <string name="playlists_checking_library">Проверка медиатеки...</string>
+    <string name="playlists_enter_name">Введите название плейлиста.</string>
+    <string name="playlists_folder_missing_banner">Перед импортом выберите папку с музыкой в разделе «Настройки &gt; Моя медиатека».</string>
+    <string name="playlists_import_title">Импорт плейлиста</string>
+    <string name="playlists_importing">Импорт...</string>
+    <string name="playlists_name_label">Название плейлиста</string>
+    <string name="playlists_name_placeholder">Мой плейлист</string>
+    <string name="playlists_preview_btn">Предпросмотр</string>
+    <string name="playlists_public_only_hint">Только публичные плейлисты. Имеющиеся треки добавятся сразу, а недостающие встанут в очередь загрузки.</string>
+    <string name="playlists_review_check_again">Проверить снова</string>
+    <string name="playlists_review_clear">Снять выбор</string>
+    <string name="playlists_review_fact_library">%1$d в вашей медиатеке</string>
+    <string name="playlists_review_fact_queued">%1$d в очереди</string>
+    <string name="playlists_review_fact_running">%1$d загружается</string>
+    <string name="playlists_review_failed">Не удалось начать импорт. Попробуйте ещё раз.</string>
+    <plurals name="playlists_review_first_songs">
+        <item quantity="one">Только первый %1$d трек</item>
+        <item quantity="few">Только первые %1$d трека</item>
+        <item quantity="many">Только первые %1$d треков</item>
+        <item quantity="other">Только первые %1$d треков</item>
+    </plurals>
+    <plurals name="playlists_review_import">
+        <item quantity="one">Импортировать %1$d трек</item>
+        <item quantity="few">Импортировать %1$d трека</item>
+        <item quantity="many">Импортировать %1$d треков</item>
+        <item quantity="other">Импортировать %1$d треков</item>
+    </plurals>
+    <string name="playlists_review_import_none">Импортировать треки</string>
+    <string name="playlists_review_library_away">Soulbeet не удалось проверить медиатеку.</string>
+    <string name="playlists_review_link_away">Музыкальный сервис не отвечает. Попробуйте чуть позже.</string>
+    <string name="playlists_review_link_unusable">Не удалось открыть ссылку. Проверьте, что она полная и публичная.</string>
+    <string name="playlists_review_match_note">Ближайший трек в медиатеке: %1$s. При импорте может загрузиться другая версия.</string>
+    <string name="playlists_review_name_taken">Плейлист с таким названием уже есть. Выберите другое.</string>
+    <string name="playlists_review_no_answer">Сервер не ответил. Импорт мог начаться. Повторная проверка не импортирует дважды.</string>
+    <string name="playlists_review_none_started">Ни один трек не удалось начать</string>
+    <string name="playlists_review_offline">Включён режим «Только офлайн». Выключите его, чтобы импортировать.</string>
+    <plurals name="playlists_review_open_refused">
+        <item quantity="one">Проверить трек</item>
+        <item quantity="few">Проверить треки</item>
+        <item quantity="many">Проверить треки</item>
+        <item quantity="other">Проверить треки</item>
+    </plurals>
+    <string name="playlists_review_others_continue">Остальные продолжат загружаться.</string>
+    <string name="playlists_review_reason_library">Медиатека не ответила по этому треку.</string>
+    <string name="playlists_review_reason_limit">Слишком много незавершённых загрузок. Попробуйте снова, когда часть завершится.</string>
+    <string name="playlists_review_reason_other">Soulbeet не удалось начать этот трек.</string>
+    <plurals name="playlists_review_refused">
+        <item quantity="one">Не удалось начать %1$d трек</item>
+        <item quantity="few">Не удалось начать %1$d трека</item>
+        <item quantity="many">Не удалось начать %1$d треков</item>
+        <item quantity="other">Не удалось начать %1$d треков</item>
+    </plurals>
+    <plurals name="playlists_review_refused_hint">
+        <item quantity="one">Проверьте трек, прежде чем пробовать снова.</item>
+        <item quantity="few">Проверьте треки, прежде чем пробовать снова.</item>
+        <item quantity="many">Проверьте треки, прежде чем пробовать снова.</item>
+        <item quantity="other">Проверьте треки, прежде чем пробовать снова.</item>
+    </plurals>
+    <plurals name="playlists_review_retry">
+        <item quantity="one">Повторить %1$d трек</item>
+        <item quantity="few">Повторить %1$d трека</item>
+        <item quantity="many">Повторить %1$d треков</item>
+        <item quantity="other">Повторить %1$d треков</item>
+    </plurals>
+    <string name="playlists_review_retry_failed">Не получилось. Попробуйте ещё раз.</string>
+    <string name="playlists_review_retry_gone">Этот импорт больше не хранится. Найдите треки через поиск, чтобы добавить их.</string>
+    <string name="playlists_review_retry_none">Повторить треки</string>
+    <string name="playlists_review_retry_note">Каждый трек сохранит своё место в плейлисте.</string>
+    <string name="playlists_review_retrying">Повтор...</string>
+    <string name="playlists_review_select_all">Выбрать все</string>
+    <plurals name="playlists_review_selected">
+        <item quantity="one">Выбран %1$d</item>
+        <item quantity="few">Выбрано %1$d</item>
+        <item quantity="many">Выбрано %1$d</item>
+        <item quantity="other">Выбрано %1$d</item>
+    </plurals>
+    <plurals name="playlists_review_songs">
+        <item quantity="one">%1$d трек</item>
+        <item quantity="few">%1$d трека</item>
+        <item quantity="many">%1$d треков</item>
+        <item quantity="other">%1$d треков</item>
+    </plurals>
+    <plurals name="playlists_review_started">
+        <item quantity="one">Добавлено или в очереди: %2$s из %1$d</item>
+        <item quantity="few">Добавлено или в очереди: %2$s из %1$d</item>
+        <item quantity="many">Добавлено или в очереди: %2$s из %1$d</item>
+        <item quantity="other">Добавлено или в очереди: %2$s из %1$d</item>
+    </plurals>
+    <string name="playlists_review_state_download">Загрузить</string>
+    <string name="playlists_review_state_library">В медиатеке</string>
+    <string name="playlists_review_state_match">Проверить версию</string>
+    <string name="playlists_review_state_unchecked">Не проверено</string>
+    <string name="playlists_review_toast_failed">Не удалось импортировать «%1$s». Попробуйте ещё раз.</string>
+    <plurals name="playlists_review_toast_refused">
+        <item quantity="one">Плейлист «%2$s» импортирован. Не удалось начать %1$d трек.</item>
+        <item quantity="few">Плейлист «%2$s» импортирован. Не удалось начать %1$d трека.</item>
+        <item quantity="many">Плейлист «%2$s» импортирован. Не удалось начать %1$d треков.</item>
+        <item quantity="other">Плейлист «%2$s» импортирован. Не удалось начать %1$d треков.</item>
+    </plurals>
+    <string name="playlists_review_toast_unknown">Нет ответа об импорте «%1$s». Проверьте плейлисты, прежде чем импортировать снова.</string>
+    <string name="playlists_review_total_download">%1$d к загрузке</string>
+    <string name="playlists_review_total_library">%1$d в медиатеке</string>
+    <plurals name="playlists_review_total_possible">
+        <item quantity="one">%1$d возможное совпадение</item>
+        <item quantity="few">%1$d возможных совпадения</item>
+        <item quantity="many">%1$d возможных совпадений</item>
+        <item quantity="other">%1$d возможных совпадений</item>
+    </plurals>
+    <string name="playlists_review_total_unchecked">%1$d не проверено</string>
+    <string name="playlists_select_one_track">Выберите хотя бы один трек для импорта.</string>
+    <string name="playlists_url_label">URL плейлиста</string>
+    <string name="playlists_url_placeholder">Вставьте ссылку на плейлист Spotify, YouTube Music, Deezer или ListenBrainz</string>
+    <string name="playlists_view_activity">Открыть активность</string>
     <string name="settings_advanced_changed">Показать изменённые настройки</string>
     <string name="settings_advanced_mixes">Миксы Обзора</string>
     <string name="settings_advanced_queue">Очередь и радио</string>
@@ -1157,6 +1272,7 @@
         <item quantity="other">Добавлено %1$d треков следующими</item>
     </plurals>
     <string name="share_added_queue_single">Добавлено в очередь</string>
+    <string name="share_capture_edit_link">Изменить ссылку</string>
     <string name="share_playing_next_single">Будет следующим</string>
     <string name="share_target_label">Импорт в Soulbeet</string>
     <plurals name="vibe_modal_song_count">

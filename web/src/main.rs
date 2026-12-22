@@ -21,6 +21,7 @@ mod auth;
 mod compression;
 mod fonts;
 mod navidrome_web;
+mod playlist_imports;
 mod push_bridge;
 mod shortcuts;
 mod views;
