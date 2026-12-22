@@ -28,11 +28,11 @@ use shared::client::ConnectDevice;
 use soulbeet_i18n::{use_i18n, Translator};
 use tracing_subscriber::EnvFilter;
 use ui::{
-    classify_local_playlist_category, use_player, CommandPalette, DrawerTab, IconCheck, IconDisc3,
-    IconListMusic, IconMusic, IconPlus, IconShare2, Modal, MultiListenerGuardModal,
-    PaletteCategory, PaletteCommand, PlayerTrack, ShareButton, ShareModalTarget, SharePeople,
-    SharePeopleState, SharePerson, ShortcutsModal, StudioMobileNav, StudioNavSection,
-    StudioPlayerBar, StudioRightDrawer, StudioSidebar, StudioTopBar, UndoSnackbar, SHARE_AREA,
+    classify_local_playlist_category, use_player, CommandPalette, DrawerTab, IconDisc3,
+    IconListMusic, IconMusic, IconPlus, IconShare2, ListHint, Modal, MultiListenerGuardModal,
+    PaletteCategory, PaletteCommand, PlayerTrack, ShareButton, ShareModalTarget, ShareOutcome,
+    SharePeople, SharePeopleState, SharePerson, ShortcutsModal, StudioMobileNav, StudioNavSection,
+    StudioPlayerBar, StudioRightDrawer, StudioSidebar, StudioTopBar, UndoSnackbar,
 };
 
 use crate::assets::StudioAssets;
@@ -1543,32 +1543,6 @@ pub(crate) fn format_recipient_batch_line(summary: &RecipientBatchSummary) -> St
     format_recipient_batch_line_localized(summary, Translator(soulbeet_i18n::Locale::En))
 }
 
-pub(crate) fn format_share_toast_message_localized(
-    resp: &ShareTracksResponse,
-    t: Translator,
-) -> String {
-    if resp.shared_count > 0 && resp.failed_count == 0 {
-        if resp.already_in_library_count > 0 {
-            t.share_toast_shared_and_already(resp.shared_count, resp.already_in_library_count)
-        } else {
-            t.share_toast_shared(resp.shared_count)
-        }
-    } else if resp.shared_count > 0 && resp.failed_count > 0 {
-        t.share_toast_shared_and_failed(resp.shared_count, resp.failed_count)
-    } else if resp.already_in_library_count > 0 && resp.failed_count == 0 {
-        t.share_toast_already(resp.already_in_library_count)
-    } else if resp.failed_count > 0 {
-        t.share_toast_failed(resp.failed_count)
-    } else {
-        t.share_toast_no_changes().to_string()
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn format_share_toast_message(resp: &ShareTracksResponse) -> String {
-    format_share_toast_message_localized(resp, Translator(soulbeet_i18n::Locale::En))
-}
-
 pub(crate) fn share_modal_target_key(target: &ShareModalTarget) -> String {
     match target {
         ShareModalTarget::Track { song_id, .. } => format!("track-{song_id}"),
@@ -1673,10 +1647,20 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
         ),
     };
 
+    let no_server = ListHint {
+        title: t.activity_shares_no_server().to_string(),
+        line: t.share_desktop_connect_hint().to_string(),
+        has_button: false,
+    };
+    let no_recipients = ListHint {
+        title: t.share_no_recipients_title().to_string(),
+        line: t.share_no_recipients_desktop_body().to_string(),
+        has_button: false,
+    };
     let people = if !has_server {
         SharePeopleState::Nobody {
-            title: t.activity_shares_no_server().to_string(),
-            line: t.share_desktop_connect_hint().to_string(),
+            title: no_server.title.clone(),
+            line: no_server.line.clone(),
         }
     } else if offline_only {
         SharePeopleState::OfflineOnly
@@ -1688,8 +1672,8 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                 trying_again: *recipients_res.state().read() == UseResourceState::Pending,
             },
             Some(Some(Ok(recipients))) if recipients.is_empty() => SharePeopleState::Nobody {
-                title: t.share_no_recipients_title().to_string(),
-                line: t.share_no_recipients_desktop_body().to_string(),
+                title: no_recipients.title.clone(),
+                line: no_recipients.line.clone(),
             },
             Some(Some(Ok(recipients))) => SharePeopleState::Known(
                 recipients
@@ -1752,10 +1736,7 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
         error.set(None);
         spawn(async move {
             match studio.share_tracks(request).await {
-                Ok(resp) => {
-                    studio.show_notice(format_share_toast_message_localized(&resp, t));
-                    response.set(Some(resp));
-                }
+                Ok(resp) => response.set(Some(resp)),
                 Err(msg) => error.set(Some(msg)),
             }
             sharing.set(false);
@@ -1840,28 +1821,21 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                     }
                 }
 
-                // Result view or recipient selector
-                if let Some(resp) = response.read().clone() {
-                    div { class: "space-y-3 overflow-y-auto studio-scrollbar pr-1 {SHARE_AREA}",
-                        div { class: "flex flex-wrap items-center gap-2",
-                            if resp.shared_count > 0 {
-                                span { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text text-[11px] font-medium tabular-nums-mono",
-                                    IconCheck { size: 12 }
-                                    "{t.share_shared_pill(resp.shared_count)}"
-                                }
-                            }
-                            if resp.already_in_library_count > 0 {
-                                span { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary text-[11px] font-medium tabular-nums-mono",
-                                    "{t.share_batch_already(resp.already_in_library_count)}"
-                                }
-                            }
-                            if resp.failed_count > 0 {
-                                span { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text text-[11px] font-medium tabular-nums-mono",
-                                    "{t.share_batch_failed(resp.failed_count)}"
-                                }
-                            }
-                        }
-
+                SharePeople {
+                    people,
+                    is_album,
+                    chosen: selected_ids,
+                    sharing: sharing(),
+                    error: error(),
+                    on_retry: move |_| recipients_res.restart(),
+                    on_go_online: move |_| player.set_offline_only(false),
+                    room_for_hints: vec![no_server, no_recipients],
+                    outcome: response.read().as_ref().map(|resp| ShareOutcome {
+                        shared: resp.shared_count,
+                        already: resp.already_in_library_count,
+                        failed: resp.failed_count,
+                    }),
+                    if let Some(resp) = response.read().as_ref() {
                         if !is_album {
                             div { class: "space-y-1.5",
                                 for entry in resp.entries.iter() {
@@ -1925,16 +1899,6 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                                 "{t.share_navidrome_scan(scan)}"
                             }
                         }
-                    }
-                } else {
-                    SharePeople {
-                        people,
-                        is_album,
-                        chosen: selected_ids,
-                        sharing: sharing(),
-                        error: error(),
-                        on_retry: move |_| recipients_res.restart(),
-                        on_go_online: move |_| player.set_offline_only(false),
                     }
                 }
             }
@@ -2021,52 +1985,6 @@ mod share_modal_tests {
         assert_eq!(sums[0].warnings, vec!["Scan delayed".to_string()]);
         assert_eq!(format_recipient_batch_line(&sums[1]), "carol: 1 failed");
         assert_eq!(sums[1].errors, vec!["Song One: Disk full".to_string()]);
-    }
-
-    #[test]
-    fn formats_share_toast_messages_for_all_outcomes() {
-        let shared_only = ShareTracksResponse {
-            batch_id: "b1".into(),
-            dry_run: false,
-            shared_count: 3,
-            already_in_library_count: 0,
-            failed_count: 0,
-            scan_status: None,
-            entries: Vec::new(),
-        };
-        assert_eq!(format_share_toast_message(&shared_only), "Shared 3 tracks.");
-
-        let mixed = ShareTracksResponse {
-            shared_count: 1,
-            already_in_library_count: 2,
-            ..shared_only.clone()
-        };
-        assert_eq!(
-            format_share_toast_message(&mixed),
-            "Shared 1 track (2 already in library)."
-        );
-
-        let already = ShareTracksResponse {
-            shared_count: 0,
-            already_in_library_count: 1,
-            failed_count: 0,
-            ..shared_only.clone()
-        };
-        assert_eq!(
-            format_share_toast_message(&already),
-            "Track is already in recipient's library."
-        );
-
-        let failed = ShareTracksResponse {
-            shared_count: 0,
-            already_in_library_count: 0,
-            failed_count: 2,
-            ..shared_only
-        };
-        assert_eq!(
-            format_share_toast_message(&failed),
-            "Share failed for 2 tracks."
-        );
     }
 
     #[test]

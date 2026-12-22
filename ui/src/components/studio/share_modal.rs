@@ -8,8 +8,8 @@ use dioxus::prelude::*;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 
 use crate::{
-    friendly_error, use_auth, ChangingWords, IconCheck, IconDisc3, IconMusic, IconShare2, Modal,
-    SharePeople, SharePeopleState, SharePerson, SHARE_AREA,
+    friendly_error, use_auth, ChangingWords, IconDisc3, IconMusic, IconShare2, ListHint, Modal,
+    ShareOutcome, SharePeople, SharePeopleState, SharePerson,
 };
 
 /// What the user is sharing from the Studio UI.
@@ -255,6 +255,20 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
         ),
     };
 
+    let cannot_share = ListHint {
+        title: if is_album {
+            t.share_cannot_share_album().to_string()
+        } else {
+            t.share_cannot_share_track().to_string()
+        },
+        line: t.share_not_eligible().to_string(),
+        has_button: false,
+    };
+    let no_recipients = ListHint {
+        title: t.share_no_recipients_title().to_string(),
+        line: t.share_no_recipients_body().to_string(),
+        has_button: false,
+    };
     let mut skipped = None;
     let people = match &*check_res.read() {
         None => SharePeopleState::Loading,
@@ -269,17 +283,13 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                 .filter(|s| !s.trim().is_empty());
             if check.shareable_track_count == 0 {
                 SharePeopleState::Nobody {
-                    title: if is_album {
-                        t.share_cannot_share_album().to_string()
-                    } else {
-                        t.share_cannot_share_track().to_string()
-                    },
-                    line: reason.unwrap_or_else(|| t.share_not_eligible()).to_string(),
+                    title: cannot_share.title.clone(),
+                    line: reason.unwrap_or(&cannot_share.line).to_string(),
                 }
             } else if check.recipients.is_empty() {
                 SharePeopleState::Nobody {
-                    title: t.share_no_recipients_title().to_string(),
-                    line: t.share_no_recipients_body().to_string(),
+                    title: no_recipients.title.clone(),
+                    line: no_recipients.line.clone(),
                 }
             } else {
                 skipped = (check.unshareable_track_count > 0).then(|| {
@@ -430,28 +440,21 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                     }
                 }
 
-                // Result view or recipient selector
-                if let Some(resp) = response.read().clone() {
-                    div { class: "space-y-3 overflow-y-auto studio-scrollbar pr-1 {SHARE_AREA}",
-                        div { class: "flex flex-wrap items-center gap-2",
-                            if resp.shared_count > 0 {
-                                span { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text text-[11px] font-medium tabular-nums-mono",
-                                    IconCheck { size: 12 }
-                                    "{t.share_shared_pill(resp.shared_count)}"
-                                }
-                            }
-                            if resp.already_in_library_count > 0 {
-                                span { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary text-[11px] font-medium tabular-nums-mono",
-                                    "{t.share_batch_already(resp.already_in_library_count)}"
-                                }
-                            }
-                            if resp.failed_count > 0 {
-                                span { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text text-[11px] font-medium tabular-nums-mono",
-                                    "{t.share_batch_failed(resp.failed_count)}"
-                                }
-                            }
-                        }
-
+                SharePeople {
+                    people,
+                    is_album,
+                    chosen: selected_ids,
+                    sharing: sharing(),
+                    error: error(),
+                    skipped,
+                    on_retry: move |_| check_res.restart(),
+                    room_for_hints: vec![cannot_share, no_recipients],
+                    outcome: response.read().as_ref().map(|resp| ShareOutcome {
+                        shared: resp.shared_count as u64,
+                        already: resp.already_in_library_count as u64,
+                        failed: resp.failed_count as u64,
+                    }),
+                    if let Some(resp) = response.read().as_ref() {
                         if !is_album {
                             div { class: "space-y-1.5",
                                 for entry in resp.entries.iter() {
@@ -520,16 +523,6 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                                 }
                             }
                         }
-                    }
-                } else {
-                    SharePeople {
-                        people,
-                        is_album,
-                        chosen: selected_ids,
-                        sharing: sharing(),
-                        error: error(),
-                        skipped,
-                        on_retry: move |_| check_res.restart(),
                     }
                 }
             }

@@ -8,6 +8,7 @@ use crate::{IconLoader, FOCUS_RING};
 
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 
+const PLACE: &str = "grid grid-cols-1 justify-items-center text-center";
 const TITLE: &str = "text-[14px] font-medium leading-[20px] text-balance break-words";
 const LINE: &str = "mt-[4px] text-[13px] leading-[20px] text-balance break-words";
 const BUTTON: &str = "mt-[20px] inline-flex min-h-[44px] items-center justify-center rounded-full border px-[20px] text-[14px] font-semibold";
@@ -85,25 +86,9 @@ pub fn ListMessage(
         }
     });
     let cut = failed && room_for.is_some();
-    let failure = room_for.map(|title| ListHint {
-        title,
-        line: "\u{a0}\n\u{a0}".to_string(),
-        has_button: true,
-    });
     rsx! {
-        div { class: "grid grid-cols-1 justify-items-center text-center {space}",
-            for hint in failure.into_iter().chain(room_for_hints) {
-                // 56 is the icon above the title.
-                div {
-                    class: "invisible col-start-1 row-start-1 flex w-full max-w-[384px] flex-col items-center pt-[56px]",
-                    aria_hidden: "true",
-                    p { class: TITLE, "{hint.title}" }
-                    p { class: "whitespace-pre-line {LINE}", "{hint.line}" }
-                    if hint.has_button {
-                        span { class: BUTTON, "\u{a0}" }
-                    }
-                }
-            }
+        div { class: "{PLACE} {space}",
+            {unseen(room_for, room_for_hints)}
             div { class: "col-start-1 row-start-1 flex w-full flex-col items-center",
                 div { class: "grid size-[44px] place-items-center {tone}",
                     if busy {
@@ -156,6 +141,42 @@ pub fn ListMessage(
                         },
                         "{action}"
                     }
+                }
+            }
+        }
+    }
+}
+
+/// The room of a [`ListMessage`] with the same words and nothing in it, for a place that shows the
+/// list at the same height.
+#[component]
+pub(crate) fn ListRoom(
+    #[props(into)] room_for: String,
+    room_for_hints: Vec<ListHint>,
+    space: &'static str,
+) -> Element {
+    rsx! {
+        div { class: "{PLACE} {space}", {unseen(Some(room_for), room_for_hints)} }
+    }
+}
+
+/// Hidden real words, so that the room is right for every language and size of text.
+fn unseen(room_for: Option<String>, room_for_hints: Vec<ListHint>) -> Element {
+    let failure = room_for.map(|title| ListHint {
+        title,
+        line: "\u{a0}\n\u{a0}".to_string(),
+        has_button: true,
+    });
+    rsx! {
+        for hint in failure.into_iter().chain(room_for_hints) {
+            // 56 is the icon above the title.
+            div {
+                class: "invisible col-start-1 row-start-1 flex w-full max-w-[384px] flex-col items-center pt-[56px]",
+                aria_hidden: "true",
+                p { class: TITLE, "{hint.title}" }
+                p { class: "whitespace-pre-line {LINE}", "{hint.line}" }
+                if hint.has_button {
+                    span { class: BUTTON, "\u{a0}" }
                 }
             }
         }

@@ -961,9 +961,6 @@
   .h-\[168px\] {
     height: 168px;
   }
-  .h-\[clamp\(160px\,calc\(85dvh-320px\)\,256px\)\] {
-    height: clamp(160px, calc(85dvh - 320px), 256px);
-  }
   .h-\[min\(100cqw\,100cqh\,280px\)\] {
     height: min(100cqw, 100cqh, 280px);
   }
@@ -1125,6 +1122,9 @@
   }
   .min-h-\[136px\] {
     min-height: 136px;
+  }
+  .min-h-\[min\(85dvh-320px\,256px\)\] {
+    min-height: min(85dvh - 320px, 256px);
   }
   .min-h-dvh {
     min-height: 100dvh;
@@ -3097,9 +3097,6 @@
   .py-\[20px\] {
     padding-block: 20px;
   }
-  .py-\[24px\] {
-    padding-block: 24px;
-  }
   .py-\[48px\] {
     padding-block: 48px;
   }
@@ -3129,6 +3126,9 @@
   }
   .pt-\[14px\] {
     padding-top: 14px;
+  }
+  .pt-\[16px\] {
+    padding-top: 16px;
   }
   .pt-\[56px\] {
     padding-top: 56px;
