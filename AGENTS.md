@@ -122,6 +122,8 @@ complexity of the application.
 
 - **Write for listeners.** Use familiar music language like “Daily Mixes” and “Your Sound”. Keep technical jargon, internal names, algorithms and raw scores out of all UI copy, including prototypes.
 - **Localize new copy.** Follow the [localization guide](docs/localization.md). Update the English catalog, metadata and all complete locales. Regenerate and commit Android resources, then run `bash scripts/check-i18n-hygiene.sh`.
+- **Space by shared lines.** Give each surface one outer margin and use it on every side. Let covers, text and buttons start and end on the same lines. Keep equal gaps between sibling controls, on the 4 px grid. Align what people see: the top of the capitals and the edge of the icon, not the invisible hit area around it. Use even icon sizes in even buttons so icons sit in the middle. Hit areas stay at least as large as before.
+- **Measure spacing in the running app.** Compare before and after at real size and enlarged, in every state and with long translations. Nothing may shift when a state changes. Below 768 px the root font is 14 px, so `w-11` is 38.5 px and `gap-2` is 7 px. Set exact pixels where a size, gap or touch target matters.
 - After changing Tailwind classes in web, shared UI or desktop code, or editing `web/assets/input.css`, [regenerate and commit `web/assets/tailwind.css`](docs/development.md#running-the-server-and-web-ui-from-source) **before testing, taking screenshots or opening a PR**.
 
 ## Database and persisted data upgrades
