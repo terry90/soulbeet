@@ -1050,7 +1050,21 @@
     <string name="guard_hide_from_mixes">Ocultar de mis mixes</string>
     <string name="guard_protected_body">La canción seguirá en la biblioteca. La quitarás de tus favoritos y le darás 1 estrella.</string>
     <string name="library_added_to_playlist_toast">Añadido a \"%1$s\"</string>
+    <string name="library_clear_filter">Limpiar filtro</string>
     <string name="library_created_playlist_toast">Playlist \"%1$s\" creada</string>
+    <string name="library_empty_tracks_query">Ninguna canción coincide con «%1$s»</string>
+    <string name="library_load_more_failed">No se pudieron cargar más canciones</string>
+    <string name="library_load_tracks_failed">No se pudieron cargar tus canciones</string>
+    <string name="library_loading_all_tracks">Cargando todas las canciones…</string>
+    <plurals name="library_queue_cut_short">
+        <item quantity="one">Reproduciendo %1$s canción. No se pudo cargar el resto.</item>
+        <item quantity="other">Reproduciendo %1$s canciones. No se pudo cargar el resto.</item>
+    </plurals>
+    <string name="library_refresh_failed">No se pudo actualizar. Última vez: %1$s</string>
+    <string name="library_search_failed">No se pudo buscar «%1$s»</string>
+    <string name="library_searching_for">Buscando «%1$s»…</string>
+    <string name="library_sort_failed">No se pudieron ordenar tus canciones</string>
+    <string name="library_sorting_tracks">Ordenando…</string>
     <string name="modal_applying">Aplicando...</string>
     <string name="settings_advanced_changed">Mostrar ajustes modificados</string>
     <string name="settings_advanced_mixes">Mixes de Descubrimiento</string>

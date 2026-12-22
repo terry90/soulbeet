@@ -1100,7 +1100,23 @@
     <string name="guard_hide_from_mixes">Скрыть из миксов</string>
     <string name="guard_protected_body">Трек останется в медиатеке. Вы уберёте его из избранного и поставите ему 1 звезду.</string>
     <string name="library_added_to_playlist_toast">Добавлено в «%1$s»</string>
+    <string name="library_clear_filter">Сбросить фильтр</string>
     <string name="library_created_playlist_toast">Плейлист «%1$s» создан</string>
+    <string name="library_empty_tracks_query">Нет треков по запросу «%1$s»</string>
+    <string name="library_load_more_failed">Не удалось загрузить ещё треки</string>
+    <string name="library_load_tracks_failed">Не удалось загрузить треки</string>
+    <string name="library_loading_all_tracks">Загрузка всех треков…</string>
+    <plurals name="library_queue_cut_short">
+        <item quantity="one">Играет %1$s трек. Остальные загрузить не удалось.</item>
+        <item quantity="few">Играют %1$s трека. Остальные загрузить не удалось.</item>
+        <item quantity="many">Играют %1$s треков. Остальные загрузить не удалось.</item>
+        <item quantity="other">Играют %1$s трека. Остальные загрузить не удалось.</item>
+    </plurals>
+    <string name="library_refresh_failed">Не удалось обновить. Последнее обновление: %1$s</string>
+    <string name="library_search_failed">Не удалось выполнить поиск «%1$s»</string>
+    <string name="library_searching_for">Поиск «%1$s»…</string>
+    <string name="library_sort_failed">Не удалось отсортировать треки</string>
+    <string name="library_sorting_tracks">Сортировка…</string>
     <string name="modal_applying">Применение...</string>
     <string name="settings_advanced_changed">Показать изменённые настройки</string>
     <string name="settings_advanced_mixes">Миксы Обзора</string>

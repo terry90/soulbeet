@@ -608,6 +608,11 @@
       "Navidrome"
     ]
   },
+  "library.empty_tracks_query": {
+    "slot": "status",
+    "context": "Title in place of the songs when no song has the words of the filter, below stands Clear filter",
+    "android": "app"
+  },
   "library.empty_tracks_none": {
     "protected_terms": [
       "Navidrome"
@@ -815,5 +820,48 @@
     "slot": "status",
     "context": "Saving a non-destructive change",
     "android": "app"
+  },
+  "library.clear_filter": {
+    "context": "Brings the whole list back. Button and tooltip",
+    "android": "app"
+  },
+  "library.searching_for": {
+    "context": "In the line above the songs while a search runs",
+    "android": "app"
+  },
+  "library.sorting_tracks": {
+    "context": "In the line above the songs while they are put into another order",
+    "android": "app"
+  },
+  "library.loading_all_tracks": {
+    "context": "In the line above the songs after the filter was cleared",
+    "android": "app"
+  },
+  "library.search_failed": {
+    "context": "In the line above the songs, beside Retry and Clear filter. The songs of the search before are still shown",
+    "android": "app"
+  },
+  "library.sort_failed": {
+    "context": "In the line above the songs, beside Retry",
+    "android": "app"
+  },
+  "library.load_tracks_failed": {
+    "context": "In the line above the songs or in their place, beside Retry",
+    "android": "app"
+  },
+  "library.refresh_failed": {
+    "context": "In the line above the songs, beside Retry. {time} is a time of day such as 14:32",
+    "android": "app"
+  },
+  "library.load_more_failed": {
+    "context": "Spoken and shown as a tooltip where Retry stands in the place of Load more",
+    "android": "app"
+  },
+  "library.queue_cut_short": {
+    "context": "Notice after Play All or Shuffle when only some of the songs could be loaded",
+    "android": "app"
+  },
+  "library.previous_tracks_aria": {
+    "context": "Spoken name of the list while a new search runs or after it failed"
   }
 }

@@ -1,6 +1,7 @@
 pub mod discover;
 pub mod home;
 pub mod library;
+mod library_songs;
 pub mod search;
 pub mod settings;
 pub mod setup;

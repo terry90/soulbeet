@@ -1050,7 +1050,21 @@
     <string name="guard_hide_from_mixes">Hide from my mixes</string>
     <string name="guard_protected_body">The song stays in the library. You’ll remove it from your favorites and set your rating to 1 star.</string>
     <string name="library_added_to_playlist_toast">Added to \"%1$s\"</string>
+    <string name="library_clear_filter">Clear filter</string>
     <string name="library_created_playlist_toast">Created playlist \"%1$s\"</string>
+    <string name="library_empty_tracks_query">No tracks match “%1$s”</string>
+    <string name="library_load_more_failed">Couldn\'t load more tracks</string>
+    <string name="library_load_tracks_failed">Couldn\'t load your tracks</string>
+    <string name="library_loading_all_tracks">Loading all tracks…</string>
+    <plurals name="library_queue_cut_short">
+        <item quantity="one">Playing %1$s track. The rest couldn\'t be loaded.</item>
+        <item quantity="other">Playing %1$s tracks. The rest couldn\'t be loaded.</item>
+    </plurals>
+    <string name="library_refresh_failed">Couldn\'t refresh. Last updated %1$s</string>
+    <string name="library_search_failed">Couldn\'t search for “%1$s”</string>
+    <string name="library_searching_for">Searching for “%1$s”…</string>
+    <string name="library_sort_failed">Couldn\'t sort your tracks</string>
+    <string name="library_sorting_tracks">Sorting…</string>
     <string name="modal_applying">Applying...</string>
     <string name="settings_advanced_changed">Show changed settings</string>
     <string name="settings_advanced_mixes">Discovery mixes</string>

@@ -12,6 +12,10 @@ Android and desktop can connect to reverse proxies that require TLS 1.3 with the
 
 If the connection fails before sign-in, check the proxy's TLS log for a shared key exchange group and use the full hostname on the certificate. A browser can offer different groups from the app. Browser sign-in also requires a browser compatible with the proxy.
 
+## Tracks
+
+**Library > Tracks** lists every song. The filter searches while you type, and the line above the songs says how many it found. Until the answer is there, the songs of the search before stay visible but dimmed. **Play All**, **Shuffle** and the songs themselves wait for it, so they never play something you did not ask for. If a search or a refresh fails, the songs stay and the same line offers **Retry**. **Play All** and **Shuffle** take up to 500 songs on the website and 5,000 in the desktop and Android apps.
+
 ## Starred songs
 
 Open **Library > Starred** to see your most recently starred songs first. **Play All** starts at the top and turns off shuffle. **Shuffle** picks a random starting song. Both use the full list of playable songs, even when only the first page is visible. Rating a song keeps it in place.

@@ -1050,7 +1050,21 @@
     <string name="guard_hide_from_mixes">Aus Mixen ausblenden</string>
     <string name="guard_protected_body">Der Song bleibt in der Mediathek. Du entfernst ihn aus deinen Favoriten und bewertest ihn mit 1 Stern.</string>
     <string name="library_added_to_playlist_toast">Zu „%1$s“ hinzugefügt</string>
+    <string name="library_clear_filter">Filter leeren</string>
     <string name="library_created_playlist_toast">Playlist „%1$s“ erstellt</string>
+    <string name="library_empty_tracks_query">Keine Titel passen zu „%1$s“</string>
+    <string name="library_load_more_failed">Weitere Titel konnten nicht geladen werden</string>
+    <string name="library_load_tracks_failed">Titel konnten nicht geladen werden</string>
+    <string name="library_loading_all_tracks">Alle Titel werden geladen…</string>
+    <plurals name="library_queue_cut_short">
+        <item quantity="one">%1$s Titel wird abgespielt. Der Rest konnte nicht geladen werden.</item>
+        <item quantity="other">%1$s Titel werden abgespielt. Der Rest konnte nicht geladen werden.</item>
+    </plurals>
+    <string name="library_refresh_failed">Aktualisieren fehlgeschlagen. Stand: %1$s</string>
+    <string name="library_search_failed">Suche nach „%1$s“ fehlgeschlagen</string>
+    <string name="library_searching_for">Suche nach „%1$s“…</string>
+    <string name="library_sort_failed">Titel konnten nicht sortiert werden</string>
+    <string name="library_sorting_tracks">Wird sortiert…</string>
     <string name="modal_applying">Wird angewendet...</string>
     <string name="settings_advanced_changed">Geänderte Einstellungen anzeigen</string>
     <string name="settings_advanced_mixes">Entdecken-Mixe</string>
