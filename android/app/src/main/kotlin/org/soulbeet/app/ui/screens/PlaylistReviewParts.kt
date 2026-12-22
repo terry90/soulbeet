@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -15,15 +16,19 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -53,13 +58,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -102,6 +113,7 @@ import org.soulbeet.app.data.SharePreviewTrackUi
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.ui.components.ChangingWords
+import org.soulbeet.app.ui.components.PressPlace
 import org.soulbeet.app.ui.components.requestFocusIfPresent
 
 /** What a listener can do in a playlist import. */
@@ -185,6 +197,7 @@ private fun placeOf(state: ShareCaptureUiState): Place = when (state.review?.sta
  * The link, the review of its songs, then what became of them. The link takes the height it needs,
  * all that follows has the whole sheet, so nothing in it moves.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ColumnScope.PlaylistImportContent(
     state: ShareCaptureUiState,
@@ -197,6 +210,14 @@ internal fun ColumnScope.PlaylistImportContent(
     val titleFocus = remember { FocusRequester() }
     val resultFocus = remember { FocusRequester() }
     val list = rememberLazyListState()
+    val taps = remember { SongTaps() }
+    var isNaming by remember(place) { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val isKeyboardOpen = WindowInsets.isImeVisible
+    LaunchedEffect(isKeyboardOpen) {
+        // The foot has its room back once the keyboard is closed.
+        if (!isKeyboardOpen && isNaming) focusManager.clearFocus()
+    }
     // Not taken again when the phone was turned.
     var reached by rememberSaveable { mutableStateOf<Place?>(null) }
     LaunchedEffect(place) {
@@ -238,26 +259,83 @@ internal fun ColumnScope.PlaylistImportContent(
                 }
             }
         }
-        Column(Modifier.fillMaxWidth()) {
-            if (!short) head()
-            LazyColumn(Modifier.weight(1f, fill = !state.isEditingLink), list) {
-                if (short) item(key = "head") { head() }
-                when (place) {
-                    Place.LINK -> {
-                        item(key = "above") { Spacer(Modifier.height(16.dp)) }
-                        state.offered?.let { line(key = "kept") { KeptLine(state.kept, it, actions) } }
-                        line(key = "link") { LinkField(state, actions) }
+        // Title, artist and, where the row is narrow, what importing does.
+        val twoRows = maxOf(56.dp, 16.dp + (if (wide) 38.dp else 56.dp) * textScale) * 2
+        val behind = LocalSoulbeetColors.current.surfaceHigh
+        val beforeSongs = if (place == Place.SONGS && review == null) Modifier.onTap(taps::before) else Modifier
+        WithHeightOf({ if (short) foot() }) { footHeight ->
+            val footScrolls = short && (state.isEditingLink || isNaming || maxHeight - footHeight < twoRows)
+            Column(Modifier.fillMaxWidth()) {
+                if (!short) head()
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f, fill = !state.isEditingLink)
+                        .fadeTop(list, behind)
+                        .then(beforeSongs),
+                    state = list,
+                ) {
+                    if (short) item(key = "head") { head() }
+                    when (place) {
+                        Place.LINK -> {
+                            item(key = "above") { Spacer(Modifier.height(16.dp)) }
+                            state.offered?.let { line(key = "kept") { KeptLine(state, it, actions) } }
+                            line(key = "link") { LinkField(state, actions, taps) }
+                        }
+                        Place.SONGS ->
+                            if (review == null) greyRows() else songs(review, actions, taps, wide) { isNaming = it }
+                        Place.RESULT ->
+                            line(key = "result") { review?.let { ResultView(it, resultFocus, actions, taps) } }
+                        Place.REFUSED, Place.REFUSED_FOR_GOOD ->
+                            review?.let { refusedSongs(it, resultFocus, actions, taps, wide) }
                     }
-                    Place.SONGS -> if (review == null) greyRows() else songs(review, actions, wide)
-                    Place.RESULT -> line(key = "result") { review?.let { ResultView(it, resultFocus, actions) } }
-                    Place.REFUSED, Place.REFUSED_FOR_GOOD ->
-                        review?.let { refusedSongs(it, resultFocus, actions, wide) }
+                    item(key = "below") { Spacer(Modifier.height(16.dp)) }
+                    if (footScrolls) item(key = "foot") { foot() }
                 }
-                item(key = "below") { Spacer(Modifier.height(16.dp)) }
-                if (short) item(key = "foot") { foot() }
+                if (!footScrolls) foot()
             }
-            if (!short) foot()
         }
+    }
+}
+
+/** Tells [content] how high [part] is, which is measured but not shown. */
+@Composable
+private fun WithHeightOf(part: @Composable () -> Unit, content: @Composable (Dp) -> Unit) {
+    SubcomposeLayout { constraints ->
+        val free = constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity)
+        val height = subcompose("part") { Box(Modifier.clearAndSetSemantics {}) { Column { part() } } }
+            .sumOf { it.measure(free).height }
+        val shown = subcompose("content") { content(height.toDp()) }.map { it.measure(constraints) }
+        layout(constraints.maxWidth, shown.maxOf { it.height }) { shown.forEach { it.place(0, 0) } }
+    }
+}
+
+/** Rows go out towards the head above them once they are scrolled, so that none is cut there. */
+private fun Modifier.fadeTop(list: LazyListState, behind: Color): Modifier = drawWithContent {
+    drawContent()
+    if (list.canScrollBackward) {
+        val end = 24.dp.toPx()
+        val fade = Brush.verticalGradient(listOf(behind, behind.copy(alpha = 0f)), endY = end)
+        drawRect(fade, size = size.copy(height = end))
+    }
+}
+
+private fun Modifier.onTap(run: () -> Unit): Modifier = pointerInput(run) { detectTapGestures { run() } }
+
+/** The songs come where Preview or "Review songs" stood, so a second tap there ticks none. */
+private class SongTaps {
+    private val place = PressPlace()
+    private var ticking = false
+
+    /** What stands there before the songs was tapped. */
+    fun before() {
+        place.press()
+        ticking = false
+    }
+
+    /** Whether a tap on a song is meant for it. After one that is, the next ones may be quick. */
+    fun isMeant(): Boolean {
+        ticking = place.press() || ticking
+        return ticking
     }
 }
 
@@ -376,9 +454,11 @@ private fun Field(
     error: String? = null,
     keyboard: KeyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
     onGo: (() -> Unit)? = null,
+    onUse: (Boolean) -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    val focusManager = LocalFocusManager.current
     BasicTextField(
         value = value,
         onValueChange = onChange,
@@ -390,9 +470,10 @@ private fun Field(
         ),
         cursorBrush = SolidColor(colors.leafSolid),
         keyboardOptions = keyboard,
-        keyboardActions = KeyboardActions(onGo = { onGo?.invoke() }),
+        keyboardActions = KeyboardActions(onGo = { onGo?.invoke() }, onDone = { focusManager.clearFocus() }),
         modifier = Modifier
             .fillMaxWidth()
+            .onFocusChanged { onUse(it.isFocused) }
             .semantics { if (error != null) error(error) },
         // The label is a part of the field, so it is read together with what was typed.
         decorationBox = { text ->
@@ -426,55 +507,73 @@ private fun Field(
  * The import with songs that could not start, above the link. It is there when the sheet opens or not
  * at all, and its place stays when it is dismissed, so nothing below it moves.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun KeptLine(kept: KeptImportUi?, offered: KeptImportUi, actions: PlaylistImportActions) {
-    val colors = LocalSoulbeetColors.current
-    val style = LocalSoulbeetTypography.current.bodySm.copy(fontFeatureSettings = "tnum")
+private fun KeptLine(state: ShareCaptureUiState, offered: KeptImportUi, actions: PlaylistImportActions) {
     val resources = LocalContext.current.resources
-    var dropped by remember { mutableStateOf(false) }
-    val import = kept ?: offered
-    val here = if (kept == null) Modifier.alpha(0f).clearAndSetSemantics {} else Modifier
+    val isGone = state.kept == null
+    val import = state.kept ?: state.dismissed ?: offered
+    val openFocus = remember { FocusRequester() }
+    val undoFocus = remember { FocusRequester() }
+    var wasGone by rememberSaveable { mutableStateOf(isGone) }
+    LaunchedEffect(isGone) {
+        if (isGone == wasGone) return@LaunchedEffect
+        wasGone = isGone
+        (if (isGone) undoFocus else openFocus).requestFocusIfPresent()
+    }
     Box(Modifier.padding(bottom = 16.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(
-                modifier = here
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .clickable(enabled = kept != null, role = Role.Button, onClick = actions.openKept)
-                    .padding(vertical = 4.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Text(lineWithAction(import.line(resources), import.openWord(resources)), style = style, color = colors.gold)
-            }
-            IconButton(
-                onClick = {
-                    dropped = true
-                    actions.dropKept()
-                },
-                enabled = kept != null,
-                modifier = here.offset(x = 16.dp).size(48.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Close,
-                    contentDescription = stringResource(R.string.modal_dismiss),
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(16.dp),
-                )
+        FlowRow(
+            modifier = if (isGone) Modifier.alpha(0f).clearAndSetSemantics {} else Modifier,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = import.line(resources),
+                style = LocalSoulbeetTypography.current.bodySm.copy(fontFeatureSettings = "tnum"),
+                color = LocalSoulbeetColors.current.gold,
+                modifier = Modifier.align(Alignment.CenterVertically),
+            )
+            FlowRow(Modifier.keepClear(BackRoom), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                LineWord(import.openWord(resources), actions.openKept, openFocus, enabled = !isGone)
+                LineWord(stringResource(R.string.modal_dismiss), actions.dropKept, enabled = !isGone)
             }
         }
-        if (kept == null && dropped) {
-            Box(
-                modifier = Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClick = actions.bringBackKept),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Text(lineWithAction("", stringResource(R.string.modal_undo)), style = style)
-            }
+        if (isGone && state.dismissed != null) {
+            LineWord(stringResource(R.string.modal_undo), actions.bringBackKept, undoFocus)
         }
     }
 }
 
+/** The width where Back stands a step later, so that a second tap on it finds nothing here. */
+private val BackRoom = 72.dp
+
+/** Leaves [room] free at the end, or as much of it as there is. */
+private fun Modifier.keepClear(room: Dp): Modifier = layout { measurable, constraints ->
+    val spare = (constraints.maxWidth - measurable.maxIntrinsicWidth(Constraints.Infinity)).coerceIn(0, room.roundToPx())
+    val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = constraints.maxWidth - spare))
+    layout(placeable.width + spare, placeable.height) { placeable.placeRelative(0, 0) }
+}
+
 @Composable
-private fun LinkField(state: ShareCaptureUiState, actions: PlaylistImportActions) {
+private fun LineWord(
+    text: String,
+    onClick: () -> Unit,
+    focus: FocusRequester = remember { FocusRequester() },
+    enabled: Boolean = true,
+) {
+    Box(
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .widthIn(min = 48.dp)
+            .focusRequester(focus)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(lineWithAction("", text), style = LocalSoulbeetTypography.current.bodySm)
+    }
+}
+
+@Composable
+private fun LinkField(state: ShareCaptureUiState, actions: PlaylistImportActions, taps: SongTaps) {
     val colors = LocalSoulbeetColors.current
     val wrong = state.linkFailure?.takeIf { it.isLinkWrong }?.let { linkFailureLine(it, state.isImport) }
     Column {
@@ -505,7 +604,10 @@ private fun LinkField(state: ShareCaptureUiState, actions: PlaylistImportActions
         val preview = stringResource(R.string.playlists_preview_btn)
         MainButton(
             text = if (state.linkFailure?.isLinkWrong == false) again else preview,
-            onClick = actions.readLink,
+            onClick = {
+                taps.before()
+                actions.readLink()
+            },
             enabled = state.rawText.isNotBlank(),
             others = listOf(again, preview),
             wide = false,
@@ -561,7 +663,13 @@ private fun Bone(width: Dp, height: Dp) {
     )
 }
 
-private fun LazyListScope.songs(review: PlaylistReviewUi, actions: PlaylistImportActions, wide: Boolean) {
+private fun LazyListScope.songs(
+    review: PlaylistReviewUi,
+    actions: PlaylistImportActions,
+    taps: SongTaps,
+    wide: Boolean,
+    onNaming: (Boolean) -> Unit,
+) {
     line(key = "name") {
         val taken = stringResource(R.string.playlists_review_name_taken)
         val blank = stringResource(R.string.playlists_enter_name)
@@ -577,6 +685,7 @@ private fun LazyListScope.songs(review: PlaylistReviewUi, actions: PlaylistImpor
                     ImportBlocker.NAME_TAKEN -> taken
                     else -> null
                 },
+                onUse = onNaming,
             )
             CountRow(review.chosen.size, review.locked, actions.toggleAll)
         }
@@ -594,7 +703,7 @@ private fun LazyListScope.songs(review: PlaylistReviewUi, actions: PlaylistImpor
                 null
             },
             last = nth == review.collection.tracks.lastIndex,
-            onToggle = { actions.toggle(track.index) },
+            onToggle = { if (taps.isMeant()) actions.toggle(track.index) },
         )
     }
 }
@@ -723,7 +832,12 @@ private fun ResultHeading(text: String, focus: FocusRequester, modifier: Modifie
 }
 
 @Composable
-private fun ResultView(review: PlaylistReviewUi, focus: FocusRequester, actions: PlaylistImportActions) {
+private fun ResultView(
+    review: PlaylistReviewUi,
+    focus: FocusRequester,
+    actions: PlaylistImportActions,
+    taps: SongTaps,
+) {
     val result = review.result ?: return
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -774,7 +888,10 @@ private fun ResultView(review: PlaylistReviewUi, focus: FocusRequester, actions:
                     Spacer(Modifier.height(12.dp))
                     MainButton(
                         text = pluralStringResource(R.plurals.playlists_review_open_refused, result.refused),
-                        onClick = actions.openRefused,
+                        onClick = {
+                            taps.before()
+                            actions.openRefused()
+                        },
                     )
                 }
             }
@@ -794,6 +911,7 @@ private fun LazyListScope.refusedSongs(
     review: PlaylistReviewUi,
     focus: FocusRequester,
     actions: PlaylistImportActions,
+    taps: SongTaps,
     wide: Boolean,
 ) {
     val result = review.result ?: return
@@ -826,7 +944,7 @@ private fun LazyListScope.refusedSongs(
             state = null,
             note = reasonOf(song),
             last = nth == result.refusedSongs.lastIndex,
-            onToggle = { actions.toggle(song.position) },
+            onToggle = { if (taps.isMeant()) actions.toggle(song.position) },
         )
     }
 }

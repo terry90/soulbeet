@@ -25,7 +25,7 @@
   "modal.removing": "Suppression...",
   "modal.retrying": "Nouvelle tentative...",
   "modal.applying": "Application...",
-  "modal.dismiss": "Fermer",
+  "modal.dismiss": "Ignorer",
   "modal.dismiss_notification": "Fermer la notification",
   "modal.undo": "Annuler",
   "undo.dropped": "« {title} » ignoré",

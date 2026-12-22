@@ -1071,7 +1071,7 @@
     <string name="modal_back">Retour</string>
     <string name="modal_cancel">Annuler</string>
     <string name="modal_close">Fermer</string>
-    <string name="modal_dismiss">Fermer</string>
+    <string name="modal_dismiss">Ignorer</string>
     <string name="modal_done">Terminé</string>
     <string name="modal_edit">Modifier</string>
     <string name="modal_loading_more">Chargement...</string>
