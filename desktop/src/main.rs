@@ -5,6 +5,7 @@
 //! audio telemetry), `souvlaki` (Linux MPRIS2 / macOS MediaPlayer Now Playing / Windows SMTC),
 //! and the floating `360×110px` always-on-top Mini-Player window.
 
+mod album_editions;
 mod assets;
 mod audio_mpv;
 mod auth_handoff;
@@ -12,6 +13,7 @@ mod desktop_state;
 mod local_album;
 mod media_controls;
 mod mini_player;
+mod offline_button;
 mod vibe_api;
 mod views;
 mod window_chrome;
@@ -28,9 +30,9 @@ use shared::client::ConnectDevice;
 use soulbeet_i18n::{use_i18n, Translator};
 use tracing_subscriber::EnvFilter;
 use ui::{
-    classify_local_playlist_category, use_player, CommandPalette, DrawerTab, IconCheck, IconDisc3,
-    IconListMusic, IconLoader, IconMusic, IconPlus, IconShare2, Modal, MultiListenerGuardModal,
-    PaletteCategory, PaletteCommand, PlayerTrack, ShareModalTarget, ShortcutsModal,
+    classify_local_playlist_category, use_player, AlbumDeleteGuardModal, CommandPalette, DrawerTab,
+    IconCheck, IconDisc3, IconListMusic, IconLoader, IconMusic, IconPlus, IconShare2, Modal,
+    MultiListenerGuardModal, PaletteCategory, PaletteCommand, ShareModalTarget, ShortcutsModal,
     StudioMobileNav, StudioNavSection, StudioPlayerBar, StudioRightDrawer, StudioSidebar,
     StudioTopBar, UndoSnackbar,
 };
@@ -39,6 +41,7 @@ use crate::assets::StudioAssets;
 use crate::audio_mpv::ensure_c_numeric_locale;
 use crate::desktop_state::{
     fail_closed_guard_preview, use_desktop_studio, DesktopConfig, DesktopStudioProvider,
+    PlaylistAddition,
 };
 use crate::views::settings::{settings_commands, SettingsTarget};
 use crate::views::{
@@ -693,10 +696,17 @@ fn DesktopShell() -> Element {
             ui::FloatingNotice { notices: studio.notices }
 
             // Shared Add-to-Playlist Picker Modal
-            if let Some(track) = studio.add_to_playlist_track.read().clone() {
+            if let Some(songs) = studio.collections.add_to_playlist.read().clone() {
                 AddToPlaylistModal {
-                    track,
-                    on_close: move |_| studio.add_to_playlist_track.set(None),
+                    songs,
+                    on_close: move |_| studio.collections.add_to_playlist.set(None),
+                }
+            }
+            if let Some(deletion) = studio.collections.album_deletion.read().clone() {
+                AlbumDeleteGuardModal {
+                    deletion,
+                    on_confirm: move |_| studio.confirm_album_deletion(player),
+                    on_cancel: move |_| studio.collections.album_deletion.set(None),
                 }
             }
 
@@ -1136,7 +1146,7 @@ fn build_palette_commands_localized(
 }
 
 #[component]
-fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element {
+fn AddToPlaylistModal(songs: PlaylistAddition, on_close: EventHandler<()>) -> Element {
     let t = use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
@@ -1178,7 +1188,7 @@ fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element
             .collect()
     };
 
-    let track_id_create = track.id.clone();
+    let ids_create = songs.song_ids.clone();
 
     rsx! {
         Modal {
@@ -1189,7 +1199,7 @@ fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element
                         "{t.track_row_add_to_playlist()}"
                     }
                     p { class: "text-[12px] text-beet-text-secondary truncate mt-0.5",
-                        "{track.title} · {track.artist}"
+                        "{songs.title} · {songs.artist}"
                     }
                 }
             },
@@ -1229,7 +1239,7 @@ fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element
                                         name,
                                         None,
                                         Some(false),
-                                        Some(vec![track_id_create.clone()]),
+                                        Some(ids_create.clone()),
                                         false,
                                         Some(on_close),
                                     );
@@ -1273,7 +1283,7 @@ fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element
                                 {
                                     let pid = item.playlist.id.clone();
                                     let pname = item.playlist.name.clone();
-                                    let tid = track.id.clone();
+                                    let ids = songs.song_ids.clone();
                                     rsx! {
                                         button {
                                             key: "pick-pl-{item.playlist.id}",
@@ -1284,7 +1294,7 @@ fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element
                                                 studio.add_tracks_to_playlist(
                                                     pid.clone(),
                                                     pname.clone(),
-                                                    vec![tid.clone()],
+                                                    ids.clone(),
                                                     Some(on_close),
                                                 );
                                             },

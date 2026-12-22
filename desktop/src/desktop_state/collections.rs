@@ -1,0 +1,249 @@
+//! What can be done with a whole album, playlist or mix.
+
+use client_core::models::{LocalAlbum, PinTarget};
+use dioxus::prelude::*;
+use ui::{
+    classify_album_guard_mode, AlbumDeletion, AlbumGuardModalMode, PlayerContext, PlayerTrack,
+};
+
+use super::{collection_queue, discard_error, spawn_studio_task, DesktopStudio};
+
+/// Songs on their way into a playlist.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlaylistAddition {
+    pub title: String,
+    pub artist: String,
+    pub song_ids: Vec<String>,
+}
+
+/// What the downloader does for the offline copy of a collection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OfflineWork {
+    Waiting,
+    Loading { left: usize },
+    Failed,
+}
+
+/// How much of a collection is saved on this computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfflineCopy {
+    None,
+    Waiting,
+    Loading { done: usize, total: usize },
+    Incomplete { done: usize, total: usize },
+    Complete,
+}
+
+impl OfflineCopy {
+    fn new(kept: bool, saved: usize, total: usize, work: Option<OfflineWork>) -> Self {
+        let done = match work {
+            Some(OfflineWork::Loading { left }) => total.saturating_sub(left),
+            _ => saved.min(total),
+        };
+        match work {
+            _ if !kept => Self::None,
+            _ if done == total => Self::Complete,
+            Some(OfflineWork::Loading { .. }) => Self::Loading { done, total },
+            Some(OfflineWork::Failed) => Self::Incomplete { done, total },
+            Some(OfflineWork::Waiting) | None => Self::Waiting,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Collections {
+    pub add_to_playlist: Signal<Option<PlaylistAddition>>,
+    pub album_deletion: Signal<Option<AlbumDeletion>>,
+    /// The mix being filled again.
+    pub refreshing_mix: Signal<Option<String>>,
+    offline_work: Signal<Vec<(PinTarget, OfflineWork)>>,
+}
+
+pub(super) fn use_collections() -> Collections {
+    Collections {
+        add_to_playlist: use_signal(|| None),
+        album_deletion: use_signal(|| None),
+        refreshing_mix: use_signal(|| None),
+        offline_work: use_signal(Vec::new),
+    }
+}
+
+impl Collections {
+    /// Nothing of one account is left for the next.
+    pub(super) fn clear(mut self) {
+        self.add_to_playlist.set(None);
+        self.album_deletion.set(None);
+        self.refreshing_mix.set(None);
+        self.offline_work.set(Vec::new());
+    }
+
+    pub(super) fn set_offline_work(mut self, target: &PinTarget, work: Option<OfflineWork>) {
+        let mut all = self.offline_work.write();
+        all.retain(|(other, _)| other != target);
+        all.extend(work.map(|work| (target.clone(), work)));
+    }
+
+    /// `kept` when the songs are to stay here, `saved` of `total` were here when last read.
+    pub fn offline_copy(self, target: &PinTarget, kept: bool, saved: usize, total: usize) -> OfflineCopy {
+        let work = self.offline_work.read().iter().find(|(other, _)| other == target).map(|w| w.1);
+        OfflineCopy::new(kept, saved, total, work)
+    }
+}
+
+impl DesktopStudio {
+    pub fn open_add_to_playlist(&mut self, track: PlayerTrack) {
+        self.add_songs_to_playlist(track.title, track.artist, vec![track.id]);
+    }
+
+    pub fn add_songs_to_playlist(&mut self, title: String, artist: String, song_ids: Vec<String>) {
+        self.notices.clear_confirmation();
+        self.collections.add_to_playlist.set(Some(PlaylistAddition { title, artist, song_ids }));
+    }
+
+    /// Puts what can be played now at the end of the queue.
+    pub fn queue_collection(&self, player: PlayerContext, tracks: Vec<PlayerTrack>) {
+        player.enqueue_last_batch(collection_queue(tracks, player.offline_only(), 0).0);
+    }
+
+    /// Opens the deletion dialog, which first asks the server who else listens to the album.
+    pub fn ask_album_deletion(&mut self, album: &LocalAlbum) {
+        let Some(core) = self.core.peek().clone() else {
+            return;
+        };
+        let album_id = album.id.clone();
+        let mut asked = self.collections.album_deletion;
+        asked.set(Some(AlbumDeletion {
+            album_id: album_id.clone(),
+            album_name: album.name.clone(),
+            artist: album.artist_name.clone(),
+            preview: None,
+            busy: false,
+        }));
+        let mut studio = *self;
+        spawn_studio_task(asked, async move {
+            let checked = core.album_delete_preview(&album_id).await;
+            // Cancelled, or another album is asked for by now.
+            if !asked
+                .peek()
+                .as_ref()
+                .is_some_and(|asked| asked.album_id == album_id && asked.preview.is_none())
+            {
+                return;
+            }
+            match checked {
+                Ok(preview) => {
+                    if let Some(asked) = asked.write().as_mut() {
+                        asked.preview = Some(preview);
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!("Album check failed: {err}");
+                    asked.set(None);
+                    studio.show_notice(studio.settings_translator().guard_check_failed());
+                }
+            }
+        });
+    }
+
+    pub fn confirm_album_deletion(&mut self, player: PlayerContext) {
+        let mut asked = self.collections.album_deletion;
+        let Some(AlbumDeletion { album_id, preview: Some(preview), busy: false, .. }) =
+            asked.peek().clone()
+        else {
+            return;
+        };
+        let mode = classify_album_guard_mode(&preview);
+        let core = self.core.peek().clone();
+        let Some(core) = core.filter(|_| mode != AlbumGuardModalMode::HardBlocked) else {
+            asked.set(None);
+            return;
+        };
+        if let Some(asked) = asked.write().as_mut() {
+            asked.busy = true;
+        }
+        let mut studio = *self;
+        spawn_studio_task(asked, async move {
+            let done = core
+                .drop_album(&album_id, mode == AlbumGuardModalMode::ProtectAll)
+                .await;
+            if !studio.is_current_core(&core) {
+                return;
+            }
+            match done {
+                Ok(done) => {
+                    asked.set(None);
+                    for id in &done.deleted_song_ids {
+                        player.remove_track_from_queue(id);
+                    }
+                    for id in &done.protected_song_ids {
+                        player
+                            .state_signal()
+                            .write()
+                            .apply_curation_update(id, Some(false), Some(1), false);
+                    }
+                    studio.push_mini_snapshot(player);
+                    studio.show_notice(done.message);
+                    studio.refresh_cache_and_playlists().await;
+                    studio.bump_library();
+                }
+                Err(err) => {
+                    tracing::warn!("Album deletion failed: {err}");
+                    if let Some(asked) = asked.write().as_mut() {
+                        asked.busy = false;
+                    }
+                    let reason = discard_error(studio.settings_translator(), &err);
+                    studio.show_notice(reason);
+                }
+            }
+        });
+    }
+
+    pub fn refresh_mix(&mut self, slug: String) {
+        let mut refreshing = self.collections.refreshing_mix;
+        let Some(core) = self.core.peek().clone().filter(|_| refreshing.peek().is_none()) else {
+            return;
+        };
+        refreshing.set(Some(slug.clone()));
+        let mut studio = *self;
+        spawn_studio_task(refreshing, async move {
+            let done = core.refresh_contextual_mix(&slug).await;
+            if !studio.is_current_core(&core) {
+                return;
+            }
+            let t = studio.settings_translator();
+            match done {
+                Ok(()) => {
+                    studio.refresh_cache_and_playlists().await;
+                    studio.spawn_refresh_contextual_mixes();
+                    studio.bump_library();
+                    studio.show_notice(t.mix_detail_refreshed_toast());
+                }
+                Err(err) => {
+                    tracing::warn!("Mix refresh failed: {err}");
+                    studio.show_notice(t.mix_detail_refresh_failed_toast(discard_error(t, &err)));
+                }
+            }
+            refreshing.set(None);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_offline_copy_counts_what_is_saved_and_what_is_left() {
+        use OfflineWork::{Failed, Loading, Waiting};
+        let copy = |work| OfflineCopy::new(true, 3, 12, work);
+        assert_eq!(copy(None), OfflineCopy::Waiting);
+        assert_eq!(copy(Some(Waiting)), OfflineCopy::Waiting);
+        assert_eq!(copy(Some(Failed)), OfflineCopy::Incomplete { done: 3, total: 12 });
+        assert_eq!(copy(Some(Loading { left: 4 })), OfflineCopy::Loading { done: 8, total: 12 });
+        // Everything has arrived before the list of songs is read again.
+        assert_eq!(copy(Some(Loading { left: 0 })), OfflineCopy::Complete);
+        assert_eq!(OfflineCopy::new(true, 12, 12, Some(Failed)), OfflineCopy::Complete);
+        assert_eq!(OfflineCopy::new(false, 12, 12, None), OfflineCopy::None);
+        assert_eq!(OfflineCopy::new(false, 3, 12, Some(Loading { left: 1 })), OfflineCopy::None);
+    }
+}
