@@ -262,7 +262,7 @@ pub fn SongListTools<R: SongRow>(
                         disabled,
                         placeholder: t.library_filter_tracks_placeholder(),
                         aria_label: t.library_filter_tracks_aria(),
-                        class: "w-full h-[44px] sm:h-[40px] pl-[36px] pr-[44px] rounded-[8px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-[14px] text-beet-text-primary placeholder:text-beet-text-tertiary text-ellipsis disabled:opacity-50 transition-colors",
+                        class: "w-full h-[44px] sm:h-[40px] pl-[36px] pr-[44px] rounded-[8px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-[14px] text-beet-text-primary placeholder:text-beet-text-tertiary text-ellipsis [&::-webkit-search-cancel-button]:hidden disabled:opacity-50 transition-colors",
                         onmounted: move |evt| list.field_mounted(evt.data()),
                         oninput: move |evt| list.type_filter(evt.value()),
                         onkeydown: move |evt: KeyboardEvent| match evt.key() {
