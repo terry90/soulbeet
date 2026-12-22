@@ -428,9 +428,6 @@
   .right-\[8px\] {
     right: 8px;
   }
-  .right-\[24px\] {
-    right: 24px;
-  }
   .right-\[130px\] {
     right: 130px;
   }
@@ -439,6 +436,9 @@
   }
   .-bottom-6 {
     bottom: calc(var(--spacing) * -6);
+  }
+  .-bottom-10 {
+    bottom: calc(var(--spacing) * -10);
   }
   .bottom-0 {
     bottom: 0px;
@@ -461,8 +461,8 @@
   .bottom-\[calc\(-1\*var\(--page-end\,0px\)\)\] {
     bottom: calc(-1 * var(--page-end,0px));
   }
-  .bottom-\[calc\(16px\+var\(--player\)\+var\(--page-bar\,0px\)\+env\(safe-area-inset-bottom\,0px\)\)\] {
-    bottom: calc(16px + var(--player) + var(--page-bar,0px) + env(safe-area-inset-bottom,0px));
+  .bottom-\[calc\(16px\+var\(--player\)\+var\(--beet-page-bar-h\,0px\)\+var\(--beet-notices-h\,0px\)\+env\(safe-area-inset-bottom\,0px\)\)\] {
+    bottom: calc(16px + var(--player) + var(--beet-page-bar-h,0px) + var(--beet-notices-h,0px) + env(safe-area-inset-bottom,0px));
   }
   .bottom-\[var\(--beet-window-edge\,0px\)\] {
     bottom: var(--beet-window-edge,0px);
@@ -1541,9 +1541,6 @@
   }
   .w-\[360px\] {
     width: 360px;
-  }
-  .w-\[384px\] {
-    width: 384px;
   }
   .w-\[calc\(100cqw-32px\)\] {
     width: calc(100cqw - 32px);
@@ -4635,6 +4632,9 @@
   }
   .\[word-spacing\:4px\] {
     word-spacing: 4px;
+  }
+  .not-empty\:mt-\[8px\]:not(:empty) {
+    margin-top: 8px;
   }
   :is(:where(.group):is([open], :popover-open, :open) .group-open\:rotate-180) {
     rotate: 180deg;

@@ -1,7 +1,7 @@
 //! The bar with the one thing to do next.
 
 use dioxus::prelude::*;
-use shared::source_pick::{PickBar, PickResult, PickView};
+use shared::source_pick::{BarAction, PickBar, PickResult, PickView};
 use soulbeet_i18n::use_i18n;
 
 use super::controller::PickHandle;
@@ -22,6 +22,17 @@ enum Action {
 impl Action {
     fn needs_server(self) -> bool {
         !matches!(self, Self::Cancel | Self::ViewTransfers)
+    }
+
+    fn kind(self) -> BarAction {
+        match self {
+            Self::Download { .. } => BarAction::Download,
+            Self::SearchAgain => BarAction::SearchAgain,
+            Self::Cancel => BarAction::Cancel,
+            Self::Retry { .. } => BarAction::Retry,
+            Self::OtherSource => BarAction::OtherSource,
+            Self::ViewTransfers => BarAction::ViewTransfers,
+        }
     }
 }
 
@@ -45,7 +56,7 @@ pub(super) fn Bar(
     on_view_transfers: EventHandler,
 ) -> Element {
     let t = use_i18n();
-    use_drop(move || pick.set_bar_height(0.0));
+    let mut height = use_signal(|| 0.0);
     let is_other = view.other_source.is_some();
     let why_held = held.map(|held| words::held(t, held).to_string());
     let (said, actions) = match &view.bar {
@@ -107,11 +118,16 @@ pub(super) fn Bar(
         false => "px-(--page-side) py-[12px] border-t",
     };
     rsx! {
+        // The messages of the app stand above it.
+        style { ":root {{ --beet-page-bar-h: {height}px; }}" }
         div {
             class: "sticky bottom-[calc(-1*var(--page-end,0px))] z-30 mt-auto",
             class: if wide { "pb-[16px] bg-beet-canvas" } else { "-mx-(--page-side)" },
             onresize: move |e: Event<ResizeData>| {
-                pick.set_bar_height(e.get_border_box_size().map_or(0.0, |size| size.height));
+                let now = e.get_border_box_size().map_or(0.0, |size| size.height);
+                if *height.peek() != now {
+                    height.set(now);
+                }
             },
             div { "data-testid": "download-bar", class: "bg-beet-surface-high border-beet-border-default {frame}",
                 match said {
@@ -149,6 +165,7 @@ pub(super) fn Bar(
                             wide,
                             sending: view.sending,
                             held: held.is_some(),
+                            takes_press: move |()| pick.takes_press(action.kind()),
                             onclick: move |()| match action {
                                 Action::Download { .. } => pick.download(),
                                 Action::SearchAgain => pick.search_again(),
@@ -180,6 +197,8 @@ fn BarButton(
     wide: bool,
     sending: bool,
     held: bool,
+    /// Asked of every press, also of one on a locked button.
+    takes_press: Callback<(), bool>,
     onclick: EventHandler,
 ) -> Element {
     let t = use_i18n();
@@ -212,8 +231,8 @@ fn BarButton(
     };
     let is_busy = sending && sends;
     let is_held = !is_busy && held && action.needs_server();
-    let is_locked =
-        sending && !is_busy && !matches!(action, Action::Cancel | Action::ViewTransfers);
+    // What was sent cannot be called back, so nothing called Cancel can be pressed meanwhile.
+    let is_locked = sending && !is_busy && action != Action::ViewTransfers;
 
     let quiet = action == Action::ViewTransfers && !main;
     let tone = match (quiet, main, is_ready || is_busy) {
@@ -246,7 +265,7 @@ fn BarButton(
             // It keeps the keyboard focus while it waits.
             aria_disabled: blocked,
             onclick: move |_| {
-                if !blocked {
+                if takes_press.call(()) && !blocked {
                     onclick.call(());
                 }
             },

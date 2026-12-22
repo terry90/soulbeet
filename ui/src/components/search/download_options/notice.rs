@@ -1,6 +1,7 @@
 //! The message that says what became of a download once its page is closed.
 
 use dioxus::prelude::*;
+use shared::download::DownloadQuery;
 use soulbeet_i18n::use_i18n;
 
 use super::{words, PickMessage};
@@ -45,13 +46,17 @@ impl PickNotice {
         self.slot.read().1.clone()
     }
 
-    pub fn is_shown(self) -> bool {
-        self.slot.read().1.is_some()
-    }
-
     pub fn clear(self) {
         let mut slot = self.slot;
         slot.write().1 = None;
+    }
+
+    /// Takes a message back that came from the page of `query`.
+    pub(super) fn clear_of(self, query: &DownloadQuery) {
+        let is_of_it = |message: &PickMessage| message.opened_for.as_ref() == Some(query);
+        if self.slot.peek().1.as_ref().is_some_and(is_of_it) {
+            self.clear();
+        }
     }
 }
 
@@ -65,7 +70,7 @@ pub fn PickNoticeCard(notice: PickNotice, on_view_transfers: EventHandler) -> El
         div {
             role: "status",
             "data-testid": "download-notice",
-            class: "grid grid-cols-[20px_minmax(0,1fr)_44px] gap-x-[10px] pl-[13px] bg-beet-surface-high border rounded-[12px] shadow-xl",
+            class: "beet-undo-in pointer-events-auto grid grid-cols-[20px_minmax(0,1fr)_44px] gap-x-[10px] pl-[13px] bg-beet-surface-high border rounded-[12px] shadow-xl",
             class: if message.all_queued { "border-beet-leaf-solid/40" } else { "border-beet-border-default" },
             if message.all_queued {
                 span { class: "mt-[12px] w-[20px] h-[20px] rounded-full inline-flex items-center justify-center bg-beet-leaf-surface text-beet-leaf-text",

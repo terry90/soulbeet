@@ -16,6 +16,7 @@ use crate::transfers::song_name;
 mod answer;
 mod facts;
 mod fate;
+mod press;
 mod result;
 mod same;
 mod services;
@@ -24,6 +25,7 @@ mod view;
 pub use answer::{Doubt, Help, Refusal, RefusalReason, SongAnswer};
 pub use facts::{named_quality, song_quality, SourceSort};
 pub use fate::{OnTheirWay, Unanswered};
+pub use press::{BarAction, Presses};
 pub use result::{answer_for_song, Heading, HeadingKind, PickResult, Reason, ReasonKind};
 pub use services::{services_to_ask, Asked, LeftOut};
 pub use view::{
@@ -172,6 +174,7 @@ struct OtherSource {
     ticked: HashMap<usize, String>,
     open: HashSet<String>,
     touched: bool,
+    placed: Vec<String>,
 }
 
 /// Files to ask the server for in one request: it takes those of one search only.
@@ -201,6 +204,8 @@ pub struct SourcePick {
     open: HashSet<String>,
     /// The listener opened, closed or ticked something, so nothing opens by itself any more.
     touched: bool,
+    /// From then on the sources in the order they have on the page.
+    placed: Vec<String>,
     ticked: HashSet<String>,
     sort: SourceSort,
     service: Option<String>,
@@ -313,6 +318,7 @@ impl SourcePick {
         if done {
             search.set_state(backend, SearchState::Done);
         }
+        self.place_sources();
         self.choose_first_other_source();
     }
 
@@ -457,6 +463,8 @@ impl SourcePick {
 
     pub fn set_sort(&mut self, sort: SourceSort) {
         self.sort = sort;
+        self.placed.clear();
+        self.place_sources();
     }
 
     /// Shows the sources of one service, or of every one.
@@ -488,7 +496,22 @@ impl SourcePick {
                 }
             }
             None if !self.touched => (self.open, self.touched) = (open(), true),
-            _ => {}
+            _ => return,
+        }
+        self.place_sources();
+    }
+
+    /// Whoever ticks and reads must not have the page move under them, so every source keeps the
+    /// place it has now, and those found later come below.
+    fn place_sources(&mut self) {
+        if self.touched {
+            self.placed = self.page_order().iter().map(|found| found.key()).collect();
+        }
+        let placed = (self.other.as_ref().filter(|other| other.touched))
+            .map(|other| self.other_cards(other).into_iter().map(|card| card.key));
+        let placed = placed.map(Iterator::collect);
+        if let (Some(other), Some(placed)) = (&mut self.other, placed) {
+            other.placed = placed;
         }
     }
 
@@ -721,6 +744,7 @@ impl SourcePick {
             ticked: HashMap::new(),
             open: HashSet::new(),
             touched: false,
+            placed: Vec::new(),
         });
         self.choose_first_other_source();
         !self.songs_found_nowhere().is_empty() && !self.elsewhere.is_running()
@@ -850,6 +874,13 @@ impl SourcePick {
         found
     }
 
+    /// The sources of the page, whether they are shown or not.
+    fn page_order(&self) -> Vec<&Found> {
+        let mut found = self.in_order(&self.page.found, self.sort);
+        found.sort_by_cached_key(|found| place_in(&self.placed, &found.key()));
+        found
+    }
+
     // The page
 
     /// What a new search is for.
@@ -950,7 +981,7 @@ impl SourcePick {
             .first())
         .filter(|_| self.page.found.len() > 1)
         .map(|found| found.key());
-        let shown = (self.in_order(&self.page.found, self.sort).into_iter()).filter(|found| {
+        let shown = self.page_order().into_iter().filter(|found| {
             (self.service.as_deref()).is_none_or(|only| facts::backend_id(&found.group) == only)
         });
         let mut cards: Vec<PickCard> = Vec::new();
@@ -1006,7 +1037,10 @@ impl SourcePick {
                 cards.push(card);
             }
         }
-        cards.sort_by_key(|card| std::cmp::Reverse(card.songs.len()));
+        cards.sort_by_cached_key(|card| {
+            let place = place_in(&other.placed, &card.key);
+            (place, std::cmp::Reverse(card.songs.len()))
+        });
         for (at, card) in cards.iter_mut().enumerate() {
             card.expected = None;
             card.bytes = card.songs.iter().filter_map(|song| song.bytes).sum();
@@ -1130,6 +1164,11 @@ impl Try {
             heard: false,
         }
     }
+}
+
+/// Those that have no place yet come after all others.
+fn place_in(placed: &[String], card: &str) -> usize {
+    (placed.iter().position(|known| known == card)).unwrap_or(placed.len())
 }
 
 /// What one file is known by on the whole page.

@@ -1,5 +1,6 @@
 package org.soulbeet.app
 
+import org.soulbeet.core.FfiPickAction
 import org.soulbeet.core.FfiPickAll
 import org.soulbeet.core.FfiPickBar
 import org.soulbeet.core.FfiPickCard
@@ -36,6 +37,8 @@ internal class FakeSourcePick(
     private var now: FfiPickView = pickView(),
 ) : SourcePickHandle(NoPointer) {
     val asked = mutableListOf<String>()
+    /** The song that opened the choice of another source. */
+    var opener = "Rust and Salt"
     var isClosed = false
         private set
 
@@ -49,11 +52,21 @@ internal class FakeSourcePick(
         listener?.onAnswered(queued)
     }
 
+    /** Every press on the bar, and whether the next ones count. */
+    val presses = mutableListOf<FfiPickAction>()
+    var takesPresses = true
+
     private fun ask(what: String) {
         asked += what
     }
 
     override fun view() = now
+    override fun openedAgain() = ask("opened again")
+    override fun takesPress(action: FfiPickAction): Boolean {
+        presses += action
+        return takesPresses
+    }
+
     override fun toggleCard(card: String) = ask("card $card")
     override fun toggleSong(song: String) = ask("song $song")
     override fun toggleAll(card: String) = ask("all $card")
@@ -66,7 +79,7 @@ internal class FakeSourcePick(
     override fun chooseOtherSource() = ask("other")
     override fun leaveOtherSource(): String? {
         ask("leave")
-        return "Rust and Salt"
+        return opener
     }
 
     override fun close() {

@@ -11,7 +11,8 @@ use shared::download::{
 };
 use shared::failure::Failure;
 use shared::source_pick::{
-    services_to_ask, PickBar, PickView, SearchFor, SendRequest, SourcePick, SourceSort, Unanswered,
+    services_to_ask, BarAction, PickBar, PickView, Presses, SearchFor, SendRequest, SourcePick,
+    SourceSort, Unanswered,
 };
 
 use super::{focus, words, PickNotice};
@@ -19,8 +20,6 @@ use crate::i18n::active_translator;
 use crate::sleep_ms;
 
 const POLL_MS: u32 = 350;
-/// Another source is ticked when its page opens. The second tap of a double tap must not send it.
-const SEEN_AFTER_MS: i64 = 400;
 
 pub type Pending<T> = Pin<Box<dyn Future<Output = T>>>;
 
@@ -88,11 +87,9 @@ pub struct PickHandle {
     rounds: Signal<u64>,
     /// How many views show the open page. Another section can be in front of it.
     views: CopyValue<usize>,
-    /// From when on the main button sends what its page shows.
-    seen_at_ms: CopyValue<i64>,
+    presses: CopyValue<Presses>,
     now_ms: Signal<i64>,
     watching: CopyValue<bool>,
-    bar_height: Signal<f64>,
     /// The change of the transfers that was looked at last, none when there is a song to look for.
     looked_at: CopyValue<Option<u64>>,
     /// Stays open once everything is queued.
@@ -132,10 +129,9 @@ pub fn use_source_pick(
         open: use_signal(|| None),
         rounds: use_signal(|| 0),
         views: use_hook(|| CopyValue::new(0)),
-        seen_at_ms: use_hook(|| CopyValue::new(0)),
+        presses: use_hook(|| CopyValue::new(Presses::default())),
         now_ms: use_signal(clock),
         watching: use_hook(|| CopyValue::new(false)),
-        bar_height: use_signal(|| 0.0),
         looked_at: use_hook(|| CopyValue::new(None)),
         stays,
         beside: use_hook(|| CopyValue::new(Vec::new())),
@@ -180,26 +176,23 @@ impl PickHandle {
         self.of_open(|page| page.pick.view(now))
     }
 
-    /// How much of the lower edge the bar covers, in px.
-    pub fn bar_height(&self) -> f64 {
-        (self.bar_height)()
-    }
-
-    /// Also told when the bar goes, which can be later than all of this.
-    pub(super) fn set_bar_height(&self, height: f64) {
-        let mut bar_height = self.bar_height;
-        if bar_height.try_peek().is_ok_and(|known| *known != height) {
-            bar_height.set(height);
-        }
-    }
-
     pub(super) fn answers(&self) -> u64 {
         self.of_open(|page| page.answers).unwrap_or(0)
     }
 
+    /// What a message said of the page is on the page itself.
     pub(super) fn came_into_sight(&self) {
         let mut views = self.views;
         *views.write() += 1;
+        self.take_message_back();
+    }
+
+    fn take_message_back(&self) {
+        let open = *self.open.peek();
+        let pages = self.pages.peek();
+        if let Some(page) = pages.iter().find(|page| Some(page.round) == open) {
+            self.notice.clear_of(&page.query);
+        }
     }
 
     pub(super) fn went_out_of_sight(&self) {
@@ -281,6 +274,7 @@ impl PickHandle {
         let (mut now_ms, mut open) = (self.now_ms, self.open);
         now_ms.set(clock());
         open.set(Some(round));
+        self.take_message_back();
         self.watch();
     }
 
@@ -525,10 +519,14 @@ impl PickHandle {
 
     // Sending
 
+    /// Whether a press on the bar counts. Told of every one, also where the button is locked.
+    pub(super) fn takes_press(&self, action: BarAction) -> bool {
+        let mut presses = self.presses;
+        let takes = presses.write().takes(action, clock());
+        takes
+    }
+
     pub(super) fn download(&self) {
-        if clock() < *self.seen_at_ms.peek() {
-            return;
-        }
         self.send(|pick, now, listed| pick.send_ticked(now, listed));
     }
 
@@ -704,8 +702,6 @@ impl PickHandle {
         let Some(round) = *self.open.peek() else {
             return;
         };
-        let mut seen_at_ms = self.seen_at_ms;
-        seen_at_ms.set(clock() + SEEN_AFTER_MS);
         let must_search = self.on_page(|pick| {
             let must_search = pick.choose_other_source();
             if must_search {

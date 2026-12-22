@@ -48,6 +48,8 @@ class SourcePicksTest {
         picks.open(core, driftwood)
         assertEquals(1, pages.size)
         assertEquals(ticked, picks.shown.value?.view)
+        // One of its songs may have failed since.
+        assertEquals(listOf("opened again"), pages[0].asked)
     }
 
     @Test
@@ -92,6 +94,9 @@ class SourcePicksTest {
         runCurrent()
         assertTrue(picks.notice.value is PickNotice.Missing)
         assertNull(picks.shown.value)
+        // Another page does not say it.
+        picks.open(core, glass)
+        assertTrue(picks.notice.value is PickNotice.Missing)
         picks.open(core, driftwood)
         assertEquals(oneNotShared, picks.shown.value?.view)
         assertNull(picks.notice.value)
@@ -118,6 +123,21 @@ class SourcePicksTest {
             picks.clear()
             pages.clear()
         }
+    }
+
+    @Test
+    fun `a page another one sent the last song of shows it, and stays`() = test { picks ->
+        picks.open(core, driftwood)
+        pages[0].answers(oneNotShared)
+        runCurrent()
+        picks.open(core, glass)
+        val done = pickView(listOf(pickCard(songs = pickSongs(FfiPickSongState.QUEUED))), hasOpenSongs = true)
+        pages[0].shows(done)
+        runCurrent()
+        assertEquals(glass, picks.shown.value?.of)
+        assertNull(picks.notice.value)
+        picks.open(core, driftwood)
+        assertEquals(done, picks.shown.value?.view)
     }
 
     @Test

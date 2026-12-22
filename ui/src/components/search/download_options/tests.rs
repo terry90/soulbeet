@@ -9,7 +9,7 @@ use shared::download::{
 };
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::metadata::Track;
-use shared::source_pick::{SendRequest, SourceSort, Unanswered};
+use shared::source_pick::{BarAction, SendRequest, SourceSort, Unanswered};
 
 use super::controller::AHEAD_MS;
 use super::*;
@@ -437,13 +437,21 @@ async fn a_song_no_longer_shared_is_sent_from_another_source() {
     assert_eq!(bar(&dom)[0], "2 queued, 1 needs a source");
     assert_eq!(sent(), []);
 
+    let takes = |dom: &mut VirtualDom, action, ms| {
+        AHEAD_MS.set(ms);
+        with_pick(dom, |pick| pick.takes_press(action))
+    };
+    assert!(takes(&mut dom, BarAction::OtherSource, 10_000));
+    assert!(
+        !takes(&mut dom, BarAction::Download, 10_450),
+        "a double tap"
+    );
+    assert!(!takes(&mut dom, BarAction::Download, 10_900));
+    assert!(takes(&mut dom, BarAction::Download, 11_450));
     with_pick(&mut dom, |pick| {
         pick.choose_other_source();
         pick.download();
     });
-    assert_eq!(sent(), [], "the second tap of a double tap");
-    AHEAD_MS.set(500);
-    with_pick(&mut dom, |pick| pick.download());
     let one = files("driftwood-codes", &["Rust and Salt"]);
     assert_eq!(sent(), [("in archive".to_string(), one)]);
     answer(&mut dom, Ok(vec![EnqueueStatus::Enqueued]));
@@ -947,6 +955,56 @@ async fn a_direct_search_and_an_album_page_know_of_each_other() {
     assert_eq!(sent.len(), 1, "only the missing one: {sent:?}");
     answer(&mut dom, Ok(vec![EnqueueStatus::Enqueued]));
     assert_eq!((boxes(&dom), bar(&dom)), (0, vec!["Download".to_string()]));
+}
+
+#[tokio::test]
+async fn nothing_called_cancel_can_be_pressed_while_songs_are_sent() {
+    let mut dom = needs_a_source("Driftwood Codes");
+    let cancel = |dom: &VirtualDom| {
+        let page = html(dom);
+        let button = &page[page.rfind("<button").unwrap()..];
+        assert!(button.contains("Cancel"), "{button}");
+        button.contains("aria-disabled=true")
+    };
+    with_pick(&mut dom, |pick| pick.choose_other_source());
+    assert!(!cancel(&dom));
+    with_pick(&mut dom, |pick| pick.download());
+    assert!(cancel(&dom));
+    // The arrow in the head leaves.
+    with_pick(&mut dom, |pick| pick.leave_other_source());
+    assert!(html(&dom).contains("Starting…") && html(&dom).contains(r#"aria-label="Back""#));
+}
+
+#[tokio::test]
+async fn the_message_of_a_page_goes_when_the_page_comes_into_sight() {
+    let shown = || NOTICE.with(|notice| notice.borrow().unwrap());
+    let mut dom = page(false);
+    open_album(&mut dom, "Driftwood Codes");
+    with_pick(&mut dom, |pick| {
+        pick.toggle_all(SOULSEEK_CARD);
+        pick.download();
+    });
+    put_in_front(&mut dom, false);
+    let queued = EnqueueStatus::Enqueued;
+    answer(&mut dom, Ok(vec![queued.clone(), not_shared(), queued]));
+    assert!(dom.in_scope(ScopeId::ROOT, || shown().message()).is_some());
+    put_in_front(&mut dom, true);
+    assert_eq!(dom.in_scope(ScopeId::ROOT, || shown().message()), None);
+
+    // One of another page stays.
+    let other = PickMessage {
+        text: "Queued".into(),
+        all_queued: true,
+        detail: None,
+        transfers: true,
+        opened_for: Some(album("Another Album")),
+    };
+    dom.in_scope(ScopeId::ROOT, || shown().show(other));
+    put_in_front(&mut dom, false);
+    put_in_front(&mut dom, true);
+    assert!(dom.in_scope(ScopeId::ROOT, || shown().message()).is_some());
+    open_album(&mut dom, "Another Album");
+    assert_eq!(dom.in_scope(ScopeId::ROOT, || shown().message()), None);
 }
 
 #[tokio::test]

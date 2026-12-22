@@ -10,7 +10,7 @@ use shared::download::{
 };
 use shared::failure::Failure;
 use shared::source_pick::{
-    services_to_ask, PickView, SearchFor, SendRequest, SourcePick, Unanswered,
+    services_to_ask, BarAction, PickView, Presses, SearchFor, SendRequest, SourcePick, Unanswered,
 };
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -22,8 +22,6 @@ pub use ffi::*;
 
 const POLL: Duration = Duration::from_millis(350);
 const LOOK: Duration = Duration::from_secs(1);
-/// Another source is ticked when its page opens. The second tap of a double tap must not send it.
-const SEEN_AFTER_MS: i64 = 400;
 
 type SendAnswer = Result<Vec<QueuedDownload>, Option<Failure>>;
 
@@ -34,8 +32,7 @@ struct Page {
     among: Vec<String>,
     /// What Transfers may call the songs that were sent.
     transfers: Vec<String>,
-    /// From when on the main button sends what the page shows.
-    seen_at_ms: i64,
+    presses: Presses,
     watching: bool,
     /// There are songs to look for in Transfers that were not there the last time.
     looks_anew: bool,
@@ -110,7 +107,7 @@ impl Controller {
                 query,
                 among,
                 transfers: Vec::new(),
-                seen_at_ms: 0,
+                presses: Presses::default(),
                 watching: false,
                 looks_anew: true,
             }),
@@ -263,10 +260,14 @@ impl Controller {
 
     // Sending
 
+    /// Whether a press on the bar counts. Told of every one, also where the button is locked.
+    fn takes_press(&self, action: BarAction) -> bool {
+        let now = self.now();
+        self.page().presses.takes(action, now)
+    }
+
     fn download(self: &Arc<Self>) {
-        if self.now() >= self.page().seen_at_ms {
-            self.send(|pick, now, listed| pick.send_ticked(now, listed));
-        }
+        self.send(|pick, now, listed| pick.send_ticked(now, listed));
     }
 
     fn retry(self: &Arc<Self>) {
@@ -427,9 +428,7 @@ impl Controller {
     // Another source
 
     fn choose_other_source(self: &Arc<Self>) {
-        let seen_at_ms = self.now() + SEEN_AFTER_MS;
         let must_search = self.change(|page| {
-            page.seen_at_ms = seen_at_ms;
             let must_search = page.pick.choose_other_source();
             if must_search {
                 page.pick.search_opened(SearchFor::OtherSource);
