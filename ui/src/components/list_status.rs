@@ -6,7 +6,7 @@ use std::rc::Rc;
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
-use crate::{IconLoader, IconRefreshCw, IconX};
+use crate::IconLoader;
 
 /// Letters of a quoted word that fit into the line on a phone and on a wide window.
 const QUOTED_ON_PHONE: usize = 14;
@@ -66,8 +66,8 @@ fn shorten(word: &str, letters: usize) -> String {
     format!("{}…", start.trim_end())
 }
 
-/// One line with up to two buttons at its end. Counts and failures are spoken once they are
-/// settled, what is still under way is only shown.
+/// One line, with Retry at its end where something failed. Counts and failures are spoken once they
+/// are settled, what is still under way is only shown.
 #[component]
 pub fn ListStatus(
     /// Nothing to say keeps the line, empty.
@@ -75,19 +75,14 @@ pub fn ListStatus(
     text: ListStatusText,
     #[props(default)] tone: ListStatusTone,
     #[props(default)] on_retry: Option<EventHandler<()>>,
-    #[props(default)] on_clear: Option<EventHandler<()>>,
+    /// The place of the list says the same, and a screen reader needs to hear it once.
+    #[props(default)]
+    said_below: bool,
     /// Gets the line, which can take the focus from a button that goes away.
     #[props(default)]
     on_line: Option<EventHandler<Rc<MountedData>>>,
 ) -> Element {
-    const WORDS: &str = "h-[40px] px-[12px] rounded-full text-[13px] font-semibold whitespace-nowrap";
     let t = use_i18n();
-    let mut room = use_signal(|| f64::INFINITY);
-    let mut needed = use_signal(|| 0.0);
-    let width = |e: &Event<ResizeData>| e.get_border_box_size().map(|size| size.width);
-    // Sizes are rounded to fractions of a pixel.
-    let fits = use_memo(move || needed() <= room() + 0.5);
-
     let busy = tone == ListStatusTone::Busy;
     let color = match tone {
         ListStatusTone::Quiet => "text-beet-text-secondary",
@@ -95,11 +90,6 @@ pub fn ListStatus(
         ListStatusTone::Warning => "text-beet-gold",
     };
     let shortened = (text.full != text.wide || text.full != text.phone).then(|| text.full.clone());
-    let buttons = [
-        on_retry.map(|press| (true, t.modal_retry(), press)),
-        on_clear.map(|press| (false, t.library_clear_filter(), press)),
-    ];
-    let buttons: Vec<_> = buttons.into_iter().flatten().collect();
 
     rsx! {
         div {
@@ -111,26 +101,6 @@ pub fn ListStatus(
                     line.call(evt.data());
                 }
             },
-            onresize: move |e: Event<ResizeData>| {
-                if let Ok(width) = width(&e) {
-                    room.set(width);
-                }
-            },
-            // What the line takes with the words of its buttons, measured and never shown.
-            div { class: "absolute inset-x-0 h-0 overflow-hidden invisible", aria_hidden: "true",
-                div {
-                    class: "flex w-max pr-[8px]",
-                    onresize: move |e: Event<ResizeData>| {
-                        if let Ok(width) = width(&e) {
-                            needed.set(width);
-                        }
-                    },
-                    span { class: "whitespace-nowrap", "{text.wide}" }
-                    for (retries, word, _) in &buttons {
-                        span { key: "{retries}", class: WORDS, "{word}" }
-                    }
-                }
-            }
             if busy {
                 IconLoader { size: 16, class: "mr-[8px]" }
             }
@@ -143,33 +113,17 @@ pub fn ListStatus(
                 span { class: "hidden sm:block truncate", "{text.wide}" }
             }
             span { class: "sr-only", role: "status", aria_live: "polite",
-                if !busy {
+                if !busy && !said_below {
                     "{text.full}"
                 }
             }
-            if !buttons.is_empty() {
-                div { class: "flex shrink-0 sm:gap-[4px] ml-[8px] -mr-[14px] sm:-mr-[12px] text-beet-text-primary",
-                    for (retries, word, press) in buttons {
-                        button {
-                            key: "{retries}",
-                            r#type: "button",
-                            aria_label: word,
-                            title: word,
-                            class: "inline-flex items-center justify-center cursor-pointer rounded-full hover:bg-beet-surface-high transition-colors w-[44px] h-[44px]",
-                            class: if fits() { "sm:w-auto sm:h-[40px] sm:px-[12px]" } else { "sm:w-[40px] sm:h-[40px]" },
-                            onclick: move |_| press.call(()),
-                            span { class: if fits() { "inline-flex sm:hidden" } else { "inline-flex" },
-                                if retries {
-                                    IconRefreshCw { size: 16 }
-                                } else {
-                                    IconX { size: 16 }
-                                }
-                            }
-                            if fits() {
-                                span { class: "hidden sm:inline text-[13px] font-semibold whitespace-nowrap", "{word}" }
-                            }
-                        }
-                    }
+            if let Some(retry) = on_retry {
+                button {
+                    r#type: "button",
+                    // The word ends where the line ends.
+                    class: "shrink-0 h-[44px] sm:h-[40px] ml-[8px] -mr-[12px] px-[12px] rounded-full font-semibold whitespace-nowrap text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors",
+                    onclick: move |_| retry.call(()),
+                    {t.modal_retry()}
                 }
             }
         }
@@ -212,8 +166,10 @@ mod tests {
             }
         });
         assert!(html.contains("text-beet-gold"), "{html}");
-        assert!(html.contains("aria-label=\"Retry\""), "{html}");
-        assert!(!html.contains("Clear filter"), "{html}");
+        assert!(html.contains(">Retry</button>"), "{html}");
+        let html = render(|| rsx! { ListStatus { text: "0 matching tracks", said_below: true } });
+        assert!(html.contains("0 matching tracks</span>"), "{html}");
+        assert!(html.contains(&format!("{spoken}</span>")), "{html}");
     }
 
     #[test]

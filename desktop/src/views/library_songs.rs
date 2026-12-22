@@ -139,7 +139,8 @@ pub(super) fn LibrarySongsPanel(list: LibrarySongs) -> Element {
                     div {
                         class: "space-y-1",
                         role: "list",
-                        aria_label: if settled { t.library_tracks_aria() } else { t.library_previous_tracks_aria() },
+                        "data-song-rows": "true",
+                        aria_label: if songs.other_words() { t.library_previous_tracks_aria() } else { t.library_tracks_aria() },
                         for track in songs.songs() {
                             SongRowHere { key: "{track.id}", list, track: track.clone(), held: !settled }
                         }

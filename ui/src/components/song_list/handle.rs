@@ -7,6 +7,7 @@ use std::rc::Rc;
 use dioxus::prelude::*;
 use shared::navidrome::LibrarySongSort;
 
+use super::focus::PassingButton;
 use super::{
     merge_library_song_page, QueuePlan, SongList, SongLoad, SongQuery, SongRow, SongRun, SongSource,
 };
@@ -95,7 +96,8 @@ async fn collect<R: SongRow, F: Future<Output = Option<SongPage<R>>>>(
     Some((run, true))
 }
 
-/// The time of day where the listener is, in the form their system uses.
+/// The time of day where the listener is, in the form their system uses. Its space is one that
+/// keeps "2:32 PM" on one line.
 #[cfg(target_arch = "wasm32")]
 fn clock() -> String {
     let options = js_sys::Object::new();
@@ -108,6 +110,7 @@ fn clock() -> String {
         .ok()
         .and_then(|time| time.as_string())
         .unwrap_or_default()
+        .replace(' ', "\u{a0}")
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -121,6 +124,9 @@ pub struct SongListHandle<R: 'static> {
     typed: Signal<String>,
     field: Signal<Option<Rc<MountedData>>>,
     line: Signal<Option<Rc<MountedData>>>,
+    pub(super) focused: CopyValue<Option<PassingButton>>,
+    /// How many songs were there when more were asked for.
+    pub(super) before_more: CopyValue<usize>,
     queue_limit: usize,
     load: Callback<()>,
     load_after_pause: Callback<()>,
@@ -215,6 +221,8 @@ impl<R: SongRow> SongListHandle<R> {
     }
 
     pub fn load_more(&self) {
+        let mut before_more = self.before_more;
+        before_more.set(self.list.peek().songs().len());
         self.load_more.call(());
     }
 
@@ -265,6 +273,8 @@ pub fn use_song_list<R: SongRow, F: Future<Output = Option<SongPage<R>>> + 'stat
     let typed = use_signal(String::new);
     let field = use_signal(|| None);
     let line = use_signal(|| None);
+    let focused = use_hook(|| CopyValue::new(None));
+    let before_more = use_hook(|| CopyValue::new(0));
     let play_songs = use_callback(play);
 
     let send = use_callback(move |load: SongLoad| {
@@ -388,6 +398,8 @@ pub fn use_song_list<R: SongRow, F: Future<Output = Option<SongPage<R>>> + 'stat
         typed,
         field,
         line,
+        focused,
+        before_more,
         queue_limit: limits.queue,
         load,
         load_after_pause,
@@ -671,7 +683,8 @@ mod tests {
     #[tokio::test]
     async fn a_late_play_all_never_replaces_what_was_started_after_it() {
         let here: fn() -> Element = || rsx! { LocalPlayerProvider { Songs {} } };
-        let presses: [(&str, fn(PlayerContext)); 7] = [
+        type Press = fn(PlayerContext);
+        let presses: [(&str, Press); 7] = [
             ("a song", |p| p.play_track(PlayerTrack::default())),
             ("an album", |p| p.play_queue(vec![PlayerTrack::default()], 0)),
             ("a mix", |p| p.play_queue_shuffled(vec![PlayerTrack::default()])),

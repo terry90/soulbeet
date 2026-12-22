@@ -294,6 +294,22 @@ impl<R: SongRow> SongList<R> {
         self.retrying
     }
 
+    /// There is a Retry button, in the line or in the place of the songs.
+    pub fn offers_retry(&self) -> bool {
+        self.failure.is_some() || (self.retrying && self.songs().is_empty())
+    }
+
+    /// The songs can be asked for.
+    pub fn online(&self) -> bool {
+        self.online
+    }
+
+    /// The shown songs were found for other words than those in the filter.
+    pub fn other_words(&self) -> bool {
+        self.shown_query()
+            .is_some_and(|shown| shown.text != self.query.text)
+    }
+
     /// Play All (`false`) or Shuffle (`true`) is collecting songs.
     pub fn preparing(&self) -> Option<bool> {
         self.preparing.map(|(_, shuffle)| shuffle)
