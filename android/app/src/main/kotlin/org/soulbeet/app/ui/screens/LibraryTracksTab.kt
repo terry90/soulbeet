@@ -159,7 +159,7 @@ private fun TracksStatus(state: AppUiState, ready: Boolean, actions: LibraryTrac
         )
         state.libraryTracksSettled && status.failed -> {
             val context = LocalContext.current
-            val time = DateFormat.getTimeFormat(context).format(Date(status.updatedAtMs))
+            val time = DateFormat.getTimeFormat(context).format(Date(status.syncedAtMs ?: 0L))
             ListStatus(
                 text = ListStatusText(stringResource(R.string.library_refresh_failed, time)),
                 tone = ListStatusTone.WARNING,

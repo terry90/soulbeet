@@ -1159,7 +1159,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         coreProvider = { coreClientProvider() },
         state = _uiState,
         play = ::playLibraryTracks,
+        sync = { triggerManualSync(aboveTracks = true) },
     )
+
+    /** Every start passes here, on this phone or on a device it controls. */
+    private val musicChosen: () -> Unit = { libraryTracks.dropQueue() }
     internal val discoveryMixEditor = DiscoveryMixEditor(
         viewModelScope,
         dispatcher = { ioDispatcher },
@@ -1362,6 +1366,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
+        mediaBridge.onMusicChosen = musicChosen
         mediaBridge.connect()
         viewModelScope.launch {
             val offline = SoulbeetMediaRepository.shared.playbackState.map { it.offlineOnly }.distinctUntilChanged()
@@ -1583,7 +1588,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             connectController.events.collect { event ->
                 when (event) {
-                    is ConnectControllerEvent.SyncCompleted -> refreshLibrarySnapshot()
+                    is ConnectControllerEvent.SyncCompleted -> {
+                        libraryTracks.synced()
+                        refreshLibrarySnapshot()
+                    }
                     is ConnectControllerEvent.OutboxDrained -> refreshOutboxAndCacheStats()
                     is ConnectControllerEvent.TransferImported -> onTransferImportedDebounced(event.title)
                     is ConnectControllerEvent.RevisionsSync -> onRevisionsSync(event.serverEpoch, event.revisions)
@@ -1794,6 +1802,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         remotePositionTickerJob = null
         undoController.flushAsync()
         SoulbeetMediaRepository.shared.setRemoteControlling(false)
+        if (mediaBridge.onMusicChosen === musicChosen) mediaBridge.onMusicChosen = null
         // Keep SoulbeetApplication's Connect listener & MediaControllerBridge alive in the background!
         // Only tear down when MainViewModel created standalone instances (e.g. unit tests).
         if (ownsMediaAndConnect) {
@@ -2305,6 +2314,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleOfflineOnly(): Job {
+        musicChosen()
         val next = !_uiState.value.config.offlineOnly
         val previousJob = offlineToggleJob
         previousJob?.cancel()
@@ -4430,7 +4440,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun triggerManualSync(forceFull: Boolean = false) {
+    /** [aboveTracks] says a failure in the line above the Tracks list, where it was asked for. */
+    fun triggerManualSync(forceFull: Boolean = false, aboveTracks: Boolean = false) {
         if (_uiState.value.isSyncing || manualSyncJob?.isActive == true) return
         val session = sessionGen.get()
         manualSyncJob = viewModelScope.launch {
@@ -4458,6 +4469,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     SoulbeetWorkScheduler.syncLibrary(appContext, core, forceFull)
                 }
                 if (sessionGen.get() != session) return@launch
+                libraryTracks.synced()
                 reconcileLocaleFromCore(core, localeGenBefore)
                 refreshLibrarySnapshot()
                 refreshResume()
@@ -4469,10 +4481,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (err: Exception) {
                 if (sessionGen.get() == session) {
                     android.util.Log.w("SoulbeetSync", "Library refresh failed (${err.javaClass.simpleName})")
-                    showNotice(
-                        LocalizedContext.wrapSaved(appContext).getString(R.string.android_library_refresh_failed),
-                        isError = true,
-                    )
+                    val said = libraryTracks.syncFailed() && aboveTracks
+                    if (!said) {
+                        showNotice(
+                            LocalizedContext.wrapSaved(appContext).getString(R.string.android_library_refresh_failed),
+                            isError = true,
+                        )
+                    }
                 }
             } finally {
                 if (sessionGen.get() == session) _uiState.update { it.copy(isSyncing = false) }
@@ -5351,7 +5366,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         startPositionMs: Long = 0,
     ) {
         if (tracks.isEmpty()) return
-        libraryTracks.dropQueue()
         if (_uiState.value.isRemoteControlling && sendRemoteLoadQueue(
                 songIds = tracks.map { it.id },
                 startIndex = startIndex.coerceIn(0, tracks.lastIndex),
@@ -5468,6 +5482,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val targetId = _controlledDeviceId.value
         if (targetId != null && _uiState.value.isRemoteControlling) {
+            musicChosen()
             viewModelScope.launch {
                 val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
                 val songIds = withContext(Dispatchers.IO) {
@@ -8544,20 +8559,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         if (!state.libraryTracksSettled) return
         val index = state.libraryTracks.indexOfFirst { it.id == trackId }
-        val label = appContext.getString(R.string.android_library_cat_tracks)
+        val label = LocalizedContext.wrapSaved(appContext).getString(R.string.android_library_cat_tracks)
         if (index >= 0) playQueue(state.libraryTracks, startIndex = index, sourceLabel = label)
     }
 
     private fun playLibraryTracks(tracks: List<FfiTrack>, queue: LibraryTracksQueue, cutShort: Boolean) {
+        val context = LocalizedContext.wrapSaved(appContext)
         if (cutShort) {
-            val count = NumberFormat.getIntegerInstance().format(tracks.size)
-            showNotice(appContext.resources.getQuantityString(R.plurals.library_queue_cut_short, tracks.size, count))
+            val count = NumberFormat.getIntegerInstance(context.resources.configuration.locales[0]).format(tracks.size)
+            showNotice(context.resources.getQuantityString(R.plurals.library_queue_cut_short, tracks.size, count))
         }
         val shuffle = queue == LibraryTracksQueue.SHUFFLE
         playQueue(
             tracks = tracks,
             startIndex = if (shuffle) tracks.indices.random() else 0,
-            sourceLabel = appContext.getString(R.string.android_library_cat_tracks),
+            sourceLabel = context.getString(R.string.android_library_cat_tracks),
             shuffle = if (shuffle) true else null,
         )
     }
@@ -9523,6 +9539,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ): Boolean {
         val targetId = targetOverride ?: _controlledDeviceId.value ?: return false
         if (targetOverride == null && !_uiState.value.isRemoteControlling) return false
+        when (command) {
+            FfiConnectCommand.Play,
+            FfiConnectCommand.TogglePlay,
+            FfiConnectCommand.Next,
+            FfiConnectCommand.Previous,
+            is FfiConnectCommand.JumpToQueueIndex,
+            -> musicChosen()
+            else -> Unit
+        }
         val deviceName = _uiState.value.connectState?.devices
             ?.firstOrNull { it.deviceId == targetId }?.name ?: "remote device"
         viewModelScope.launch(Dispatchers.IO) {
@@ -9556,6 +9581,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (songIds.isEmpty()) return false
         val targetId = targetOverride ?: _controlledDeviceId.value ?: return false
         if (targetOverride == null && !_uiState.value.isRemoteControlling) return false
+        // An album or a playlist was chosen when it was pressed, before its songs were looked up.
+        if (targetOverride == null) musicChosen()
         val safeIdx = startIndex.coerceIn(0, songIds.lastIndex)
         val deviceName = _uiState.value.connectState?.devices
             ?.firstOrNull { it.deviceId == targetId }?.name ?: "remote device"

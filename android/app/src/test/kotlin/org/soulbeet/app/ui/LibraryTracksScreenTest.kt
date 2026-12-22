@@ -69,7 +69,7 @@ class LibraryTracksScreenTest {
     ).answered()
 
     private fun AppUiState.answered() = copy(
-        libraryTracksStatus = LibraryTracksStatus(shown = libraryTracksQuery, updatedAtMs = at1432),
+        libraryTracksStatus = LibraryTracksStatus(shown = libraryTracksQuery, syncedAtMs = at1432),
     )
 
     private fun AppUiState.pending() =

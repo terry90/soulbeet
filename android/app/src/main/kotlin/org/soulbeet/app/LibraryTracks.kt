@@ -1,5 +1,6 @@
 package org.soulbeet.app
 
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -33,7 +34,10 @@ enum class LibraryTracksQueue { PLAY_ALL, SHUFFLE }
 /** Which question the shown tracks answer, and what is under way for the next answer. */
 data class LibraryTracksStatus(
     val shown: LibraryTracksQuery? = null,
-    val updatedAtMs: Long = 0L,
+    /** The last answer of the server, if there was one since the app started. */
+    val syncedAtMs: Long? = null,
+    /** Pull down asked the server and got no answer. */
+    val syncFailed: Boolean = false,
     val loading: Boolean = false,
     val loadingMore: Boolean = false,
     /** The last try for the current question, or for the shown tracks again, got no answer. */
@@ -42,6 +46,8 @@ data class LibraryTracksStatus(
     val retrying: Boolean = false,
     val moreFailed: Boolean = false,
     val preparing: LibraryTracksQueue? = null,
+    /** The last change of the library that the shown tracks know of. */
+    val change: Long = 0L,
 )
 
 val AppUiState.libraryTracksQuery: LibraryTracksQuery
@@ -62,6 +68,7 @@ val AppUiState.libraryTracksSettled: Boolean
 /** The tracks shown so far, read again from the start. [run] is null when that failed. */
 internal class LibraryTracksReread(
     val generation: Long,
+    val change: Long,
     val query: LibraryTracksQuery,
     val run: LibraryTracksRun?,
 )
@@ -75,6 +82,7 @@ internal class LibraryTracksController(
     private val coreProvider: () -> CoreClient?,
     private val state: MutableStateFlow<AppUiState>,
     private val play: (tracks: List<FfiTrack>, queue: LibraryTracksQueue, cutShort: Boolean) -> Unit,
+    private val sync: () -> Unit,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     private var loadJob: Job? = null
@@ -84,11 +92,12 @@ internal class LibraryTracksController(
     /** Read by a refresh on another thread. */
     @Volatile
     private var generation = 0L
+    private val changes = AtomicLong()
 
     /** The list came on screen. */
     fun open() {
         val shown = state.value
-        if (!shown.libraryTracksSettled && !shown.libraryTracksStatus.loading) load()
+        if (shown.libraryTracksSettled) catchUp() else if (!shown.libraryTracksStatus.loading) load()
     }
 
     fun type(text: String) = ask(if (text.isBlank()) 0L else TYPING_PAUSE_MS) {
@@ -116,19 +125,33 @@ internal class LibraryTracksController(
 
     fun retry() {
         val shown = state.value
-        if (shown.libraryTracksStatus.loading) return
+        val status = shown.libraryTracksStatus
+        if (status.loading) return
         if (!shown.libraryTracksSettled) {
             load()
             update { it.copy(retrying = it.loading) }
             return
         }
-        update { it.copy(failed = false) }
-        loadJob?.cancel()
-        loadJob = scope.launch {
-            val core = coreProvider()
-            val reread = core?.let { reread(it) } ?: failedReread()
-            state.update { apply(it, reread) }
+        if (status.syncFailed) {
+            update { it.copy(failed = false, syncFailed = false) }
+            // Its answer brings the tracks again.
+            sync()
+            return
         }
+        update { it.copy(failed = false, loadingMore = false) }
+        readAgain()
+    }
+
+    /** The server answered. */
+    fun synced() = update { it.copy(syncedAtMs = now(), syncFailed = false) }
+
+    /** The server did not answer. True when the line above the tracks says so. */
+    fun syncFailed(): Boolean {
+        state.update { state ->
+            val quiet = state.libraryTracksSettled && !state.libraryTracksStatus.loading
+            if (quiet) state.withTracksStatus { it.copy(syncFailed = true) } else state
+        }
+        return state.value.libraryTracksStatus.syncFailed
     }
 
     /** The question changed from outside, as Offline Only does. */
@@ -158,13 +181,14 @@ internal class LibraryTracksController(
                     libraryTracksHasMore = page.tracks.isNotEmpty() && nextOffset < total,
                 ).withTracksStatus { it.copy(loadingMore = false) }
             }
+            catchUp()
         }
     }
 
     fun play(queue: LibraryTracksQueue) {
         val shown = state.value
         if (!shown.libraryTracksSettled || shown.libraryTracks.isEmpty()) return
-        dropQueue()
+        if (shown.libraryTracksStatus.preparing != null) return
         if (!shown.libraryTracksHasMore) {
             play(shown.libraryTracks, queue, false)
             return
@@ -176,7 +200,8 @@ internal class LibraryTracksController(
             queueJob = null
             update { it.copy(preparing = null) }
             val current = state.value
-            // It was meant for the device that played when it was pressed.
+            // It was meant for this question, and for the device that played when it was pressed.
+            if (current.libraryTracksQuery != query) return@launch
             if (current.controlledDeviceId != shown.controlledDeviceId) return@launch
             play(run?.tracks?.takeIf { it.isNotEmpty() } ?: current.libraryTracks, queue, run == null)
         }
@@ -199,27 +224,46 @@ internal class LibraryTracksController(
 
     /**
      * Reads the tracks shown so far again after the library changed, or the first ones if there are
-     * none. Null while another request brings them anyway.
+     * none. Null while another request is under way, which is followed by [catchUp].
      */
     suspend fun reread(core: CoreClient): LibraryTracksReread? {
         val shown = state.value
         val status = shown.libraryTracksStatus
         val wanted = shown.libraryCategory == LibraryCategory.TRACKS || shown.libraryTracks.isNotEmpty()
-        if (!wanted || status.loading || status.loadingMore) return null
+        val change = changes.incrementAndGet()
+        return if (!wanted || status.loading || status.loadingMore) null else rereadOf(shown, change) { core }
+    }
+
+    private suspend fun rereadOf(shown: AppUiState, change: Long, core: () -> CoreClient?): LibraryTracksReread {
         val query = shown.libraryTracksQuery
         val asked = generation
         val count = if (shown.libraryTracksSettled) shown.libraryTracksNextOffset else 0
-        val run = attempt { core.run(query, count.coerceIn(PAGE_SIZE, MAX_REREAD)) }
-        return LibraryTracksReread(asked, query, run)
+        val run = core()?.let { attempt { it.run(query, count.coerceIn(PAGE_SIZE, MAX_REREAD)) } }
+        return LibraryTracksReread(asked, change, query, run)
     }
 
-    /** Takes [reread] unless a newer request was started or something else was asked for since. */
+    /** Takes [reread] unless something newer was asked for or read since. */
     fun apply(state: AppUiState, reread: LibraryTracksReread?): AppUiState {
         if (reread == null || reread.generation != generation) return state
-        return if (reread.query == state.libraryTracksQuery) state.withRun(reread.query, reread.run) else state
+        if (reread.query != state.libraryTracksQuery || reread.change < state.libraryTracksStatus.change) return state
+        return state.withRun(reread.query, reread.run, reread.change)
     }
 
-    private fun failedReread() = LibraryTracksReread(generation, state.value.libraryTracksQuery, null)
+    /** The library changed while its tracks could not be read again. */
+    private fun catchUp() {
+        val shown = state.value
+        val status = shown.libraryTracksStatus
+        val free = shown.libraryTracksSettled && !status.loading && !status.loadingMore && !status.failed
+        if (free && status.change != changes.get()) readAgain()
+    }
+
+    private fun readAgain() {
+        loadJob?.cancel()
+        loadJob = scope.launch {
+            val reread = rereadOf(state.value, changes.get(), coreProvider)
+            state.update { apply(it, reread) }
+        }
+    }
 
     private fun ask(pauseMs: Long = 0L, change: (AppUiState) -> AppUiState) {
         val before = state.value.libraryTracksQuery
@@ -239,23 +283,29 @@ internal class LibraryTracksController(
                 loading = !settled,
                 loadingMore = false,
                 failed = false,
+                syncFailed = false,
                 retrying = false,
                 moreFailed = false,
             )
         }
-        if (settled) return
+        if (settled) {
+            catchUp()
+            return
+        }
         val query = state.value.libraryTracksQuery
         pausing = pauseMs > 0
         loadJob = scope.launch {
             delay(pauseMs)
             pausing = false
             if (coreProvider() == null) state.update { it.copy(libraryOpenFailed = true) }
+            val change = changes.get()
             val run = answer { it.run(query, PAGE_SIZE) }
-            state.update { it.withRun(query, run) }
+            state.update { it.withRun(query, run, change) }
+            catchUp()
         }
     }
 
-    private fun AppUiState.withRun(query: LibraryTracksQuery, run: LibraryTracksRun?): AppUiState {
+    private fun AppUiState.withRun(query: LibraryTracksQuery, run: LibraryTracksRun?, change: Long): AppUiState {
         if (run == null) return withTracksStatus { it.copy(loading = false, failed = true, retrying = false) }
         return copy(
             libraryTracks = run.tracks,
@@ -263,7 +313,13 @@ internal class LibraryTracksController(
             libraryTracksNextOffset = run.nextOffset,
             libraryTracksHasMore = run.tracks.isNotEmpty() && run.nextOffset < run.total,
         ).withTracksStatus {
-            LibraryTracksStatus(shown = query, updatedAtMs = now(), preparing = it.preparing)
+            LibraryTracksStatus(
+                shown = query,
+                syncedAtMs = it.syncedAtMs,
+                syncFailed = it.syncFailed,
+                preparing = it.preparing,
+                change = change,
+            )
         }
     }
 
