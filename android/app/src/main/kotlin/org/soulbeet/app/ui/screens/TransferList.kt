@@ -211,6 +211,10 @@ internal fun TransferList(
     val focused = remember { FocusedMiss() }
     val misses = groups.filter { it.section == FfiTransferSection.NEEDS_ATTENTION }
     val left = focused.groupId?.takeIf { id -> misses.none { it.groupId == id } }
+    val held = heldSpots(groups, state.openAlbums) { group, song ->
+        val told = RowTold(group, state.refusals)
+        if (song == null) told.refusal != null || (told.looksHere && told.isLookTold) else told.isToldOf(song)
+    }
     val headingNext = left?.let { id -> (misses.firstOrNull() ?: groups.find { it.groupId == id })?.section }
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val listWidth = maxWidth
@@ -225,6 +229,7 @@ internal fun TransferList(
                         missing = rows.sumOf { it.value.check?.missing?.toInt() ?: 0 },
                         takesFocus = section == headingNext,
                         onClearHistory = actions.clearHistory,
+                        modifier = Modifier.passedOver(Spot.Heading(section) in held),
                     )
                     // Rows with a button stand by themselves, the others share a card. A shared card is
                     // told apart by its place among them, so it stays when its first row goes.
@@ -253,6 +258,7 @@ internal fun TransferList(
                                                 group = group,
                                                 state = state,
                                                 listWidth = listWidth,
+                                                held = held,
                                                 actions = actions,
                                                 modifier = Modifier
                                                     .focusRequester(focus)
@@ -294,6 +300,7 @@ private fun SectionHeading(
     missing: Int,
     takesFocus: Boolean,
     onClearHistory: () -> Unit,
+    modifier: Modifier,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -318,7 +325,7 @@ private fun SectionHeading(
     var turn by remember { mutableStateOf(FocusTurn.NONE) }
     if (takesFocus && turn == FocusTurn.NONE) turn = FocusTurn.NEXT
     LaunchedEffect(turn) { if (turn == FocusTurn.NEXT) focus.requestFocus() }
-    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(7.dp)) {
         // What does not fit beside the heading goes under it.
         FlowRow(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -413,12 +420,45 @@ private fun face(action: FfiTransferAction): ActionFace = when (action) {
         ActionFace(R.string.downloads_discard_files, Icons.Outlined.DeleteOutline, R.string.downloads_discard_files_hint)
 }
 
+/** What a card says of what was asked of it last. */
+private class RowTold(group: FfiTransferGroup, refusals: Map<String, TransferRefusal>) {
+    private val all = TransferRefusal.allOf(group, refusals)
+
+    /** Whether its own button looks for the songs that miss. */
+    val looksHere = group.main == FfiTransferAction.CHECK_LIBRARY
+    private val check = group.check?.takeIf { it.offer == FfiCheckOffer.READY }
+
+    /** Why the last look for them was refused, or else how it ended. */
+    val lookRefusal = check?.let { all.values.find { it.asked == TransferRequest.CHECK_LIBRARY } }
+    val lookEnd = check?.ended
+    val isLookTold = lookRefusal != null || lookEnd != null
+
+    /** Why something else was refused. */
+    val refusal = all.entries.find { (item, refusal) ->
+        when (refusal.asked) {
+            TransferRequest.IMPORT -> item == group.keptItem
+            else -> refusal.asked != TransferRequest.CHECK_LIBRARY
+        }
+    }?.value
+
+    /** Why what was asked of the song itself was refused. */
+    fun refusalOf(song: FfiTransferItem) = all[song.item]?.takeIf { it != refusal }
+
+    /** How the look went stands where it was asked for: under the button, or under each song it is about. */
+    fun isToldOf(song: FfiTransferItem): Boolean = when {
+        song.menu.isEmpty() -> false
+        song.state == FfiTransferState.NEEDS_ATTENTION -> !looksHere && isLookTold
+        else -> refusalOf(song) != null
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TransferRow(
     group: FfiTransferGroup,
     state: TransferListState,
     listWidth: Dp,
+    held: Set<Spot>,
     actions: TransferListActions,
     modifier: Modifier,
 ) {
@@ -445,19 +485,9 @@ private fun TransferRow(
     }
     val stoppable = group.items.filter { it.canCancel }
     val isStopping = stoppable.isNotEmpty() && stoppable.all { it.item in state.stopping }
-    val refusals = TransferRefusal.allOf(group, state.refusals)
-    val looksHere = group.main == FfiTransferAction.CHECK_LIBRARY
-    // How the last look for the missing songs went stands where it was asked for.
-    val looked = group.check?.takeIf { it.offer == FfiCheckOffer.READY }?.let { check ->
-        val refused = refusals.values.find { it.asked == TransferRequest.CHECK_LIBRARY }
-        refused?.let { RowNotice(it.reason) } ?: check.ended?.let { lookNotice(it) }
-    }
-    val refusal = refusals.entries.find { (item, refusal) ->
-        when (refusal.asked) {
-            TransferRequest.IMPORT -> item == group.keptItem
-            else -> refusal.asked != TransferRequest.CHECK_LIBRARY
-        }
-    }?.value
+    val told = RowTold(group, state.refusals)
+    val looked = told.lookRefusal?.let { RowNotice(it.reason) } ?: told.lookEnd?.let { lookNotice(it) }
+    val refusal = told.refusal
     // Why an import was refused stands beside the buttons that asked for it.
     val isBeside = choices != null && refusal?.asked == TransferRequest.IMPORT
     val button: (@Composable (Modifier) -> Unit)? = group.main?.let { action ->
@@ -476,7 +506,8 @@ private fun TransferRow(
         }
     }
 
-    Column(modifier.fillMaxWidth()) {
+    val isHeld = Spot.Row(group.groupId) in held
+    Column(modifier.fillMaxWidth().passedOver(isHeld)) {
         Column(Modifier.padding(horizontal = margin, vertical = 14.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -579,8 +610,9 @@ private fun TransferRow(
                 RowMenu(
                     title = group.title,
                     menu = group.menu.filter { it != main },
-                    held = if (isStopping) FfiTransferAction.STOP_DOWNLOADS else null,
+                    sent = if (isStopping) FfiTransferAction.STOP_DOWNLOADS else null,
                     margin = margin,
+                    isHeld = isHeld,
                 ) { actions.start(it, group) }
             }
             if (!isWide && button != null) {
@@ -590,7 +622,7 @@ private fun TransferRow(
             // In a wide row it starts where the text does.
             val below = Modifier.padding(start = if (isWide) 56.dp else 0.dp, top = 10.dp)
             if (refusal != null && !isBeside) TransferReason(refusal.reason, below)
-            if (looksHere) looked?.let { TransferReason(it.text, below, isQuiet = it.isQuiet) }
+            if (told.looksHere) looked?.let { TransferReason(it.text, below, isQuiet = it.isQuiet) }
         }
         if (matchPicker != null && choices != null) {
             HorizontalDivider(color = colors.borderSubtle)
@@ -607,14 +639,15 @@ private fun TransferRow(
                 group.items.forEach { item ->
                     val isMissing = item.state == FfiTransferState.NEEDS_ATTENTION
                     SongRow(
+                        isHeld = isHeld || Spot.Song(item.item) in held,
                         item = item,
                         width = rowWidth,
                         margin = margin,
                         isStopping = item.item in state.stopping,
                         notice = when {
-                            item.menu.isEmpty() -> null
+                            !told.isToldOf(item) -> null
                             isMissing -> looked
-                            else -> refusals[item.item]?.takeIf { it != refusal }?.let { RowNotice(it.reason) }
+                            else -> told.refusalOf(item)?.let { RowNotice(it.reason) }
                         },
                         onStop = { actions.stop(listOf(item)) },
                         onPick = { actions.start(it, group, item) },
@@ -863,6 +896,7 @@ private fun StopButton(
 
 @Composable
 private fun SongRow(
+    isHeld: Boolean,
     item: FfiTransferItem,
     width: Dp,
     margin: Dp,
@@ -880,6 +914,7 @@ private fun SongRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier
             .fillMaxWidth()
+            .passedOver(isHeld)
             .heightIn(min = 52.dp)
             .padding(vertical = 4.dp),
     ) {
@@ -922,12 +957,13 @@ private fun SongRow(
         RowMenu(
             title = item.title,
             menu = item.menu,
-            held = when {
+            sent = when {
                 item.importSent -> FfiTransferAction.TRY_AGAIN
                 item.isChecking -> FfiTransferAction.CHECK_LIBRARY
                 else -> null
             },
             margin = margin,
+            isHeld = isHeld,
             onPick = onPick,
         )
     }
@@ -1011,26 +1047,33 @@ internal fun problemText(problem: FfiTransferProblem): Int = when (problem) {
     FfiTransferProblem.NOT_FOUND -> R.string.downloads_problem_not_found
 }
 
-/** The dots, not their target, end where the text of other rows does. The target stays inside the card. */
+/**
+ * The dots, not their target, end where the text of other rows does. The target stays inside the card.
+ * Nothing without a menu, once that is closed.
+ */
 @Composable
 private fun RowMenu(
     title: String,
     menu: List<FfiTransferAction>,
     /** What the server was asked for already. */
-    held: FfiTransferAction?,
+    sent: FfiTransferAction?,
     margin: Dp,
+    isHeld: Boolean,
     onPick: (FfiTransferAction) -> Unit,
 ) {
-    if (menu.isEmpty()) return
+    // What it was opened with.
+    var opened by remember { mutableStateOf<List<FfiTransferAction>?>(null) }
+    val entries = opened?.let { openMenu(it, menu) }
+    if (menu.isEmpty() && entries == null) return
     val colors = LocalSoulbeetColors.current
     val touches = remember { MutableInteractionSource() }
-    var expanded by remember { mutableStateOf(false) }
+    val expanded = entries != null
     Box(Modifier.reachesOver(start = 12.dp, end = margin, vertical = TargetReach)) {
         Box(
             contentAlignment = Alignment.CenterEnd,
             modifier = Modifier
                 .size(48.dp)
-                .clickable(interactionSource = touches, indication = null, role = Role.Button) { expanded = true },
+                .clickable(interactionSource = touches, indication = null, role = Role.Button) { opened = menu },
         ) {
             Box(
                 contentAlignment = Alignment.Center,
@@ -1049,13 +1092,13 @@ private fun RowMenu(
                 )
             }
         }
-        if (expanded) {
+        if (entries != null) {
             val density = LocalDensity.current
             Popup(
                 popupPositionProvider = remember(margin, density) {
                     with(density) { MenuPlace(end = margin.roundToPx(), gap = 4.dp.roundToPx()) }
                 },
-                onDismissRequest = { expanded = false },
+                onDismissRequest = { opened = null },
                 properties = PopupProperties(focusable = true),
             ) {
                 Surface(
@@ -1063,18 +1106,18 @@ private fun RowMenu(
                     shape = SoulbeetShapes.md,
                     border = BorderStroke(1.dp, colors.borderDefault),
                     shadowElevation = 8.dp,
-                    modifier = Modifier.width(280.dp),
+                    modifier = Modifier.width(280.dp).passedOver(isHeld),
                 ) {
                     Column(Modifier.verticalScroll(rememberScrollState()).padding(5.dp)) {
-                        menu.forEach { action ->
-                            if (action == FfiTransferAction.DISCARD && menu.size > 1) {
+                        entries.forEach { (action, isOffered) ->
+                            if (action == FfiTransferAction.DISCARD && entries.size > 1) {
                                 HorizontalDivider(
                                     color = colors.borderDefault,
                                     modifier = Modifier.padding(vertical = 6.dp),
                                 )
                             }
-                            RowMenuItem(action, enabled = action != held) {
-                                expanded = false
+                            RowMenuItem(action, enabled = isOffered && action != sent) {
+                                opened = null
                                 onPick(action)
                             }
                         }

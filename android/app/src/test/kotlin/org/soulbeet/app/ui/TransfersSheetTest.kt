@@ -26,6 +26,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.text.TextLayoutResult
@@ -392,6 +393,12 @@ class TransfersSheetTest {
         }
     }
 
+    /** What moved can be pressed again. */
+    private fun holdEnds() {
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(500)
+    }
+
     private fun picker(state: MatchPickerUiState) = compose.runOnIdle {
         this.state.value = this.state.value.copy(matchPickerState = state)
     }
@@ -650,6 +657,101 @@ class TransfersSheetTest {
     }
 
     @Test
+    fun whatMovedUnderAFingerCannotBePressedForHalfASecond() {
+        val stop = "Cancel download: Quiet Antenna"
+        val harbor = missing("Harbor Light", "Static Harbor", FfiCheckOffer.RUNNING)
+        show(harbor, quietAntenna, nightSwim)
+        fun press(title: String) {
+            asked.clear()
+            compose.onNodeWithContentDescription(title).performClick()
+            compose.waitForIdle()
+        }
+        // Progress moves nothing.
+        compose.runOnIdle { state.value = listing(harbor, quietAntenna.copy(percent = 70u), nightSwim) }
+        press(stop)
+        assertEquals(listOf("stop [Quiet Antenna]"), asked)
+
+        val found = over("Harbor Light", "Static Harbor", FfiTransferState.IN_LIBRARY)
+        compose.runOnIdle { state.value = listing(quietAntenna, found, nightSwim) }
+        press(stop)
+        compose.onNodeWithText("Clear history").performClick()
+        compose.waitForIdle()
+        assertEquals(emptyList<String>(), asked)
+        // TalkBack presses what it reads, not a place.
+        compose.onNodeWithContentDescription(stop).performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        assertEquals(listOf("stop [Quiet Antenna]"), asked)
+        holdEnds()
+        press(stop)
+        assertEquals(listOf("stop [Quiet Antenna]"), asked)
+    }
+
+    @Test
+    fun aButtonThatDoesSomethingElseCannotBePressedForHalfASecond() {
+        val misses = item("Brass Orchard", "Marrow Choir", FfiTransferState.NEEDS_ATTENTION)
+        val failed = item("Ash Window", "Marrow Choir", FfiTransferState.FAILED)
+        fun album(section: FfiTransferSection, first: FfiTransferItem, check: FfiLibraryCheck?) =
+            group("Copper Season", section, first, failed, check = check, removable = listOf("Ash Window.flac"))
+        val check = FfiLibraryCheck(
+            missing = 1u, items = listOf("Brass Orchard.flac"), offer = FfiCheckOffer.RUNNING, ended = null,
+        )
+        show(album(FfiTransferSection.NEEDS_ATTENTION, misses, check))
+        compose.onNodeWithText("Checking library…").assertIsDisplayed()
+        val found = misses.copy(state = FfiTransferState.IN_LIBRARY)
+        compose.runOnIdle { state.value = listing(album(FfiTransferSection.FAILED, found, null)) }
+        compose.onNodeWithText("Remove from list").performClick()
+        compose.runOnIdle { assertEquals(emptyList<String>(), asked) }
+        holdEnds()
+        compose.onNodeWithText("Remove from list").performClick()
+        compose.runOnIdle { assertEquals(listOf("dismiss [Ash Window.flac]"), asked) }
+    }
+
+    @Test
+    fun theLineUnderAButtonHoldsWhatItMoves() {
+        val pale = missing("Pale Signal", "Senders")
+        show(missing("Harbor Light", "Static Harbor", FfiCheckOffer.RUNNING), pale)
+        compose.runOnIdle {
+            state.value = listing(missing("Harbor Light", "Static Harbor", ended = FfiLookEnd.NOT_THERE), pale)
+        }
+        val buttons = compose.onAllNodesWithText("Check library again")
+        buttons[1].performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(emptyList<String>(), asked) }
+        // The button the line stands under is where it was.
+        buttons[0].performClick()
+        compose.runOnIdle { assertEquals(listOf("look [Harbor Light.flac]"), asked) }
+    }
+
+    @Test
+    fun anOpenMenuKeepsItsEntriesInTheirPlaces() {
+        val misses = item("Brass Orchard", "Marrow Choir", FfiTransferState.NEEDS_ATTENTION)
+        val check = FfiLibraryCheck(
+            missing = 1u, items = listOf("Brass Orchard.flac"), offer = FfiCheckOffer.READY, ended = null,
+        )
+        fun album(second: FfiTransferState, vararg menu: FfiTransferAction) = group(
+            "Copper Season", FfiTransferSection.NEEDS_ATTENTION, misses, item("Salt Lamp", "Marrow Choir", second),
+            check = check,
+        ).copy(menu = menu.toList())
+        show(album(FfiTransferState.DOWNLOADING, FfiTransferAction.STOP_DOWNLOADS, FfiTransferAction.DETAILS))
+        val dots = compose.onNodeWithContentDescription("More options for Copper Season")
+        dots.performClick()
+        compose.focusSheet()
+        fun top(word: String) = compose.onNodeWithText(word).getUnclippedBoundsInRoot().top
+        val before = top("Details")
+        compose.runOnIdle {
+            val failed = album(FfiTransferState.FAILED, FfiTransferAction.DETAILS, FfiTransferAction.REMOVE_FROM_LIST)
+            state.value = listing(failed)
+        }
+        compose.onNodeWithText("Remove from list").assertDoesNotExist()
+        assertEquals(before, top("Details"))
+        compose.onNodeWithText("Cancel album downloads").assertIsNotEnabled().performClick()
+        compose.runOnIdle { assertEquals(emptyList<String>(), asked) }
+        holdEnds()
+        compose.onNodeWithText("Details").performClick()
+        compose.focusSheet()
+        compose.onNodeWithText("Details for Copper Season").assertIsDisplayed()
+    }
+
+    @Test
     fun theDetailsSayWhenTheLibraryWasLastLookedThrough() {
         val now = Instant.now()
         fun details(at: Instant) = noTransferDetails.copy(
@@ -776,6 +878,7 @@ class TransfersSheetTest {
             notes = listOf(FfiTransferNote.AlreadyIn(1u)),
         )
         compose.runOnIdle { state.value = listing(album) }
+        holdEnds()
         compose.onNodeWithText("Night Garden").performClick()
         val button = compose.onNodeWithText("Choose match").getUnclippedBoundsInRoot()
         val song = compose.onNodeWithText(names[1]).getUnclippedBoundsInRoot()
@@ -846,6 +949,7 @@ class TransfersSheetTest {
                     answer = CompletableDeferred()
                     state.value = listing(kept)
                 }
+                holdEnds()
                 if (asks == "a match") {
                     compose.onNodeWithText("Choose match").performClick()
                 } else {
