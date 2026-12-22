@@ -391,6 +391,15 @@
     "max_chars": 96,
     "context": "Desktop device preferences"
   },
+  "settings.desktop.activity.change_play": {
+    "context": "A song that was played without a connection, on the list of changes still to send"
+  },
+  "settings.desktop.activity.change_keep": {
+    "context": "A suggested song its listener kept, on the list of changes still to send"
+  },
+  "settings.desktop.activity.change_drop": {
+    "context": "A suggested song its listener dropped, on the list of changes still to send"
+  },
   "settings.desktop.sync_failed": {
     "slot": "setting_description",
     "max_chars": 96,

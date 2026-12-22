@@ -559,9 +559,6 @@
   .-my-2 {
     margin-block: calc(var(--spacing) * -2);
   }
-  .-my-\[7px\] {
-    margin-block: calc(7px * -1);
-  }
   .-my-\[12px\] {
     margin-block: calc(12px * -1);
   }
@@ -3036,9 +3033,6 @@
   }
   .px-\[4px\] {
     padding-inline: 4px;
-  }
-  .px-\[6px\] {
-    padding-inline: 6px;
   }
   .px-\[7px\] {
     padding-inline: 7px;

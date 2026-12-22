@@ -2010,7 +2010,8 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                 div {
                                     role: "alert",
                                     class: "rounded-[12px] bg-beet-crimson-surface border border-beet-crimson-text/30 p-4 text-[13px] leading-[1.4] text-beet-crimson-text break-words",
-                                    "{t.activity_err_load_shares(&err)}"
+                                    p { "{t.activity_err_load_shares()}" }
+                                    p { class: "mt-1", "{err}" }
                                 }
                             } else if share_loading() && share_entries.read().is_empty() {
                                 div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center gap-2 text-[13px] text-beet-text-tertiary",

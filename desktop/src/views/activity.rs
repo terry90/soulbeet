@@ -6,8 +6,8 @@ mod transfers;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use client_core::models::OutboxRow;
-use client_core::{ShareDirection, ShareHistoryEntry};
+use client_core::models::{OutboxMutation, OutboxRow};
+use client_core::{ShareDirection, ShareHistoryEntry, SoulbeetCore};
 use dioxus::prelude::*;
 use ui::{
     use_i18n, use_player, IconClock, IconDownload, IconLoader, IconRefreshCw, StripTab, TabBadge,
@@ -182,8 +182,51 @@ const HEADING: &str =
     "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary";
 const CARD: &str = "rounded-[12px] bg-beet-surface border border-beet-border-subtle";
 const HINT: &str = "text-[13px] leading-[1.45] text-beet-text-secondary";
-/// The button of a heading, which is no higher than the heading itself.
-const HEADING_ACTION: &str = "-my-[7px] inline-flex items-center gap-[8px] h-[36px] px-[16px] shrink-0 rounded-full bg-beet-surface-high border border-beet-border-default text-[13px] font-medium whitespace-nowrap text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
+const HEADING_ACTION: &str = "inline-flex items-center gap-[8px] h-[36px] px-[16px] shrink-0 rounded-full bg-beet-surface-high border border-beet-border-default text-[13px] font-medium whitespace-nowrap text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
+
+/// A change for the server, with the title and the artist of its song where the library knows it.
+#[derive(Debug, Clone, PartialEq)]
+struct Change {
+    row: OutboxRow,
+    song: Option<(String, String)>,
+}
+
+/// The changes the server refused for good, then those that wait for it.
+async fn offline_changes(core: &SoulbeetCore) -> Vec<Change> {
+    let mut rows = core.outbox().dead_lettered().await.unwrap_or_default();
+    rows.extend(core.outbox().pending().await.unwrap_or_default());
+    let ids: Vec<String> = rows.iter().map(|row| row.song_id.clone()).collect();
+    let songs = core.get_tracks_by_ids(&ids).await.unwrap_or_default();
+    (rows.into_iter())
+        .map(|row| Change {
+            song: (songs.iter())
+                .find(|song| song.id == row.song_id)
+                .map(|song| (song.title.clone(), song.artist_name.clone())),
+            row,
+        })
+        .collect()
+}
+
+fn change_text(t: Translator, row: &OutboxRow) -> String {
+    match serde_json::from_str(&row.payload_json) {
+        Ok(OutboxMutation::Scrobble { .. }) => t.settings_desktop_activity_change_play().into(),
+        Ok(OutboxMutation::Keep { .. }) => t.settings_desktop_activity_change_keep().into(),
+        Ok(OutboxMutation::Drop { .. }) => t.settings_desktop_activity_change_drop().into(),
+        Ok(OutboxMutation::Star { starred: true, .. }) => {
+            t.settings_desktop_activity_change_favorite().into()
+        }
+        Ok(OutboxMutation::Star { starred: false, .. }) => {
+            t.settings_desktop_activity_change_unfavorite().into()
+        }
+        Ok(OutboxMutation::Rate { rating: 0, .. }) => {
+            t.settings_desktop_activity_change_unrated().into()
+        }
+        Ok(OutboxMutation::Rate { rating, .. }) => {
+            t.settings_desktop_activity_change_rating(rating)
+        }
+        Err(_) => row.kind.clone(),
+    }
+}
 
 /// What was done without the server and is sent to it later.
 #[component]
@@ -193,11 +236,12 @@ fn OfflineChanges() -> Element {
     let rows = use_resource(move || {
         let core = studio.core.read().clone();
         let _rev = (studio.library_revision)();
-        // Reload the list after each drain: a drain changes the count, not the library.
-        let _pending = studio.sync_status.read().pending_outbox_count;
+        // Reload the list after each drain: a drain changes the counts, not the library.
+        let sync = studio.sync_status.read();
+        let _counts = (sync.pending_outbox_count, sync.dead_letter_count);
         async move {
             match core {
-                Some(c) => c.outbox().pending().await.unwrap_or_default(),
+                Some(core) => offline_changes(&core).await,
                 None => Vec::new(),
             }
         }
@@ -214,16 +258,21 @@ fn OfflineChanges() -> Element {
 
 #[component]
 fn ChangeList(
-    rows: Vec<OutboxRow>,
+    rows: Vec<Change>,
     sync: SyncUiStatus,
     can_sync: bool,
     on_sync: EventHandler,
 ) -> Element {
     let t = use_i18n();
+    let (failed, rows): (Vec<_>, Vec<_>) =
+        rows.into_iter().partition(|change| change.row.dead_letter);
     rsx! {
         section { class: "space-y-[12px]",
             div { class: "flex items-center justify-between gap-[12px]",
-                h3 { class: HEADING, "{t.settings_desktop_activity_pending_offline_title()}" }
+                div { class: "space-y-[7px]",
+                    h3 { class: HEADING, "{t.settings_desktop_activity_pending_offline_title()}" }
+                    p { class: HINT, "{t.settings_desktop_activity_pending_offline_desc()}" }
+                }
                 button {
                     r#type: "button",
                     disabled: !can_sync,
@@ -238,6 +287,9 @@ fn ChangeList(
                     "{t.downloads_batch_failed(sync.dead_letter_count)}"
                 }
             }
+            if !failed.is_empty() {
+                Changes { rows: failed }
+            }
             if let Some(said) = sync.last_error {
                 div { role: "alert", class: "space-y-[4px]",
                     p { class: "text-[13px] leading-[1.45] text-beet-crimson-text",
@@ -251,26 +303,35 @@ fn ChangeList(
                     "{t.settings_desktop_activity_pending_offline_empty()}"
                 }
             } else {
-                ul { class: "{CARD} divide-y divide-beet-border-subtle",
-                    for row in rows {
-                        li {
-                            key: "{row.seq}",
-                            class: "px-[16px] py-[10px] flex items-center justify-between gap-[12px] text-[12px]",
-                            div { class: "min-w-0 space-y-[4px]",
-                                div { class: "flex flex-wrap items-center gap-[8px]",
-                                    span { class: "px-[6px] py-[2px] rounded bg-beet-accent-surface text-beet-accent-text tabular-nums-mono text-[10px] font-semibold uppercase",
-                                        "{row.kind}"
-                                    }
-                                    span { class: "tabular-nums-mono text-beet-text-primary [overflow-wrap:anywhere]", "{row.song_id}" }
-                                }
-                                if let Some(said) = row.last_error {
-                                    Said { text: said }
-                                }
-                            }
-                            span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary whitespace-nowrap shrink-0",
-                                "{t.settings_desktop_activity_retries_count(row.attempts.max(0) as u64)}"
-                            }
+                Changes { rows }
+            }
+        }
+    }
+}
+
+#[component]
+fn Changes(rows: Vec<Change>) -> Element {
+    let t = use_i18n();
+    rsx! {
+        ul { class: "{CARD} divide-y divide-beet-border-subtle",
+            for Change { row , song } in rows {
+                li {
+                    key: "{row.seq}",
+                    class: "px-[16px] py-[10px] flex items-center justify-between gap-[12px]",
+                    div { class: "min-w-0 space-y-[4px] text-[12px] leading-[1.45] text-beet-text-secondary",
+                        p { class: "text-[13px] font-medium text-beet-text-primary [overflow-wrap:anywhere]",
+                            if let Some((title, _)) = &song { "{title}" } else { "{row.song_id}" }
                         }
+                        p { class: "[overflow-wrap:anywhere]",
+                            if let Some((_, artist)) = &song { "{artist} · " }
+                            "{change_text(t, &row)}"
+                        }
+                        if let Some(said) = row.last_error {
+                            Said { text: said }
+                        }
+                    }
+                    span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary whitespace-nowrap shrink-0",
+                        "{t.settings_desktop_activity_retries_count(row.attempts.max(0) as u64)}"
                     }
                 }
             }
@@ -401,7 +462,7 @@ fn SharedMusic() -> Element {
                     button {
                         r#type: "button",
                         disabled: share_loading() || offline_only || !has_server,
-                        class: "inline-flex items-center gap-[8px] h-[36px] px-[12px] rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium whitespace-nowrap shrink-0 text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+                        class: HEADING_ACTION,
                         onclick: move |_| {
                             let next = share_reload_nonce.peek().wrapping_add(1);
                             share_reload_nonce.set(next);
@@ -421,8 +482,9 @@ fn SharedMusic() -> Element {
             "{t.settings_desktop_activity_offline_shares_hint()}"
         }
     } else if let Some(err) = share_error() {
-        div { class: "rounded-[12px] bg-beet-crimson-surface border border-beet-crimson-text/30 p-4 text-[13px] text-beet-crimson-text",
-            "{t.activity_err_load_shares(&err)}"
+        div { role: "alert", class: "rounded-[12px] bg-beet-crimson-surface border border-beet-crimson-text/30 p-4 space-y-[4px] text-[13px] text-beet-crimson-text",
+            p { "{t.activity_err_load_shares()}" }
+            Said { text: err }
         }
     } else if share_loading() && share_entries.read().is_empty() {
         div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
@@ -561,21 +623,81 @@ mod tests {
         }
     }
 
+    fn change(seq: i64, mutation: OutboxMutation, song: Option<(&str, &str)>) -> Change {
+        let row = OutboxRow {
+            seq,
+            idempotency_key: format!("k{seq}"),
+            kind: mutation.kind_name().into(),
+            song_id: mutation.song_id().into(),
+            payload_json: serde_json::to_string(&mutation).unwrap(),
+            created_at: 0,
+            attempts: 2,
+            last_error: None,
+            next_retry_at: 0,
+            dead_letter: false,
+        };
+        let song = song.map(|(title, artist)| (title.into(), artist.into()));
+        Change { row, song }
+    }
+
+    fn star(song_id: &str, starred: bool) -> OutboxMutation {
+        OutboxMutation::Star {
+            song_id: song_id.into(),
+            starred,
+            discovery_track_id: None,
+        }
+    }
+
+    fn rate(song_id: &str, rating: u8) -> OutboxMutation {
+        OutboxMutation::Rate {
+            song_id: song_id.into(),
+            rating,
+            discovery_track_id: None,
+        }
+    }
+
+    #[test]
+    fn offline_changes_name_their_song_and_what_was_done_to_it() {
+        fn page() -> Element {
+            let refused = |mut change: Change| {
+                change.row.dead_letter = true;
+                change
+            };
+            let rows = vec![
+                refused(change(1, rate("song-1", 4), Some(("Amber", "Cedar Falls")))),
+                change(2, star("song-2", false), Some(("Birch", "Cedar Falls"))),
+                change(3, star("song-3", true), None),
+            ];
+            use_context_provider(|| Signal::new(ui::Locale::De));
+            rsx! { ChangeList { rows, sync: waiting(2, 1), can_sync: true, on_sync: |()| {} } }
+        }
+        let mut dom = VirtualDom::new(page);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        let de = Translator(ui::Locale::De);
+        let at = |text: &str| html.find(text).unwrap_or_else(|| panic!("{text}: {html}"));
+        // The one the server refused stands under its count, before those that wait.
+        assert!(at(&de.downloads_batch_failed(1)) < at("Amber"));
+        assert!(at("Amber") < at("Birch"));
+        at(&format!(
+            "Cedar Falls · {}",
+            de.settings_desktop_activity_change_rating(4)
+        ));
+        at(&format!(
+            "Cedar Falls · {}",
+            de.settings_desktop_activity_change_unfavorite()
+        ));
+        // Only a song the library does not know is named by its id.
+        at("song-3");
+        assert!(!html.contains("song-1") && !html.contains("song-2"));
+        assert!(!html.contains(">star<") && !html.contains(">rate<"));
+    }
+
     #[test]
     fn a_change_that_failed_says_so_and_keeps_the_words_of_the_server_for_the_details() {
         fn page() -> Element {
-            let row = OutboxRow {
-                seq: 1,
-                idempotency_key: "k1".into(),
-                kind: "star".into(),
-                song_id: "song-1".into(),
-                payload_json: "{}".into(),
-                created_at: 0,
-                attempts: 2,
-                last_error: Some("502 Bad Gateway".into()),
-                next_retry_at: 0,
-                dead_letter: false,
-            };
+            let mut row = change(1, star("song-1", true), None);
+            row.row.last_error = Some("502 Bad Gateway".into());
             let sync = SyncUiStatus {
                 last_error: Some("connection refused".into()),
                 ..waiting(1, 3)

@@ -1359,7 +1359,7 @@
   "activity.share_filter_aria": "Filtre de direction de partage",
   "activity.share_received": "Reçus",
   "activity.share_sent": "Envoyés",
-  "activity.err_load_shares": "Impossible de charger l'historique de partage : {err}",
+  "activity.err_load_shares": "Impossible de charger l'historique de partage",
   "activity.loading_shares": "Chargement de l'historique de partage...",
   "activity.no_shares_all": "Aucun titre partagé. Cliquez sur Partager sur un titre ou album pour l'envoyer à un autre membre du foyer.",
   "activity.no_shares_received": "Aucun titre n'a encore été partagé avec vous.",

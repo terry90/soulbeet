@@ -1359,7 +1359,7 @@
   "activity.share_filter_aria": "Filtro de dirección de compartidos",
   "activity.share_received": "Recibidos",
   "activity.share_sent": "Enviados",
-  "activity.err_load_shares": "No se pudo cargar el historial compartido: {err}",
+  "activity.err_load_shares": "No se pudo cargar el historial compartido",
   "activity.loading_shares": "Cargando historial de compartidos...",
   "activity.no_shares_all": "Aún no hay canciones compartidas. Haz clic en Compartir en cualquier canción o álbum para enviarlo a otro usuario.",
   "activity.no_shares_received": "Aún no han compartido canciones contigo.",
