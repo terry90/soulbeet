@@ -258,7 +258,7 @@ fun OnboardingScreen(
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                 )
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(20.dp))
         }
 
         // Primary Household Front Door: Scan QR Code + Manual Pairing Code
@@ -296,7 +296,7 @@ fun OnboardingScreen(
                 },
             )
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(20.dp))
 
         // Direct Server & SSO Sign-In Card
         OnboardingCard {

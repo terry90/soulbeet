@@ -1070,7 +1070,7 @@
     <string name="errors_invalid_credentials">Usuario o contraseña incorrectos</string>
     <string name="errors_server_unreachable">No se pudo conectar con el servidor. Comprueba tu conexión.</string>
     <string name="errors_session_expired">La sesión ha caducado. Inicia sesión de nuevo.</string>
-    <string name="errors_sso_failed">Error en el inicio de sesión único. Inténtalo de nuevo o inicia sesión con tu contraseña.</string>
+    <string name="errors_sso_failed">El inicio de sesión único ha fallado. Inténtalo de nuevo o usa tu contraseña.</string>
     <string name="errors_try_again">Algo salió mal. Inténtalo de nuevo.</string>
     <plurals name="guard_album_protected_body">
         <item quantity="one">El álbum seguirá en la biblioteca. Quitarás %1$d canción de tus favoritos y le darás 1 estrella.</item>

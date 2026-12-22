@@ -1070,7 +1070,7 @@
     <string name="errors_invalid_credentials">Ungültiger Benutzername oder falsches Passwort</string>
     <string name="errors_server_unreachable">Der Server ist nicht erreichbar. Prüfe deine Verbindung.</string>
     <string name="errors_session_expired">Sitzung abgelaufen. Bitte melde dich erneut an.</string>
-    <string name="errors_sso_failed">Single Sign-On fehlgeschlagen. Versuch es erneut oder melde dich mit deinem Passwort an.</string>
+    <string name="errors_sso_failed">Single Sign-On hat nicht geklappt. Versuch es erneut oder mit deinem Passwort.</string>
     <string name="errors_try_again">Etwas ist schiefgelaufen. Versuch es erneut.</string>
     <plurals name="guard_album_protected_body">
         <item quantity="one">Das Album bleibt in der Mediathek. Du entfernst %1$d Song aus deinen Favoriten und bewertest ihn mit 1 Stern.</item>

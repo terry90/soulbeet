@@ -12,7 +12,7 @@
   "errors.server_status": "Error del servidor ({code}). Inténtalo de nuevo.",
   "errors.server_unreachable": "No se pudo conectar con el servidor. Comprueba tu conexión.",
   "errors.invalid_credentials": "Usuario o contraseña incorrectos",
-  "errors.sso_failed": "Error en el inicio de sesión único. Inténtalo de nuevo o inicia sesión con tu contraseña.",
+  "errors.sso_failed": "El inicio de sesión único ha fallado. Inténtalo de nuevo o usa tu contraseña.",
   "errors.oauth.unknown_app": "Soulbeet no reconoce esta aplicación. Vuelve a iniciar la conexión desde la aplicación.",
   "errors.oauth.unregistered_redirect": "Esta aplicación solicitó volver a una dirección que no registró.",
   "errors.oauth.session_ended": "Tu sesión de Soulbeet finalizó. Vuelve a iniciar la conexión desde la aplicación.",
