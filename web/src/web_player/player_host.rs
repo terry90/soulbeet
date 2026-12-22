@@ -30,6 +30,8 @@ use super::session::{
     SESSION_TIMEUPDATE_SAVE_INTERVAL_MS,
 };
 #[cfg(feature = "web")]
+use super::music_server::fail_without_server;
+#[cfg(feature = "web")]
 use super::stream_end::{end_stream, StreamEnd};
 use super::studio_context::WebStudioContext;
 use super::types::discovery_track_days_remaining;
@@ -55,6 +57,7 @@ pub(super) struct WebAudioEngine {
     last_session_save_ms: Rc<Cell<f64>>,
     js_preloaded_advance: Rc<RefCell<Option<(u64, String)>>>,
     js_already_seeked: Rc<Cell<bool>>,
+    locale: Option<Signal<ui::Locale>>,
 }
 
 #[cfg(feature = "web")]
@@ -156,20 +159,16 @@ fn sync_engine_media_session(
     remote_controlled: bool,
     force_position: bool,
 ) {
-    let track_meta = (!remote_controlled).then_some(()).and_then(|_| {
-        state.current_track.as_ref().map(|t| {
-            crate::audio_bridge::build_media_track_meta(t, nav, engine.bridge.origin())
-        })
-    });
-    let actions = crate::audio_bridge::build_media_actions(state, remote_controlled);
-    engine
-        .bridge
-        .sync_media_session(&crate::audio_bridge::BridgeMediaSessionSyncSpec {
-            remote_controlled,
-            track: track_meta,
-            actions,
-            force_position,
-        });
+    let t = ui::Translator::new(engine.locale.map(|locale| locale()).unwrap_or_default());
+    let mut spec = crate::audio_bridge::build_media_session(
+        state,
+        t,
+        nav,
+        engine.bridge.origin(),
+        remote_controlled,
+    );
+    spec.force_position = force_position;
+    engine.bridge.sync_media_session(&spec);
 }
 
 /// Fetches OpenSubsonic `replayGain` metadata in the background when the active local track
@@ -379,6 +378,8 @@ pub(super) fn use_web_audio_engine(
         use_hook(|| Rc::new(RefCell::new(None)));
 
     // Plain-JS Media Engine (`web/assets/audio_engine.js`) bridged via `JsAudioBridge`.
+    #[cfg(feature = "web")]
+    let locale = ui::try_use_locale_context().map(|ctx| ctx.locale);
     #[cfg(feature = "web")]
     let audio_handle: Rc<Option<WebAudioEngine>> = use_hook(|| {
         use crate::audio_bridge::{AudioEngineEvent, JsAudioBridge};
@@ -914,6 +915,7 @@ pub(super) fn use_web_audio_engine(
             last_session_save_ms,
             js_preloaded_advance,
             js_already_seeked,
+            locale,
         }))
     });
 
@@ -1462,6 +1464,7 @@ pub(super) fn dispatch_local_player_command(
                         let is_disc = track.is_discovery
                             || studio.is_pending_discovery_song(&track.id);
                         start_web_audio_track(
+                            auth,
                             engine,
                             track,
                             is_disc,
@@ -1485,6 +1488,7 @@ pub(super) fn dispatch_local_player_command(
                     let is_disc = track.is_discovery
                         || studio.is_pending_discovery_song(&track.id);
                     start_web_audio_track(
+                        auth,
                         engine,
                         track,
                         is_disc,
@@ -1517,6 +1521,7 @@ pub(super) fn dispatch_local_player_command(
                         .is_some_and(|id| Some(id) == next_track_id.as_deref());
                     if !loaded_matches {
                         reload_web_audio_track(
+                            auth,
                             engine,
                             &next_state,
                             nav_snap.as_ref(),
@@ -1547,6 +1552,7 @@ pub(super) fn dispatch_local_player_command(
                         pos
                     };
                     reload_web_audio_track(
+                        auth,
                         engine,
                         &next_state,
                         nav_snap.as_ref(),
@@ -1594,6 +1600,7 @@ pub(super) fn dispatch_local_player_command(
                         let is_disc = track.is_discovery
                             || studio.is_pending_discovery_song(&track.id);
                         start_web_audio_track(
+                            auth,
                             engine,
                             track,
                             is_disc,
@@ -1931,7 +1938,7 @@ pub(super) fn use_media_session_and_restore_effect(
             if !remote_controlled {
                 if let Some(ref nav) = nav_snap {
                     if let Some(mut restore) = take_pending_restore(&engine.pending_restore) {
-                        if state_snap.status != PlaybackStatus::Loading {
+                        if !state_snap.status.is_starting() {
                             restore.autoplay = false;
                         }
                         let mut st_sig = player_state;
@@ -2093,7 +2100,9 @@ pub(super) fn start_web_audio_restore(
 
 /// Loads the current song again where it stopped, as the same listen.
 #[cfg(feature = "web")]
+#[allow(clippy::too_many_arguments)]
 fn reload_web_audio_track(
+    auth: Auth,
     engine: &WebAudioEngine,
     state: &PlayerState,
     nav: Option<&NavidromeSessionInfo>,
@@ -2110,6 +2119,7 @@ fn reload_web_audio_track(
         *engine.pending_resume_play.borrow_mut() = Some((is_disc, Some(play)));
     }
     start_web_audio_track(
+        auth,
         engine,
         track,
         is_disc,
@@ -2121,9 +2131,26 @@ fn reload_web_audio_track(
     );
 }
 
+/// The first question where the music is got no answer, so a new attempt asks again.
+#[cfg(feature = "web")]
+fn ask_for_server_again(auth: Auth, mut studio: WebStudioContext, player_state: Signal<PlayerState>) {
+    let session = *studio.session_gen.peek();
+    spawn(async move {
+        let answer = auth.call(api::get_client_bootstrap()).await;
+        if *studio.session_gen.peek() != session {
+            return;
+        }
+        if let Some(boot) = answer.ok().filter(|boot| auth.peek_user_id().as_ref() == Some(&boot.user_id)) {
+            studio.bootstrap.set(Some(boot));
+        }
+        fail_without_server(studio.bootstrap, player_state);
+    });
+}
+
 #[cfg(feature = "web")]
 #[allow(clippy::too_many_arguments)]
 fn start_web_audio_track(
+    auth: Auth,
     engine: &WebAudioEngine,
     track: &PlayerTrack,
     is_discovery: bool,
@@ -2144,7 +2171,23 @@ fn start_web_audio_track(
     }
     let Some(info) = nav else {
         clear_web_audio(engine);
-        player_state.write().status = PlaybackStatus::Error(PlaybackFailure::NoServer);
+        if studio.bootstrap.peek().is_some() {
+            player_state.write().fail_playback(PlaybackFailure::NoServer);
+            return;
+        }
+        // Soulbeet has not said yet where the music is. Its answer starts the song.
+        if autoplay && !state_snap.status.is_starting() {
+            player_state.write().status = PlaybackStatus::Loading;
+        }
+        *engine.pending_restore.borrow_mut() = Some(PendingRestore {
+            active_play,
+            track_id: track.id.clone(),
+            position_secs: initial_seek_secs.unwrap_or(0.0),
+            autoplay,
+        });
+        if *studio.bootstrap_loaded.peek() {
+            ask_for_server_again(auth, studio, *player_state);
+        }
         return;
     };
     if track.id.is_empty() {

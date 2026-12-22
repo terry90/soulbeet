@@ -15,9 +15,28 @@ use shared::endless::QueueItemOrigin;
 use shared::navidrome::DiscoveryTrack;
 use shared::replaygain::{ReplayGainInfo, ReplayGainMode};
 use ui::{
-    AcquireStageBadge, ConnectHubStatus, PendingDropQueue, PlaybackStatus, PlayerState,
-    PlayerTrack, RepeatMode,
+    AcquireStageBadge, ConnectHubStatus, PendingDropQueue, PlaybackFailure, PlaybackStatus,
+    PlayerState, PlayerTrack, Recovery, RepeatMode,
 };
+
+#[test]
+fn another_device_can_pause_a_song_that_is_tried_again() {
+    for (status, playing) in [
+        (PlaybackStatus::Playing, true),
+        (PlaybackStatus::Buffering, true),
+        (PlaybackStatus::Recovering(Recovery::Automatic), true),
+        (PlaybackStatus::Recovering(Recovery::Retry), true),
+        // A tab that opens again must not take over from the device that plays.
+        (PlaybackStatus::Loading, false),
+        (PlaybackStatus::Paused, false),
+        (PlaybackStatus::Error(PlaybackFailure::Load), false),
+    ] {
+        let mut state = PlayerState::default();
+        state.status = status;
+        let shown = build_connect_snapshot_from_parts(&state, 0.0, 200.0, 1_000);
+        assert_eq!(shown.is_playing, playing, "{:?}", state.status);
+    }
+}
 
 #[test]
 fn connect_device_visible_equality_ignores_keepalive_timestamps() {

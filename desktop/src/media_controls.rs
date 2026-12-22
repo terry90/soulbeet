@@ -12,7 +12,7 @@ use souvlaki::{
     SeekDirection,
 };
 use tokio::sync::mpsc;
-use ui::{PlaybackStatus, PlayerCommand};
+use ui::{PlaybackStatus, PlayerCommand, PlayerTrack};
 
 /// High-level commands received from OS media keys / MPRIS2 / Windows SMTC.
 #[derive(Debug, Clone, PartialEq)]
@@ -134,9 +134,40 @@ pub fn map_media_key_action(event: MediaControlEvent) -> Option<MediaKeyAction> 
     }
 }
 
+/// What the panel says about `track`: the cover it already shows for this song stays.
+fn panel_song(shown: &MediaTrackMeta, track: &PlayerTrack) -> MediaTrackMeta {
+    if shown.title == track.title && shown.artist == track.artist && shown.album == track.album {
+        return shown.clone();
+    }
+    MediaTrackMeta {
+        title: track.title.clone(),
+        artist: track.artist.clone(),
+        album: track.album.clone(),
+        duration_secs: track.duration_secs,
+        local_cover_art_path: None,
+        fallback_cover_url: None,
+    }
+}
+
+/// A failed song waits for Play. As stopped, some panels hide it together with its reason.
+fn panel_playback(status: &PlaybackStatus, progress: Option<MediaPosition>) -> MediaPlayback {
+    match status {
+        PlaybackStatus::Playing
+        | PlaybackStatus::Loading
+        | PlaybackStatus::Buffering
+        | PlaybackStatus::Recovering(_) => MediaPlayback::Playing { progress },
+        PlaybackStatus::Paused | PlaybackStatus::Error(_) => MediaPlayback::Paused { progress },
+        PlaybackStatus::Idle => MediaPlayback::Stopped,
+    }
+}
+
 /// Managed wrapper around `souvlaki::MediaControls`.
+#[derive(Default)]
 pub struct MediaControlsBridge {
     controls: Option<MediaControls>,
+    shown: MediaTrackMeta,
+    /// Why the shown song does not play, in place of its artist.
+    reason: Option<&'static str>,
 }
 
 impl MediaControlsBridge {
@@ -152,7 +183,7 @@ impl MediaControlsBridge {
                 tracing::warn!(
                     "Windows HWND unavailable; disabling SMTC OS media controls gracefully"
                 );
-                return Self { controls: None };
+                return Self::default();
             }
             hwnd
         };
@@ -176,18 +207,19 @@ impl MediaControlsBridge {
                     }
                 }) {
                     tracing::warn!("Failed to attach OS media controls listener: {err:?}");
-                    return Self { controls: None };
+                    return Self::default();
                 }
                 tracing::info!("Initialized OS media controls (MPRIS2 / SMTC)");
                 Self {
                     controls: Some(controls),
+                    ..Self::default()
                 }
             }
             Err(err) => {
                 tracing::warn!(
                     "OS media controls unavailable (headless or no D-Bus session): {err:?}"
                 );
-                Self { controls: None }
+                Self::default()
             }
         }
     }
@@ -197,9 +229,30 @@ impl MediaControlsBridge {
     }
 
     pub fn update_metadata(&mut self, meta: &MediaTrackMeta) {
+        self.shown = meta.clone();
+        self.reason = None;
+        self.send_metadata();
+    }
+
+    pub fn update_reason(&mut self, track: &PlayerTrack, reason: Option<&'static str>) {
+        let song = panel_song(&self.shown, track);
+        if song != self.shown || reason != self.reason {
+            self.shown = song;
+            self.reason = reason;
+            self.send_metadata();
+        }
+    }
+
+    pub(crate) fn artist(&self) -> &str {
+        self.reason.unwrap_or(&self.shown.artist)
+    }
+
+    fn send_metadata(&mut self) {
+        let artist = self.artist().to_string();
         let Some(controls) = self.controls.as_mut() else {
             return;
         };
+        let meta = &self.shown;
         let cover_uri = format_cover_art_uri(
             meta.local_cover_art_path.as_deref(),
             meta.fallback_cover_url.as_deref(),
@@ -207,7 +260,7 @@ impl MediaControlsBridge {
         let duration = meta.duration_secs.map(|s| Duration::from_secs(u64::from(s)));
         let payload = MediaMetadata {
             title: Some(meta.title.as_str()),
-            artist: Some(meta.artist.as_str()),
+            artist: Some(artist.as_str()),
             album: meta.album.as_deref(),
             cover_url: cover_uri.as_deref(),
             duration,
@@ -226,15 +279,7 @@ impl MediaControlsBridge {
         } else {
             None
         };
-        let playback = match status {
-            PlaybackStatus::Playing
-            | PlaybackStatus::Loading
-            | PlaybackStatus::Buffering
-            | PlaybackStatus::Recovering(_) => MediaPlayback::Playing { progress },
-            PlaybackStatus::Paused => MediaPlayback::Paused { progress },
-            PlaybackStatus::Idle | PlaybackStatus::Error(_) => MediaPlayback::Stopped,
-        };
-        if let Err(err) = controls.set_playback(playback) {
+        if let Err(err) = controls.set_playback(panel_playback(status, progress)) {
             tracing::debug!("Failed to update OS media playback state: {err:?}");
         }
     }
@@ -305,6 +350,45 @@ mod tests {
 
         // Rejects relative webview URLs that MPRIS2/SMTC cannot fetch
         assert_eq!(format_cover_art_uri(None, Some("/cover-art/abc")), None);
+    }
+
+    #[test]
+    fn the_panel_keeps_a_failed_song_with_its_reason_in_place_of_the_artist() {
+        let song = PlayerTrack {
+            title: "Paper Lanterns".into(),
+            artist: "Night Drive".into(),
+            ..PlayerTrack::default()
+        };
+        let cover = MediaTrackMeta {
+            title: song.title.clone(),
+            artist: song.artist.clone(),
+            local_cover_art_path: Some("cover.jpg".into()),
+            ..MediaTrackMeta::default()
+        };
+        let mut panel = MediaControlsBridge::default();
+        panel.update_metadata(&cover);
+        assert_eq!(panel.artist(), "Night Drive");
+
+        let failed = PlaybackStatus::Error(ui::PlaybackFailure::Server);
+        panel.update_reason(&song, Some("Server not answering"));
+        assert_eq!(panel.artist(), "Server not answering");
+        assert_eq!(panel.shown, cover, "title and cover stay");
+        assert_eq!(
+            panel_playback(&failed, None),
+            MediaPlayback::Paused { progress: None },
+            "Play is offered"
+        );
+
+        let next = PlayerTrack {
+            title: "Quiet Antenna".into(),
+            ..song.clone()
+        };
+        panel.update_reason(&next, Some("Server not answering"));
+        assert_eq!(panel.shown.title, "Quiet Antenna");
+        assert_eq!(panel.shown.local_cover_art_path, None, "not the last cover");
+
+        panel.update_reason(&next, None);
+        assert_eq!(panel.artist(), "Night Drive");
     }
 
     #[test]

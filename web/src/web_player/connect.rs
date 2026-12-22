@@ -544,7 +544,8 @@ pub fn build_connect_snapshot_from_parts(
             .current_track
             .as_ref()
             .and_then(|t| t.cover_art_id.clone()),
-        is_playing: s.status.is_playing(),
+        // Pause on the other device ends an attempt too.
+        is_playing: s.status.is_under_way(),
         position_ms: pos_ms,
         duration_ms: dur_ms,
         queue_song_ids,
@@ -1904,9 +1905,13 @@ pub(super) fn use_connect_ws(
                                     }
                                     _ = position_sync.select_next_some() => {
                                         if controlled_device_id.peek().is_none()
-                                            && player_ctx.is_playing()
+                                            && player_ctx.status().is_under_way()
                                         {
-                                            if let Some(engine) = audio_for_connect.as_ref() {
+                                            if let Some(engine) = audio_for_connect
+                                                .as_ref()
+                                                .as_ref()
+                                                .filter(|_| player_ctx.is_playing())
+                                            {
                                                 engine.checkpoint_play();
                                             }
                                             let snap = build_connect_snapshot(player_ctx);
@@ -2762,7 +2767,7 @@ fn apply_remote_connect_command(
     let enqueue_next = matches!(&command, ConnectCommand::EnqueueNext { .. });
     match command {
         ConnectCommand::Play => {
-            if !player.is_playing() {
+            if player.status().needs_toggle(true) {
                 player.toggle_play_pause();
             }
         }

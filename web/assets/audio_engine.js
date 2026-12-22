@@ -2436,6 +2436,8 @@
             }
           }
           pushMediaMetadata(spec.track, wasRemote);
+          // A song that waits or failed has nothing loaded, and "none" would hide it.
+          if (!currentTrack) pushMediaPlaybackState(spec.active ? "playing" : "paused");
         } else if (!currentTrack) {
           clearMediaSession();
           return;

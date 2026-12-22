@@ -5,6 +5,7 @@
 mod connect;
 mod curation;
 mod mix_context;
+mod music_server;
 mod player_host;
 pub mod resume;
 mod session;
@@ -450,6 +451,9 @@ pub fn WebStudioProvider(children: Element) -> Element {
 
     #[cfg(feature = "web")]
     player_host::use_media_session_and_restore_effect(auth, studio, playback, &audio_handle);
+    use_effect(move || {
+        music_server::forget_missing_server(studio.bootstrap, player_state, connect.local_backup);
+    });
 
     connect::use_connect_ui_action(
         auth,
@@ -615,9 +619,9 @@ pub fn WebStudioProvider(children: Element) -> Element {
             #[cfg(feature = "web")]
             if let Some(engine) = audio_for_bootstrap.as_ref() {
                 if studio.controlled_device_id.peek().is_none() {
-                    if let Some(restore) = engine.take_pending_restore() {
-                        let mut st_sig = player_state;
-                        if let Some(ref nav) = nav_for_restore {
+                    if let Some(ref nav) = nav_for_restore {
+                        if let Some(restore) = engine.take_pending_restore() {
+                            let mut st_sig = player_state;
                             player_host::start_web_audio_restore(
                                 auth,
                                 engine,
@@ -628,9 +632,9 @@ pub fn WebStudioProvider(children: Element) -> Element {
                                 position_secs,
                                 duration_secs,
                             );
-                        } else if st_sig.peek().status == PlaybackStatus::Loading {
-                            st_sig.write().status = PlaybackStatus::Paused;
                         }
+                    } else {
+                        music_server::fail_without_server(studio.bootstrap, player_state);
                     }
                 }
             }

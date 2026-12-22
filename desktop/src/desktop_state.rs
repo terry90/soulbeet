@@ -1862,7 +1862,7 @@ pub fn build_connect_snapshot_from_state(
             .current_track
             .as_ref()
             .and_then(|t| t.cover_art_id.clone()),
-        is_playing: st.status.is_playing(),
+        is_playing: st.status.is_under_way(),
         position_ms,
         duration_ms,
         queue_song_ids,
@@ -3581,8 +3581,8 @@ impl DesktopStudio {
         active_play: Option<client_core::ActiveDiscoveryPlay>,
     ) {
         let Some(core) = self.core.peek().clone() else {
-            let mut st = player.state_signal();
-            st.write().status = PlaybackStatus::Error(PlaybackFailure::NoServer);
+            let load_gen = self.load_gen.peek().load(Ordering::SeqCst);
+            self.playback_failed(player, load_gen, PlaybackFailure::NoServer);
             return;
         };
         self.prefetch_cancel.peek().store(true, Ordering::SeqCst);
@@ -3651,14 +3651,10 @@ impl DesktopStudio {
                             local_cover_art_path: local_art,
                             fallback_cover_url: None,
                         });
-                        mc.update_playback(
-                            if start_paused {
-                                &PlaybackStatus::Paused
-                            } else {
-                                &PlaybackStatus::Playing
-                            },
-                            start_position_secs.unwrap_or(0.0),
-                        );
+                    }
+                    studio.show_in_system_panel(player);
+                    if matches!(player.state_signal().peek().status, PlaybackStatus::Error(_)) {
+                        return;
                     }
                     studio.schedule_gapless_prefetch(player);
                     if start_paused
@@ -4271,6 +4267,7 @@ impl DesktopStudio {
                         self.maybe_trigger_endless_refill(player);
                     }
                     PlaybackStatus::Recovering(_) => {
+                        self.show_in_system_panel(player);
                         self.automatic_attempts.set(Default::default());
                         self.reload_current_track(player);
                         self.maybe_trigger_endless_refill(player);
@@ -4290,6 +4287,9 @@ impl DesktopStudio {
                 let is_previous = matches!(cmd, PlayerCommand::Previous);
                 if is_previous {
                     self.resume_on_endless_append.set(false);
+                }
+                if matches!(cmd, PlayerCommand::TrackEnded) {
+                    self.live_source_gen.set(None);
                 }
                 let track_changed = next_track_id != prev_track_id;
                 let restarted_same = next_state.status == PlaybackStatus::Loading
@@ -4439,6 +4439,10 @@ impl DesktopStudio {
             }
             PlayerCommand::SetOfflineOnly(enabled) => {
                 self.apply_offline_only(enabled, player);
+                if !enabled {
+                    self.reason_is_gone(player, PlaybackFailure::OfflineOnly);
+                    self.show_in_system_panel(player);
+                }
             }
             PlayerCommand::SetReplayGainMode(_) | PlayerCommand::SetReplayGainPreampDb(_) => {}
             PlayerCommand::SetEndless(enabled) => {
@@ -9799,7 +9803,7 @@ fn apply_connect_command(
             }
             match other_sync_cmd {
                 ConnectCommandDto::Play => {
-                    if !player.state_signal().peek().status.is_playing() {
+                    if player.state_signal().peek().status.needs_toggle(true) {
                         studio.apply_local_player_command(player, PlayerCommand::TogglePlayPause);
                     }
                 }
@@ -10263,6 +10267,14 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     });
 
     use_effect(move || {
+        let _ = studio.bootstrap.read();
+        if studio.core.read().is_some() {
+            let mut studio = studio;
+            studio.reason_is_gone(player_ctx, PlaybackFailure::NoServer);
+        }
+    });
+
+    use_effect(move || {
         let _ = (studio.preview_can_count)();
         studio.push_mini_snapshot(player_ctx);
     });
@@ -10344,7 +10356,6 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                             }
                             continue;
                         }
-                        let pos = *position_secs.peek();
                         let dur = *duration_secs.peek();
                         let just_paused = mapped == PlaybackStatus::Paused
                             && player_state.peek().status.is_playing();
@@ -10355,9 +10366,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                         if just_paused {
                             st.checkpoint_session(p_ctx, false);
                         }
-                        if let Ok(mut mc) = st.media_controls.peek().lock() {
-                            mc.update_playback(&mapped, pos);
-                        }
+                        st.show_in_system_panel(p_ctx);
                         if status_changed {
                             st.push_mini_snapshot(p_ctx);
                             if matches!(
@@ -10418,18 +10427,10 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
             };
             while let Some(action) = rx.recv().await {
                 match action {
-                    MediaKeyAction::Play => {
-                        if !player_state.peek().status.is_playing() {
+                    MediaKeyAction::Play | MediaKeyAction::Pause | MediaKeyAction::Toggle => {
+                        if recovery::media_key_toggles(&action, &player_state.peek().status) {
                             st.handle_player_command(p_ctx, PlayerCommand::TogglePlayPause);
                         }
-                    }
-                    MediaKeyAction::Pause => {
-                        if player_state.peek().status.is_playing() {
-                            st.handle_player_command(p_ctx, PlayerCommand::TogglePlayPause);
-                        }
-                    }
-                    MediaKeyAction::Toggle => {
-                        st.handle_player_command(p_ctx, PlayerCommand::TogglePlayPause);
                     }
                     MediaKeyAction::Other(OsMediaCommand::Player(cmd)) => {
                         st.handle_player_command(p_ctx, *cmd);
@@ -10528,7 +10529,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                 if !st.sync_status.peek().connect_online {
                     continue;
                 }
-                if !player_state.peek().status.is_playing() {
+                if !player_state.peek().status.is_under_way() {
                     continue;
                 }
                 st.publish_connect_snapshot(p_ctx);

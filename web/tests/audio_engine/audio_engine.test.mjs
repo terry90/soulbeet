@@ -617,6 +617,23 @@ test("6. Remote-control abort & MediaSession handler dedup", () => {
   assert.equal(iosDeck.loop, false);
 });
 
+test("6c. A song that waits or failed before it was loaded stays in the system panel", () => {
+  const { engine, mediaSession } = createAudioEngineHarness({ isIos: false });
+  const song = { ...makeTrack("t1"), artist: "Server not answering" };
+  engine.syncMediaSession({ track: song, active: true });
+  assert.equal(mediaSession.playbackState, "playing");
+  engine.syncMediaSession({ track: song, active: false });
+  assert.equal(mediaSession.playbackState, "paused");
+  assert.equal(mediaSession.metadata.artist, "Server not answering");
+  assert.equal(mediaSession.metadata.title, song.title);
+
+  // Once a song is loaded, its own events decide.
+  engine.loadTrack(makeTrack("t1"));
+  engine._audioElement().simulatePlaying(4);
+  engine.syncMediaSession({ track: makeTrack("t1"), active: false });
+  assert.equal(mediaSession.playbackState, "playing");
+});
+
 // =============================================================================
 // 7. SCROBBLE ISOLATION
 // =============================================================================
