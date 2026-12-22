@@ -1884,6 +1884,9 @@
   .justify-start {
     justify-content: flex-start;
   }
+  .justify-items-center {
+    justify-items: center;
+  }
   .justify-items-end {
     justify-items: end;
   }
@@ -3201,6 +3204,9 @@
   .pt-\[14px\] {
     padding-top: 14px;
   }
+  .pt-\[56px\] {
+    padding-top: 56px;
+  }
   .pt-\[calc\(1rem\+env\(safe-area-inset-top\,0px\)\)\] {
     padding-top: calc(1rem + env(safe-area-inset-top,0px));
   }
@@ -3303,6 +3309,9 @@
   }
   .pb-12 {
     padding-bottom: calc(var(--spacing) * 12);
+  }
+  .pb-\[108px\] {
+    padding-bottom: 108px;
   }
   .pb-\[calc\(1rem\+env\(safe-area-inset-bottom\,0px\)\)\] {
     padding-bottom: calc(1rem + env(safe-area-inset-bottom,0px));
@@ -3660,6 +3669,9 @@
   .tracking-wider {
     --tw-tracking: var(--tracking-wider);
     letter-spacing: var(--tracking-wider);
+  }
+  .text-balance {
+    text-wrap: balance;
   }
   .\[overflow-wrap\:anywhere\] {
     overflow-wrap: anywhere;
@@ -4798,6 +4810,9 @@
     }
     .not-aria-disabled\:hover\:bg-beet-surface-high:not([aria-disabled="true"]):hover {
       background-color: var(--color-beet-surface-high);
+    }
+    .not-aria-disabled\:hover\:bg-beet-surface-highest:not([aria-disabled="true"]):hover {
+      background-color: var(--color-beet-surface-highest);
     }
     .not-aria-disabled\:hover\:brightness-105:not([aria-disabled="true"]):hover {
       --tw-brightness: brightness(105%);

@@ -13,9 +13,9 @@ use shared::playlist_import::ResolvedShareUrl;
 use soulbeet_i18n::use_i18n;
 use ui::{
     is_link_wrong, link_failure_line, use_player, use_playlist_review, web_cover_art_url,
-    AcquireStageBadge, ArtFallbackKind, CoverImage, IconCheck, IconDownload, IconListPlus,
-    IconLoader, IconPlay, IconRefreshCw, IconSearch, ImportFailure, Logo, PlayerTrack, ReviewBody,
-    ReviewFoot, ReviewSource,
+    AcquireStageBadge, ArtFallbackKind, ChangingWords, CoverImage, IconCheck, IconDownload,
+    IconListPlus, IconLoader, IconPlay, IconRefreshCw, IconSearch, ImportFailure, Logo,
+    PlayerTrack, ReviewBody, ReviewFoot, ReviewSource,
 };
 
 use crate::auth::use_auth;
@@ -637,9 +637,13 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                     } else {
                                         button {
                                             r#type: "button",
-                                            disabled: in_flight,
-                                            class: "{primary_btn_cls}",
+                                            aria_busy: in_flight,
+                                            aria_disabled: in_flight,
+                                            class: "{primary_btn_cls} aria-disabled:cursor-wait",
                                             onclick: move |_| {
+                                                if in_flight {
+                                                    return;
+                                                }
                                                 library_queued.set(false);
                                                 studio.trigger_acquire(
                                                     auth,
@@ -657,12 +661,11 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                                     true,
                                                 );
                                             },
-                                            if in_flight {
-                                                IconLoader { size: 16 }
-                                                span { "{t.share_capture_preparing_track()}" }
-                                            } else {
-                                                IconPlay { size: 16, filled: true }
-                                                span { "{t.player_play_now()}" }
+                                            ChangingWords {
+                                                words: vec![t.player_play_now().to_string()],
+                                                working: t.share_capture_preparing_track(),
+                                                showing: if in_flight { t.share_capture_preparing_track() } else { t.player_play_now() },
+                                                icon: rsx! { IconPlay { size: 16, filled: true } },
                                             }
                                         }
                                         button {
