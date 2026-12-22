@@ -45,6 +45,8 @@ class LibraryTracksPlaybackTest {
     private val songs = listOf("kiln", "moth", "salt", "wren").map { sampleTrack(it, "Song $it", "Marrow Choir") }
     private val sent = LinkedBlockingQueue<FfiConnectCommand>()
     private var serverIsAway = false
+    private var serverAnswers = CompletableDeferred(Unit)
+    private var offline = false
 
     /** Keeps every page to itself, so a Play All collects until something ends it. */
     private val core = object : CoreClient by ConnectRemoteControlTest.StubCoreClient(emptyMap()) {
@@ -57,8 +59,13 @@ class LibraryTracksPlaybackTest {
             sent += command
         }
 
-        override suspend fun syncNow(forceFull: Boolean): FfiSyncReport =
-            if (serverIsAway) error("Server unavailable") else FfiSyncReport(false, 0uL, 0uL, 0uL, 0uL, 0uL, 0uL, emptyList())
+        override fun isOfflineOnly() = offline
+
+        override suspend fun syncNow(forceFull: Boolean): FfiSyncReport {
+            serverAnswers.await()
+            if (serverIsAway) error("Server unavailable")
+            return FfiSyncReport(false, 0uL, 0uL, 0uL, 0uL, 0uL, 0uL, emptyList())
+        }
     }
 
     @Before
@@ -166,5 +173,37 @@ class LibraryTracksPlaybackTest {
         vm.libraryTracks.retry()
         runCurrent()
         assertTrue(!vm.uiState.value.libraryTracksStatus.syncFailed)
+    }
+
+    @Test
+    fun theLineForgetsAFailureOnlyWhenTheServerIsReallyAsked() = runTest(dispatcher) {
+        val vm = viewModel()
+        fun failed() = vm.uiState.value.libraryTracksStatus.syncFailed
+        serverIsAway = true
+        vm.triggerManualSync(aboveTracks = true)
+        runCurrent()
+        assertTrue(failed())
+
+        vm.updateUiStateForTest { it.copy(isSyncing = true) }
+        vm.libraryTracks.retry()
+        runCurrent()
+        assertTrue("another one is on its way, so nothing starts", failed())
+        vm.updateUiStateForTest { it.copy(isSyncing = false) }
+
+        offline = true
+        vm.libraryTracks.retry()
+        runCurrent()
+        assertTrue("nobody asks offline", failed())
+        offline = false
+
+        val answer = CompletableDeferred<Unit>()
+        serverAnswers = answer
+        vm.triggerManualSync()
+        runCurrent()
+        assertTrue("whoever asks", !failed())
+        vm.libraryTracks.retry()
+        answer.complete(Unit)
+        runCurrent()
+        assertTrue("the one that ran got no answer", failed())
     }
 }

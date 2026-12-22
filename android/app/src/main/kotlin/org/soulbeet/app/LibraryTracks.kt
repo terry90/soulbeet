@@ -133,7 +133,6 @@ internal class LibraryTracksController(
             return
         }
         if (status.syncFailed) {
-            update { it.copy(failed = false, syncFailed = false) }
             // Its answer brings the tracks again.
             sync()
             return
@@ -141,6 +140,9 @@ internal class LibraryTracksController(
         update { it.copy(failed = false, loadingMore = false) }
         readAgain()
     }
+
+    /** The server is asked, whoever wanted it. Until then the line keeps its failure and Retry. */
+    fun syncStarted() = update { if (it.syncFailed) it.copy(failed = false, syncFailed = false) else it }
 
     /** The server answered. */
     fun synced() = update { it.copy(syncedAtMs = now(), syncFailed = false) }

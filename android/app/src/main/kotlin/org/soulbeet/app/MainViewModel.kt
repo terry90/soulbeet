@@ -4464,6 +4464,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 pushWeatherCoordinatesToCore(core, _uiState.value.config)
                 val localeGenBefore = localeChangeGen.get()
+                libraryTracks.syncStarted()
                 withContext(ioDispatcher) {
                     SoulbeetWorkScheduler.drainOutbox(appContext, core)
                     SoulbeetWorkScheduler.syncLibrary(appContext, core, forceFull)

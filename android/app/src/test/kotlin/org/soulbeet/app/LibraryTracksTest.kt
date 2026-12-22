@@ -247,7 +247,16 @@ class LibraryTracksTest {
 
         list.retry()
         assertEquals("asks the server again", 1, syncs)
+        assertTrue("until it is really asked", status.syncFailed)
+        list.syncStarted()
         assertFalse(status.syncFailed)
+
+        refresh(list) { fail() }
+        list.syncStarted()
+        assertTrue("a read of this phone that failed is still told", status.failed)
+        list.syncFailed()
+        list.syncStarted()
+        assertFalse("Retry asks for both", status.failed || status.syncFailed)
         list.syncFailed()
         type(list, "moth")
         assertFalse("another question, another line", status.syncFailed)
