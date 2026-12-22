@@ -4,6 +4,7 @@
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 
 static NEXT_MENU_ID: AtomicUsize = AtomicUsize::new(0);
@@ -46,7 +47,8 @@ pub fn focus_studio_menu_item(menu_id: &str, action: &str) {
 /// Restores keyboard focus to a previously mounted menu trigger element.
 pub fn restore_focus_to_trigger(trigger_el: Option<MenuTriggerRef>) {
     if let Some(MenuTriggerRef(el)) = trigger_el {
-        spawn(async move {
+        // The menu that asks is gone before the focus moves.
+        spawn_forever(async move {
             let _ = el.set_focus(true).await;
         });
     }
@@ -168,6 +170,64 @@ pub fn StudioMenu(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::simple::{listeners, press_escape};
+    use std::cell::Cell;
+
+    /// A trigger that is focused once the page answers, as the desktop webview does.
+    struct Trigger(Rc<Cell<bool>>);
+
+    impl dioxus::html::RenderedElementBacking for Trigger {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn set_focus(
+            &self,
+            focus: bool,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = dioxus::html::MountedResult<()>>>>
+        {
+            let focused = self.0.clone();
+            Box::pin(async move {
+                let mut asked = false;
+                std::future::poll_fn(|cx| {
+                    if std::mem::replace(&mut asked, true) {
+                        return std::task::Poll::Ready(());
+                    }
+                    cx.waker().wake_by_ref();
+                    std::task::Poll::Pending
+                })
+                .await;
+                focused.set(focus);
+                Ok(())
+            })
+        }
+    }
+
+    #[test]
+    fn escape_closes_the_menu_and_gives_focus_back_to_its_trigger() {
+        #[component]
+        fn Menu(trigger: MenuTriggerRef) -> Element {
+            let mut open = use_signal(|| true);
+            rsx! {
+                if open() {
+                    StudioMenu {
+                        aria_label: "Track actions",
+                        trigger_el: trigger,
+                        on_close: move |_| open.set(false),
+                        button { role: "menuitem", "Play Next" }
+                    }
+                }
+            }
+        }
+
+        let focused = Rc::new(Cell::new(false));
+        let trigger = MenuTriggerRef(Rc::new(MountedData::new(Trigger(focused.clone()))));
+        let mut dom = VirtualDom::new_with_props(Menu, MenuProps { trigger });
+        let menu = listeners(&mut dom, "keydown")[0];
+        press_escape(&mut dom, menu);
+        assert!(!dioxus_ssr::render(&dom).contains("Play Next"));
+        assert!(focused.get());
+    }
 
     #[test]
     fn studio_menu_renders_header_as_sibling_outside_role_menu() {

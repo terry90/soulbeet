@@ -4,7 +4,8 @@ use std::{any::Any, rc::Rc};
 
 use dioxus::core::{ElementId, Mutation};
 use dioxus::html::{
-    PlatformEventData, SerializedFormData, SerializedFormObject, SerializedMouseData,
+    Code, Location, PlatformEventData, SerializedFormData, SerializedFormObject,
+    SerializedKeyboardData, SerializedMouseData,
 };
 use dioxus::prelude::*;
 use futures::FutureExt;
@@ -46,6 +47,24 @@ fn fire(dom: &mut VirtualDom, name: &str, data: PlatformEventData, target: Eleme
 pub(crate) fn click(dom: &mut VirtualDom, target: ElementId) {
     let data = PlatformEventData::new(Box::<SerializedMouseData>::default());
     fire(dom, "click", data, target);
+}
+
+/// Presses Escape at `target` and runs what that starts.
+pub(crate) fn press_escape(dom: &mut VirtualDom, target: ElementId) {
+    let key = SerializedKeyboardData::new(
+        Key::Escape,
+        Code::Escape,
+        Location::Standard,
+        false,
+        Modifiers::empty(),
+        false,
+    );
+    fire(
+        dom,
+        "keydown",
+        PlatformEventData::new(Box::new(key)),
+        target,
+    );
 }
 
 /// Clicks `target`, runs what that starts, and returns the elements it rendered that listen for

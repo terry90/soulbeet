@@ -131,7 +131,9 @@ pub fn DiscardReview(
     let mut keep = use_signal(|| None::<Rc<MountedData>>);
 
     let item = target.item.clone();
+    // The button pressed is about to go, so the focus waits on the one that stays.
     let check = use_callback(move |()| {
+        focus(keep.peek().clone());
         step.set(Step::Checking);
         let answer = requests.preview.call(item.clone());
         spawn(async move { step.set(Step::after(answer.await, false)) });
@@ -145,6 +147,7 @@ pub fn DiscardReview(
             return;
         };
         let answer = requests.discard.call((item.clone(), preview.scope.clone()));
+        focus(keep.peek().clone());
         step.set(Step::Deleting(preview));
         let name = name.clone();
         spawn(async move {
@@ -162,10 +165,7 @@ pub fn DiscardReview(
                     }
                     on_close.call(());
                 }
-                answer => {
-                    step.set(Step::after(answer, true));
-                    focus(keep.peek().clone());
-                }
+                answer => step.set(Step::after(answer, true)),
             }
         });
     });
@@ -202,11 +202,15 @@ pub fn DiscardReview(
                 div { class: "flex flex-wrap justify-end gap-2.5 max-sm:[&>button]:flex-1",
                     button {
                         r#type: "button",
-                        class: button_classes(ButtonVariant::Secondary, ButtonSize::Lg, ButtonShape::Rounded),
+                        class: format!(
+                            "{} {}",
+                            button_classes(ButtonVariant::Secondary, ButtonSize::Lg, ButtonShape::Rounded),
+                            if deleting { "opacity-50" } else { "" },
+                        ),
                         autofocus: true,
-                        disabled: deleting,
+                        aria_disabled: deleting,
                         onmounted: move |e| keep.set(Some(e.data())),
-                        onclick: move |_| on_close.call(()),
+                        onclick: move |_| close(()),
                         if undecided {
                             "{t.downloads_discard_keep()}"
                         } else {
@@ -364,8 +368,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn nothing_is_deleted_before_the_named_files_are_confirmed() {
+    #[tokio::test]
+    async fn nothing_is_deleted_before_the_named_files_are_confirmed() {
         let files = ["01 Wisteria.flac", "02 Moth Lantern.flac"];
         let mut dialog = Dialog::open([Ok(DiscardReply::Review(preview("s1", &files)))]);
         let html = dialog.html();
@@ -390,6 +394,14 @@ mod tests {
         crate::click(&mut dialog.dom, delete);
         crate::click(&mut dialog.dom, delete);
         assert_eq!(dialog.asked(), ["preview a", "discard a s1"]);
+
+        // "Keep files" can no longer stop it, but holds the focus until the answer.
+        let html = dialog.html();
+        let held = crate::opening_tag(&html, "autofocus");
+        assert!(held.contains("aria-disabled=true"), "{held}");
+        assert!(!held.contains(" disabled="), "{held}");
+        let keep = dialog.actions[0];
+        crate::click(&mut dialog.dom, keep);
         assert!(!CLOSED.with(Cell::get));
     }
 
