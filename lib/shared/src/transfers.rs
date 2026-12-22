@@ -609,29 +609,28 @@ impl TransferCard {
                 .filter(|row| is_counted(song_status(row)))
                 .count()
         };
-        type Part = (fn(usize) -> TransferNote, usize);
-        let parts: [Part; 7] = [
-            (TransferNote::NeedAttention, self.missing()),
-            (
+        let part = |note: fn(usize) -> TransferNote, songs: usize| (songs > 0).then(|| note(songs));
+        [
+            part(TransferNote::NeedAttention, self.missing()),
+            part(
                 TransferNote::AlreadyIn,
                 count(|song| matches!(song, Song::InLibrary | Song::AlreadyInLibrary)),
             ),
-            (TransferNote::ImportedSongs, self.count(Song::Imported)),
-            (
+            part(TransferNote::ImportedSongs, self.count(Song::Imported)),
+            part(
                 TransferNote::StillDownloading,
                 count(|song| matches!(song, Song::Queued | Song::Downloading(_))),
             ),
-            (
+            part(
                 TransferNote::AddingSongs,
                 count(|song| matches!(song, Song::Waiting | Song::Organizing | Song::Adding)),
             ),
-            (TransferNote::Cancelled, self.count(Song::Cancelled)),
-            (TransferNote::FailedSongs, self.count(Song::Failed)),
-        ];
-        (parts.into_iter())
-            .filter(|(_, songs)| *songs > 0)
-            .map(|(part, songs)| part(songs))
-            .collect()
+            part(TransferNote::Cancelled, self.count(Song::Cancelled)),
+            part(TransferNote::FailedSongs, self.count(Song::Failed)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     fn progress_note(&self) -> TransferNote {
