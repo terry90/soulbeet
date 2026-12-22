@@ -5,6 +5,7 @@ use crate::transfers::TransferProblem;
 
 mod kept;
 mod once;
+mod order;
 
 const ARCHIVE: &str = crate::archive::BACKEND_ID;
 const SOULSEEK: &str = crate::slskd::BACKEND_ID;
