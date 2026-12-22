@@ -76,6 +76,7 @@ import org.soulbeet.app.ui.components.SignInMessagePlace
 import org.soulbeet.app.ui.components.SignInOptionsRow
 import org.soulbeet.app.ui.components.SignInStep
 import org.soulbeet.app.ui.components.SoulbeetPixelLogo
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 import java.net.URI
 import java.util.Locale
 
@@ -189,7 +190,7 @@ fun OnboardingScreen(
             addressFocus.requestFocus()
         } else if (failed.place == SignInPlace.PASSWORD && failed.failure.turnedDown) {
             password = ""
-            if (passwordSectionExpanded) passwordFocus.requestFocus()
+            if (passwordSectionExpanded) passwordFocus.requestFocusIfPresent()
         }
     }
 

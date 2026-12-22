@@ -96,6 +96,7 @@ import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.SignInButton
 import org.soulbeet.app.ui.components.SignInMessage
 import org.soulbeet.app.ui.components.SignInStep
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -135,6 +136,7 @@ fun QrScannerSheet(
 
     var serverUrl by rememberSaveable(initialServerUrl) { mutableStateOf(initialServerUrl) }
     var manualCode by rememberSaveable { mutableStateOf("") }
+    var answeredFailure by rememberSaveable { mutableStateOf<String?>(null) }
     val addressFocus = remember { FocusRequester() }
     val codeFocus = remember { FocusRequester() }
 
@@ -148,19 +150,6 @@ fun QrScannerSheet(
             pairingState.isRedeeming -> Unit
             manualCode.isBlank() -> codeFocus.requestFocus()
             else -> onSubmitManualCode(serverUrl, manualCode)
-        }
-    }
-
-    // The cursor goes to what has to change.
-    LaunchedEffect(pairingState.failure) {
-        val failure = pairingState.failure ?: return@LaunchedEffect
-        // Then it was a code the camera read.
-        if (activeTab != 1) return@LaunchedEffect
-        val codeUsedUp = failure == SignInFailure.CodeRefused || pairingState.codeSpent
-        if (codeUsedUp) manualCode = ""
-        when {
-            codeUsedUp || failure == SignInFailure.CodeIncomplete -> codeFocus.requestFocus()
-            !failure.answered -> addressFocus.requestFocus()
         }
     }
 
@@ -199,6 +188,21 @@ fun QrScannerSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
+        // The cursor goes to what has to change. It is asked for here, where the fields are, and not
+        // again after the phone was turned.
+        LaunchedEffect(pairingState.failure) {
+            val failure = pairingState.failure
+            val isAnswered = failure == null || failure.toString() == answeredFailure
+            answeredFailure = failure?.toString()
+            // On the other tab it was a code the camera read.
+            if (failure == null || isAnswered || activeTab != 1) return@LaunchedEffect
+            val codeUsedUp = failure == SignInFailure.CodeRefused || pairingState.codeSpent
+            if (codeUsedUp) manualCode = ""
+            when {
+                codeUsedUp || failure == SignInFailure.CodeIncomplete -> codeFocus.requestFocusIfPresent()
+                !failure.answered -> addressFocus.requestFocusIfPresent()
+            }
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
