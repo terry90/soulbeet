@@ -42,6 +42,8 @@ pub const CURSOR_SONIC_NEIGHBORS_VERSION: &str = "sonic_neighbors_version";
 pub const CURSOR_SONIC_AVAILABLE: &str = "sonic_available";
 const ALBUM_PAGE_SIZE: usize = 250;
 const ALBUM_DETAIL_CONCURRENCY: usize = 4;
+/// Timeouts in a row, without an answer between them, that mean the server is gone.
+const MAX_ALBUM_TIMEOUTS: usize = 4;
 const DELTA_PAGE_SIZE: usize = 50;
 const RATING_SYNC_PAGE_SIZE: usize = 500;
 const REMOVAL_STEP_SIZE: usize = 2000;
@@ -1227,7 +1229,12 @@ impl SyncEngine {
                     if let Ok(json) = serde_json::to_string(&album_summaries) {
                         let _ = set_cursor(&self.pool, CURSOR_ALBUM_SUMMARIES_JSON, &json).await;
                     }
-                    if let Some(err) = outcome.album_error {
+                    if let Some((album_id, err)) = outcome.album_error {
+                        tracing::warn!(
+                            %album_id,
+                            "an album could not be refreshed, the next sync asks again: {}",
+                            error_kind(&err)
+                        );
                         report.warnings.push(format!("album refresh failed: {err}"));
                     }
                 }
@@ -1882,6 +1889,7 @@ impl SyncEngine {
                 .bind(CURSOR_REFRESH_ALBUM)
                 .fetch_all(&self.pool)
                 .await?;
+        let mut timeouts = 0;
         for keys in album_keys.chunks(ALBUM_PAGE_SIZE) {
             if cancelled.load(Ordering::Relaxed) {
                 return Ok(outcome);
@@ -1903,13 +1911,20 @@ impl SyncEngine {
                 match loaded {
                     // Also one the server does not know, or every sync would ask for it again.
                     Ok(detail) => {
+                        timeouts = 0;
                         details.extend(detail);
                         done_keys.push(key);
                     }
                     // Stays listed for the next sync and holds up no other album.
                     Err(err) => {
-                        unreachable = is_unreachable_error(&err);
-                        outcome.album_error = Some(err);
+                        let (refused, timed_out) = match &err {
+                            CoreError::Http(err) => (err.is_connect(), err.is_timeout()),
+                            _ => (false, false),
+                        };
+                        timeouts = if timed_out { timeouts + 1 } else { 0 };
+                        unreachable = refused || timeouts == MAX_ALBUM_TIMEOUTS;
+                        let album_id = key[CURSOR_REFRESH_ALBUM.len()..].to_owned();
+                        outcome.album_error = Some((album_id, err));
                         if unreachable {
                             break;
                         }
@@ -3521,8 +3536,8 @@ async fn clear_stale_discovery_path_tx(
 struct DeltaReconcileOutcome {
     tracks_synced: usize,
     albums_synced: usize,
-    /// Why an album could not be refreshed; everything else is saved.
-    album_error: Option<CoreError>,
+    /// The last album that could not be refreshed, and why; everything else is saved.
+    album_error: Option<(String, CoreError)>,
 }
 
 struct StoreAlbumOutcome {
@@ -3919,9 +3934,15 @@ fn is_missing_item_error(err: &CoreError) -> bool {
     )
 }
 
-/// Every further request would only wait for the same timeout.
-fn is_unreachable_error(err: &CoreError) -> bool {
-    matches!(err, CoreError::Http(err) if err.is_connect() || err.is_timeout())
+/// For the log: the full text of an error may carry an address or the name of a song.
+fn error_kind(err: &CoreError) -> String {
+    match err {
+        CoreError::ServerHttp { status, .. } => format!("HTTP {status}"),
+        CoreError::Subsonic { code, .. } => format!("Subsonic code {code}"),
+        CoreError::Http(err) if err.is_connect() => "no connection".into(),
+        CoreError::Http(err) if err.is_timeout() => "timeout".into(),
+        _ => "no usable answer".into(),
+    }
 }
 
 fn is_confirmed_deleted_error(err: &CoreError) -> bool {
@@ -5891,5 +5912,177 @@ mod tests {
         );
 
         server.abort();
+    }
+
+    /// What an album request gets once the server has answered `answers` of them.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Then {
+        Silence,
+        NoConnection,
+    }
+
+    struct AlbumServer {
+        silent_album: &'static str,
+        answers: usize,
+        then: Then,
+        asked: std::sync::atomic::AtomicUsize,
+        gone: tokio::sync::Notify,
+    }
+
+    const LISTED_ALBUMS: usize = 300;
+
+    async fn answer(
+        axum::extract::State(server): axum::extract::State<std::sync::Arc<AlbumServer>>,
+        uri: axum::http::Uri,
+        axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+    ) -> impl axum::response::IntoResponse {
+        use serde_json::json;
+        let song = |album: &str| {
+            json!({ "id": format!("song-{album}"), "title": "Song", "artist": "Artist",
+                "album": album, "albumId": album, "duration": 10 })
+        };
+        let (key, body) = if uri.path().ends_with("getAlbum") {
+            let id = q["id"].as_str();
+            let asked = server.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if asked >= server.answers && server.then == Then::NoConnection {
+                server.gone.notify_one();
+            } else if asked >= server.answers || id == server.silent_album {
+                std::future::pending::<()>().await;
+            }
+            let album = json!({ "id": id, "name": id, "artist": "Artist", "songCount": 1,
+                "duration": 10, "song": [song(id)] });
+            ("album", album)
+        } else {
+            let songs: Vec<_> = (0..LISTED_ALBUMS).map(|n| song(&format!("al{n}"))).collect();
+            ("searchResult3", json!({ "song": songs }))
+        };
+        // A kept connection would outlive the server.
+        (
+            [(axum::http::header::CONNECTION, "close")],
+            axum::Json(json!({ "subsonic-response": { "status": "ok", key: body } })),
+        )
+    }
+
+    /// A start sync that finds 300 new albums and one deleted song. Returns the number of album
+    /// requests, saved albums and albums still listed, and whether the deleted song is still there.
+    async fn sync_new_albums(server: AlbumServer) -> (usize, i64, i64, bool) {
+        use std::collections::{HashMap, HashSet};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use tokio::sync::RwLock;
+
+        use crate::models::{CachePolicy, NavidromeCredentials};
+
+        let server = Arc::new(server);
+        let app = axum::Router::new()
+            .fallback(answer)
+            .with_state(server.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serving = server.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = axum::serve(listener, app) => {}
+                _ = serving.gone.notified() => {}
+            }
+        });
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let pool = crate::db::open_pool(std::path::Path::new(":memory:")).await.unwrap();
+        let http = crate::api_http_client_builder()
+            .read_timeout(Duration::from_secs(1))
+            .build()
+            .unwrap();
+        let creds = NavidromeCredentials {
+            base_url: format!("http://{addr}"),
+            username: "alice".into(),
+            subsonic_salt: "salt".into(),
+            subsonic_token: "tok".into(),
+            api_version: "1.16.1".into(),
+            client_name: "Soulbeet".into(),
+        };
+        let subsonic = crate::subsonic::SubsonicClient::new(http.clone(), creds.clone());
+        let navi = Arc::new(RwLock::new(Some(creds)));
+        let cache = crate::cache::CacheManager::new(
+            pool.clone(),
+            http.clone(),
+            tmp.path().join("cache"),
+            tmp.path().join("art"),
+            CachePolicy::default(),
+            navi.clone(),
+        );
+        let auth = Arc::new(RwLock::new(None));
+        let engine =
+            super::SyncEngine::new(pool.clone(), http.clone(), http, None, auth, navi, cache);
+        sqlx::raw_sql(
+            "INSERT INTO tracks (id, title, artist_name, album_name, updated_at)
+             VALUES ('deleted', 'Song', 'Artist', 'Album', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let none = HashSet::new();
+        let never = AtomicBool::new(false);
+        let outcome = engine
+            .reconcile_delta_songs(&subsonic, 1, &never, &none, &none, &none, &mut HashMap::new())
+            .await
+            .unwrap();
+        assert!(outcome.album_error.is_some(), "the failure is not reported");
+
+        let (saved, listed, deleted): (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM albums), (SELECT COUNT(*) FROM sync_cursor),
+                    (SELECT COUNT(*) FROM tracks WHERE id = 'deleted')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        (server.asked.load(Ordering::SeqCst), saved, listed, deleted == 1)
+    }
+
+    #[test]
+    fn a_logged_error_names_no_address_and_no_song() {
+        use super::error_kind;
+        use crate::error::CoreError;
+
+        let body = "Song at http://192.0.2.1".to_string();
+        let http = CoreError::ServerHttp { status: 502, body: body.clone() };
+        assert_eq!(error_kind(&http), "HTTP 502");
+        let subsonic = CoreError::Subsonic { code: 40, message: body.clone() };
+        assert_eq!(error_kind(&subsonic), "Subsonic code 40");
+        assert_eq!(error_kind(&CoreError::Offline(body)), "no usable answer");
+    }
+
+    #[tokio::test]
+    async fn an_album_that_never_answers_holds_up_no_other_album() {
+        let result = sync_new_albums(AlbumServer {
+            silent_album: "al0",
+            answers: usize::MAX,
+            then: Then::Silence,
+            asked: Default::default(),
+            gone: Default::default(),
+        })
+        .await;
+        assert_eq!(result, (LISTED_ALBUMS, LISTED_ALBUMS as i64 - 1, 1, false));
+    }
+
+    #[tokio::test]
+    async fn a_server_that_disappears_is_not_asked_for_every_album() {
+        for then in [Then::Silence, Then::NoConnection] {
+            let (asked, saved, listed, deleted_song_stays) = sync_new_albums(AlbumServer {
+                silent_album: "",
+                answers: 50,
+                then,
+                asked: Default::default(),
+                gone: Default::default(),
+            })
+            .await;
+            assert!((50..60).contains(&asked), "asked {asked} times");
+            assert!((50..60).contains(&saved), "saved {saved}");
+            assert_eq!(saved + listed, LISTED_ALBUMS as i64);
+            assert!(deleted_song_stays, "the sync went on without a server");
+        }
     }
 }
