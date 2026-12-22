@@ -644,7 +644,7 @@ input[type="search"]::-webkit-search-results-decoration {
 
 @media (min-width: 40rem) and (max-width: 47.99rem) {
     :root:has(.beet-mood-bar) {
-        --beet-notice-above-mood-bar: calc(168px + 72px + 16px);
+        --beet-notice-above-mood-bar: calc(156px + 72px + 16px);
     }
 }
 
