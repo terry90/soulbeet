@@ -125,7 +125,7 @@ pub(super) fn LibrarySongsPanel(list: LibrarySongs) -> Element {
                 SongListEmpty {
                     list,
                     waiting: studio.core.read().is_none() && studio.core_error.read().is_none(),
-                    ListMessage { icon, title, line }
+                    ListMessage { icon, title, line, room_for: t.library_load_tracks_failed() }
                 }
             } else {
                 div {

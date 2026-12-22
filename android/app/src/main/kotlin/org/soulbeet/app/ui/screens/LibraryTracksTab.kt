@@ -32,11 +32,13 @@ import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -336,22 +338,13 @@ private fun Direction(ascending: Boolean) {
     val colors = LocalSoulbeetColors.current
     val words = listOf(R.string.android_library_asc_short, R.string.android_library_desc_short)
         .map { stringResource(it) }
-    Row(
-        modifier = Modifier.clearAndSetSemantics {},
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Icon(
-            imageVector = if (ascending) Icons.Filled.ArrowUpward else Icons.Filled.ArrowDownward,
-            contentDescription = null,
-            tint = colors.leafText,
-            modifier = Modifier.size(14.dp),
-        )
+    CompositionLocalProvider(LocalContentColor provides colors.leafText) {
         ChangingWords(
             words = words,
             showing = words[if (ascending) 0 else 1],
+            modifier = Modifier.clearAndSetSemantics {},
             style = LocalSoulbeetTypography.current.monoXs.copy(color = colors.textSecondary),
-            contentAlignment = Alignment.CenterStart,
+            icon = if (ascending) Icons.Filled.ArrowUpward else Icons.Filled.ArrowDownward,
         )
     }
 }
@@ -481,6 +474,11 @@ private fun NoTracks(state: AppUiState, settled: Boolean, actions: LibraryTracks
     val failed = !settled && (status.failed || status.retrying)
     val noMatch = !failed && shown.isNotEmpty()
     val offline = !failed && !noMatch && state.config.offlineOnly
+    val failure = if (typed.isEmpty()) {
+        stringResource(R.string.library_load_tracks_failed)
+    } else {
+        stringResource(R.string.library_search_failed, typed)
+    }
     ListMessage(
         icon = when {
             failed -> Icons.Outlined.WarningAmber
@@ -489,8 +487,7 @@ private fun NoTracks(state: AppUiState, settled: Boolean, actions: LibraryTracks
             else -> Icons.Outlined.MusicNote
         },
         title = when {
-            failed && typed.isEmpty() -> stringResource(R.string.library_load_tracks_failed)
-            failed -> stringResource(R.string.library_search_failed, typed)
+            failed -> failure
             noMatch -> stringResource(R.string.library_empty_tracks_query, shown)
             offline -> stringResource(R.string.android_library_no_downloads_offline)
             else -> stringResource(R.string.android_library_no_tracks_synced)
@@ -505,6 +502,7 @@ private fun NoTracks(state: AppUiState, settled: Boolean, actions: LibraryTracks
         onAction = { if (failed) actions.onRetry() else actions.onType("") },
         busy = status.retrying,
         failed = failed,
+        roomFor = failure,
     )
 }
 

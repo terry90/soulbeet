@@ -204,6 +204,11 @@ pub fn SongListTools<R: SongRow>(
         .map(|s| SelectOption::new(s.as_navidrome_sort(), sort_label(*s, t)))
         .collect();
     let directions = [t.library_sort_asc_short(), t.library_sort_desc_short()];
+    let direction = if query.ascending {
+        rsx! { IconChevronUp { size: 16 } }
+    } else {
+        rsx! { IconChevronDown { size: 16 } }
+    };
 
     rsx! {
         div {
@@ -304,22 +309,17 @@ pub fn SongListTools<R: SongRow>(
                         disabled,
                         aria_label: if query.ascending { t.library_sort_asc_aria() } else { t.library_sort_desc_aria() },
                         title: if query.ascending { t.library_sort_asc_title() } else { t.library_sort_desc_title() },
-                        class: "inline-flex items-center gap-[6px] shrink-0 h-[44px] sm:h-[40px] px-[12px] rounded-[8px] border text-[13px] font-medium whitespace-nowrap bg-beet-surface border-beet-border-default hover:border-beet-border-strong text-beet-text-secondary hover:text-beet-text-primary cursor-pointer disabled:opacity-50 disabled:cursor-default transition-colors",
+                        class: "inline-flex items-center shrink-0 h-[44px] sm:h-[40px] px-[12px] rounded-[8px] border text-[13px] font-medium whitespace-nowrap bg-beet-surface border-beet-border-default hover:border-beet-border-strong text-beet-text-secondary hover:text-beet-text-primary cursor-pointer disabled:opacity-50 disabled:cursor-default transition-colors",
                         onresize: move |e: Event<ResizeData>| {
                             if let Ok(width) = width(&e) {
                                 widths.write().direction = width;
                             }
                         },
                         onclick: move |_| list.reverse(),
-                        if query.ascending {
-                            IconChevronUp { size: 14 }
-                        } else {
-                            IconChevronDown { size: 14 }
-                        }
                         ChangingWords {
                             words: directions.map(str::to_string).to_vec(),
                             showing: directions[usize::from(!query.ascending)],
-                            align: "justify-items-start",
+                            icon: direction,
                         }
                     }
                 }
@@ -579,7 +579,8 @@ mod tests {
             list.submit();
         });
         assert!(!html.contains("No tracks match"), "{html}");
-        assert_eq!(html.matches("search for “lost”").count(), 1, "{html}");
+        // Once to read, and once unseen to keep its room.
+        assert_eq!(html.matches("search for “lost”").count(), 2, "{html}");
     }
 
     #[test]

@@ -32,8 +32,8 @@ fn SongListLoading() -> Element {
 enum NoSongs {
     /// The answer is on its way.
     Loading,
-    /// It could not be fetched, for these words or for the whole list.
-    Failed(String),
+    /// It could not be fetched.
+    Failed,
     /// No song has these words.
     NoMatch(String),
     /// The list is empty without a filter as well, or cannot be asked for.
@@ -43,7 +43,7 @@ enum NoSongs {
 impl NoSongs {
     fn of<R: SongRow>(list: &SongList<R>) -> Self {
         if list.load_failed() || list.retrying() {
-            return Self::Failed(list.query().text.clone());
+            return Self::Failed;
         }
         match list.shown_query() {
             Some(shown) if !shown.text.is_empty() => Self::NoMatch(shown.text.clone()),
@@ -66,6 +66,10 @@ pub fn SongListEmpty<R: SongRow>(
     let t = use_i18n();
     let songs = list.read();
     let why = NoSongs::of(&songs);
+    let failure = match songs.query().text.as_str() {
+        "" => t.library_load_tracks_failed().to_string(),
+        text => t.library_search_failed(text),
+    };
     let busy = songs.retrying();
     // What was found for the words before, until the next answer is there.
     let held = songs.pending() && !busy;
@@ -73,14 +77,11 @@ pub fn SongListEmpty<R: SongRow>(
     if waiting {
         return rsx! { SongListLoading {} };
     }
-    let failed = matches!(why, NoSongs::Failed(_));
+    let failed = why == NoSongs::Failed;
     let (title, action) = match why {
         NoSongs::Loading => return rsx! { SongListLoading {} },
         NoSongs::Nothing => return children,
-        NoSongs::Failed(text) if text.is_empty() => {
-            (t.library_load_tracks_failed().to_string(), t.modal_retry())
-        }
-        NoSongs::Failed(text) => (t.library_search_failed(&text), t.modal_retry()),
+        NoSongs::Failed => (failure.clone(), t.modal_retry()),
         NoSongs::NoMatch(text) => (t.library_empty_tracks_query(&text), t.library_clear_filter()),
     };
     let icon = if failed {
@@ -104,6 +105,7 @@ pub fn SongListEmpty<R: SongRow>(
                 },
                 busy,
                 failed,
+                room_for: failure,
             }
         }
     }
