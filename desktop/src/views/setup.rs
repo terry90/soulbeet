@@ -443,7 +443,7 @@ pub fn SetupView() -> Element {
 
     rsx! {
         div { class: "flex-1 min-h-0 w-full bg-beet-canvas text-beet-text-primary flex flex-col items-center px-[24px] pt-[max(24px,calc(50svh-308px))] pb-[24px] overflow-y-auto studio-scrollbar",
-            div { class: "w-full max-w-[576px] rounded-[18px] bg-beet-surface border border-beet-border-default p-[31px] shadow-2xl",
+            div { class: "w-full max-w-[576px] rounded-[18px] bg-beet-surface border border-beet-border-default p-[32px] shadow-2xl",
                 // Header
                 div { class: "flex items-start justify-between gap-[12px] mb-[24px]",
                     div { class: "flex items-center gap-[16px] min-w-0",
@@ -723,7 +723,7 @@ pub fn SetupView() -> Element {
                     }
 
                     if advanced_open() {
-                        div { class: "mb-[8px] p-[15px] rounded-[12px] bg-beet-surface-low border border-beet-border-subtle space-y-[12px]",
+                        div { class: "mb-[8px] p-[16px] rounded-[12px] bg-beet-surface-low border border-beet-border-subtle space-y-[12px]",
                             p { class: "text-[12px] leading-[18px] text-beet-text-secondary",
                                 "{t.setup_advanced_hint()}"
                             }
