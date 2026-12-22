@@ -11,7 +11,8 @@ use shared::download::{
 };
 use shared::failure::Failure;
 use shared::source_pick::{
-    services_to_ask, PickBar, PickView, SearchFor, SendRequest, SourcePick, SourceSort, Unanswered,
+    services_to_ask, BarAction, PickBar, PickView, Presses, SearchFor, SendRequest, SourcePick,
+    SourceSort, Unanswered,
 };
 
 use super::{focus, words, PickNotice};
@@ -19,8 +20,6 @@ use crate::i18n::active_translator;
 use crate::sleep_ms;
 
 const POLL_MS: u32 = 350;
-/// Another source is ticked when its page opens. The second tap of a double tap must not send it.
-const SEEN_AFTER_MS: i64 = 400;
 
 pub type Pending<T> = Pin<Box<dyn Future<Output = T>>>;
 
@@ -88,8 +87,7 @@ pub struct PickHandle {
     rounds: Signal<u64>,
     /// How many views show the open page. Another section can be in front of it.
     views: CopyValue<usize>,
-    /// From when on the main button sends what its page shows.
-    seen_at_ms: CopyValue<i64>,
+    presses: CopyValue<Presses>,
     now_ms: Signal<i64>,
     watching: CopyValue<bool>,
     bar_height: Signal<f64>,
@@ -132,7 +130,7 @@ pub fn use_source_pick(
         open: use_signal(|| None),
         rounds: use_signal(|| 0),
         views: use_hook(|| CopyValue::new(0)),
-        seen_at_ms: use_hook(|| CopyValue::new(0)),
+        presses: use_hook(|| CopyValue::new(Presses::default())),
         now_ms: use_signal(clock),
         watching: use_hook(|| CopyValue::new(false)),
         bar_height: use_signal(|| 0.0),
@@ -525,10 +523,14 @@ impl PickHandle {
 
     // Sending
 
+    /// Whether a press on the bar counts. Told of every one, also where the button is locked.
+    pub(super) fn takes_press(&self, action: BarAction) -> bool {
+        let mut presses = self.presses;
+        let takes = presses.write().takes(action, clock());
+        takes
+    }
+
     pub(super) fn download(&self) {
-        if clock() < *self.seen_at_ms.peek() {
-            return;
-        }
         self.send(|pick, now, listed| pick.send_ticked(now, listed));
     }
 
@@ -704,8 +706,6 @@ impl PickHandle {
         let Some(round) = *self.open.peek() else {
             return;
         };
-        let mut seen_at_ms = self.seen_at_ms;
-        seen_at_ms.set(clock() + SEEN_AFTER_MS);
         let must_search = self.on_page(|pick| {
             let must_search = pick.choose_other_source();
             if must_search {

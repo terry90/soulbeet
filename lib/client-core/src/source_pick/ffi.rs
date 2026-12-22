@@ -6,9 +6,9 @@ use shared::backends;
 use shared::download::{DirectSearchScope, DownloadQuery, DownloadableGroup, DownloadableItem};
 use shared::metadata::{Album, Track};
 use shared::source_pick::{
-    named_quality, AllQueued, AllTicked, Doubt, HeadingKind, LeftOut, Missing, PickBar, PickCard,
-    PickResult, PickSong, PickView, Reason, ReasonKind, RefusalReason, SongAnswer, SongState,
-    SourceSort,
+    named_quality, AllQueued, AllTicked, BarAction, Doubt, HeadingKind, LeftOut, Missing, PickBar,
+    PickCard, PickResult, PickSong, PickView, Reason, ReasonKind, RefusalReason, SongAnswer,
+    SongState, SourceSort,
 };
 
 use super::{App, Controller};
@@ -254,6 +254,11 @@ impl SourcePickHandle {
         self.page.search_again();
     }
 
+    /// Whether a press on the bar counts. Ask it of every press, also of one on a locked button.
+    pub fn takes_press(&self, action: FfiPickAction) -> bool {
+        self.page.takes_press(action.into())
+    }
+
     /// The listener opens the page once more.
     pub fn opened_again(&self) {
         self.page.opened_again();
@@ -390,6 +395,30 @@ pub struct FfiPickService {
     pub id: String,
     pub name: String,
     pub sources: u32,
+}
+
+/// What the bar offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiPickAction {
+    Download,
+    SearchAgain,
+    Cancel,
+    Retry,
+    OtherSource,
+    ViewTransfers,
+}
+
+impl From<FfiPickAction> for BarAction {
+    fn from(v: FfiPickAction) -> Self {
+        match v {
+            FfiPickAction::Download => Self::Download,
+            FfiPickAction::SearchAgain => Self::SearchAgain,
+            FfiPickAction::Cancel => Self::Cancel,
+            FfiPickAction::Retry => Self::Retry,
+            FfiPickAction::OtherSource => Self::OtherSource,
+            FfiPickAction::ViewTransfers => Self::ViewTransfers,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]

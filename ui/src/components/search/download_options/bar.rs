@@ -1,7 +1,7 @@
 //! The bar with the one thing to do next.
 
 use dioxus::prelude::*;
-use shared::source_pick::{PickBar, PickResult, PickView};
+use shared::source_pick::{BarAction, PickBar, PickResult, PickView};
 use soulbeet_i18n::use_i18n;
 
 use super::controller::PickHandle;
@@ -22,6 +22,17 @@ enum Action {
 impl Action {
     fn needs_server(self) -> bool {
         !matches!(self, Self::Cancel | Self::ViewTransfers)
+    }
+
+    fn kind(self) -> BarAction {
+        match self {
+            Self::Download { .. } => BarAction::Download,
+            Self::SearchAgain => BarAction::SearchAgain,
+            Self::Cancel => BarAction::Cancel,
+            Self::Retry { .. } => BarAction::Retry,
+            Self::OtherSource => BarAction::OtherSource,
+            Self::ViewTransfers => BarAction::ViewTransfers,
+        }
     }
 }
 
@@ -149,6 +160,7 @@ pub(super) fn Bar(
                             wide,
                             sending: view.sending,
                             held: held.is_some(),
+                            takes_press: move |()| pick.takes_press(action.kind()),
                             onclick: move |()| match action {
                                 Action::Download { .. } => pick.download(),
                                 Action::SearchAgain => pick.search_again(),
@@ -180,6 +192,8 @@ fn BarButton(
     wide: bool,
     sending: bool,
     held: bool,
+    /// Asked of every press, also of one on a locked button.
+    takes_press: Callback<(), bool>,
     onclick: EventHandler,
 ) -> Element {
     let t = use_i18n();
@@ -246,7 +260,7 @@ fn BarButton(
             // It keeps the keyboard focus while it waits.
             aria_disabled: blocked,
             onclick: move |_| {
-                if !blocked {
+                if takes_press.call(()) && !blocked {
                     onclick.call(());
                 }
             },

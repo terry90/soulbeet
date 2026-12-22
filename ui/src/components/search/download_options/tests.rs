@@ -9,7 +9,7 @@ use shared::download::{
 };
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::metadata::Track;
-use shared::source_pick::{SendRequest, SourceSort, Unanswered};
+use shared::source_pick::{BarAction, SendRequest, SourceSort, Unanswered};
 
 use super::controller::AHEAD_MS;
 use super::*;
@@ -437,13 +437,21 @@ async fn a_song_no_longer_shared_is_sent_from_another_source() {
     assert_eq!(bar(&dom)[0], "2 queued, 1 needs a source");
     assert_eq!(sent(), []);
 
+    let takes = |dom: &mut VirtualDom, action, ms| {
+        AHEAD_MS.set(ms);
+        with_pick(dom, |pick| pick.takes_press(action))
+    };
+    assert!(takes(&mut dom, BarAction::OtherSource, 10_000));
+    assert!(
+        !takes(&mut dom, BarAction::Download, 10_450),
+        "a double tap"
+    );
+    assert!(!takes(&mut dom, BarAction::Download, 10_900));
+    assert!(takes(&mut dom, BarAction::Download, 11_450));
     with_pick(&mut dom, |pick| {
         pick.choose_other_source();
         pick.download();
     });
-    assert_eq!(sent(), [], "the second tap of a double tap");
-    AHEAD_MS.set(500);
-    with_pick(&mut dom, |pick| pick.download());
     let one = files("driftwood-codes", &["Rust and Salt"]);
     assert_eq!(sent(), [("in archive".to_string(), one)]);
     answer(&mut dom, Ok(vec![EnqueueStatus::Enqueued]));
@@ -960,7 +968,6 @@ async fn nothing_called_cancel_can_be_pressed_while_songs_are_sent() {
     };
     with_pick(&mut dom, |pick| pick.choose_other_source());
     assert!(!cancel(&dom));
-    AHEAD_MS.set(AHEAD_MS.get() + 500);
     with_pick(&mut dom, |pick| pick.download());
     assert!(cancel(&dom));
     // The arrow in the head leaves.

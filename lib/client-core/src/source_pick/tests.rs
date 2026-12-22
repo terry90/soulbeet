@@ -269,17 +269,21 @@ async fn a_song_no_longer_shared_is_sent_from_another_source() {
     opened.send_all_of(&view.cards[0].key);
     assert_eq!(opened.answer().await, None);
 
+    let presses = |action, ms| {
+        opened.ahead(ms);
+        opened.page.takes_press(action)
+    };
+    assert!(presses(BarAction::OtherSource, 10_000));
     opened.page.choose_other_source();
+    assert!(!presses(BarAction::Download, 10_400), "of a double tap");
+    assert!(!presses(BarAction::Download, 10_800));
+    assert!(presses(BarAction::Download, 11_500));
     let view = FfiPickView::from(opened.page.view());
     let missing = view.other_source.unwrap();
     assert_eq!(missing.title.as_deref(), Some("Rust and Salt"));
     assert_eq!(view.cards[0].songs[0].state, FfiPickSongState::Ticked);
 
     opened.server.says(json!(["Enqueued"]));
-    opened.page.download();
-    let sent = opened.server.sent().len();
-    assert_eq!(sent, 1, "the second tap of a double tap");
-    opened.ahead(500);
     opened.page.download();
     let queued = opened.answer().await.unwrap();
     assert_eq!(opened.server.sent()[1], ["archive/Rust and Salt.flac"]);
@@ -408,7 +412,6 @@ async fn a_song_queued_on_its_own_page_is_queued_on_the_album_page_too() {
 
     assert_eq!(album.states(), [Queued; 3]);
     album.page.choose_other_source();
-    album.ahead(500);
     album.page.download();
     assert_eq!(album.server.sent().len(), 1);
     drop(song);
