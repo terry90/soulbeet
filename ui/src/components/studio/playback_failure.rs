@@ -97,14 +97,14 @@ pub fn PlaybackNoticeLine(
         None => ("text-beet-text-secondary", label),
     };
     rsx! {
-        div { class: "grid grid-cols-[minmax(0,1fr)] min-w-0",
+        div { class: "grid grid-cols-[minmax(0,1fr)] items-baseline min-w-0",
             div {
                 class: "col-start-1 row-start-1 w-0 min-w-full overflow-hidden invisible",
                 aria_hidden: "true",
                 {children}
             }
             p {
-                class: "col-start-1 row-start-1 self-end min-w-0 truncate pr-px font-medium {colour} {class}",
+                class: "col-start-1 row-start-1 min-w-0 truncate pr-px font-medium {colour} {class}",
                 title: "{detail}",
                 "{label}"
             }
