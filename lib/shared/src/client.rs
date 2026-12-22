@@ -501,6 +501,109 @@ impl PlaybackSnapshot {
             interpolated
         }
     }
+
+    /// Whether somebody chose other music or other songs on this device since `before`. A song that
+    /// was over and the songs of Endless change the report as well, but nobody chose them.
+    pub fn chosen_since(&self, before: &Self) -> bool {
+        self.queue_changed_since(before)
+            || (self.song_id != before.song_id && !self.song_was_over(before))
+    }
+
+    fn song_was_over(&self, before: &Self) -> bool {
+        /// Lengths are rounded, and a report takes its time.
+        const EARLY_MS: u64 = 5_000;
+        let heard = before.interpolated_position_ms(self.effective_updated_at_ms());
+        before.song_id.is_some()
+            && (before.duration_ms == 0
+                || (before.is_playing && heard.saturating_add(EARLY_MS) >= before.duration_ms))
+    }
+
+    fn queue_changed_since(&self, before: &Self) -> bool {
+        if self.shuffle || before.shuffle {
+            // Shuffle may order the songs anew, so only the songs themselves are compared.
+            let songs = |report: &Self| {
+                let mut songs: Vec<String> = (0..report.queue_song_ids.len())
+                    .filter(|row| !report.is_endless(*row))
+                    .map(|row| report.queue_song_ids[row].clone())
+                    .collect();
+                songs.sort_unstable();
+                songs
+            };
+            return self.has_whole_queue() && before.has_whole_queue() && songs(self) != songs(before);
+        }
+        let end = |report: &Self| report.queue_window_start + report.queue_song_ids.len();
+        let first = self.queue_window_start.max(before.queue_window_start);
+        (first..end(self).max(end(before))).any(|place| {
+            match (self.queue_place(place), before.queue_place(place)) {
+                (Some((now, _)), Some((then, _))) if now == then => false,
+                (Some((_, endless_now)), Some((_, endless_then))) => !(endless_now && endless_then),
+                (Some((_, endless)), None) => !endless && before.has_whole_queue(),
+                (None, Some((_, endless))) => !endless && self.has_whole_queue(),
+                (None, None) => false,
+            }
+        })
+    }
+
+    /// The song at a place of the full queue, and whether Endless put it there.
+    fn queue_place(&self, place: usize) -> Option<(&str, bool)> {
+        let row = place.checked_sub(self.queue_window_start)?;
+        let song = self.queue_song_ids.get(row)?;
+        Some((song, self.is_endless(row)))
+    }
+
+    /// An older app does not tell which songs are from Endless, so with Endless on any may be.
+    fn is_endless(&self, row: usize) -> bool {
+        self.queue_endless.get(row).copied().unwrap_or(self.endless)
+    }
+
+    /// A report holds no more than 500 songs around the current one.
+    fn has_whole_queue(&self) -> bool {
+        self.queue_song_ids.len() < 500
+    }
+}
+
+/// Notices music that somebody starts on the device under control itself.
+#[derive(Debug, Clone, Default)]
+pub struct DeviceMusic {
+    last: Option<(String, Option<PlaybackSnapshot>)>,
+    answer_due_ms: i64,
+}
+
+impl DeviceMusic {
+    /// The listener chose something from here. The next change the device reports is its answer.
+    pub fn chosen_from_here(&mut self, now_ms: i64) {
+        self.answer_due_ms = now_ms.saturating_add(15_000);
+    }
+
+    /// Takes a report and says whether somebody else chose what the device plays now.
+    pub fn report(
+        &mut self,
+        device_id: &str,
+        report: Option<&PlaybackSnapshot>,
+        now_ms: i64,
+    ) -> bool {
+        let last = self.last.replace((device_id.to_string(), report.cloned()));
+        let (Some((last_id, before)), Some(now)) = (last, report) else {
+            return false;
+        };
+        if last_id != device_id {
+            return false;
+        }
+        let (chosen, changed) = match before {
+            Some(before) => {
+                let chosen = now.chosen_since(&before);
+                let changed = now.song_id != before.song_id || now.is_playing != before.is_playing;
+                (chosen, chosen || changed)
+            }
+            None => (now.song_id.is_some(), now.song_id.is_some()),
+        };
+        let answers = now_ms < self.answer_due_ms;
+        if answers && changed {
+            // The song and the queue may come in two reports.
+            self.answer_due_ms = self.answer_due_ms.min(now_ms.saturating_add(1_000));
+        }
+        chosen && !answers
+    }
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -648,6 +751,140 @@ mod tests {
             suffix: None,
             content_type: None,
         }
+    }
+
+    /// Four songs, the last one from Endless, in the middle of the first, ten seconds later.
+    fn before_and_after() -> (PlaybackSnapshot, PlaybackSnapshot) {
+        let mut before = base_snapshot(true);
+        before.duration_ms = 180_000;
+        before.endless = true;
+        before.queue_song_ids = ["song-1", "song-2", "song-3", "more-1"].map(String::from).into();
+        before.queue_endless = vec![false, false, false, true];
+        let mut after = before.clone();
+        after.position_ms += 10_000;
+        after.updated_at_ms += 10_000;
+        (before, after)
+    }
+
+    #[test]
+    fn music_that_goes_on_by_itself_was_not_chosen_on_the_device() {
+        let (before, after) = before_and_after();
+        assert!(!after.chosen_since(&before));
+
+        let mut paused = after.clone();
+        paused.is_playing = false;
+        assert!(!paused.chosen_since(&before));
+
+        // The first song had 170 seconds to go.
+        let mut next = after.clone();
+        next.song_id = Some("song-2".into());
+        next.queue_index = 1;
+        next.position_ms = 0;
+        next.is_playing = false;
+        next.updated_at_ms = before.updated_at_ms + 170_000;
+        assert!(!next.chosen_since(&before));
+        // Endless takes its songs back and adds others.
+        next.queue_song_ids = ["song-1", "song-2", "song-3", "more-2", "more-3"].map(String::from).into();
+        next.queue_endless = vec![false, false, false, true, true];
+        assert!(!next.chosen_since(&before));
+        // An older app does not tell which songs are from Endless.
+        next.queue_endless.clear();
+        assert!(!next.chosen_since(&before));
+
+        let mut shuffled = after.clone();
+        shuffled.shuffle = true;
+        shuffled.queue_song_ids = ["song-1", "song-3", "song-2", "more-1"].map(String::from).into();
+        assert!(!shuffled.chosen_since(&before));
+    }
+
+    #[test]
+    fn a_long_queue_is_reported_in_parts_that_move_with_the_song() {
+        let part = |start: usize, song: usize| {
+            let (mut report, _) = before_and_after();
+            report.queue_song_ids = (start..start + 500).map(|n| format!("song-{n}")).collect();
+            report.queue_endless = vec![false; 500];
+            report.queue_window_start = start;
+            report.queue_index = song - start;
+            report.song_id = Some(format!("song-{song}"));
+            report
+        };
+        let before = part(50, 300);
+        let mut after = part(51, 301);
+        after.updated_at_ms = before.updated_at_ms + 170_000;
+        assert!(!after.chosen_since(&before));
+        after.queue_song_ids.insert(251, "added".into());
+        after.queue_song_ids.truncate(500);
+        assert!(after.chosen_since(&before));
+    }
+
+    #[test]
+    fn music_somebody_starts_on_the_device_was_chosen() {
+        let (before, after) = before_and_after();
+        let chosen = |change: fn(&mut PlaybackSnapshot)| {
+            let mut after = after.clone();
+            change(&mut after);
+            after.chosen_since(&before)
+        };
+        assert!(chosen(|now| now.song_id = Some("song-2".into())), "Next in the middle of a song");
+        assert!(chosen(|now| {
+            now.song_id = Some("other-1".into());
+            now.queue_song_ids = vec!["other-1".into(), "other-2".into()];
+            now.queue_endless = vec![false; 2];
+        }));
+        assert!(chosen(|now| {
+            now.queue_song_ids.insert(1, "added".into());
+            now.queue_endless.insert(1, false);
+        }));
+        assert!(chosen(|now| {
+            now.queue_song_ids.insert(3, "added".into());
+            now.queue_endless.insert(3, false);
+        }));
+        assert!(chosen(|now| now.queue_song_ids.swap(1, 2)));
+        assert!(chosen(|now| {
+            now.queue_song_ids.remove(2);
+            now.queue_endless.remove(2);
+        }));
+        assert!(chosen(|now| {
+            now.song_id = None;
+            now.queue_song_ids.clear();
+            now.queue_endless.clear();
+        }));
+
+        let mut idle = before.clone();
+        idle.is_playing = false;
+        idle.song_id = None;
+        idle.queue_song_ids.clear();
+        idle.queue_endless.clear();
+        assert!(after.chosen_since(&idle));
+    }
+
+    #[test]
+    fn the_answer_to_a_press_from_here_is_not_somebody_else() {
+        let (first, _) = before_and_after();
+        let playing = |song: &str| {
+            let mut report = first.clone();
+            report.song_id = Some(song.into());
+            report
+        };
+        let mut music = DeviceMusic::default();
+        assert!(!music.report("kitchen", Some(&first), 0));
+        assert!(music.report("kitchen", Some(&playing("song-3")), 1_000));
+
+        // Next, pressed here, and what the kitchen makes of it.
+        music.chosen_from_here(2_000);
+        assert!(!music.report("kitchen", Some(&playing("song-3")), 2_100));
+        assert!(!music.report("kitchen", Some(&playing("more-1")), 6_000));
+        assert!(!music.report("kitchen", Some(&playing("song-1")), 6_500));
+        assert!(music.report("kitchen", Some(&playing("song-2")), 7_500));
+
+        // An answer that never came does not hide others for long.
+        music.chosen_from_here(8_000);
+        assert!(music.report("kitchen", Some(&playing("song-1")), 23_000));
+
+        // Another device plays something else, which nobody chose just now.
+        assert!(!music.report("study", Some(&playing("song-3")), 24_000));
+        assert!(!music.report("study", None, 25_000));
+        assert!(music.report("study", Some(&playing("song-3")), 26_000));
     }
 
     #[test]

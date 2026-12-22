@@ -6397,6 +6397,7 @@ impl DesktopStudio {
             self.show_notice("Cannot start radio for a track without metadata.");
             return;
         }
+        player.music_chosen();
         let radio_gen_arc = self.radio_req_gen.peek().clone();
         let my_gen = radio_gen_arc.fetch_add(1, Ordering::SeqCst) + 1;
         let seed_id_at_start = seed.id.trim().to_string();
@@ -7896,6 +7897,7 @@ impl DesktopStudio {
         mut player: PlayerContext,
         device: &ConnectDevice,
     ) {
+        ui::note_device_report(device);
         let now_ms = Utc::now().timestamp_millis();
         if let Some(ref snap) = device.snapshot {
             let (queue, queue_index, current_track, offset) = build_mirrored_remote_queue(snap);
@@ -9477,6 +9479,10 @@ fn note_connect_choice(player: PlayerContext, cmd: &ConnectCommandDto) {
             | ConnectCommandDto::JumpToQueueIndex { .. }
             | ConnectCommandDto::LoadQueue { .. }
             | ConnectCommandDto::TransferPlayback { .. }
+            | ConnectCommandDto::EnqueueNext { .. }
+            | ConnectCommandDto::EnqueueLast { .. }
+            | ConnectCommandDto::RemoveFromQueue { .. }
+            | ConnectCommandDto::ReplaceUpcoming { .. }
     ) {
         player.music_chosen();
     }
@@ -13009,12 +13015,14 @@ mod tests {
                 },
                 ConnectCommandDto::JumpToQueueIndex { index: 2 },
                 ConnectCommandDto::Next,
+                ConnectCommandDto::EnqueueLast { song_ids },
+                ConnectCommandDto::RemoveFromQueue { index: 1 },
             ] {
                 assert!(chosen(&|| note_connect_choice(player, &cmd)), "{cmd:?}");
             }
             for cmd in [
                 ConnectCommandDto::SetVolume { volume: 0.4 },
-                ConnectCommandDto::EnqueueLast { song_ids },
+                ConnectCommandDto::SetEndless { enabled: true },
             ] {
                 assert!(!chosen(&|| note_connect_choice(player, &cmd)), "{cmd:?}");
             }

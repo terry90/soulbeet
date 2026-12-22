@@ -1668,6 +1668,7 @@ impl WebStudioContext {
             self.show_toast("Offline Only mode is active: Seed Radio requires a network connection.");
             return;
         }
+        player.music_chosen();
         let my_gen = self.radio_req_gen.peek().wrapping_add(1);
         self.radio_req_gen.set(my_gen);
         let seed_id_at_start = track.id.trim().to_string();
