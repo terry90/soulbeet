@@ -43,6 +43,7 @@ use crate::desktop_state::{
     use_desktop_studio, DesktopLibraryTab, DesktopPlaylist, StarredPlay,
 };
 use crate::local_album::{play_local_album, LocalAlbumCard, LocalAlbumDetail};
+use crate::views::library_care::LibraryCareView;
 
 const TRACKS_PAGE_SIZE: u32 = 100;
 const TRACKS_PLAY_ALL_CAP: usize = 5000;
