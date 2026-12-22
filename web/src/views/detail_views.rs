@@ -157,7 +157,7 @@ fn EditionsButton(disabled: bool, on_click: EventHandler<()>) -> Element {
 pub(crate) fn DetailPageSkeleton(
     kind: DetailKind,
     label: String,
-    /// What the playlist or mix says about itself, if it is known already.
+    /// What the playlist or mix says about itself, empty if nothing. None while that is unknown.
     #[props(default)]
     about: Option<String>,
 ) -> Element {
@@ -171,6 +171,7 @@ pub(crate) fn DetailPageSkeleton(
         "w-max max-w-full truncate rounded-[6px] bg-beet-surface-high text-transparent select-none";
     const ABOUT: &str =
         "w-fit max-w-2xl rounded-[6px] bg-beet-surface-high text-transparent select-none";
+    let is_unknown = about.is_none();
     let about = about.filter(|about| !about.trim().is_empty());
 
     let art = match kind {
@@ -214,9 +215,12 @@ pub(crate) fn DetailPageSkeleton(
                             } else {
                                 span { class: "{BADGE}", "{t.library_album_upper()}" }
                             }
-                            p { class: "{TITLE} {HIDDEN}", "{label}" }
+                            // Without the clip its bar and the one above are one shape.
+                            p { class: "{TITLE} {HIDDEN} [clip-path:inset(4px_0_0_round_6px)]", "{label}" }
                             if let Some(about) = about {
                                 p { class: "text-[13px] {ABOUT}", "{about}" }
+                            } else if kind == DetailKind::Playlist && is_unknown {
+                                p { class: "text-[13px] {HIDDEN}", "{label}" }
                             }
                             if kind == DetailKind::Playlist {
                                 p { class: "tabular-nums-mono text-[11px] {HIDDEN}", "{songs}" }
@@ -641,7 +645,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                                 busy_mutation.set(true);
                                                 let request = route.next_request();
                                                 let copy_name = t.library_copy_suffix(&pl_for_dup.name);
-                                                let copy_comment = (!pl_for_dup.comment.is_empty()).then(|| pl_for_dup.comment.clone());
+                                                let copy_comment = shared::navidrome::listener_comment(&pl_for_dup.comment).map(String::from);
                                                 let ids = dup_song_ids.clone();
                                                 spawn(async move {
                                                     match auth

@@ -299,6 +299,20 @@ test('the dots of a shared song open the same menu', async ({ context, page }) =
   await expect(rows).toBeVisible();
 });
 
+test('a copy of a mix does not get the mark of the mix', async ({ context, page }) => {
+  await openLibrary(context, page, undefined, 'soulbeet:contextual:rainy_day');
+  const sent: unknown[] = [];
+  await page.route('**/api/playlists/create', (route) => {
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({ json: { id: 'copy', name: 'Slow Evenings (Copy)', comment: '', public: false, song_count: 24, duration: 0 } });
+  });
+  await page.goto('/playlist/p');
+  await page.getByRole('main').getByRole('button', { name: 'Playlist actions', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Duplicate' }).click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0]).toMatchObject({ name: 'Slow Evenings (Copy)', comment: null });
+});
+
 test('the whole album goes to the queue once, and a closed playlist dialog gives focus back', async ({ context, page }) => {
   const dots = await openAlbum(context, page);
   const asked: string[] = [];
@@ -446,7 +460,7 @@ for (const width of [390, 1280]) {
       let answer = () => {};
       const ready = new Promise<void>((resolve) => { answer = resolve; });
       if (place.startsWith('/')) {
-        await openLibrary(context, page, ready);
+        await openLibrary(context, page, ready, place === '/playlist/p' ? 'Quiet songs for the way home' : undefined);
         await page.goto(place);
       } else {
         await openLibrary(context, page, ready, 'Quiet songs for the way home, picked from what you play after work. '.repeat(3));
