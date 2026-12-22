@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use futures::{SinkExt, StreamExt};
 use shared::download::DownloadEvent;
 use tokio::net::TcpStream;
-use tokio::sync::{broadcast, oneshot, watch, Notify, RwLock};
+use tokio::sync::{broadcast, oneshot, watch, RwLock};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -31,9 +31,11 @@ const PING_INTERVAL: Duration = Duration::from_secs(25);
 const WS_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a server may take to answer a ping, or anything else to come in its place.
 const PING_ANSWER: Duration = Duration::from_secs(10);
+/// No connection is quiet for longer: a server that is there answers every ping.
+const QUIET: Duration = PING_INTERVAL.saturating_add(PING_ANSWER);
 /// How often to look whether the device slept, and how much of its time tells that.
-const SLEEP_CHECK: Duration = Duration::from_secs(10);
-const SLEPT: Duration = Duration::from_secs(20);
+const LOOK: Duration = Duration::from_secs(2);
+const SLEPT: Duration = Duration::from_secs(10);
 const EVENT_BROADCAST_CAPACITY: usize = 256;
 
 type TransfersWsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -42,6 +44,39 @@ type TransfersWsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 /// with every attempt.
 fn first_list_wait(failures: u32) -> Duration {
     Duration::from_secs(15) * 2u32.pow(failures.min(3))
+}
+
+/// The attempts at a connection, counted.
+#[derive(Clone, Copy, Default)]
+struct Attempts {
+    begun: u64,
+    /// The last one that brought a list or failed.
+    over: u64,
+}
+
+/// What tells whether the other end can still be there.
+struct Line {
+    heard: SystemTime,
+    looked: (Instant, SystemTime),
+    is_lost: bool,
+}
+
+impl Line {
+    fn new() -> Self {
+        Self {
+            heard: wall_clock(),
+            looked: (Instant::now(), wall_clock()),
+            is_lost: false,
+        }
+    }
+
+    fn is_lost(&mut self) -> bool {
+        let now = (Instant::now(), wall_clock());
+        let is_quiet = (now.1.duration_since(self.heard)).is_ok_and(|quiet| quiet > QUIET);
+        self.is_lost |= is_quiet || has_slept(self.looked, now);
+        self.looked = now;
+        self.is_lost
+    }
 }
 
 /// The list, and everyone who hears of it.
@@ -53,10 +88,10 @@ pub(super) struct Feed {
     /// Only the connection of the last one still changes the list.
     gen: Arc<AtomicU64>,
     started: Instant,
-    /// Somebody wants the list now.
-    pressed: Arc<Notify>,
-    /// Counts the attempts that are over.
-    attempts: watch::Sender<u64>,
+    /// Counts how often somebody wanted the list now.
+    wanted: watch::Sender<u64>,
+    attempts: watch::Sender<Attempts>,
+    line: Arc<StdMutex<Line>>,
 }
 
 impl Feed {
@@ -67,8 +102,9 @@ impl Feed {
             events_tx: broadcast::channel(EVENT_BROADCAST_CAPACITY).0,
             gen: Arc::default(),
             started: Instant::now(),
-            pressed: Arc::default(),
-            attempts: watch::channel(0).0,
+            wanted: watch::channel(0).0,
+            attempts: watch::channel(Attempts::default()).0,
+            line: Arc::new(StdMutex::new(Line::new())),
         }
     }
 
@@ -112,6 +148,13 @@ impl Feed {
         }
     }
 
+    /// Tells an event of the connection `gen` that changes nothing on the list.
+    pub(super) fn pass_on(&self, gen: u64, event: TransferEvent) {
+        if self.gen.load(Ordering::SeqCst) == gen {
+            let _ = self.events_tx.send(event);
+        }
+    }
+
     fn changed<T>(
         &self,
         inner: &mut TransfersInner,
@@ -123,9 +166,32 @@ impl Feed {
         changed
     }
 
+    fn attempt_begins(&self) {
+        *self.line() = Line::new();
+        self.attempts.send_modify(|attempts| attempts.begun += 1);
+    }
+
     /// Tells everyone who waits for the attempt that runs.
     fn attempt_is_over(&self) {
-        self.attempts.send_modify(|attempts| *attempts += 1);
+        (self.attempts).send_modify(|attempts| attempts.over = attempts.begun);
+    }
+
+    /// Tells everyone who waits for any attempt that none follows.
+    fn attempts_end(&self) {
+        self.attempts.send_modify(|attempts| {
+            attempts.begun += 1;
+            attempts.over = attempts.begun;
+        });
+    }
+
+    fn line(&self) -> std::sync::MutexGuard<'_, Line> {
+        (self.line.lock()).unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Whether the list came over a connection that is still trusted.
+    async fn is_up_to_date(&self) -> bool {
+        let told = self.snapshot().await;
+        told.connected && told.freshness.allows_changes() && !self.line().is_lost()
     }
 
     /// Tells when the list counts as late or as old, which no message does.
@@ -203,7 +269,7 @@ impl Supervisor {
         if let Some(task) = task.take() {
             task.abort();
         }
-        feed.attempt_is_over();
+        feed.attempts_end();
         gen
     }
 
@@ -212,18 +278,28 @@ impl Supervisor {
         feed.change_as(gen, |inner, _| inner.stop()).await;
     }
 
-    /// Asks for the list now. That ends the pause before the next attempt, joins the one that
-    /// runs, or checks a connection that is open: there is never a second one. Resolves once the
-    /// attempt is over, to whether the list is up to date.
+    /// Asks for the list now. That ends the pause before the next attempt, or checks a connection
+    /// that is open. There is never a second attempt beside one that runs: should that one fail,
+    /// another follows at once. Resolves once the attempt that was asked for is over, to whether
+    /// the list is up to date.
     pub(super) async fn retry_now(&self, feed: &Feed) -> bool {
         let mut attempts = feed.attempts.subscribe();
-        let is_live = feed.snapshot().await.freshness.allows_changes();
-        feed.pressed.notify_waiters();
-        if !is_live && self.is_running() {
-            let _ = attempts.changed().await;
-            return feed.snapshot().await.freshness.allows_changes();
+        let asked = *attempts.borrow_and_update();
+        let is_up_to_date = feed.is_up_to_date().await;
+        feed.wanted.send_modify(|wanted| *wanted += 1);
+        if is_up_to_date || !self.is_running() {
+            return is_up_to_date;
         }
-        is_live
+        while attempts.changed().await.is_ok() {
+            let over = attempts.borrow_and_update().over;
+            if over > asked.over && feed.is_up_to_date().await {
+                return true;
+            }
+            if over > asked.begun {
+                break;
+            }
+        }
+        false
     }
 
     fn task(&self) -> std::sync::MutexGuard<'_, Option<JoinHandle<()>>> {
@@ -255,6 +331,9 @@ async fn supervise(
     let mut backoff = INITIAL_RECONNECT_BACKOFF;
     let mut failures = 0;
     loop {
+        // Whoever wants the list during this attempt gets another one.
+        let mut wanted = feed.wanted.subscribe();
+        feed.attempt_begins();
         let account = auth.read().await.clone();
         let begins = |inner: &mut TransfersInner, now| inner.start(account.clone(), now);
         if feed.change_as(gen, begins).await.is_none() {
@@ -280,7 +359,7 @@ async fn supervise(
                 tracing::warn!("Transfers WS rejected with HTTP 401/403; stopping reconnect loop");
                 tell(Err(refused));
                 Supervisor::clear(feed, gen).await;
-                feed.attempt_is_over();
+                feed.attempts_end();
                 return;
             }
             Err(err) => {
@@ -288,8 +367,6 @@ async fn supervise(
                 tell(Err(err));
             }
         }
-        // Heard from here on, so that no press falls between the attempt and its pause.
-        let pressed = feed.pressed.notified();
         let gone = |inner: &mut TransfersInner, now| {
             inner.connected = false;
             inner.watch.gone(now);
@@ -298,16 +375,26 @@ async fn supervise(
             return;
         }
         feed.attempt_is_over();
-        if was_healthy {
-            // Often back at once, before anybody has to hear of it.
-            backoff = INITIAL_RECONNECT_BACKOFF;
-            continue;
+        // Often back at once, before anybody has to hear of it.
+        if !was_healthy && !feed.line().is_lost() {
+            *feed.line() = Line::new();
+            tokio::select! {
+                () = tokio::time::sleep(backoff) => {
+                    backoff = (backoff * 2).min(MAX_RECONNECT_BACKOFF);
+                    continue;
+                }
+                _ = wanted.changed() => {}
+                () = wakes(feed) => {}
+            }
         }
-        tokio::select! {
-            () = tokio::time::sleep(backoff) => {}
-            () = pressed => {}
-        }
-        backoff = (backoff * 2).min(MAX_RECONNECT_BACKOFF);
+        backoff = INITIAL_RECONNECT_BACKOFF;
+    }
+}
+
+/// Resolves once the device woke from a sleep.
+async fn wakes(feed: &Feed) {
+    while !feed.line().is_lost() {
+        tokio::time::sleep(LOOK).await;
     }
 }
 
@@ -346,6 +433,13 @@ async fn dial(ws_url: &Url, auth: Option<&SoulbeetAuth>) -> CoreResult<Transfers
     Ok(ws_stream)
 }
 
+/// Why an open connection has something to do.
+enum Woke {
+    Asks,
+    Looks,
+    Hears(Option<Result<Message, WsError>>),
+}
+
 /// Follows one connection to its end. Returns whether a complete list came over it.
 async fn receive(stream: TransfersWsStream, feed: &Feed, gen: u64, first_wait: Duration) -> bool {
     let (mut sink, mut source) = stream.split();
@@ -356,11 +450,10 @@ async fn receive(stream: TransfersWsStream, feed: &Feed, gen: u64, first_wait: D
     let answer = tokio::time::sleep(PING_ANSWER);
     tokio::pin!(answer);
     let mut is_asked = false;
-    let mut look = tokio::time::interval_at(Instant::now() + SLEEP_CHECK, SLEEP_CHECK);
-    let mut looked = (Instant::now(), SystemTime::now());
+    let mut wanted = feed.wanted.subscribe();
 
     loop {
-        let must_ask = tokio::select! {
+        let woke = tokio::select! {
             () = &mut first_list, if !has_list => {
                 tracing::warn!("No list of transfers on an open connection; trying another one");
                 return false;
@@ -369,18 +462,23 @@ async fn receive(stream: TransfersWsStream, feed: &Feed, gen: u64, first_wait: D
                 tracing::warn!("Transfers WS does not answer; closing half-open socket");
                 return has_list;
             }
-            _ = ping.tick() => true,
-            () = feed.pressed.notified() => true,
-            _ = look.tick() => {
-                let now = (Instant::now(), SystemTime::now());
-                let slept = has_slept(looked, now);
-                looked = now;
-                slept
-            }
-            frame = source.next() => {
+            _ = ping.tick() => Woke::Asks,
+            _ = wanted.changed() => Woke::Asks,
+            () = tokio::time::sleep(LOOK) => Woke::Looks,
+            frame = source.next() => Woke::Hears(frame),
+        };
+        if feed.line().is_lost() {
+            tracing::info!("The device slept, or its transfers WS was quiet for too long");
+            return has_list;
+        }
+        let must_ask = match woke {
+            Woke::Asks => true,
+            Woke::Looks => false,
+            Woke::Hears(frame) => {
                 let Some(Ok(message)) = frame else {
                     return has_list;
                 };
+                feed.line().heard = wall_clock();
                 is_asked = false;
                 let event = match &message {
                     Message::Close(_) => return has_list,
@@ -417,6 +515,14 @@ async fn receive(stream: TransfersWsStream, feed: &Feed, gen: u64, first_wait: D
     }
 }
 
+#[cfg(not(test))]
+fn wall_clock() -> SystemTime {
+    SystemTime::now()
+}
+
+#[cfg(test)]
+use tests::wall_clock;
+
 /// Whether the device slept in between: its clock went on, and nothing else did.
 fn has_slept(before: (Instant, SystemTime), now: (Instant, SystemTime)) -> bool {
     let awake = now.0.saturating_duration_since(before.0);
@@ -425,6 +531,7 @@ fn has_slept(before: (Instant, SystemTime), now: (Instant, SystemTime)) -> bool 
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::net::SocketAddr;
     use std::sync::atomic::{AtomicU16, AtomicUsize};
 
@@ -440,6 +547,22 @@ mod tests {
 
     use super::*;
     use crate::transfers::TransfersClient;
+
+    thread_local! {
+        /// By how much the clock went on while the device of this test slept.
+        static SLEPT_FOR: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    }
+
+    pub(super) fn wall_clock() -> SystemTime {
+        SystemTime::now() + SLEPT_FOR.get()
+    }
+
+    fn sleep_for(time: Duration) {
+        SLEPT_FOR.set(SLEPT_FOR.get() + time);
+    }
+
+    /// Answers nothing, and keeps the one that asks waiting.
+    const HANGS: u16 = 100;
 
     /// A server that hands every socket it accepts to the test, and does nothing with it.
     struct Server {
@@ -475,6 +598,7 @@ mod tests {
             let updates = move |ws: WebSocketUpgrade| async move {
                 dials.fetch_add(1, Ordering::SeqCst);
                 match StatusCode::from_u16(refuses.load(Ordering::SeqCst)) {
+                    Ok(code) if code == HANGS => std::future::pending().await,
                     Ok(refused) => refused.into_response(),
                     Err(_) => ws.on_upgrade(|socket| async move {
                         let _ = accepted.send(socket);
@@ -681,6 +805,128 @@ mod tests {
         drop(socket);
     }
 
+    /// Fails when anybody is told that the list is old.
+    fn stays_live(client: &TransfersClient) -> JoinHandle<()> {
+        let mut told = client.subscribe_snapshot();
+        tokio::spawn(async move {
+            let old = told.wait_for(|told| told.freshness != Freshness::Live);
+            panic!("told {:?}", old.await.unwrap().freshness);
+        })
+    }
+
+    #[tokio::test]
+    async fn after_a_sleep_a_new_connection_is_asked_for_at_once() {
+        let mut server = Server::new().await;
+        let client = client_of(&server);
+        client.connect().await.unwrap();
+        let mut asleep = Vec::new();
+        for (percent, is_frozen) in [(41.0, false), (52.0, true)] {
+            let mut socket = server.socket().await;
+            say(&mut socket, list(&[("a.flac", percent)])).await;
+            becomes(&client, Freshness::Live).await;
+            let watched = stays_live(&client);
+            // Its other end says nothing any more, and never closed it.
+            asleep.push(socket);
+            sleep_for(Duration::from_secs(3_600));
+            if is_frozen {
+                // As on systems whose every clock goes on, or when only the app stood still.
+                pass(PING_INTERVAL + PING_ANSWER).await;
+            }
+            let woke = Instant::now();
+            let mut socket = server.socket().await;
+            assert!(woke.elapsed() < Duration::from_millis(2_500), "at once");
+            say(&mut socket, list(&[("a.flac", percent + 1.0)])).await;
+            let new = [("a.flac".to_string(), percent as u32 + 1)];
+            let mut told = client.subscribe_snapshot();
+            let told = told.wait_for(|told| rows_of(told) == new);
+            tokio::time::timeout(Duration::from_secs(2), told)
+                .await
+                .expect("the new list")
+                .unwrap();
+            assert!(!watched.is_finished(), "nobody has to hear of it");
+            watched.abort();
+            drop(socket);
+        }
+
+        // Without an answer, the list from before the sleep is an old one.
+        let mut socket = server.socket().await;
+        say(&mut socket, list(&[("a.flac", 60.0)])).await;
+        becomes(&client, Freshness::Live).await;
+        server.refuses.store(HANGS, Ordering::SeqCst);
+        sleep_for(Duration::from_secs(3_600));
+        let woke = Instant::now();
+        becomes(&client, Freshness::Stale).await;
+        assert!(woke.elapsed() < Duration::from_millis(3_500));
+    }
+
+    #[tokio::test]
+    async fn a_list_from_before_a_sleep_is_not_called_up_to_date() {
+        let mut server = Server::new().await;
+        let client = client_of(&server);
+        client.connect().await.unwrap();
+        let mut asleep = server.socket().await;
+        say(&mut asleep, list(&[("a.flac", 41.0)])).await;
+        becomes(&client, Freshness::Live).await;
+        assert!(client.retry_now().await, "nothing is wrong with it");
+
+        sleep_for(Duration::from_secs(40));
+        // The app is opened again.
+        let opened = tokio::spawn({
+            let client = client.clone();
+            async move { client.connect().await }
+        });
+        let woke = Instant::now();
+        let mut socket = server.socket().await;
+        assert!(woke.elapsed() < Duration::from_millis(500), "at once");
+        assert!(!opened.is_finished(), "no list came yet");
+        say(&mut socket, list(&[("a.flac", 77.0)])).await;
+        opened.await.unwrap().unwrap();
+        let new = [("a.flac".to_string(), 77)];
+        assert_eq!(rows_of(&client.snapshot().await), new);
+    }
+
+    #[tokio::test]
+    async fn a_press_during_an_attempt_that_fails_is_followed_by_one_more_at_once() {
+        let mut server = Server::new().await;
+        let client = client_of(&server);
+        client.connect().await.unwrap();
+        let mut socket = server.socket().await;
+        say(&mut socket, list(&[("a.flac", 41.0)])).await;
+        becomes(&client, Freshness::Live).await;
+        // Some attempts fail, so that the pauses grow, and the last one hangs.
+        server.refuses.store(503, Ordering::SeqCst);
+        drop(socket);
+        becomes(&client, Freshness::Stale).await;
+        for _ in 0..4 {
+            assert!(!client.retry_now().await);
+        }
+        server.refuses.store(HANGS, Ordering::SeqCst);
+        let hangs = tokio::spawn({
+            let client = client.clone();
+            async move { client.retry_now().await }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let dials = server.dials();
+
+        // The phone found another network.
+        server.refuses.store(0, Ordering::SeqCst);
+        let pressed = tokio::spawn({
+            let client = client.clone();
+            async move { client.retry_now().await }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(server.dials(), dials, "there is never a second one");
+        pass(DIAL_TIMEOUT).await;
+        let failed = Instant::now();
+        let mut socket = server.socket().await;
+        assert!(failed.elapsed() < Duration::from_millis(500), "no pause");
+        assert!(!hangs.await.unwrap());
+        assert!(!pressed.is_finished(), "its own attempt runs");
+        say(&mut socket, list(&[("a.flac", 77.0)])).await;
+        assert!(pressed.await.unwrap());
+        assert_eq!(server.dials(), dials + 1);
+    }
+
     #[tokio::test]
     async fn the_next_account_never_sees_the_list_of_the_last_one() {
         let mut server = Server::new().await;
@@ -741,6 +987,17 @@ mod tests {
             refused,
             Err(CoreError::ServerHttp { status: 401, .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn nothing_of_a_connection_that_ended_is_passed_on() {
+        let feed = Feed::new();
+        let mut events = feed.events_tx.subscribe();
+        let ended = feed.gen.fetch_add(1, Ordering::SeqCst);
+        hear(hello(), &feed, ended).await;
+        assert!(events.try_recv().is_err());
+        hear(hello(), &feed, ended + 1).await;
+        assert!(events.try_recv().is_ok());
     }
 
     #[test]

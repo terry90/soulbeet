@@ -65,7 +65,7 @@ When the connection to the server is gone for more than a second, Transfers says
 
 You can still open albums, read **Details** and close open matches. Buttons that change something on the server wait until a new list has arrived. A press on one of them is never sent later. The server goes on downloading in the meantime.
 
-The apps try again by themselves, with longer pauses after each failure. **Retry now** starts the next attempt at once. In **Offline Only** and after signing out, no attempts are made.
+The apps try again by themselves, with longer pauses after each failure, and without a pause after the device slept or found another network. **Retry now** ends such a pause. While an attempt is running, it waits for that one, and another follows at once if it fails. In **Offline Only** and after signing out, no attempts are made.
 
 ## Web Studio Player
 

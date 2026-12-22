@@ -629,7 +629,7 @@ async fn hear(event: DownloadEvent, feed: &Feed, gen: u64) {
         | DownloadEvent::Build(_)
         | DownloadEvent::LibraryCareProgress(_) => return,
     };
-    let _ = feed.events_tx.send(passed_on);
+    feed.pass_on(gen, passed_on);
 }
 
 fn collect_newly_imported(st: &mut TransfersInner) -> Vec<TransferEvent> {
