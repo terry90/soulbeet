@@ -349,14 +349,13 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                     },
                     "{t.modal_cancel()}"
                 }
-                button {
-                    r#type: "button",
-                    disabled: !can_share && !sharing(),
-                    aria_busy: sharing(),
-                    aria_disabled: sharing(),
-                    class: "inline-flex items-center justify-center gap-1.5 min-h-[40px] h-10 px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[filter,opacity] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
-                    onclick: run_share,
-                    ShareButtonWords { sharing: sharing(), selected: selected_count, available: available_recipient_ids.len() }
+                ShareButton {
+                    class: "min-h-[40px] h-10 rounded-[8px]",
+                    sharing: sharing(),
+                    ready: can_share,
+                    selected: selected_count,
+                    available: available_recipient_ids.len(),
+                    on_share: run_share,
                 }
             }
         }
@@ -694,26 +693,43 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
     }
 }
 
-/// The inside of the Share button, as wide for every number of people it can name.
+/// The Share button of the dialog, as wide for every number of people it can name. Up to nine also
+/// before it is known who there is, so that it does not grow under the pointer.
 #[component]
-pub fn ShareButtonWords(sharing: bool, selected: usize, available: usize) -> Element {
+pub fn ShareButton(
+    /// Height and corners, those of the button beside it.
+    class: &'static str,
+    /// It keeps its strength and the keyboard focus while it waits, a second press does nothing.
+    sharing: bool,
+    /// Whether there is somebody to share with.
+    ready: bool,
+    selected: usize,
+    available: usize,
+    on_share: EventHandler<MouseEvent>,
+) -> Element {
     let t = use_i18n();
     let share_with = |people: usize| match people {
         0 | 1 => t.share_share_btn().to_string(),
         _ => t.share_share_with_n(people as u64),
     };
-    let mut words: Vec<String> = (1..=available.max(1)).map(share_with).collect();
-    words.push(t.share_sharing().into());
     rsx! {
-        if sharing {
-            IconLoader { size: 14 }
-        } else {
-            IconShare2 { size: 14 }
-        }
-        ChangingWords {
-            words,
-            showing: if sharing { t.share_sharing().to_string() } else { share_with(selected) },
-            align: "items-center justify-items-start",
+        button {
+            r#type: "button",
+            disabled: !ready && !sharing,
+            aria_busy: sharing,
+            aria_disabled: sharing,
+            class: "inline-flex items-center justify-center px-4 bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold not-aria-disabled:hover:brightness-105 transition-[filter,opacity] cursor-pointer aria-disabled:cursor-wait disabled:opacity-45 disabled:cursor-not-allowed {class}",
+            onclick: move |event| {
+                if !sharing {
+                    on_share.call(event);
+                }
+            },
+            ChangingWords {
+                words: (1..=available.max(9)).map(share_with).collect::<Vec<_>>(),
+                working: t.share_sharing(),
+                showing: if sharing { t.share_sharing().to_string() } else { share_with(selected) },
+                icon: rsx! { IconShare2 { size: 16 } },
+            }
         }
     }
 }
@@ -721,35 +737,71 @@ pub fn ShareButtonWords(sharing: bool, selected: usize, available: usize) -> Ele
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{click, listeners};
+    use std::{cell::Cell, collections::BTreeSet, rc::Rc};
+
+    /// The button, what it renders, and how often it shared.
+    fn share_button(sharing: bool, selected: usize, available: usize) -> (String, u32) {
+        let shares = Rc::new(Cell::new(0));
+        let mut dom = VirtualDom::new_with_props(
+            |(sharing, selected, available, shares): (bool, usize, usize, Rc<Cell<u32>>)| {
+                rsx! {
+                    ShareButton {
+                        class: "h-10",
+                        sharing,
+                        ready: !sharing && selected > 0,
+                        selected,
+                        available,
+                        on_share: move |_| shares.set(shares.get() + 1),
+                    }
+                }
+            },
+            (sharing, selected, available, shares.clone()),
+        );
+        let button = listeners(&mut dom, "click")[0];
+        click(&mut dom, button);
+        (dioxus_ssr::render(&dom), shares.get())
+    }
+
+    /// Every word the button has room for, the shown one too.
+    fn room(html: &str) -> BTreeSet<&str> {
+        html.split("</span>")
+            .filter_map(|part| part.rsplit('>').next())
+            .filter(|word| !word.is_empty())
+            .collect()
+    }
 
     #[test]
     fn the_share_button_keeps_room_for_every_number_of_people() {
-        let words = |sharing: bool, selected: usize| {
-            let props = ShareButtonWordsProps {
-                sharing,
-                selected,
-                available: 3,
-            };
-            let mut dom = VirtualDom::new_with_props(ShareButtonWords, props);
-            dom.rebuild_in_place();
-            dioxus_ssr::render(&dom)
-        };
-        let some = words(false, 2);
-        assert!(some.contains(">Share with 2 users</span>"), "{some}");
-        for kept in ["Share", "Share with 3 users", "Sharing..."] {
-            assert!(
-                some.contains(&format!("aria-hidden=\"true\">{kept}</span>")),
-                "{kept} in {some}"
-            );
+        let (loading, _) = share_button(false, 0, 0);
+        let (found, _) = share_button(false, 2, 3);
+        let (sending, _) = share_button(true, 2, 3);
+        let words = room(&loading);
+        assert_eq!(words.len(), 10, "{words:?}");
+        for word in ["Share", "Share with 9 users", "Sharing..."] {
+            assert!(words.contains(word), "{word} in {words:?}");
         }
-        assert!(!some.contains("animate-spin"), "{some}");
-        let sending = words(true, 2);
+        assert_eq!(words, room(&found));
+        assert_eq!(words, room(&sending));
+        assert!(room(&share_button(false, 0, 12).0).contains("Share with 12 users"));
+    }
+
+    #[test]
+    fn the_share_button_works_at_full_strength_and_shares_once() {
+        let (nobody, _) = share_button(false, 0, 3);
+        assert!(crate::opening_tag(&nobody, "type=\"button\"").contains(" disabled=true"));
+        let (chosen, shares) = share_button(false, 2, 3);
+        assert!(!crate::opening_tag(&chosen, "type=\"button\"").contains(" disabled="));
+        assert!(!chosen.contains("animate-spin"), "{chosen}");
+        assert_eq!(shares, 1);
+
+        let (sending, shares) = share_button(true, 2, 3);
+        let tag = crate::opening_tag(&sending, "type=\"button\"");
+        assert!(tag.contains("aria-busy=true"), "{tag}");
+        assert!(tag.contains("aria-disabled=true"), "{tag}");
+        assert!(!tag.contains(" disabled="), "keeps the focus: {tag}");
         assert!(sending.contains("animate-spin"), "{sending}");
-        assert!(sending.contains(">Sharing...</span>"), "{sending}");
-        assert!(
-            sending.contains("aria-hidden=\"true\">Share with 2 users</span>"),
-            "{sending}"
-        );
+        assert_eq!(shares, 0);
     }
 
     fn sample_entry(
