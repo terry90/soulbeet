@@ -765,7 +765,7 @@
     "other": "{count} файла не удалось заменить, они оставлены как есть."
   },
   "care.other_issues": "Другие проблемы медиатеки",
-  "care.files_title": "Проблемы с альбомами и файлами",
+  "care.files_title": "Альбомы и файлы",
   "care.first_of": "Показаны первые {shown} из {total}.",
   "care.preview_changes": "Предпросмотр изменений",
   "care.starting": "Запуск...",
@@ -781,7 +781,7 @@
   "care.different_recordings": "Разные записи",
   "care.check_versions": "Проверьте эти версии",
   "care.audio_fallback": "Аудио",
-  "care.your_best_copy": "Ваша лучшая копия",
+  "care.your_best_copy": "Лучшая копия",
   "care.other_folder": "Другая папка",
   "care.favorited": "В избранном",
   "care.n_stars": {

@@ -612,7 +612,7 @@
     "one": "Paroles ajoutées pour {count} titre",
     "other": "Paroles ajoutées pour {count} titres"
   },
-  "care.added_both": "{covers} et {lyrics} : ajout terminé",
+  "care.added_both": "{covers} et {lyrics} ajoutées",
   "care.added_none": "Aucune nouvelle pochette ni parole",
   "care.replaced_covers": {
     "one": "{count} pochette remplacée",
@@ -622,7 +622,7 @@
     "one": "Paroles remplacées pour {count} titre",
     "other": "Paroles remplacées pour {count} titres"
   },
-  "care.replaced_both": "{covers} et {lyrics} : remplacement terminé",
+  "care.replaced_both": "{covers} et {lyrics} remplacées",
   "care.replaced_none": "Aucun fichier remplacé",
   "care.not_found_one": "Introuvable : {what}.",
   "care.not_found_both": "Introuvables : {covers} et {lyrics}.",

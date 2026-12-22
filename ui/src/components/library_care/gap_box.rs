@@ -410,7 +410,7 @@ fn button_words(t: Translator) -> Vec<String> {
     .to_vec()
 }
 
-pub(super) const ROW: &str = "relative isolate flex items-center gap-[12px] w-full min-h-[56px] py-[10px] text-left border-b border-beet-border-subtle before:absolute before:-z-10 before:inset-y-0 before:-inset-x-[8px] before:rounded-[8px]";
+pub(super) const ROW: &str = "relative isolate flex items-center gap-[12px] w-full min-h-[56px] py-[7px] text-left border-b border-beet-border-subtle before:absolute before:-z-10 before:inset-y-0 before:-inset-x-[8px] before:rounded-[8px]";
 pub(super) const ROW_ACTIVE: &str =
     "cursor-pointer hover:before:bg-beet-surface-high/45 before:transition-colors";
 pub(super) const ROW_NAME: &str =
@@ -583,7 +583,7 @@ pub(super) fn GapBox(
                     if reviewing {
                         button {
                             r#type: "button",
-                            class: button_classes(ButtonVariant::Secondary, ButtonSize::Lg, ButtonShape::Pill),
+                            class: "{button_classes(ButtonVariant::Secondary, ButtonSize::Lg, ButtonShape::Pill)} max-md:px-[12px]",
                             onclick: move |_| {
                                 on_replace.call(false);
                                 if let Some(MenuTriggerRef(dots)) = dots() {
@@ -599,6 +599,7 @@ pub(super) fn GapBox(
                         button {
                             r#type: "button",
                             class: "{button_classes(act.look(), ButtonSize::Lg, ButtonShape::Pill)} max-md:flex-1 aria-disabled:cursor-default",
+                            class: if reviewing { "max-md:px-[12px]" },
                             class: if !free && !shown.starting { "opacity-50" },
                             // Not `disabled`, which would drop the keyboard focus.
                             aria_disabled: !free,
