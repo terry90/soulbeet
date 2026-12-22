@@ -308,9 +308,9 @@ export function sourceCards(page: Page, service: string): Locator {
   return page.getByTestId('source').filter({ hasText: service });
 }
 
-/** Waits until Download takes a tap after Choose another source: a double tap must send nothing. */
+/** Waits until the bar takes a tap on the place of its last one: a double tap must send nothing. */
 export async function letDoubleTapPass(page: Page): Promise<void> {
-  await page.waitForTimeout(500);
+  await page.waitForTimeout(600);
 }
 
 /** Ticks every song of `source`, which is opened first, and downloads them. */

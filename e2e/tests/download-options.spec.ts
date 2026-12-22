@@ -1,9 +1,10 @@
 // The Download options page after the server answered: each song says what became of it, the bar
 // offers only what still helps, and a second request holds only the songs that are left. The
-// sources are the ones the slskd double finds; the answers to the queue request are made up here,
-// so that every reason can be shown.
+// sources are the ones the slskd double finds, unless a test makes up services of its own; the
+// answers to the queue request are made up here, so that every reason can be shown. Only the test
+// of the lost answer sends its songs to the server.
 
-import type { Locator, Page } from '@playwright/test';
+import type { Locator, Page, WebSocketRoute } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 import {
   downloadOptions,
@@ -82,6 +83,82 @@ async function openSources(page: Page): Promise<Locator> {
   await expect(best.getByText('FLAC 16/44.1')).toBeVisible({ timeout: 60_000 });
   return best;
 }
+
+/** Finds `score` good sources of the album at each of `services`, once its answer may come. */
+async function answerSearch(
+  page: Page,
+  services: Map<string, { score: number; until?: Promise<void> }>,
+): Promise<void> {
+  await page.route('**/api/backends/enabled', (route) =>
+    route.fulfill({ json: [...services.keys()].map((id) => ({ id })) }),
+  );
+  await page.route('**/api/download/search/start', async (route) => {
+    const { data } = route.request().postDataJSON() as { data: { backend: string } };
+    await route.fulfill({ json: data.backend });
+  });
+  await page.route('**/api/download/search/poll', async (route) => {
+    const { input } = route.request().postDataJSON() as { input: { search_id: string } };
+    const id = input.search_id;
+    const { score, until } = services.get(id)!;
+    await until;
+    const items = glassAtlas.tracks.map((track) => ({
+      id: `${id}/${track.title}.flac`,
+      backend: id,
+      source: `${id}_peer`,
+      title: track.title,
+      artist: glassAtlas.artist,
+      album: glassAtlas.title,
+      size: 1_000_000,
+      duration: 200,
+      quality: 'FLAC',
+      quality_score: 1,
+    }));
+    const group = {
+      source: `${id}_peer`,
+      group_id: id,
+      title: glassAtlas.title,
+      artist: glassAtlas.artist,
+      item_count: items.length,
+      expected_count: items.length,
+      total_size: items.length * 1_000_000,
+      quality: 'FLAC',
+      score,
+      items,
+    };
+    await route.fulfill({
+      json: { search_id: id, groups: [group], has_more: false, state: 'Completed' },
+    });
+  });
+}
+
+/** Stands in for the server on the line that tells of transfers, before the page opens it. */
+async function answerTransfers(page: Page): Promise<(event: unknown) => void> {
+  const lines: WebSocketRoute[] = [];
+  const say = (line: WebSocketRoute, event: unknown) =>
+    line.send(Buffer.from(JSON.stringify(event)));
+  await page.routeWebSocket(/\/api\/downloads\/updates/, (line) => {
+    lines.push(line);
+    say(line, { Snapshot: [] });
+  });
+  return (event) => lines.forEach((line) => say(line, event));
+}
+
+/** A promise and what fulfils it. */
+function gate(): { until: Promise<void>; open: () => void } {
+  let open = () => {};
+  const until = new Promise<void>((resolve) => (open = resolve));
+  return { until, open };
+}
+
+/** The titles of the services from the top of the page down. */
+const servicesOf = (page: Page): Promise<string[]> =>
+  page
+    .getByTestId('source')
+    .evaluateAll((cards) =>
+      cards.map(
+        (card) => /Soulseek|Internet Archive|Direct Connect/.exec(card.textContent ?? '')![0],
+      ),
+    );
 
 const barOf = (page: Page): Locator => page.getByTestId('download-bar');
 
@@ -187,11 +264,13 @@ for (const { width, height } of [
       await expect(filtersOf(page)).toHaveCount(0);
       await expect(page.getByRole('checkbox')).toHaveCount(1);
       await expect(page.getByRole('checkbox', { name: second })).toBeChecked();
+      await letDoubleTapPass(page);
       await bar.getByRole('button', { name: 'Cancel' }).click();
       await expect(stateOf(source, second)).toBeFocused();
       await expect(bar).toContainText(`${titles.length - 1} queued, 1 needs a source`);
       expect(sent).toHaveLength(1);
 
+      await letDoubleTapPass(page);
       await other.click();
       await letDoubleTapPass(page);
       await bar.getByRole('button', { name: 'Download (1)' }).click();
@@ -263,8 +342,7 @@ test('a page left before the answer says so elsewhere and comes back as it was',
   page,
 }) => {
   await freshSession(context, page, 'options-away');
-  let answer = () => {};
-  const until = new Promise<void>((resolve) => (answer = resolve));
+  const { until, open: answer } = gate();
   const sent = await answerQueue(page, new Map([[second, 'not shared']]), until);
   await downloadSource(page, await openSources(page));
   await expect.poll(() => sent.length).toBe(1);
@@ -282,6 +360,7 @@ test('a page left before the answer says so elsewhere and comes back as it was',
   await expect(stateOf(source, first)).toContainText('Queued');
   await expect(source.getByRole('checkbox')).toHaveCount(0);
 
+  await letDoubleTapPass(page);
   await barOf(page).getByRole('button', { name: 'Choose another source' }).click();
   await page.getByRole('link', { name: 'Library', exact: true }).click();
   await page.getByRole('link', { name: 'Search', exact: true }).click();
@@ -293,26 +372,247 @@ test('a page left before the answer says so elsewhere and comes back as it was',
 });
 
 test('a song whose answer was lost is asked for and not sent again', async ({ context, page }) => {
+  // Transfers would tell of the songs as well.
+  await answerTransfers(page);
   await freshSession(context, page, 'options-lost');
+  // The server gets the songs, and only what it says to that is lost.
   let sent = 0;
   await page.route('**/api/downloads/queue', async (route) => {
     sent += 1;
+    expect((await route.fetch()).ok()).toBe(true);
     await route.abort();
   });
-  let known: string | null = null;
-  await page.route('**/api/downloads/sent', async (route) => {
-    const { req } = route.request().postDataJSON() as { req: { files: unknown[] } };
-    await route.fulfill(known === null ? { status: 500 } : { json: req.files.map(() => known) });
-  });
   const source = await openSources(page);
+  const asked = page.waitForResponse('**/api/downloads/sent', { timeout: 60_000 });
   await downloadSource(page, source);
 
   await expect(barOf(page)).toContainText(`${titles.length} not confirmed`);
   await expect(barOf(page).getByRole('button')).toHaveText(['View transfers']);
   await expect(source.getByRole('checkbox')).toHaveCount(0);
-  known = 'queued';
-  await expect(page.getByText(album)).toBeVisible({ timeout: 60_000 });
+  expect(await (await asked).json()).toEqual(titles.map(() => 'queued'));
+  await expect(page.getByText(album)).toBeVisible();
   expect(sent).toBe(1);
+});
+
+for (const width of [320, 390, 1280]) {
+  test(`better sources that answer later move nothing at ${width}`, async ({ context, page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await freshSession(context, page, `options-order-${width}`);
+    const [better, best] = [gate(), gate()];
+    await answerSearch(
+      page,
+      new Map([
+        ['airdcpp', { score: 0.5 }],
+        ['archive', { score: 0.7, until: better.until }],
+        ['slskd', { score: 0.95, until: best.until }],
+      ]),
+    );
+    await performSearch(page, glassAtlas.title, 'ALBUM');
+    const row = page.locator('li').filter({ hasText: glassAtlas.title }).first();
+    await row.getByRole('button', { name: 'Download options' }).click();
+    const seen = sourceCards(page, 'Direct Connect');
+    const song = seen.getByRole('checkbox', { name: first });
+    await song.click();
+    const download = barOf(page).getByRole('button', { name: 'Download (1)' });
+    await expect(download).toBeVisible();
+    const places = async () => [await song.boundingBox(), await download.boundingBox()];
+    const before = await places();
+
+    better.open();
+    await expect(page.getByTestId('source')).toHaveCount(2);
+    expect(await places()).toEqual(before);
+    best.open();
+    await expect(page.getByTestId('source')).toHaveCount(3);
+    await expect(sourceCards(page, 'Soulseek')).toContainText('Best match');
+    expect(await places()).toEqual(before);
+    expect(await servicesOf(page)).toEqual(['Direct Connect', 'Internet Archive', 'Soulseek']);
+  });
+}
+
+test('Cancel waits for the answer, and the arrow leaves', async ({ context, page }) => {
+  await freshSession(context, page, 'options-cancel');
+  const { until, open } = gate();
+  await answerQueue(page, new Map([[second, 'not shared']]));
+  await downloadSource(page, await openSources(page));
+  await page.unroute('**/api/downloads/queue');
+  await answerQueue(page, new Map([[second, 'not shared']]), until);
+
+  const bar = barOf(page);
+  await expect(bar.getByRole('button', { name: 'Choose another source' })).toBeVisible();
+  await letDoubleTapPass(page);
+  await bar.getByRole('button', { name: 'Choose another source' }).click();
+  await letDoubleTapPass(page);
+  await bar.getByRole('button', { name: 'Download (1)' }).click();
+  const cancel = bar.getByRole('button', { name: 'Cancel' });
+  await expect(cancel).toHaveAttribute('aria-disabled', 'true');
+  await cancel.click({ force: true });
+  await expect(page.getByText(`For ${second}`).first()).toBeVisible();
+  open();
+  // Its result gets the focus, and not the title of the page that comes back.
+  const heading = bar.getByRole('heading', { name: '1 needs a source' });
+  await expect(heading).toBeFocused();
+  await page.waitForTimeout(700);
+  await expect(heading).toBeFocused();
+});
+
+test('a tap too soon does nothing, and the time starts again with it', async ({
+  context,
+  page,
+}) => {
+  await freshSession(context, page, 'options-double-tap');
+  const sent = await answerQueue(page, new Map([[second, 'not shared']]));
+  await downloadSource(page, await openSources(page));
+  const bar = barOf(page);
+  await expect(bar.getByRole('button', { name: 'Choose another source' })).toBeVisible();
+  await letDoubleTapPass(page);
+  // Four taps, 300 ms apart, on one place.
+  await bar.evaluate(async (at) => {
+    for (let tap = 0; tap < 4; tap += 1) {
+      at.querySelector('button')!.click();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+  });
+  await expect(page.getByText(`For ${second}`).first()).toBeVisible();
+  expect(sent).toHaveLength(1);
+  await letDoubleTapPass(page);
+  await bar.getByRole('button', { name: 'Download (1)' }).click();
+  await expect.poll(() => sent.length).toBe(2);
+});
+
+test('the same direct search again does not offer a queued song', async ({ context, page }) => {
+  await freshSession(context, page, 'options-direct-again');
+  const sent = await answerQueue(page, new Map());
+  await openSoulseekSearch(page);
+  await page.getByRole('button', { name: /^Direct search/ }).click();
+  const field = page.locator('#search-query');
+  const search = async (text: string) => {
+    await field.fill(text);
+    await field.press('Enter');
+    const best = sourceCards(page, 'Soulseek').first();
+    await expect(best).toBeVisible({ timeout: 60_000 });
+    return best;
+  };
+  const source = await search(glassAtlas.title);
+  const head = source.locator('button[aria-expanded]').first();
+  if ((await head.getAttribute('aria-expanded')) === 'false') await head.click();
+  await source.getByRole('checkbox', { name: first }).click();
+  await barOf(page).getByRole('button', { name: 'Download (1)' }).click();
+  await expect(stateOf(source, first)).toContainText('Queued');
+  await letDoubleTapPass(page);
+
+  const again = await search(glassAtlas.title);
+  await expect(stateOf(again, first)).toContainText('Queued');
+  await expect(again.getByRole('checkbox', { name: first })).toHaveCount(0);
+  await downloadSource(page, again);
+  await expect.poll(() => sent.length).toBe(2);
+  const [once = [], rest = []] = sent.map((items) => items.map((item) => item.title));
+  expect(once).toEqual([expect.stringContaining(first)]);
+  expect(rest).toHaveLength(titles.length - 1);
+  expect(rest).not.toContain(once[0]);
+});
+
+test('the search field gets the focus when the way in is gone', async ({ context, page }) => {
+  await freshSession(context, page, 'options-focus');
+  await openSources(page);
+  // The view around the page has nothing to open it with any more.
+  await page.route('**/api/metadata/search/**', (route) => route.abort());
+  await page.getByRole('link', { name: 'Library', exact: true }).click();
+  await expect(page).toHaveURL(/\/library/);
+  await page.getByRole('link', { name: 'Search', exact: true }).click();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(downloadOptions(page)).toHaveCount(0);
+  await expect(page.locator('#search-query')).toBeFocused();
+});
+
+test('the reason in the window for one song stands below its sources', async ({
+  context,
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const tell = await answerTransfers(page);
+  await freshSession(context, page, 'options-one-song');
+  await answerQueue(page, new Map([[first, 'not shared']]));
+  await page.route('**/api/acquire-and-play', (route) =>
+    route.fulfill({
+      json: {
+        request_id: 'r1',
+        status: { kind: 'started', batch_id: 'b1', job_id: 'j1', backend_ids: ['slskd'] },
+      },
+    }),
+  );
+  await performSearch(page, glassAtlas.title, 'ALBUM');
+  const row = page.locator('li').filter({ hasText: glassAtlas.title }).first();
+  await row.getByText(glassAtlas.title, { exact: true }).first().click();
+  await page
+    .getByRole('button', { name: /^Acquire and play/ })
+    .nth(1)
+    .click();
+  const found = (nth: number) => ({
+    source: `peer ${nth}`,
+    group_id: `g${nth}`,
+    title: glassAtlas.title,
+    artist: glassAtlas.artist,
+    item_count: 1,
+    expected_count: 1,
+    total_size: 1_000_000,
+    quality: 'FLAC',
+    score: 0.5,
+    items: [
+      {
+        id: `${nth}.flac`,
+        backend: 'slskd',
+        source: `peer ${nth}`,
+        title: first,
+        artist: glassAtlas.artist,
+        album: glassAtlas.title,
+        size: 1_000_000,
+        duration: 200,
+        quality: 'FLAC',
+        quality_score: 1,
+      },
+    ],
+  });
+  tell({
+    AcquireAndPlay: {
+      request_id: 'r1',
+      artist: glassAtlas.artist,
+      title: first,
+      recording_mbid: null,
+      stage: {
+        stage: 'needs_manual_choice',
+        search_id: 's1',
+        results: [found(1), found(2)],
+        best_score: 0.5,
+        threshold: 0.8,
+      },
+    },
+  });
+  await page.getByRole('button', { name: /^Pick source/i }).click();
+  const downloads = page.getByRole('dialog').getByRole('button', { name: /^Download/ });
+  await downloads.first().click();
+  const reason = page.getByRole('status').filter({ hasText: 'no longer shared' });
+  await expect(reason).toBeVisible();
+  const last = (await downloads.last().boundingBox())!;
+  expect((await reason.boundingBox())!.y).toBeGreaterThan(last.y + last.height);
+});
+
+test('an answer after signing out leaves the app awake', async ({ context, page }) => {
+  await freshSession(context, page, 'options-signed-out');
+  const { until, open } = gate();
+  const sent = await answerQueue(page, new Map([[second, 'not shared']]), until);
+  await downloadSource(page, await openSources(page));
+  await expect.poll(() => sent.length).toBe(1);
+  const failures: string[] = [];
+  page.on('pageerror', (error) => failures.push(error.message));
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page).toHaveURL(/\/login$/);
+  open();
+  await page.waitForTimeout(1_500);
+  await page.getByPlaceholder('Enter username').fill('someone');
+  await page.getByPlaceholder('Enter password').fill('wrong');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByText('Invalid username or password')).toBeVisible();
+  expect(failures).toEqual([]);
 });
 
 test('the message of a direct search stands above the player', async ({ context, page }) => {
