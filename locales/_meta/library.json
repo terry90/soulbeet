@@ -567,6 +567,20 @@
     "context": "Title in place of the shares list when it did not load, the reason stands below",
     "android": "app"
   },
+  "activity.no_shares_all_hint": {
+    "slot": "body",
+    "context": "Line under the title No shared tracks yet, on the website and in the desktop app"
+  },
+  "activity.shares_offline_hint": {
+    "slot": "body",
+    "context": "Line under the title Offline Only in place of the shares list",
+    "android": "app"
+  },
+  "activity.shares_no_server": {
+    "slot": "status",
+    "max_chars": 40,
+    "context": "Title in place of the shares list in a desktop app without a server"
+  },
   "activity.archival_title": {
     "protected_terms": [
       "FLAC"

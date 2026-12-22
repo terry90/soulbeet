@@ -1495,6 +1495,8 @@
   "activity.no_shares_all_hint": "Нажмите «Поделиться» у любого трека или альбома в медиатеке.",
   "activity.no_shares_received": "С вами еще не делились треками",
   "activity.no_shares_sent": "Вы еще не отправляли треки",
+  "activity.shares_offline_hint": "Отключите этот режим, чтобы загрузить историю обмена с вашего сервера.",
+  "activity.shares_no_server": "Сервер не подключён",
   "activity.migrated": "Перенесено",
   "activity.migrated_from_legacy": "Перенесено из старой папки",
   "activity.sent_to": "Отправлено {user}",

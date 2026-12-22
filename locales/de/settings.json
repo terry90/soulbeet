@@ -168,8 +168,7 @@
     "one": "{count} Versuch",
     "other": "{count} Versuche"
   },
-  "settings.desktop.activity.connect_shares_hint": "Verbinde einen Soulbeet-Server in den Einstellungen, um den Freigabeverlauf anzuzeigen.",
-  "settings.desktop.activity.offline_shares_hint": "Der Offline-Modus ist aktiv. Deaktiviere ihn, um den Freigabeverlauf vom Server zu laden.",
+  "settings.desktop.activity.connect_shares_hint": "Verbinde einen Soulbeet-Server in den Einstellungen, um den Verlauf geteilter Musik anzuzeigen.",
   "settings.loading": "Wird geladen...",
   "settings.common.loading": "Lädt",
   "settings.common.saving": "Wird gespeichert...",

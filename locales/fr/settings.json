@@ -169,7 +169,6 @@
     "other": "{count} tentatives"
   },
   "settings.desktop.activity.connect_shares_hint": "Connectez un serveur Soulbeet dans Paramètres pour voir l'historique des partages.",
-  "settings.desktop.activity.offline_shares_hint": "Le mode hors ligne est actif. Désactivez-le pour charger l'historique des partages depuis le serveur.",
   "settings.loading": "Chargement...",
   "settings.common.loading": "Chargement",
   "settings.common.saving": "Enregistrement...",

@@ -852,6 +852,7 @@
   "android_share_dir_sent": "Отправленные",
   "android_share_loading_history": "Загрузка истории...",
   "android_share_empty_all": "Общих треков пока нет",
+  "android_share_empty_all_hint": "Нажмите «Поделиться» у трека или альбома, чтобы отправить его другому слушателю.",
   "android_share_empty_received": "Полученных треков пока нет",
   "android_share_empty_sent": "Отправленных треков пока нет",
   "android_share_preview_cd": "Открыть общую музыку",
