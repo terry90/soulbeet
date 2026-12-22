@@ -323,7 +323,7 @@ private fun MainStudioShell(
         state.shareSheet != null ||
         state.albumDeletion != null ||
         state.albumEditions != null ||
-        state.guardSheetPreview != null ||
+        state.songRemoval != null ||
         state.remoteAlbumDetail != null ||
         state.remoteArtistDetail != null ||
         state.addToPlaylist != null ||
@@ -351,7 +351,7 @@ private fun MainStudioShell(
             state.shareSheet != null -> if (!state.shareSheet.isSubmitting) viewModel.closeShareSheet()
             state.albumEditions != null -> viewModel.dismissAlbumEditions()
             state.albumDeletion != null -> if (!state.albumDeleteInFlight) viewModel.dismissAlbumGuardSheet()
-            state.guardSheetPreview != null -> viewModel.dismissGuardSheet()
+            state.songRemoval != null -> viewModel.dismissGuardSheet()
             state.remoteAlbumDetail != null -> viewModel.closeRemoteAlbum()
             state.remoteArtistDetail != null -> viewModel.closeRemoteArtist()
             state.selectedContainer != null -> viewModel.closeContainerDetail()
@@ -1026,11 +1026,11 @@ private fun MainStudioShell(
         )
     }
 
-    state.guardSheetPreview?.let { preview ->
+    state.songRemoval?.let { removal ->
         MultiListenerGuardSheet(
-            preview = preview,
+            removal = removal,
             onDismiss = viewModel::dismissGuardSheet,
-            onConfirm = { viewModel.confirmGuardedRemoval(preview) },
+            onConfirm = { removal.preview?.let(viewModel::confirmGuardedRemoval) },
         )
     }
 

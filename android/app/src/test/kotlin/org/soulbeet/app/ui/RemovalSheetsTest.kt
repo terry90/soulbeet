@@ -1,0 +1,164 @@
+package org.soulbeet.app.ui
+
+import android.provider.Settings
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.soulbeet.app.AlbumDeletionUi
+import org.soulbeet.app.SongRemovalUi
+import org.soulbeet.app.data.AlbumDeleteGuardPreviewUi
+import org.soulbeet.app.data.DeleteGuardPreviewUi
+import org.soulbeet.app.data.ListenerProtectionUi
+import org.soulbeet.app.theme.SoulbeetTheme
+import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
+import org.soulbeet.app.ui.components.MultiListenerGuardSheet
+
+/** Cancel of the sheets that delete an album or a song, from the check to every answer. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi")
+class RemovalSheetsTest {
+    @get:Rule val compose = createComposeRule()
+
+    private val done = mutableListOf<String>()
+    private val listeners = List(12) { ListenerProtectionUi("other_listener_mark", "Listener $it") }
+
+    private fun album(deletable: Int = 0, protected: Int = 0, blocked: Int = 0) = AlbumDeleteGuardPreviewUi(
+        albumId = "al-1", albumName = "Night Garden", artist = "Hollow Pines", totalTracks = 24,
+        deletableTracks = deletable, pendingDiscoveryTracks = 0, protectedTracks = protected, hardBlockedTracks = blocked,
+        deletableBytes = deletable * 9_000_000L, otherListeners = if (protected > 0) listeners else emptyList(),
+        ownPlaylists = emptyList(), blockReasons = if (blocked > 0) listOf("The file is in use") else emptyList(),
+    )
+
+    private val albumAnswers = listOf(
+        "Delete Album" to album(deletable = 24), "Delete 12 Tracks" to album(deletable = 12, protected = 9, blocked = 3),
+        "Hide from my mixes" to album(protected = 24), null to album(blocked = 24),
+    )
+
+    private fun song(own: Boolean = false, discovery: Boolean = false, others: List<ListenerProtectionUi> = emptyList()) =
+        DeleteGuardPreviewUi(
+            songId = "s1", trackTitle = "Cold Frame", trackArtist = "Hollow Pines", isPendingDiscovery = discovery,
+            discoveryTrackId = null, canDelete = own, soleOwner = own, otherListeners = others, ownPlaylists = emptyList(),
+            blockReason = null,
+        )
+
+    private val songAnswers = listOf(
+        "Delete Track" to song(own = true), "Drop Track" to song(discovery = true),
+        "Hide from my mixes" to song(others = listeners),
+    )
+
+    private fun button(word: String) = compose.onNode(hasClickAction() and hasText(word))
+
+    private fun buttons(): List<SemanticsNode> = compose.onAllNodes(hasClickAction() and hasText("", substring = true)).fetchSemanticsNodes()
+
+    private fun SemanticsNode.words() = config[SemanticsProperties.Text].joinToString("") { it.text }
+
+    /** Shows the check, then every answer, and presses where Cancel was each time. [name] saves pictures. */
+    private fun <T> cancelStays(
+        answers: List<Pair<String?, T>>, font: Float, name: String?, sheet: @Composable (T?) -> Unit,
+    ) {
+        Settings.Global.putFloat(
+            RuntimeEnvironment.getApplication().contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f,
+        )
+        RuntimeEnvironment.setFontScale(font)
+        // Buttons take focus only from a keyboard.
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        val found = mutableStateOf<T?>(null)
+        compose.setContent { SoulbeetTheme { sheet(found.value) } }
+        compose.focusSheet()
+        assertEquals(listOf("Cancel"), buttons().map { it.words() })
+        name?.let { compose.saveWindows("$it-checking") }
+        val cancel = buttons().single().boundsInRoot
+        button("Cancel").performSemanticsAction(SemanticsActions.RequestFocus)
+        for ((offer, answer) in answers) {
+            compose.runOnIdle { found.value = answer }
+            compose.waitForIdle()
+            name?.let { compose.saveWindows("$it-${offer?.filter(Char::isLetter) ?: "blocked"}".lowercase()) }
+            val leave = if (offer == null) "Close" else "Cancel"
+            assertEquals("$offer", listOfNotNull(leave, offer), buttons().map { it.words() })
+            assertEquals("$offer", cancel, buttons().first().boundsInRoot)
+            button(leave).assertIsFocused()
+            compose.onAllNodes(isRoot()).onLast().performTouchInput { click(cancel.center) }
+            compose.runOnIdle {
+                assertEquals("$offer", listOf("cancel"), done)
+                done.clear()
+                found.value = null
+            }
+            compose.waitForIdle()
+            assertEquals(cancel, buttons().single().boundsInRoot)
+        }
+        // The room of the other button is empty until there is something to remove.
+        compose.runOnIdle { found.value = answers.first().second }
+        compose.waitForIdle()
+        val red: Offset = buttons().last().boundsInRoot.center
+        compose.runOnIdle { found.value = null }
+        compose.waitForIdle()
+        compose.onAllNodes(isRoot()).onLast().performTouchInput { click(red) }
+        compose.runOnIdle { assertEquals(emptyList<String>(), done) }
+    }
+
+    private fun albumStays(font: Float = 1f, name: String? = null) = cancelStays(albumAnswers, font, name) { found ->
+        AlbumDeleteGuardSheet(
+            AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", found), busy = false,
+            onDismiss = { done += "cancel" }, onConfirm = { done += "remove" },
+        )
+    }
+
+    private fun songStays(font: Float = 1f, name: String? = null) = cancelStays(songAnswers, font, name) { found ->
+        MultiListenerGuardSheet(
+            SongRemovalUi("s1", "Cold Frame", "Hollow Pines", found),
+            onDismiss = { done += "cancel" }, onConfirm = { done += "remove" },
+        )
+    }
+
+    @Test
+    fun cancelOfAnAlbumStaysOnAPhone() = albumStays(name = "album-removal")
+
+    @Test
+    fun cancelOfASongStaysOnAPhone() = songStays(name = "song-removal")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun cancelOfAnAlbumStaysOnASmallPhoneWithLargeText() = albumStays(font = 2f)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun cancelOfASongStaysOnASmallPhoneWithLargeText() = songStays(font = 2f)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w720dp-h360dp-land-xhdpi")
+    fun cancelOfAnAlbumStaysOnAPhoneHeldSideways() = albumStays()
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w720dp-h360dp-land-xhdpi")
+    fun cancelOfASongStaysOnAPhoneHeldSideways() = songStays()
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w840dp-h1100dp-xhdpi")
+    fun cancelOfAnAlbumStaysOnATablet() = albumStays(font = 1.5f)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w840dp-h1100dp-xhdpi")
+    fun cancelOfASongStaysOnATablet() = songStays(font = 1.5f)
+}

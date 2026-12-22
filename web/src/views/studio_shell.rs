@@ -429,7 +429,6 @@ fn StudioShellContent() -> Element {
 
     let active_drop = studio.pending_drops.read().active().cloned();
     let current_guard_modal = studio.guard_modal.read().clone();
-    let current_guard_loading = studio.guard_modal_loading.read().clone();
     let current_album_guard_modal = studio.album_guard_modal.read().clone();
     let current_playlist_modal = studio.playlist_modal.read().clone();
     let current_share_modal = studio.share_modal.read().clone();
@@ -742,38 +741,7 @@ fn StudioShellContent() -> Element {
             }
             ui::FloatingNotice { notices: studio.notices }
 
-            // Track Delete Loading Modal (opens immediately while preview resolves)
-            if let Some(loading_track) = current_guard_loading {
-                Modal {
-                    on_close: move |_| studio.guard_modal_loading.set(None),
-                    header: rsx! {
-                        div { class: "min-w-0",
-                            h2 { class: "text-[16px] font-semibold text-beet-text-primary leading-tight",
-                                "{t.guard_checking_file()}"
-                            }
-                            p { class: "text-[12px] text-beet-text-secondary truncate mt-0.5",
-                                "{loading_track.title} · {loading_track.artist}"
-                            }
-                        }
-                    },
-                    footer: rsx! {
-                        div { class: "flex justify-end",
-                            button {
-                                r#type: "button",
-                                class: "h-9 px-4 rounded-[8px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
-                                onclick: move |_| studio.guard_modal_loading.set(None),
-                                "{t.modal_cancel()}"
-                            }
-                        }
-                    },
-                    div { class: "py-6 flex items-center justify-center gap-2.5 text-[13px] text-beet-text-secondary",
-                        IconLoader { size: 16, class: "text-beet-leaf-text".to_string() }
-                        span { "{t.guard_checking_file_body()}" }
-                    }
-                }
-            }
-
-            // Track Delete Confirmation Modal
+            // Opens at once and keeps its buttons in place when the check answers
             if let Some(modal_state) = current_guard_modal {
                 MultiListenerGuardModal {
                     preview: modal_state.preview,

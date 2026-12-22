@@ -863,6 +863,12 @@
     "context": "Explain that hiding an album affects every song on it",
     "android": "app"
   },
+  "guard.checking_file": {
+    "android": "app"
+  },
+  "guard.checking_file_body": {
+    "android": "app"
+  },
   "guard.checking_album": {
     "android": "app"
   },

@@ -78,7 +78,6 @@ pub struct WebStudioContext {
     pub in_flight_triage: Signal<HashSet<String>>,
     pub optimistic_kept: Signal<HashSet<String>>,
     pub guard_modal: Signal<Option<GuardModalState>>,
-    pub guard_modal_loading: Signal<Option<PlayerTrack>>,
     pub album_guard_modal: Signal<Option<AlbumDeletion>>,
     pub deleted_song_ids: Signal<Vec<String>>,
     pub deleted_album_ids: Signal<Vec<String>>,

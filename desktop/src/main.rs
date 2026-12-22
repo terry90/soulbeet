@@ -740,27 +740,27 @@ fn DesktopShell() -> Element {
             if let Some(track) = guard_modal_track {
                 {
                     let track_confirm = track.clone();
-                    let preview = guard_preview
-                        .filter(|p| p.song_id == track.id)
-                        .unwrap_or_else(|| {
-                            fail_closed_guard_preview(
-                                track.id.clone(),
-                                t.guard_verifying_protection().into(),
-                            )
-                        });
-                    let preview_confirm = preview.clone();
+                    // Nothing found yet while the server checks the song.
+                    let preview = (!guard_loading).then(|| {
+                        guard_preview
+                            .filter(|p| p.song_id == track.id)
+                            .unwrap_or_else(|| {
+                                fail_closed_guard_preview(
+                                    track.id.clone(),
+                                    t.guard_verifying_protection().into(),
+                                )
+                            })
+                    });
+                    let found = preview.clone();
                     rsx! {
                         MultiListenerGuardModal {
                             preview,
                             track_title: track.title.clone(),
                             track_artist: Some(track.artist.clone()),
-                            busy: guard_loading,
                             on_confirm: move |_| {
-                                studio.confirm_library_remove(
-                                    player,
-                                    track_confirm.clone(),
-                                    preview_confirm.clone(),
-                                );
+                                if let Some(preview) = found.clone() {
+                                    studio.confirm_library_remove(player, track_confirm.clone(), preview);
+                                }
                             },
                             on_cancel: move |_| studio.guard_modal_track.set(None),
                         }

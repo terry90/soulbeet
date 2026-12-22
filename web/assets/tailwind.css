@@ -612,6 +612,9 @@
   .mt-6 {
     margin-top: calc(var(--spacing) * 6);
   }
+  .mt-\[2px\] {
+    margin-top: 2px;
+  }
   .mt-\[4px\] {
     margin-top: 4px;
   }
@@ -966,6 +969,9 @@
   .h-\[112px\] {
     height: 112px;
   }
+  .h-\[126px\] {
+    height: 126px;
+  }
   .h-\[144px\] {
     height: 144px;
   }
@@ -974,6 +980,9 @@
   }
   .h-\[168px\] {
     height: 168px;
+  }
+  .h-\[190px\] {
+    height: 190px;
   }
   .h-\[min\(100cqw\,100cqh\,280px\)\] {
     height: min(100cqw, 100cqh, 280px);
@@ -1136,9 +1145,6 @@
   }
   .min-h-\[136px\] {
     min-height: 136px;
-  }
-  .min-h-\[139px\] {
-    min-height: 139px;
   }
   .min-h-dvh {
     min-height: 100dvh;
@@ -3277,6 +3283,9 @@
   .pb-\[12px\] {
     padding-bottom: 12px;
   }
+  .pb-\[22px\] {
+    padding-bottom: 22px;
+  }
   .pb-\[108px\] {
     padding-bottom: 108px;
   }
@@ -4993,6 +5002,9 @@
   .has-focus-visible\:outline-beet-leaf-solid:has(:focus-visible) {
     outline-color: var(--color-beet-leaf-solid);
   }
+  .aria-disabled\:pointer-events-none[aria-disabled="true"] {
+    pointer-events: none;
+  }
   .aria-disabled\:cursor-wait[aria-disabled="true"] {
     cursor: wait;
   }
@@ -5191,6 +5203,12 @@
     .sm\:h-\[80px\] {
       height: 80px;
     }
+    .sm\:h-\[104px\] {
+      height: 104px;
+    }
+    .sm\:h-\[150px\] {
+      height: 150px;
+    }
     .sm\:h-\[176px\] {
       height: 176px;
     }
@@ -5212,9 +5230,6 @@
     .sm\:min-h-0 {
       min-height: 0px;
     }
-    .sm\:min-h-9 {
-      min-height: calc(var(--spacing) * 9);
-    }
     .sm\:min-h-\[30px\] {
       min-height: 30px;
     }
@@ -5232,9 +5247,6 @@
     }
     .sm\:min-h-\[40px\] {
       min-height: 40px;
-    }
-    .sm\:min-h-\[104px\] {
-      min-height: 104px;
     }
     .sm\:w-8 {
       width: calc(var(--spacing) * 8);

@@ -102,7 +102,8 @@ pub struct ManualChoiceModalState {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GuardModalState {
     pub track: PlayerTrack,
-    pub preview: DeleteGuardPreview,
+    /// What the check found, `None` while it runs.
+    pub preview: Option<DeleteGuardPreview>,
     pub busy: bool,
 }
 

@@ -1053,6 +1053,8 @@
     <string name="guard_check_failed">Couldn’t check the album. Nothing was deleted.</string>
     <string name="guard_checking_album">Checking album files...</string>
     <string name="guard_checking_album_body">Verifying tracks on disk and in playlists...</string>
+    <string name="guard_checking_file">Checking library file...</string>
+    <string name="guard_checking_file_body">Verifying file status and playlists...</string>
     <string name="guard_hide_from_mixes">Hide from my mixes</string>
     <string name="guard_protected_body">The song stays in the library. You’ll remove it from your favorites and set your rating to 1 star.</string>
     <string name="library_added_to_playlist_toast">Added to \"%1$s\"</string>
