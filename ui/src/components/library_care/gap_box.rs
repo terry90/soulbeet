@@ -311,7 +311,8 @@ impl Facts {
             BackfillJobState::Cancelled => (t.care_run_stopped().to_string(), true),
             BackfillJobState::Failed => (t.care_run_failed().to_string(), true),
             _ if run.errors > 0 && run.replacing => {
-                (t.care_replace_failed_n(run.errors as u64), true)
+                let kept = run.errors + run.kept_changed;
+                (t.care_replace_failed_n(kept as u64), true)
             }
             _ if run.errors > 0 => (t.care_n_failed(run.errors as u64), true),
             _ if run.kept_changed > 0 => (t.care_replace_kept_n(run.kept_changed as u64), true),
@@ -856,6 +857,15 @@ mod tests {
             "2 files changed after your review and were kept."
         );
         assert!(shown.gold);
+
+        let failed_too = BackfillJobStatus {
+            errors: 1,
+            ..kept.clone()
+        };
+        assert_eq!(
+            facts(Some(gaps(0, 0)), Some(failed_too)).show(EN).note,
+            "3 files couldn’t be replaced and were kept."
+        );
 
         let none = BackfillJobStatus {
             artwork_written: 0,
