@@ -209,6 +209,7 @@ pub enum MpvCommand {
 #[derive(Debug, Clone, PartialEq)]
 pub enum MpvEvent {
     Progress {
+        load_gen: u64,
         position_secs: f64,
         duration_secs: f64,
     },
@@ -516,6 +517,7 @@ impl WorkerTrackState {
         if force || now.duration_since(self.last_progress_emit) >= Duration::from_millis(120) {
             self.last_progress_emit = now;
             let _ = tx.send(MpvEvent::Progress {
+                load_gen: self.load_gen,
                 position_secs: self.position_secs.max(0.0),
                 duration_secs: self.duration_secs.max(0.0),
             });
@@ -1253,9 +1255,11 @@ mod tests {
             {
                 match ev {
                     MpvEvent::Progress {
+                        load_gen,
                         position_secs,
                         duration_secs,
                     } => {
+                        assert_eq!(load_gen, 1);
                         if duration_secs >= 2.5 {
                             saw_duration = true;
                         }

@@ -10294,11 +10294,12 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                 let in_remote_mode = st.controlled_device_id.peek().is_some();
                 match ev {
                     MpvEvent::Progress {
+                        load_gen,
                         position_secs: pos,
                         duration_secs: dur,
                     } => {
                         // The place where a song failed is where Retry starts it again.
-                        if st.live_source_gen.peek().is_none() {
+                        if !st.is_live(load_gen) {
                             continue;
                         }
                         if in_remote_mode {

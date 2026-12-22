@@ -95,6 +95,12 @@ impl DesktopStudio {
         *self.live_source_gen.peek() == Some(self.load_gen.peek().load(Ordering::SeqCst))
     }
 
+    /// Whether a report about the load `load_gen` is about the current song. mpv plays the song
+    /// before until it gets the new one.
+    pub(super) fn is_live(&self, load_gen: u64) -> bool {
+        self.has_live_source() && *self.live_source_gen.peek() == Some(load_gen)
+    }
+
     /// Loads the current song again where it stopped, as the same listen.
     pub(super) fn reload_current_track(&mut self, mut player: PlayerContext) {
         let Some(track) = player.state_signal().peek().current_track.clone() else {
@@ -450,6 +456,21 @@ mod tests {
             });
         }
 
+        /// What mpv reports about the load `load_gen`.
+        fn progress(&mut self, load_gen: u64, position: f64) {
+            self.act(|studio, mut player| {
+                if studio.is_live(load_gen) {
+                    player.set_progress(position, 200.0);
+                }
+            });
+        }
+
+        fn load_gen(&self) -> u64 {
+            self.dom.in_scope(ScopeId::APP, || {
+                self.studio.load_gen.peek().load(Ordering::SeqCst)
+            })
+        }
+
         fn state(&self) -> PlayerState {
             self.dom
                 .in_scope(ScopeId::APP, || self.player.state_signal().peek().clone())
@@ -517,6 +538,23 @@ mod tests {
             rig.state().status,
             PlaybackStatus::Error(PlaybackFailure::Missing)
         );
+    }
+
+    #[tokio::test]
+    async fn a_song_never_starts_at_the_place_of_the_one_before() {
+        let mut rig = Rig::new(NOWHERE).await;
+        rig.play(150.0).await;
+        let before = rig.load_gen();
+        rig.press(PlayerCommand::PlayTrack(song("b")));
+        rig.progress(before, 150.2);
+        assert_eq!(rig.loads(SOON).await, [None]);
+        rig.progress(before, 150.4);
+        rig.fail(PlaybackFailure::Server);
+        assert_eq!(rig.loads(Duration::from_millis(1_400)).await, [None]);
+        rig.progress(rig.load_gen(), 2.0);
+        rig.fail(PlaybackFailure::Load);
+        rig.press(PlayerCommand::TogglePlayPause);
+        assert_eq!(rig.loads(SOON).await, [Some(2.0)]);
     }
 
     #[tokio::test]
