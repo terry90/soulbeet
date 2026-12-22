@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::catalog_search::CatalogSection;
+
 /// Represents a search result which can be either a track or an album.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
@@ -335,6 +337,10 @@ pub struct UnifiedCatalogSearch {
     pub albums: Vec<CatalogAlbum>,
     #[serde(default)]
     pub artists: Vec<CatalogArtist>,
+    /// The kinds of rows `provider` could not be asked about. An empty list above says "none"
+    /// only for the others.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unanswered: Vec<CatalogSection>,
 }
 
 /// Full remote album detail (album metadata + ordered tracklist).

@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use reqwest::redirect::Policy;
 use serde::de::DeserializeOwned;
+use shared::catalog_search::CatalogSection;
 use shared::metadata::{
     AlbumWithTracks, ArtistCatalog, CatalogAlbum, CatalogAlbumDetail, CatalogArtist,
     CatalogProvider, CatalogTrack, UnifiedCatalogSearch,
@@ -539,6 +540,7 @@ impl DeezerClient {
                 tracks: Vec::new(),
                 albums: Vec::new(),
                 artists: Vec::new(),
+                unanswered: Vec::new(),
             });
         }
 
@@ -548,33 +550,19 @@ impl DeezerClient {
             self.search_artists_with(&self.interactive_http, trimmed, 15),
         );
 
-        let (raw_tracks, raw_albums, raw_artists) = match (tracks_res, albums_res, artists_res) {
-            (Err(e_tracks), Err(_), Err(_)) => return Err(e_tracks),
-            (tracks_res, albums_res, artists_res) => {
-                let raw_tracks = match tracks_res {
-                    Ok(v) => v,
-                    Err(e) => {
-                        tracing::warn!("Deezer unified track search failed (continuing with partial results): {e}");
-                        Vec::new()
-                    }
-                };
-                let raw_albums = match albums_res {
-                    Ok(v) => v,
-                    Err(e) => {
-                        tracing::warn!("Deezer unified album search failed (continuing with partial results): {e}");
-                        Vec::new()
-                    }
-                };
-                let raw_artists = match artists_res {
-                    Ok(v) => v,
-                    Err(e) => {
-                        tracing::warn!("Deezer unified artist search failed (continuing with partial results): {e}");
-                        Vec::new()
-                    }
-                };
-                (raw_tracks, raw_albums, raw_artists)
-            }
-        };
+        let (raw_tracks, raw_albums, raw_artists, unanswered) =
+            match (tracks_res, albums_res, artists_res) {
+                (Err(e_tracks), Err(_), Err(_)) => return Err(e_tracks),
+                (tracks, albums, artists) => {
+                    let mut unanswered = Vec::new();
+                    (
+                        heard(CatalogSection::Tracks, tracks, &mut unanswered),
+                        heard(CatalogSection::Albums, albums, &mut unanswered),
+                        heard(CatalogSection::Artists, artists, &mut unanswered),
+                        unanswered,
+                    )
+                }
+            };
 
         Ok(UnifiedCatalogSearch {
             query: trimmed.to_string(),
@@ -583,6 +571,7 @@ impl DeezerClient {
             tracks: rank_and_dedup_deezer_tracks(trimmed, raw_tracks, limit),
             albums: rank_and_dedup_deezer_albums(trimmed, raw_albums, limit),
             artists: rank_and_dedup_deezer_artists(trimmed, raw_artists, limit),
+            unanswered,
         })
     }
 
@@ -965,6 +954,19 @@ impl DeezerClient {
             }),
         }
     }
+}
+
+/// The rows of one kind, or a note that Deezer said nothing about it.
+fn heard<T>(
+    section: CatalogSection,
+    answer: Result<Vec<T>, KnowledgeError>,
+    unanswered: &mut Vec<CatalogSection>,
+) -> Vec<T> {
+    answer.unwrap_or_else(|e| {
+        tracing::warn!("Deezer did not answer about {section:?}, going on without: {e}");
+        unanswered.push(section);
+        Vec::new()
+    })
 }
 
 /// Code 4 is Deezer's quota answer, sent with HTTP 200.
@@ -1427,6 +1429,7 @@ mod tests {
         assert!(res.albums.is_empty());
         assert_eq!(res.artists.len(), 1);
         assert_eq!(res.artists[0].name, "Daft Punk");
+        assert_eq!(res.unanswered, [CatalogSection::Albums]);
     }
 
     #[tokio::test]

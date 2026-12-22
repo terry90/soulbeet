@@ -10,6 +10,7 @@ use musicbrainz_rs::{
     Browse, Fetch, MusicBrainzClient, Search,
 };
 use serde::Serialize;
+use shared::catalog_search::CatalogSection;
 use shared::failure::{cut_chars, Service, RAW_MAX_CHARS};
 use shared::metadata::{
     Album, AlbumEdition, AlbumWithTracks, ArtistCatalog, ArtistSummary, CatalogAlbum,
@@ -1139,6 +1140,7 @@ async fn search_unified_with(
             tracks: Vec::new(),
             albums: Vec::new(),
             artists: Vec::new(),
+            unanswered: Vec::new(),
         });
     }
 
@@ -1156,6 +1158,7 @@ async fn search_unified_with(
         })
         .collect();
 
+    let mut unanswered = Vec::new();
     let albums: Vec<CatalogAlbum> = match search_albums_with(client, trimmed, None, page_limit).await
     {
         Ok(list) => list
@@ -1169,6 +1172,7 @@ async fn search_unified_with(
         Err(e) if tracks.is_empty() => return Err(e),
         Err(e) => {
             warn!("MusicBrainz unified album search failed after tracks succeeded: {e}");
+            unanswered.push(CatalogSection::Albums);
             Vec::new()
         }
     };
@@ -1191,6 +1195,7 @@ async fn search_unified_with(
         Err(e) if tracks.is_empty() && albums.is_empty() => return Err(e),
         Err(e) => {
             warn!("MusicBrainz unified artist search failed after other sections succeeded: {e}");
+            unanswered.push(CatalogSection::Artists);
             Vec::new()
         }
     };
@@ -1202,6 +1207,7 @@ async fn search_unified_with(
         tracks,
         albums,
         artists,
+        unanswered,
     })
 }
 
@@ -4285,6 +4291,49 @@ mod tests {
 
         // Verify track search requested wider candidate pool (clamp(10*4=40, 60, 100) => 60)
         assert!(seen.lock().unwrap()[0].target.contains("limit=60"));
+        assert!(res.unanswered.is_empty());
+    }
+
+    #[tokio::test]
+    async fn search_unified_names_the_kinds_musicbrainz_did_not_answer() {
+        use crate::test_http::{serve_fn, Reply};
+        let tracks = serde_json::json!({
+            "created": "2026-11-27T00:00:00Z",
+            "count": 1,
+            "offset": 0,
+            "recordings": [{
+                "id": "rec-aof",
+                "title": "(Don't Fear) The Reaper",
+                "length": 308000,
+                "artist-credit": [{"name": "Blue Öyster Cult", "joinphrase": "", "artist": {"id": "ar-boc", "name": "Blue Öyster Cult", "sort-name": "Blue Öyster Cult"}}],
+                "releases": [
+                    make_release("rel-aof", "Agents of Fortune", Some("Official"), Some("1976"), Some("Album"), &[])
+                ]
+            }]
+        })
+        .to_string();
+        let (base, _) = serve_fn(move |req| {
+            if req.target.contains("/recording") {
+                Reply {
+                    status: 200,
+                    body: tracks.clone(),
+                }
+            } else {
+                Reply {
+                    status: 200,
+                    body: "not what was asked for".into(),
+                }
+            }
+        });
+
+        let res = search_unified_with(&stub_client(&base), "Blue oyster the reaper", 10)
+            .await
+            .unwrap();
+        assert_eq!(res.tracks.len(), 1);
+        assert_eq!(
+            res.unanswered,
+            [CatalogSection::Albums, CatalogSection::Artists]
+        );
     }
 
     #[tokio::test]
