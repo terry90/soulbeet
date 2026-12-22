@@ -1013,6 +1013,8 @@ fn EndWords(
             span {
                 class: "flex flex-wrap justify-end {gap}",
                 onresize: move |e: Event<ResizeData>| {
+                    // The desktop app hands it on, and the list would take it for its own width.
+                    e.stop_propagation();
                     if let Some((on_fit, size)) = on_fit.zip(e.get_border_box_size().ok()) {
                         let is_one_line = size.height <= END_LINE_PX;
                         if is_one_line != fit {
@@ -2211,6 +2213,20 @@ mod tests {
         // It is the same button all along, so it keeps the keyboard focus.
         crate::click(&mut dom, button);
         assert_eq!(asked(), ["matches Unsure.flac"]);
+    }
+
+    #[test]
+    fn a_word_at_the_end_of_a_row_does_not_pass_for_the_width_of_the_list() {
+        let mut dom = list(vec![listed(song("Listed.flac", State::Queued))]);
+        let [observed, words] = crate::listeners(&mut dom, "resize")[..] else {
+            panic!("{}", html(&dom))
+        };
+        crate::resize(&mut dom, observed, WIDE_LIST_PX);
+        assert!(html(&dom).contains("py-[14px] px-[16px]"));
+        // The desktop app hands every event on to what is around it.
+        crate::resize_to(&mut dom, words, 90.0, END_LINE_PX);
+        let page = html(&dom);
+        assert!(page.contains("py-[14px] px-[16px]"), "{page}");
     }
 
     #[test]
