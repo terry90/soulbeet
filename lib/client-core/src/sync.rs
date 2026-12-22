@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
 
 use chrono::{DateTime, Datelike, Local, Timelike};
 use futures::StreamExt;
@@ -43,6 +44,9 @@ const ALBUM_PAGE_SIZE: usize = 250;
 const ALBUM_DETAIL_CONCURRENCY: usize = 4;
 const DELTA_PAGE_SIZE: usize = 50;
 const RATING_SYNC_PAGE_SIZE: usize = 500;
+const REMOVAL_STEP_SIZE: usize = 2000;
+/// A write that waits looks again every 100 ms, and would miss a shorter gap between two steps.
+const REMOVAL_PAUSE: Duration = Duration::from_millis(150);
 const TRIAGE_DISAPPEARED_PROBE_LIMIT: usize = 64;
 const TRIAGE_PROBE_CONCURRENCY: usize = 4;
 const DISCOVERY_STATUS_BATCH_SIZE: usize = 500;
@@ -1459,7 +1463,10 @@ impl SyncEngine {
         let mut removed_albums = Vec::new();
         let mut rest = gone.as_slice();
         while !rest.is_empty() && !cancelled.load(Ordering::Relaxed) {
-            let mut end = rest.len().min(RATING_SYNC_PAGE_SIZE);
+            if rest.len() < gone.len() {
+                tokio::time::sleep(REMOVAL_PAUSE).await;
+            }
+            let mut end = rest.len().min(REMOVAL_STEP_SIZE);
             while end < rest.len() && rest[end].1.is_some() && rest[end].1 == rest[end - 1].1 {
                 end += 1;
             }

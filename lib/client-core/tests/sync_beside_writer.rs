@@ -548,8 +548,8 @@ async fn songs_that_are_gone_are_removed_while_another_write_is_going_on() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn many_removed_albums_go_in_steps_and_none_is_seen_half_removed() {
-    const SHELF: i64 = 100;
+async fn other_writes_get_a_turn_while_many_albums_go_and_none_is_seen_half_removed() {
+    const SHELF: i64 = 500;
     for full in [false, true] {
         let server = Server::with(SONGS);
         server.shelf.store(SHELF as usize, Ordering::SeqCst);
@@ -560,20 +560,26 @@ async fn many_removed_albums_go_in_steps_and_none_is_seen_half_removed() {
             let core = core.clone();
             async move { core.sync_now(full).await }
         });
-        let mut in_steps = false;
+        let mut got_a_turn = false;
         while !sync.is_finished() {
+            let mut write = core.pool().begin_with("BEGIN IMMEDIATE").await.unwrap();
             let (albums, songs): (i64, i64) = sqlx::query_as(
                 "SELECT (SELECT COUNT(*) FROM albums WHERE id LIKE 'shelf%'),
                         (SELECT COUNT(*) FROM tracks WHERE album_id LIKE 'shelf%')",
             )
-            .fetch_one(core.pool())
+            .fetch_one(&mut *write)
             .await
             .unwrap();
+            write.commit().await.unwrap();
             assert_eq!(songs, albums * 12, "an album is half removed");
-            in_steps |= (1..SHELF).contains(&albums);
+            got_a_turn |= (1..SHELF).contains(&albums);
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert_eq!(sync.await.unwrap().unwrap().warnings, Vec::<String>::new());
         assert_eq!(count(&core, "albums WHERE id LIKE 'shelf%'").await, 0);
-        assert!(in_steps, "all albums were removed in one go");
+        assert!(
+            got_a_turn,
+            "another write had to wait until all were removed"
+        );
     }
 }
