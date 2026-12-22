@@ -24,7 +24,7 @@ fn discovery_line(t: Translator, days_remaining: Option<u32>) -> String {
     match days_remaining {
         None => t.player_discovery_badge().to_string(),
         Some(0) => t.player_discovery_badge_urgent(t.player_expires_today()),
-        Some(days) => t.player_discovery_badge_urgent(&t.player_days_left_short(days)),
+        Some(days) => t.player_discovery_badge_urgent(t.player_days_left_short(days)),
     }
 }
 
