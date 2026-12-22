@@ -1904,8 +1904,5 @@
   "library.desktop_pl_placeholder": "Ночной синт",
   "library.desktop_desc_placeholder": "Настроение, заметки или тема...",
   "library.empty_connected_playlists": "Плейлистов пока нет. Импортируйте плейлист из Spotify, YouTube Music, Deezer или ListenBrainz либо создайте новый выше.",
-  "library.empty_cta_import_playlist": "Импорт плейлиста",
-  "library.empty_cta_import_disk": "Импорт с диска",
-  "library.empty_cta_search": "Поиск и загрузка",
   "care.readiness_failed": "Не удалось проверить сервисы"
 }

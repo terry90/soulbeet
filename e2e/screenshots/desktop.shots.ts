@@ -1,8 +1,8 @@
 // Desktop showcase screenshots at 2x covering every flagship v1.0
 // Studio view: Home + Endless Queue, Discover For You, Play a Mood Vibe Mixer,
 // Library Insights (dashboard), Library Care Studio, Unified Search, Album
-// Detail, Settings Service status, Transfers drawer, and Empty-Library
-// Onboarding Workbench.
+// Detail, Settings Service status, Transfers drawer, and the guide for a library
+// without songs.
 
 import { expect, test } from '@playwright/test';
 import {
@@ -246,9 +246,9 @@ test('desktop empty-library onboarding showcase screenshot', async ({ page }) =>
   );
 
   await page.goto('/');
-  await expect(
-    page.getByRole('heading', { name: 'Your studio is ready for its first record.' }),
-  ).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole('heading', { name: 'Your first songs' })).toBeVisible({
+    timeout: 30_000,
+  });
   await expect(page.getByText(/Link your Navidrome account/)).toBeHidden();
   await expect(page.getByText('Connect Navidrome to browse playlists.')).toBeHidden();
   await save(page, 'onboarding');

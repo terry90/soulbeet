@@ -1539,18 +1539,6 @@
       "ListenBrainz"
     ]
   },
-  "library.empty_cta_import_playlist": {
-    "slot": "button",
-    "context": "CTA button to import a playlist from empty library state"
-  },
-  "library.empty_cta_import_disk": {
-    "slot": "button",
-    "context": "CTA button to import music from disk in empty library state"
-  },
-  "library.empty_cta_search": {
-    "slot": "button",
-    "context": "CTA button to search and acquire tracks from empty library state"
-  },
   "care.readiness_failed": {
     "slot": "status",
     "max_chars": 64,

@@ -192,6 +192,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let playlists_refresh_tick = use_signal(|| 0u64);
     let selected_playlist_id = use_signal(|| None::<String>);
     let recent_albums = use_signal(Vec::<SubsonicAlbumSummary>::new);
+    let first_songs_link = use_signal(String::new);
     let starred_tracks = use_signal(Vec::<PlayerTrack>::new);
     let triage_tracks = use_signal(Vec::<DiscoveryTrack>::new);
     let triage_loaded_for = use_signal(|| None::<String>);
@@ -310,6 +311,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         playlists_refresh_tick,
         selected_playlist_id,
         recent_albums,
+        first_songs_link,
         starred_tracks,
         triage_tracks,
         triage_loaded_for,

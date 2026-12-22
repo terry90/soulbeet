@@ -97,6 +97,8 @@ pub struct WebStudioContext {
     pub playlists_refresh_tick: Signal<u64>,
     pub selected_playlist_id: Signal<Option<String>>,
     pub recent_albums: Signal<Vec<SubsonicAlbumSummary>>,
+    /// The playlist link typed in the guide on Home. Kept while other pages are open.
+    pub first_songs_link: Signal<String>,
     pub starred_tracks: Signal<Vec<PlayerTrack>>,
     pub triage_tracks: Signal<Vec<DiscoveryTrack>>,
     /// A failed first fetch must not classify every track as owned.
@@ -533,6 +535,7 @@ impl WebStudioContext {
         self.shared_batch_modal.set(None);
         self.playlists.set(Vec::new());
         self.recent_albums.set(Vec::new());
+        self.first_songs_link.set(String::new());
         self.starred_tracks.set(Vec::new());
         self.pending_drops.set(PendingDropQueue::default());
         self.triage_tracks.set(Vec::new());

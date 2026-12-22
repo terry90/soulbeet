@@ -1,4 +1,5 @@
-use super::{copy_text_to_clipboard, McpClient, COPY_FEEDBACK_MS, SECONDARY_BTN_CLASS};
+use super::assistant::{CopyFailed, McpClient};
+use super::{copy_text_to_clipboard, COPY_FEEDBACK_MS, PILL, SECONDARY};
 use crate::components::mcp_access::{load_access, Access};
 use crate::{use_i18n, IconCheck, IconCopy, IconShieldAlert};
 use dioxus::prelude::*;
@@ -46,7 +47,7 @@ pub(super) fn McpSetup(
                             }
                             button {
                                 r#type: "button",
-                                class: SECONDARY_BTN_CLASS,
+                                class: "{PILL} {SECONDARY}",
                                 onclick: move |_| {
                                     let text = text.clone();
                                     let token = generation.peek().wrapping_add(1);
@@ -77,11 +78,7 @@ pub(super) fn McpSetup(
                                     "{t.home_onboarding_mcp_copy_url()}"
                                 }
                             }
-                            if copy_failed() {
-                                p { class: "text-[11.5px] text-beet-gold break-words",
-                                    "{t.home_onboarding_mcp_copy_failed()}"
-                                }
-                            }
+                            CopyFailed { failed: copy_failed() }
                         }
                         Step {
                             number: "02",
@@ -107,7 +104,7 @@ pub(super) fn McpSetup(
                         }
                         button {
                             r#type: "button",
-                            class: SECONDARY_BTN_CLASS,
+                            class: "{PILL} {SECONDARY}",
                             onclick: move |_| {
                                 access.clear();
                                 access.restart();
@@ -117,7 +114,7 @@ pub(super) fn McpSetup(
                         if is_admin {
                             button {
                                 r#type: "button",
-                                class: SECONDARY_BTN_CLASS,
+                                class: "{PILL} {SECONDARY}",
                                 onclick: move |_| on_open_settings_system.call(()),
                                 "{t.home_onboarding_open_settings()}"
                             }

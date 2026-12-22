@@ -10,7 +10,7 @@ use ui::{
     SongListTools, SongPage, SongQueue, SongSource, TrackRow, TrackRowState,
 };
 
-use super::library::LibraryEmptyActions;
+use super::library::WaysToStart;
 use crate::auth::use_auth;
 use crate::web_player::{use_studio, WebStudioContext};
 use crate::Route;
@@ -197,7 +197,7 @@ pub(super) fn LibrarySongsPanel(
                     ListMessage { icon, title, line: line.map(str::to_string) }
                     if has_navidrome && !offline_only {
                         div { class: "-mt-[32px] pb-[48px]",
-                            LibraryEmptyActions { on_import_playlist, on_import_disk }
+                            WaysToStart { on_import_playlist, on_import_disk }
                         }
                     }
                 }

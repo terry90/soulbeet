@@ -1,7 +1,9 @@
 //! Studio Home view: Quick-Resume grid, compact Right Now (max 3 active moments),
 //! 1-line Discovery Triage banner, Core Daily Mixes preview row, and Starred Favorites.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use dioxus::prelude::*;
 use shared::download::DownloadProgress;
@@ -11,11 +13,10 @@ use ui::soulbeet_i18n::{use_locale_signal, RichSegment};
 use ui::resume::{Card, ResumeCard};
 use ui::{
     normalize_mix_slug, partition_discover_mixes, resolve_playlist_mix_sleeve_slug, use_i18n,
-    use_player, use_system_health, DiskImportRequest,
-    DismissedOnboardingStrip, EmptyLibraryWorkbench, IconArrowRight, IconCheck, IconDiscover,
-    IconLibrary, IconShieldAlert, IconX, LibraryImportModal, Locale,
-    NavidromeOnboardingState, OnboardingTab, OnboardingWarmingRibbon,
-    PlaylistImportModal, TrackRow, TrackRowState, Translator,
+    use_player, use_system_health, Arriving, DiskImportRequest, FirstSongs, GuideFolder, GuideHold,
+    GuideSettings, IconArrowRight, IconCheck, IconDiscover, IconLibrary, IconShieldAlert, IconX,
+    LibraryImportModal, Locale, NavidromeOnboardingState, PlaylistImportModal, StartingWay,
+    TrackRow, TrackRowState, Translator,
 };
 
 use super::discover_cards::{DailyMixCard, MomentSleeveCard, SeasonalSpotlightStrip};
@@ -277,33 +278,34 @@ fn count_active_downloads(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HomeOnboardingDisplay {
+enum HomeOnboardingDisplay {
     Hidden,
-    Dismissed,
-    Warming {
-        active_downloads: usize,
-        active_library_import: bool,
+    /// The guide would come back while an import runs, right after there was music.
+    Settling,
+    Guide {
+        folded: bool,
+        arriving: Option<Arriving>,
     },
-    Full,
 }
 
-pub(crate) fn compute_home_onboarding_display(
-    show_onboarding: bool,
+fn compute_home_onboarding_display(
+    known: bool,
     onboarding_dismissed: bool,
+    music_seen: bool,
     active_downloads: usize,
     active_library_import: bool,
 ) -> HomeOnboardingDisplay {
-    if !show_onboarding {
-        HomeOnboardingDisplay::Hidden
-    } else if active_downloads > 0 || active_library_import {
-        HomeOnboardingDisplay::Warming {
-            active_downloads,
-            active_library_import,
-        }
-    } else if onboarding_dismissed {
-        HomeOnboardingDisplay::Dismissed
-    } else {
-        HomeOnboardingDisplay::Full
+    let arriving = (active_downloads > 0 || active_library_import).then_some(Arriving {
+        songs: active_downloads,
+        folder: active_library_import,
+    });
+    match arriving {
+        _ if !known => HomeOnboardingDisplay::Hidden,
+        Some(_) if music_seen => HomeOnboardingDisplay::Settling,
+        arriving => HomeOnboardingDisplay::Guide {
+            folded: onboarding_dismissed,
+            arriving,
+        },
     }
 }
 
@@ -825,15 +827,18 @@ fn HomeLoadingSkeleton() -> Element {
     }
 }
 
+/// The guide while the library has no songs. With `has_music` it only stays because the listener is
+/// busy in it.
 #[component]
 fn HomeOnboarding(
     user_id: String,
     navidrome_state: NavidromeOnboardingState,
     has_music: bool,
+    music_seen: bool,
     visible: bool,
-    editing: Signal<bool>,
+    hold: GuideHold,
     playlist_started: Signal<Option<String>>,
-    on_open_playlist_import: EventHandler<Option<String>>,
+    on_preview: EventHandler<String>,
     on_open_disk_import: EventHandler<DiskImportRequest>,
 ) -> Element {
     let t = use_i18n();
@@ -841,20 +846,26 @@ fn HomeOnboarding(
     let studio = use_studio();
     let nav = use_navigator();
     let mut dismissed = use_signal(|| load_onboarding_dismissed(&user_id));
-    let mut expanded = use_signal(|| false);
-    let mut editing = editing;
-    let initial_tab =
-        (navidrome_state == NavidromeOnboardingState::Unconfigured).then_some(OnboardingTab::Disk);
 
+    // A read that fails later says nothing new, so the last answer stays and with it the guide.
+    let mut known_folder = use_signal(|| None::<Option<String>>);
+    let mut known_imports = use_signal(|| None::<api::ActiveImports>);
     let mut folder = use_resource(use_reactive(&visible, move |visible| async move {
         if !visible {
             return Ok(None);
         }
         let _ = (studio.settings_rev)();
-        auth.call(api::get_user_folder())
-            .await
-            .map(|folder| folder.map(|f| f.path))
-            .map_err(|error| ui::friendly_error(&error))
+        match auth.call(api::get_user_folder()).await {
+            Ok(folder) => {
+                let path = folder.map(|f| f.path);
+                known_folder.set(Some(path.clone()));
+                Ok(path)
+            }
+            Err(error) => known_folder
+                .peek()
+                .clone()
+                .ok_or_else(|| ui::friendly_error(&error)),
+        }
     }));
     let batch_change = use_memo(move || {
         studio.library_import_event.read().as_ref().map(|event| {
@@ -877,9 +888,16 @@ fn HomeOnboarding(
             (studio.library_rev)(),
             (studio.playlists_rev)(),
         );
-        auth.call(api::get_active_imports())
-            .await
-            .map_err(|error| ui::friendly_error(&error))
+        match auth.call(api::get_active_imports()).await {
+            Ok(active) => {
+                known_imports.set(Some(active.clone()));
+                Ok(active)
+            }
+            Err(error) => known_imports
+                .peek()
+                .clone()
+                .ok_or_else(|| ui::friendly_error(&error)),
+        }
     }));
     #[cfg(feature = "web")]
     let _poll_active = use_resource(move || async move {
@@ -902,11 +920,6 @@ fn HomeOnboarding(
             }
         }
     });
-    use_effect(move || {
-        if playlist_started().is_some() {
-            expanded.set(false);
-        }
-    });
 
     let folder_result = folder();
     let import_result = imports();
@@ -923,42 +936,25 @@ fn HomeOnboarding(
     let display = compute_home_onboarding_display(
         !loading && error.is_none(),
         dismissed() && !has_music,
+        music_seen && !has_music,
         active_downloads,
         library_running,
     );
-    let warming = matches!(display, HomeOnboardingDisplay::Warming { .. });
-    let show_workbench = display == HomeOnboardingDisplay::Full || (warming && expanded());
+    let (folded, arriving) = match display {
+        HomeOnboardingDisplay::Guide { folded, arriving } => (folded, arriving),
+        _ => (false, None),
+    };
     let show_imports = active.is_some_and(|a| a.has_direct_playlist_jobs)
         || (library_running && active_downloads == 0);
-    let change_dismissal = use_callback(move |value: bool| {
-        dismissed.set(value);
-        if let Some(uid) = auth.peek_user_id() {
-            save_onboarding_dismissed(&uid, value);
-        }
-    });
-
-    let open_settings_account = use_callback(move |()| {
-        nav.push(Route::settings(SettingsTab::Account.id(), None));
-    });
-    let open_settings_library = use_callback(move |()| {
-        nav.push(Route::settings(SettingsTab::Library.id(), None));
-    });
-    let open_settings_system = use_callback(move |()| {
-        nav.push(Route::settings(SettingsTab::System.id(), None));
-    });
-    let open_search = use_callback(move |()| {
-        nav.push(Route::SearchPage {
-            query: crate::views::SearchRouteQuery::default(),
-        });
-    });
-    let open_taste = use_callback(move |()| {
-        nav.push(Route::DiscoverPage {
-            panel: Some("taste".to_string()),
-        });
-    });
+    let search = || Route::SearchPage {
+        query: crate::views::SearchRouteQuery::default(),
+    };
+    let taste = || Route::DiscoverPage {
+        panel: Some("taste".to_string()),
+    };
 
     rsx! {
-        div { class: "space-y-5", hidden: !visible,
+        div { hidden: !visible,
             if let Some(error) = error {
                 div { role: "alert", class: "space-y-2 text-sm text-beet-text-secondary",
                     p { "{error}" }
@@ -972,54 +968,59 @@ fn HomeOnboarding(
                         "{t.errors_retry()}"
                     }
                 }
-            } else if loading {
+            } else if loading || display == HomeOnboardingDisplay::Settling {
                 HomeLoadingSkeleton {}
-            } else if display == HomeOnboardingDisplay::Dismissed {
-                DismissedOnboardingStrip {
+            }
+            // One instance for every state, so that no answer of the server clears what was typed.
+            div { hidden: !matches!(display, HomeOnboardingDisplay::Guide { .. }),
+                FirstSongs {
+                    link: studio.first_songs_link,
+                    hold,
                     navidrome_state,
-                    on_restore: move |_| change_dismissal.call(false),
-                    on_search: open_search,
-                }
-            } else if warming {
-                OnboardingWarmingRibbon {
-                    active_download_count: active_downloads,
-                    has_active_library_import: library_running,
-                    workbench_expanded: expanded(),
-                    on_toggle_workbench: move |_| expanded.toggle(),
-                    on_view_activity: move |_| {
+                    is_admin: auth.is_admin(),
+                    folder: match folder_result {
+                        Some(Ok(Some(path))) => GuideFolder::Set(path),
+                        Some(Ok(None)) => GuideFolder::Missing,
+                        _ => GuideFolder::Unknown,
+                    },
+                    first_way: if navidrome_state == NavidromeOnboardingState::Unconfigured {
+                        StartingWay::Disk
+                    } else {
+                        StartingWay::Playlist
+                    },
+                    folded,
+                    arriving,
+                    on_preview,
+                    on_disk: on_open_disk_import,
+                    on_find: move |()| {
+                        nav.push(search());
+                    },
+                    find_href: search().to_string(),
+                    on_taste: EventHandler::new(move |()| {
+                        nav.push(taste());
+                    }),
+                    taste_href: taste().to_string(),
+                    on_activity: move |()| {
                         nav.push(Route::ActivityPage { tab: show_imports.then(|| "imports".to_string()) });
                     },
-                }
-            }
-            // Keep a single instance mounted while activity starts and stops,
-            // so changing the ribbon never clears an in-progress draft.
-            div {
-                hidden: !show_workbench,
-                oninput: move |_| {
-                    editing.set(true);
-                    expanded.set(true);
-                },
-                EmptyLibraryWorkbench {
-                    user_folder: folder_result.as_ref().and_then(|result| result.as_ref().ok()).cloned().flatten(),
-                    navidrome_state,
-                    has_music,
-                    compact_header: warming,
-                    is_admin: auth.is_admin(),
-                    show_dismiss: !warming,
-                    initial_tab,
-                    on_open_playlist_import,
-                    on_open_disk_import,
-                    on_open_settings_account: open_settings_account,
-                    on_open_settings_library: open_settings_library,
-                    on_open_settings_system: open_settings_system,
-                    on_search: open_search,
-                    on_taste: open_taste,
-                    on_dismiss: Some(EventHandler::new(move |_| {
-                        editing.set(false);
-                        if !has_music {
-                            change_dismissal.call(true);
+                    on_settings: move |page: GuideSettings| {
+                        let tab = match page {
+                            GuideSettings::Account => SettingsTab::Account,
+                            GuideSettings::Library => SettingsTab::Library,
+                            GuideSettings::System => SettingsTab::System,
+                        };
+                        nav.push(Route::settings(tab.id(), None));
+                    },
+                    on_fold: EventHandler::new(move |fold: bool| {
+                        hold.release();
+                        if has_music {
+                            return;
                         }
-                    })),
+                        dismissed.set(fold);
+                        if let Some(uid) = auth.peek_user_id() {
+                            save_onboarding_dismissed(&uid, fold);
+                        }
+                    }),
                 }
             }
         }
@@ -1052,16 +1053,21 @@ fn SessionHome(user_id: String) -> Element {
     let mut playlist_import_open = use_signal(|| false);
     let mut playlist_import_initial_url = use_signal(|| None::<String>);
     let mut checklist_dismissed = use_signal(load_checklist_dismissed);
-    let editing_guide = use_signal(|| false);
+    let guide_hold = GuideHold::use_new(studio.first_songs_link);
+    let previewed = use_hook(|| Rc::new(RefCell::new(String::new())));
+    let guide_seen = use_hook(|| Rc::new(Cell::new(false)));
+    let music_seen = use_hook(|| Rc::new(Cell::new(false)));
     let playlist_started = use_signal(|| None::<String>);
+    let imported_link = previewed.clone();
     let import_service = use_import_service(move |imported| {
-        let (mut started, mut editing) = (playlist_started, editing_guide);
+        let (mut started, mut link) = (playlist_started, studio.first_songs_link);
         if let Ok(mut started) = started.try_write() {
             *started = imported.batch_id.clone();
-        }
-        if let Ok(mut editing) = editing.try_write() {
-            *editing = false;
         };
+        // This link did its work. Another one typed since stays.
+        if *imported_link.borrow() == link.peek().trim() {
+            link.set(String::new());
+        }
     });
 
     let navidrome_status = auth.navidrome_status();
@@ -1264,10 +1270,14 @@ fn SessionHome(user_id: String) -> Element {
     };
     let has_music =
         home_ready && matches!(library, HomeLibrary::Shelves | HomeLibrary::RecentlyAdded);
-    let show_guide = show_onboarding || (editing_guide() && has_music && !offline_only);
+    guide_seen.set(guide_seen.get() || show_onboarding);
+    music_seen.set(music_seen.get() || has_music);
+    let guide_held = guide_seen.get() && guide_hold.holds();
+    let show_guide = show_onboarding || (guide_held && has_music && !offline_only);
 
-    let open_playlist_import = use_callback(move |url: Option<String>| {
-        playlist_import_initial_url.set(url);
+    let open_playlist_import = use_callback(move |link: String| {
+        previewed.replace(link.clone());
+        playlist_import_initial_url.set(Some(link));
         playlist_import_open.set(true);
     });
     let open_disk_import = use_callback(move |req: DiskImportRequest| {
@@ -1376,6 +1386,21 @@ fn SessionHome(user_id: String) -> Element {
                         checklist_dismissed.set(true);
                         save_checklist_dismissed(true);
                     },
+                }
+            }
+
+            // Above the shelves, so that a guide in use stays where it is when they appear.
+            if show_onboarding || guide_held {
+                HomeOnboarding {
+                    user_id,
+                    navidrome_state,
+                    has_music,
+                    music_seen: music_seen.get(),
+                    visible: show_guide,
+                    hold: guide_hold,
+                    playlist_started,
+                    on_preview: open_playlist_import,
+                    on_open_disk_import: open_disk_import,
                 }
             }
 
@@ -1653,19 +1678,6 @@ fn SessionHome(user_id: String) -> Element {
                             "{t.library_banner_reload()}"
                         }
                     }
-                }
-            }
-
-            if show_onboarding || editing_guide() {
-                HomeOnboarding {
-                    user_id,
-                    navidrome_state,
-                    has_music,
-                    visible: show_guide,
-                    editing: editing_guide,
-                    playlist_started,
-                    on_open_playlist_import: open_playlist_import,
-                    on_open_disk_import: open_disk_import,
                 }
             }
 
@@ -2131,62 +2143,34 @@ mod tests {
     }
 
     #[test]
-    fn compute_home_onboarding_display_covers_all_states_and_precedence() {
-        assert_eq!(
-            compute_home_onboarding_display(false, false, 0, false),
-            HomeOnboardingDisplay::Hidden
-        );
-        assert_eq!(
-            compute_home_onboarding_display(false, true, 3, true),
-            HomeOnboardingDisplay::Hidden
-        );
+    fn the_guide_says_what_arrives_and_waits_until_the_library_is_known() {
+        let shown = |dismissed, songs, folder| {
+            compute_home_onboarding_display(true, dismissed, false, songs, folder)
+        };
+        let guide = |folded, arriving| HomeOnboardingDisplay::Guide { folded, arriving };
+        let arriving = |songs, folder| Some(Arriving { songs, folder });
+        assert_eq!(shown(false, 0, false), guide(false, None));
+        assert_eq!(shown(true, 0, false), guide(true, None));
+        assert_eq!(shown(false, 3, false), guide(false, arriving(3, false)));
+        assert_eq!(shown(false, 0, true), guide(false, arriving(0, true)));
+        assert_eq!(shown(true, 2, true), guide(true, arriving(2, true)));
 
-        assert_eq!(
-            compute_home_onboarding_display(true, false, 0, false),
-            HomeOnboardingDisplay::Full
-        );
+        for (dismissed, songs, folder) in [(false, 0, false), (true, 3, true)] {
+            assert_eq!(
+                compute_home_onboarding_display(false, dismissed, false, songs, folder),
+                HomeOnboardingDisplay::Hidden
+            );
+        }
+    }
 
+    #[test]
+    fn the_guide_does_not_come_back_while_an_import_runs() {
+        let after_music = |songs, folder| compute_home_onboarding_display(true, false, true, songs, folder);
+        assert_eq!(after_music(2, false), HomeOnboardingDisplay::Settling);
+        assert_eq!(after_music(0, true), HomeOnboardingDisplay::Settling);
         assert_eq!(
-            compute_home_onboarding_display(true, true, 0, false),
-            HomeOnboardingDisplay::Dismissed
-        );
-
-        assert_eq!(
-            compute_home_onboarding_display(true, false, 3, false),
-            HomeOnboardingDisplay::Warming {
-                active_downloads: 3,
-                active_library_import: false,
-            }
-        );
-        assert_eq!(
-            compute_home_onboarding_display(true, false, 0, true),
-            HomeOnboardingDisplay::Warming {
-                active_downloads: 0,
-                active_library_import: true,
-            }
-        );
-        assert_eq!(
-            compute_home_onboarding_display(true, false, 2, true),
-            HomeOnboardingDisplay::Warming {
-                active_downloads: 2,
-                active_library_import: true,
-            }
-        );
-
-        // Warming beats Dismissed whenever active downloads or library imports start.
-        assert_eq!(
-            compute_home_onboarding_display(true, true, 1, false),
-            HomeOnboardingDisplay::Warming {
-                active_downloads: 1,
-                active_library_import: false,
-            }
-        );
-        assert_eq!(
-            compute_home_onboarding_display(true, true, 0, true),
-            HomeOnboardingDisplay::Warming {
-                active_downloads: 0,
-                active_library_import: true,
-            }
+            after_music(0, false),
+            HomeOnboardingDisplay::Guide { folded: false, arriving: None }
         );
     }
 
