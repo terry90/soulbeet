@@ -206,6 +206,7 @@ fun LibraryScreen(
         isRefreshing = state.isSyncing,
         libraryOpenFailed = state.libraryOpenFailed,
         onRefresh = onTriggerSync,
+        waiting = state.libraryCategory == LibraryCategory.TRACKS && state.libraryTracksStatus.loading,
         errorBottomPadding = listPadding.calculateBottomPadding(),
         modifier = modifier.fillMaxSize(),
     ) {

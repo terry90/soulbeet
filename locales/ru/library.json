@@ -479,7 +479,7 @@
     "many": "Включить {count} новых треков",
     "other": "Включить {count} новых треков"
   },
-  "share.play_all": "Воспроизвести все",
+  "share.play_all": "Слушать все",
   "share.no_longer_in_lib": "Больше нет в медиатеке",
   "share.n_ready": "Готово: {count}",
   "share.finishing_up": "Завершение",
@@ -1592,7 +1592,7 @@
   "library.play_all_matching": "Включить все подходящие треки",
   "library.shuffle_up_to_matching": "Перемешать до {cap} подходящих треков",
   "library.shuffle_all_matching": "Перемешать все подходящие треки",
-  "library.filter_tracks_placeholder": "Фильтр треков по названию, исполнителю или альбому...",
+  "library.filter_tracks_placeholder": "Трек, артист, альбом",
   "library.filter_tracks_aria": "Фильтр треков по названию, исполнителю или альбому",
   "library.clear_track_filter": "Сбросить фильтр треков",
   "library.clear_filter": "Сбросить фильтр",

@@ -625,6 +625,7 @@ mod tests {
     #[test]
     fn a_new_order_says_sorting_and_a_failed_page_offers_itself_again() {
         let mut dom = open();
+        assert!(dioxus_ssr::render(&dom).contains("Load More Tracks (100 of 150)"));
         let html = act(&mut dom, |list| list.load_more());
         assert!(html.contains("load more tracks</span>"), "{html}");
         assert!(html.contains("150 tracks") && !held(&html, PLAY), "{html}");

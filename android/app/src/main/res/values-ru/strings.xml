@@ -230,7 +230,6 @@
     <string name="android_library_album_actions_cd">Действия с альбомом</string>
     <string name="android_library_albums_count_upper">АЛЬБОМЫ (%1$d)</string>
     <string name="android_library_all_tracks_count_upper">ВСЕ ТРЕКИ (%1$d)</string>
-    <string name="android_library_asc_short">ВОЗР</string>
     <string name="android_library_cat_albums">Альбомы</string>
     <string name="android_library_cat_artists">Исполнители</string>
     <string name="android_library_cat_cached">В кэше</string>
@@ -242,7 +241,6 @@
     <string name="android_library_delete_playlist">Удалить плейлист</string>
     <string name="android_library_delete_playlist_body">Удалить «%1$s»? Аудиофайлы останутся в вашей медиатеке.</string>
     <string name="android_library_delete_playlist_q">Удалить плейлист?</string>
-    <string name="android_library_desc_short">УБЫВ</string>
     <string name="android_library_edit_playlist">Изменить плейлист</string>
     <string name="android_library_empty_album_tracks">В этом альбоме нет треков.</string>
     <string name="android_library_empty_albums">Альбомы ещё не синхронизированы.</string>
@@ -253,8 +251,6 @@
     <string name="android_library_empty_playlist_tracks">В этом плейлисте нет треков.</string>
     <string name="android_library_empty_playlists">Своих плейлистов пока нет. Нажмите + Новый плейлист, чтобы создать.</string>
     <string name="android_library_empty_starred">Избранных треков пока нет.</string>
-    <string name="android_library_filter_tracks_hint">Фильтр по названию, исполнителю или альбому...</string>
-    <string name="android_library_load_more_tracks">Загрузить ещё треки (%1$s / %2$s)</string>
     <string name="android_library_loading_albums">Загрузка альбомов...</string>
     <string name="android_library_loading_artists">Загрузка исполнителей...</string>
     <string name="android_library_loading_cached">Загрузка кэша...</string>
@@ -262,13 +258,13 @@
     <string name="android_library_loading_starred">Загрузка избранного...</string>
     <string name="android_library_no_downloads_offline">Загрузок пока нет</string>
     <string name="android_library_no_downloads_offline_hint">В сети скачайте альбом или плейлист, чтобы слушать здесь.</string>
-    <string name="android_library_no_tracks_synced">Треки ещё не синхронизированы</string>
     <string name="android_library_offline_cache_header">ОФЛАЙН-КЭШ · %1$s</string>
     <string name="android_library_open_failed">Не удалось открыть медиатеку на этом телефоне.</string>
     <string name="android_library_playing_cached_only">Только локально сохранённые треки</string>
     <string name="android_library_playlist_actions_cd">Действия с плейлистом</string>
     <string name="android_library_refresh_done">Медиатека обновлена.</string>
     <string name="android_library_refresh_failed">Не удалось обновить медиатеку. Попробуйте ещё раз.</string>
+    <string name="android_library_refresh_failed_short">Не удалось обновить</string>
     <string name="android_library_refresh_offline">Чтобы обновить медиатеку, выключите режим офлайн.</string>
     <string name="android_library_remove_from_playlist">Убрать из плейлиста</string>
     <string name="android_library_rename_edit">Переименовать / изменить</string>
@@ -1103,8 +1099,12 @@
     <string name="library_added_to_playlist_toast">Добавлено в «%1$s»</string>
     <string name="library_clear_filter">Сбросить фильтр</string>
     <string name="library_created_playlist_toast">Плейлист «%1$s» создан</string>
+    <string name="library_empty_tracks_none">В вашей медиатеке Navidrome треки не найдены</string>
     <string name="library_empty_tracks_query">Нет треков по запросу «%1$s»</string>
+    <string name="library_filter_tracks_aria">Фильтр треков по названию, исполнителю или альбому</string>
+    <string name="library_filter_tracks_placeholder">Трек, артист, альбом</string>
     <string name="library_load_more_failed">Не удалось загрузить ещё треки</string>
+    <string name="library_load_more_tracks_of">Загрузить еще (%1$s из %2$s)</string>
     <string name="library_load_tracks_failed">Не удалось загрузить треки</string>
     <string name="library_loading_all_tracks">Загрузка всех треков…</string>
     <plurals name="library_queue_cut_short">
@@ -1116,9 +1116,13 @@
     <string name="library_refresh_failed">Не удалось обновить. Последнее обновление: %1$s</string>
     <string name="library_search_failed">Не удалось выполнить поиск «%1$s»</string>
     <string name="library_searching_for">Поиск «%1$s»…</string>
+    <string name="library_sort_asc_short">Возр.</string>
+    <string name="library_sort_desc_short">Убыв.</string>
     <string name="library_sort_failed">Не удалось отсортировать треки</string>
     <string name="library_sorting_tracks">Сортировка…</string>
     <string name="modal_applying">Применение...</string>
+    <string name="modal_loading_more">Загрузка...</string>
+    <string name="modal_retry">Повторить</string>
     <string name="settings_advanced_changed">Показать изменённые настройки</string>
     <string name="settings_advanced_mixes">Миксы Обзора</string>
     <string name="settings_advanced_queue">Очередь и радио</string>

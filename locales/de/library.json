@@ -1444,7 +1444,7 @@
   "library.play_all_matching": "Alle passenden Titel abspielen",
   "library.shuffle_up_to_matching": "Bis zu {cap} passende Titel zufällig abspielen",
   "library.shuffle_all_matching": "Alle passenden Titel zufällig abspielen",
-  "library.filter_tracks_placeholder": "Titel nach Name, Künstler oder Album filtern...",
+  "library.filter_tracks_placeholder": "Titel, Künstler, Album",
   "library.filter_tracks_aria": "Titel nach Name, Künstler oder Album filtern",
   "library.clear_track_filter": "Titelfilter leeren",
   "library.clear_filter": "Filter leeren",
@@ -1454,7 +1454,7 @@
   "library.search_failed": "Suche nach „{query}“ fehlgeschlagen",
   "library.sort_failed": "Titel konnten nicht sortiert werden",
   "library.load_tracks_failed": "Titel konnten nicht geladen werden",
-  "library.refresh_failed": "Aktualisieren fehlgeschlagen. Stand: {time}",
+  "library.refresh_failed": "Nicht aktualisiert. Stand: {time}",
   "library.load_more_failed": "Weitere Titel konnten nicht geladen werden",
   "library.queue_cut_short": {
     "one": "{formatted} Titel wird abgespielt. Der Rest konnte nicht geladen werden.",

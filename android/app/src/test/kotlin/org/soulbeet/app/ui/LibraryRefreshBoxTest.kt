@@ -1,7 +1,9 @@
 package org.soulbeet.app.ui
 
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshState
@@ -54,6 +56,29 @@ class LibraryRefreshBoxTest {
         val retry = compose.onNodeWithText("Retry").fetchSemanticsNode().boundsInRoot
         val clearance = with(compose.density) { inset.roundToPx() }
         assertTrue(viewport.bottom - retry.bottom >= clearance)
+    }
+
+    @Test
+    fun aPullWaitsForTheSearchUnderWay() {
+        var requests = 0
+        val searching = mutableStateOf(true)
+        compose.setContent {
+            SoulbeetTheme {
+                LibraryRefreshBox(
+                    isRefreshing = false,
+                    libraryOpenFailed = false,
+                    onRefresh = { requests++ },
+                    waiting = searching.value,
+                ) { LazyColumn(Modifier.fillMaxSize()) { item { Text("Saved track") } } }
+            }
+        }
+        compose.onRoot().performTouchInput { swipeDown() }
+        compose.runOnIdle { assertEquals(0, requests) }
+        searching.value = false
+        compose.runOnIdle { assertEquals(1, requests) }
+        searching.value = true
+        searching.value = false
+        compose.runOnIdle { assertEquals("one pull, one refresh", 1, requests) }
     }
 
     @Test

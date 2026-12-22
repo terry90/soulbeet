@@ -1444,7 +1444,7 @@
   "library.play_all_matching": "Lire tous les titres correspondants",
   "library.shuffle_up_to_matching": "Lecture aléatoire jusqu'à {cap} titres",
   "library.shuffle_all_matching": "Lecture aléatoire de tous les titres",
-  "library.filter_tracks_placeholder": "Filtrer par titre, artiste ou album...",
+  "library.filter_tracks_placeholder": "Titre, artiste, album",
   "library.filter_tracks_aria": "Filtrer les titres par nom, artiste ou album",
   "library.clear_track_filter": "Effacer le filtre de titres",
   "library.clear_filter": "Effacer le filtre",

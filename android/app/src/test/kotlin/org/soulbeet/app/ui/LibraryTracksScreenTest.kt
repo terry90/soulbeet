@@ -10,11 +10,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -25,6 +32,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import java.io.File
 import java.util.Calendar
@@ -87,12 +95,17 @@ class LibraryTracksScreenTest {
         "loading" to none.copy(libraryTracksStatus = LibraryTracksStatus(loading = true)),
         "listed" to listed,
         "searching" to searching,
-        "sorting" to listed.copy(libraryTrackSort = FfiTrackSort.YEAR, libraryTrackSortAsc = false).pending(),
+        "sorting" to listed.copy(libraryTrackSort = FfiTrackSort.ARTIST, libraryTrackSortAsc = false).pending(),
         "clearing" to listed.copy(libraryTrackQuery = "salt").answered().copy(libraryTrackQuery = "").pending(),
         "matching" to listed.copy(libraryTrackQuery = "a").answered(),
         "search-failed" to searching.failed(),
         "search-failed-long" to listed.copy(libraryTrackQuery = "Der lange Heimweg nach Hause").failed(),
-        "refresh-failed" to listed.failed(),
+        "refresh-failed" to listed.copy(
+            libraryTracksStatus = listed.libraryTracksStatus.copy(syncFailed = true),
+        ),
+        "refresh-failed-no-time" to listed.copy(
+            libraryTracksStatus = LibraryTracksStatus(shown = listed.libraryTracksQuery, syncFailed = true),
+        ),
         "preparing" to more.copy(
             libraryTracksStatus = more.libraryTracksStatus.copy(preparing = LibraryTracksQueue.SHUFFLE),
         ),
@@ -132,7 +145,7 @@ class LibraryTracksScreenTest {
                         onPlayTriageCard = {},
                         onStarTrack = { asked += "star ${it.id}" },
                         onRemoveTrack = {},
-                        onAddToPlaylist = {},
+                        onAddToPlaylist = { asked += "playlist ${it.id}" },
                         onShareTrack = {},
                         onCreatePlaylist = { _, _ -> },
                         onKeepDiscovery = {},
@@ -172,6 +185,22 @@ class LibraryTracksScreenTest {
 
     private val SemanticsNodeInteraction.top get() = getUnclippedBoundsInRoot().top
 
+    private fun cut(node: SemanticsNode): Boolean {
+        val laidOut = mutableListOf<TextLayoutResult>()
+        node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(laidOut)
+        return laidOut.any { text -> (0 until text.lineCount).any(text::isLineEllipsized) }
+    }
+
+    /** Nothing above the songs ends in dots, except what the listener typed. */
+    private fun assertWhole(name: String) {
+        val songs = compose.onAllNodesWithText("Kiln Weather").fetchSemanticsNodes().firstOrNull()
+        val texts = compose.onAllNodes(hasAnyAncestor(hasScrollToIndexAction()), useUnmergedTree = true)
+            .fetchSemanticsNodes()
+            .filter { songs == null || it.boundsInRoot.bottom <= songs.boundsInRoot.top }
+        val cut = texts.filter(::cut).mapNotNull { it.config.getOrNull(SemanticsProperties.Text)?.joinToString() }
+        assertEquals(name, emptyList<String>(), cut)
+    }
+
     @Test
     fun theFirstSongKeepsItsPlaceInEveryState() = theSongsKeepTheirPlace("390")
 
@@ -197,6 +226,7 @@ class LibraryTracksScreenTest {
         for ((name, next) in states) {
             show(next)
             save("$name-$width")
+            assertWhole(name)
             if (next.libraryTracks.isNotEmpty()) {
                 assertEquals(name, expected.value, compose.onNodeWithText("Kiln Weather").top.value, 0.5f)
             }
@@ -218,16 +248,54 @@ class LibraryTracksScreenTest {
         compose.onNodeWithText("Shuffle").assertIsNotEnabled()
         compose.onNodeWithText("Moth Lantern").performClick()
         assertEquals(listOf("type a"), asked)
+        asked.clear()
+
+        // The heart and the dots belong to the song, whatever the filter says.
+        compose.onAllNodesWithContentDescription("Favorite")[1].performClick()
+        compose.onAllNodesWithContentDescription("Track options")[1].performClick()
+        compose.onNodeWithText("Add to playlist", ignoreCase = true).performClick()
+        assertEquals(listOf("star moth", "playlist moth"), asked)
+        asked.clear()
 
         show(searching.failed())
         compose.onNodeWithText("Couldn't search for “adagio”").assertExists()
         compose.onNodeWithText("Play All").assertIsNotEnabled()
-        compose.onNodeWithContentDescription("Retry").performClick()
-        compose.onAllNodesWithContentDescription("Clear filter")[1].performClick()
-        assertEquals(listOf("type a", "retry", "type "), asked)
+        compose.onNodeWithText("Retry").performClick()
+        compose.onNodeWithContentDescription("Clear filter").performClick()
+        assertEquals(listOf("retry", "type "), asked)
 
         show(listed)
         compose.onNodeWithText("Play All").assertIsEnabled()
+    }
+
+    @Test
+    fun bothPlayButtonsWaitWhileSongsAreCollected() {
+        open(states.getValue("preparing"))
+        asked.clear()
+        compose.onNodeWithText("Play All").assertIsNotEnabled()
+        compose.onNodeWithText("Shuffle").performClick()
+        assertEquals(emptyList<String>(), asked)
+        show(listed)
+        compose.onNodeWithText("Play All").assertIsEnabled()
+    }
+
+    @Test
+    fun retryEndsWhereTheLineEnds() {
+        open(states.getValue("refresh-failed"))
+        val word = compose.onNodeWithText("Retry", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertEquals(390f - 16f, word.right.value, 0.5f)
+        val button = compose.onNodeWithText("Retry").getUnclippedBoundsInRoot()
+        assertEquals(48f, (button.bottom - button.top).value, 0.5f)
+    }
+
+    @Test
+    fun noMatchIsReadOutOnce() {
+        val live = SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)
+        open(states.getValue("no-match"))
+        compose.onNode(live and hasText("No tracks match “adagio”")).assertExists()
+        compose.onNode(live and hasText("0 matching tracks")).assertDoesNotExist()
+        show(states.getValue("matching"))
+        compose.onNode(live and hasText("4 matching tracks")).assertExists()
     }
 
     @Test
@@ -240,6 +308,7 @@ class LibraryTracksScreenTest {
             "clearing" to "Loading all tracks…",
             "matching" to "4 matching tracks",
             "refresh-failed" to "Couldn't refresh. Last updated 2:32 PM",
+            "refresh-failed-no-time" to "Couldn't refresh",
             "no-match" to "0 matching tracks",
             "no-match-searching" to "Searching for “moth”…",
         )) {
@@ -282,10 +351,10 @@ class LibraryTracksScreenTest {
         val failed = button("Retry")
         assertEquals("48 dp", 96f, failed.height, 0f)
         show(more)
-        assertEquals(failed, button("Load more tracks (4 / 1,444)"))
+        assertEquals(failed, button("Load More Tracks (4 of 1,444)"))
         show(states.getValue("loading-more"))
-        assertEquals(failed, button("Loading..."))
-        compose.onNodeWithText("Loading...").performClick()
+        assertEquals(failed, button("Loading more..."))
+        compose.onNodeWithText("Loading more...").performClick()
         assertEquals(listOf("more"), asked)
     }
 

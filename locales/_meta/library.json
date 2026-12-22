@@ -62,7 +62,8 @@
   },
   "modal.retry": {
     "slot": "button",
-    "max_chars": 24
+    "max_chars": 24,
+    "android": "app"
   },
   "modal.try_again": {
     "slot": "button",
@@ -630,7 +631,8 @@
   "library.empty_tracks_none": {
     "protected_terms": [
       "Navidrome"
-    ]
+    ],
+    "android": "app"
   },
   "library.empty_albums_offline": {
     "protected_terms": [
@@ -852,7 +854,7 @@
     "android": "app"
   },
   "library.search_failed": {
-    "context": "In the line above the songs, beside Retry and Clear filter. The songs of the search before are still shown",
+    "context": "In the line above the songs, beside Retry. The songs of the search before are still shown",
     "android": "app"
   },
   "library.sort_failed": {
@@ -877,5 +879,38 @@
   },
   "library.previous_tracks_aria": {
     "context": "Spoken name of the list while a new search runs or after it failed"
+  },
+  "library.filter_tracks_placeholder": {
+    "slot": "placeholder",
+    "max_chars": 24,
+    "context": "What the filter looks through. 210 px are there for it on a small phone",
+    "android": "app"
+  },
+  "library.filter_tracks_aria": {
+    "context": "Spoken name of the filter above the tracks",
+    "android": "app"
+  },
+  "library.load_more_tracks_of": {
+    "slot": "button",
+    "max_chars": 48,
+    "context": "Below the tracks. {shown} and {total} are numbers",
+    "android": "app"
+  },
+  "modal.loading_more": {
+    "slot": "status",
+    "context": "In the place of Load more while it works",
+    "android": "app"
+  },
+  "library.sort_asc_short": {
+    "slot": "button",
+    "max_chars": 10,
+    "context": "Beside an arrow in the button that turns the order",
+    "android": "app"
+  },
+  "library.sort_desc_short": {
+    "slot": "button",
+    "max_chars": 10,
+    "context": "Beside an arrow in the button that turns the order",
+    "android": "app"
   }
 }

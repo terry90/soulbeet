@@ -230,7 +230,6 @@
     <string name="android_library_album_actions_cd">Acciones del álbum</string>
     <string name="android_library_albums_count_upper">ÁLBUMES (%1$d)</string>
     <string name="android_library_all_tracks_count_upper">TODAS LAS CANCIONES (%1$d)</string>
-    <string name="android_library_asc_short">ASC</string>
     <string name="android_library_cat_albums">Álbumes</string>
     <string name="android_library_cat_artists">Artistas</string>
     <string name="android_library_cat_cached">En caché</string>
@@ -242,7 +241,6 @@
     <string name="android_library_delete_playlist">Eliminar Playlist</string>
     <string name="android_library_delete_playlist_body">¿Eliminar «%1$s»? Tus archivos de audio seguirán seguros en tu biblioteca.</string>
     <string name="android_library_delete_playlist_q">¿Eliminar Playlist?</string>
-    <string name="android_library_desc_short">DESC</string>
     <string name="android_library_edit_playlist">Editar Playlist</string>
     <string name="android_library_empty_album_tracks">No hay canciones en este álbum.</string>
     <string name="android_library_empty_albums">Aún no hay álbumes sincronizados.</string>
@@ -253,8 +251,6 @@
     <string name="android_library_empty_playlist_tracks">No hay canciones en esta playlist.</string>
     <string name="android_library_empty_playlists">Aún no tienes playlists. Toca + Nueva Playlist para crear una.</string>
     <string name="android_library_empty_starred">Aún no tienes canciones favoritas.</string>
-    <string name="android_library_filter_tracks_hint">Filtrar por título, artista o álbum...</string>
-    <string name="android_library_load_more_tracks">Cargar más canciones (%1$s / %2$s)</string>
     <string name="android_library_loading_albums">Cargando álbumes...</string>
     <string name="android_library_loading_artists">Cargando artistas...</string>
     <string name="android_library_loading_cached">Cargando caché...</string>
@@ -262,13 +258,13 @@
     <string name="android_library_loading_starred">Cargando favoritos...</string>
     <string name="android_library_no_downloads_offline">Aún no hay descargas</string>
     <string name="android_library_no_downloads_offline_hint">Al volver en línea, descarga un álbum o playlist para escuchar aquí.</string>
-    <string name="android_library_no_tracks_synced">Aún no hay canciones sincronizadas</string>
     <string name="android_library_offline_cache_header">CACHÉ OFFLINE · %1$s</string>
     <string name="android_library_open_failed">No se pudo abrir tu biblioteca en este teléfono.</string>
     <string name="android_library_playing_cached_only">Solo audio guardado localmente</string>
     <string name="android_library_playlist_actions_cd">Acciones de la playlist</string>
     <string name="android_library_refresh_done">Tu biblioteca está al día.</string>
     <string name="android_library_refresh_failed">No se pudo actualizar tu biblioteca. Inténtalo de nuevo.</string>
+    <string name="android_library_refresh_failed_short">No se pudo actualizar</string>
     <string name="android_library_refresh_offline">Desactiva el modo sin conexión para actualizar tu biblioteca.</string>
     <string name="android_library_remove_from_playlist">Quitar de la playlist</string>
     <string name="android_library_rename_edit">Renombrar / Editar</string>
@@ -1053,8 +1049,12 @@
     <string name="library_added_to_playlist_toast">Añadido a \"%1$s\"</string>
     <string name="library_clear_filter">Limpiar filtro</string>
     <string name="library_created_playlist_toast">Playlist \"%1$s\" creada</string>
+    <string name="library_empty_tracks_none">No se encontraron canciones en tu biblioteca de Navidrome</string>
     <string name="library_empty_tracks_query">Ninguna canción coincide con «%1$s»</string>
+    <string name="library_filter_tracks_aria">Filtrar canciones por título, artista o álbum</string>
+    <string name="library_filter_tracks_placeholder">Título, artista, álbum</string>
     <string name="library_load_more_failed">No se pudieron cargar más canciones</string>
+    <string name="library_load_more_tracks_of">Cargar más (%1$s de %2$s)</string>
     <string name="library_load_tracks_failed">No se pudieron cargar tus canciones</string>
     <string name="library_loading_all_tracks">Cargando todas las canciones…</string>
     <plurals name="library_queue_cut_short">
@@ -1064,9 +1064,13 @@
     <string name="library_refresh_failed">No se pudo actualizar. Última vez: %1$s</string>
     <string name="library_search_failed">No se pudo buscar «%1$s»</string>
     <string name="library_searching_for">Buscando «%1$s»…</string>
+    <string name="library_sort_asc_short">Asc.</string>
+    <string name="library_sort_desc_short">Desc.</string>
     <string name="library_sort_failed">No se pudieron ordenar tus canciones</string>
     <string name="library_sorting_tracks">Ordenando…</string>
     <string name="modal_applying">Aplicando...</string>
+    <string name="modal_loading_more">Cargando más...</string>
+    <string name="modal_retry">Reintentar</string>
     <string name="settings_advanced_changed">Mostrar ajustes modificados</string>
     <string name="settings_advanced_mixes">Mixes de Descubrimiento</string>
     <string name="settings_advanced_queue">Cola y radio</string>

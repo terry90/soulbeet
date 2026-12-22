@@ -1769,12 +1769,6 @@
     "context": "Empty user playlists notice",
     "android": "app"
   },
-  "android_library_filter_tracks_hint": {
-    "slot": "android_input_placeholder",
-    "max_chars": 52,
-    "context": "Tracks tab filter placeholder",
-    "android": "app"
-  },
   "android_library_sort_asc_cd": {
     "slot": "android_a11y",
     "max_chars": 28,
@@ -1785,18 +1779,6 @@
     "slot": "android_a11y",
     "max_chars": 28,
     "context": "Accessibility label for descending sort",
-    "android": "app"
-  },
-  "android_library_asc_short": {
-    "slot": "android_badge",
-    "max_chars": 8,
-    "context": "Compact ascending sort indicator",
-    "android": "app"
-  },
-  "android_library_desc_short": {
-    "slot": "android_badge",
-    "max_chars": 8,
-    "context": "Compact descending sort indicator",
     "android": "app"
   },
   "android_library_syncing_tracks": {
@@ -1829,6 +1811,12 @@
     "context": "Library refresh failed",
     "android": "app"
   },
+  "android_library_refresh_failed_short": {
+    "slot": "android_status",
+    "max_chars": 32,
+    "context": "In the line above the tracks, beside Retry, when it is not known when the last refresh was",
+    "android": "app"
+  },
   "android_library_refresh_offline": {
     "slot": "android_status",
     "max_chars": 90,
@@ -1839,18 +1827,6 @@
     "slot": "android_empty_state",
     "max_chars": 90,
     "context": "Saved library could not be opened on this device. Shown with Retry.",
-    "android": "app"
-  },
-  "android_library_no_tracks_synced": {
-    "slot": "android_empty_state",
-    "max_chars": 48,
-    "context": "Empty tracks state when library has no synced tracks",
-    "android": "app"
-  },
-  "android_library_load_more_tracks": {
-    "slot": "android_button",
-    "max_chars": 52,
-    "context": "Pagination button to load more library tracks",
     "android": "app"
   },
   "android_library_syncing_artists": {
