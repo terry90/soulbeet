@@ -69,6 +69,8 @@ mod history;
 pub(crate) mod lyrics;
 mod silent_sync;
 
+pub use silent_sync::SyncProblem;
+
 use history::ScrobbleTracker;
 
 /// Authentication scheme persisted for Soulbeet server calls.
@@ -682,7 +684,7 @@ pub struct SyncUiStatus {
     pub syncing: bool,
     pub last_report: Option<SyncReport>,
     pub last_sync_unix: Option<i64>,
-    pub last_error: Option<String>,
+    pub problem: Option<SyncProblem>,
     pub pending_outbox_count: usize,
     pub dead_letter_count: usize,
     pub connect_online: bool,
@@ -2209,6 +2211,19 @@ impl AccountTasks {
         });
     }
 
+    /// What `work` comes to, or None if its account signs out before. It goes no further then.
+    async fn while_signed_in<T>(
+        owner: Signal<Self>,
+        work: impl std::future::Future<Output = T>,
+    ) -> Option<T> {
+        let mut generation = owner.peek().generation.subscribe();
+        tokio::select! {
+            biased;
+            _ = generation.changed() => None,
+            done = work => Some(done),
+        }
+    }
+
     fn finish(mut owner: Signal<Self>, work: impl std::future::Future<Output = ()> + 'static) {
         owner.peek().invalidate();
         let (done, pending) = watch::channel(false);
@@ -3169,7 +3184,7 @@ impl DesktopStudio {
         let core = self.require_online_share_core()?;
         core.get_share_history(direction, limit, offset)
             .await
-            .map_err(|e| format_core_share_error(&e))
+            .map_err(|e| refusal_reason(self.settings_translator(), &e))
     }
 
     pub async fn refresh_listener_settings(&mut self) -> Result<bool, String> {
@@ -5230,12 +5245,9 @@ impl DesktopStudio {
                     {
                         return;
                     }
-                    let current = || {
-                        gen_arc_sync.load(Ordering::SeqCst) == my_gen
-                            && !core_sync.is_offline_only()
-                    };
-                    let status = studio_sync.sync_status;
-                    if silent_sync::sync_silently(&core_sync, status, current).await {
+                    if studio_sync.sync_silently(&core_sync).await
+                        && gen_arc_sync.load(Ordering::SeqCst) == my_gen
+                    {
                         studio_sync.adopt_history(&core_sync);
                         studio_sync.sync_locale_from_core(&core_sync, Some(player));
                         studio_sync.refresh_cache_and_playlists().await;
@@ -5300,7 +5312,7 @@ impl DesktopStudio {
                                     if titles.is_empty() {
                                         return;
                                     }
-                                    let _ = core_sync.sync_now(false).await;
+                                    studio_sync.sync_silently(&core_sync).await;
                                     if gen_arc_sync.load(Ordering::SeqCst) != my_gen
                                         || core_sync.is_offline_only()
                                     {
@@ -7092,7 +7104,7 @@ impl DesktopStudio {
             return;
         }
         self.sync_status.write().syncing = true;
-        self.sync_status.write().last_error = None;
+        self.sync_status.write().problem = None;
         let cfg = self.config.peek().clone();
         let mut studio = *self;
         AccountTasks::run(self.account_tasks, async move {
@@ -7120,7 +7132,7 @@ impl DesktopStudio {
                         st.syncing = false;
                         st.last_report = Some(report.clone());
                         st.last_sync_unix = Some(Utc::now().timestamp());
-                        st.last_error = None;
+                        st.problem = None;
                     }
                     studio.refresh_cache_and_playlists().await;
                     studio.spawn_refresh_contextual_mixes();
@@ -7133,10 +7145,14 @@ impl DesktopStudio {
                 }
                 Err(err) => {
                     studio.refresh_outbox_counts().await;
-                    let mut st = studio.sync_status.write();
-                    st.syncing = false;
-                    st.last_error = Some(err.to_string());
-                    studio.notices.show(format!("Sync failed: {err}"));
+                    tracing::warn!("Library sync failed: {err}");
+                    {
+                        let mut st = studio.sync_status.write();
+                        st.syncing = false;
+                        st.problem = Some(SyncProblem::of(&err));
+                    }
+                    let t = studio.settings_translator();
+                    studio.show_notice(t.settings_desktop_activity_sync_unfinished());
                 }
             }
         });
@@ -8447,16 +8463,7 @@ impl DesktopStudio {
                             let created_id = created.id.clone();
                             let created_name = created.name.clone();
                             if let Some(core) = core_opt {
-                                let same = studio
-                                    .core
-                                    .peek()
-                                    .as_ref()
-                                    .is_some_and(|active| Arc::ptr_eq(active, &core));
-                                if same && !core.is_offline_only() {
-                                    let _ = core.sync_now(false).await;
-                                    studio.refresh_cache_and_playlists().await;
-                                    studio.bump_library();
-                                }
+                                studio.sync_after_change(&core).await;
                             }
                             if select_after_create
                                 && studio.selected_album_id.peek().is_none()
@@ -8535,16 +8542,7 @@ impl DesktopStudio {
                         .map(|r| r.name)
                         .unwrap_or_else(|_| "Playlist".to_string());
                     if let Some(core) = core_opt {
-                        let same = studio
-                            .core
-                            .peek()
-                            .as_ref()
-                            .is_some_and(|active| Arc::ptr_eq(active, &core));
-                        if same && !core.is_offline_only() {
-                            let _ = core.sync_now(false).await;
-                            studio.refresh_cache_and_playlists().await;
-                            studio.bump_library();
-                        }
+                        studio.sync_after_change(&core).await;
                     }
                     let t = studio.settings_translator();
                     studio.notices.confirm(t.library_updated_playlist_toast(&updated_name));
@@ -8601,16 +8599,9 @@ impl DesktopStudio {
                         .write()
                         .retain(|p| p.playlist.id != playlist_id);
                     if let Some(core) = core_opt {
-                        let same = studio
-                            .core
-                            .peek()
-                            .as_ref()
-                            .is_some_and(|active| Arc::ptr_eq(active, &core));
-                        if same {
+                        if studio.is_current_core(&core) {
                             let _ = core.delete_playlist_local(&playlist_id).await;
-                            if !core.is_offline_only() {
-                                let _ = core.sync_now(false).await;
-                            }
+                            studio.sync_silently(&core).await;
                             studio.refresh_cache_and_playlists().await;
                             studio.bump_library();
                         }
@@ -8666,16 +8657,7 @@ impl DesktopStudio {
             match req.send().await {
                 Ok(resp) if resp.status().is_success() => {
                     if let Some(core) = core_opt {
-                        let same = studio
-                            .core
-                            .peek()
-                            .as_ref()
-                            .is_some_and(|active| Arc::ptr_eq(active, &core));
-                        if same && !core.is_offline_only() {
-                            let _ = core.sync_now(false).await;
-                            studio.refresh_cache_and_playlists().await;
-                            studio.bump_library();
-                        }
+                        studio.sync_after_change(&core).await;
                     }
                     let t = studio.settings_translator();
                     studio.notices.confirm(t.library_added_to_playlist_toast(&playlist_name));
@@ -8728,16 +8710,7 @@ impl DesktopStudio {
             match req.send().await {
                 Ok(resp) if resp.status().is_success() => {
                     if let Some(core) = core_opt {
-                        let same = studio
-                            .core
-                            .peek()
-                            .as_ref()
-                            .is_some_and(|active| Arc::ptr_eq(active, &core));
-                        if same && !core.is_offline_only() {
-                            let _ = core.sync_now(false).await;
-                            studio.refresh_cache_and_playlists().await;
-                            studio.bump_library();
-                        }
+                        studio.sync_after_change(&core).await;
                     }
                     studio.notices.show(format!(
                         "Removed \"{track_title}\" from playlist"
@@ -8903,7 +8876,7 @@ fn apply_desktop_remote_curation_patch(
 async fn handle_desktop_acquire_event(
     studio: &mut DesktopStudio,
     player: PlayerContext,
-    core: &SoulbeetCore,
+    core: &Arc<SoulbeetCore>,
     event: AcquireAndPlayEvent,
 ) {
     let tracked = studio
@@ -8935,7 +8908,10 @@ async fn handle_desktop_acquire_event(
                 .write()
                 .remove(&event.request_id);
             studio.acquiring_tracks.write().remove(&row_key);
-            let _ = core.sync_now(false).await;
+            studio.sync_silently(core).await;
+            if !studio.is_current_core(core) {
+                return;
+            }
             let cached = load_cached_track_ids(core).await;
             let disc = load_pending_discovery_map(core).await;
 

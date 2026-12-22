@@ -238,12 +238,14 @@ fn ChangeList(
                     "{t.downloads_batch_failed(sync.dead_letter_count)}"
                 }
             }
-            if let Some(said) = sync.last_error {
-                div { role: "alert", class: "space-y-[4px]",
-                    p { class: "text-[13px] leading-[1.45] text-beet-crimson-text",
+            if let Some(problem) = sync.problem {
+                div { role: "alert", class: "space-y-[4px] text-[13px] leading-[1.45]",
+                    p { class: "text-beet-crimson-text",
                         "{t.settings_desktop_activity_sync_unfinished()}"
                     }
-                    Said { text: said }
+                    if let Some(reason) = problem.text(t) {
+                        p { class: "text-beet-text-secondary", "{reason}" }
+                    }
                 }
             }
             if rows.is_empty() {
@@ -263,9 +265,6 @@ fn ChangeList(
                                     }
                                     span { class: "tabular-nums-mono text-beet-text-primary [overflow-wrap:anywhere]", "{row.song_id}" }
                                 }
-                                if let Some(said) = row.last_error {
-                                    Said { text: said }
-                                }
                             }
                             span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary whitespace-nowrap shrink-0",
                                 "{t.settings_desktop_activity_retries_count(row.attempts.max(0) as u64)}"
@@ -274,18 +273,6 @@ fn ChangeList(
                     }
                 }
             }
-        }
-    }
-}
-
-/// The words of a server, which are shown on request only.
-#[component]
-fn Said(text: String) -> Element {
-    let t = use_i18n();
-    rsx! {
-        details { class: "text-[12px] leading-[1.45] text-beet-text-secondary",
-            summary { class: "w-fit cursor-pointer hover:text-beet-text-primary", "{t.downloads_diag_details()}" }
-            p { class: "mt-[4px] [overflow-wrap:anywhere]", "{text}" }
         }
     }
 }
@@ -521,6 +508,7 @@ fn SharedMusic() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop_state::SyncProblem;
 
     fn waiting(pending: usize, failed: usize) -> SyncUiStatus {
         SyncUiStatus {
@@ -551,7 +539,7 @@ mod tests {
     }
 
     #[test]
-    fn a_change_that_failed_says_so_and_keeps_the_words_of_the_server_for_the_details() {
+    fn a_change_that_failed_says_so_in_plain_words_only() {
         fn page() -> Element {
             let row = OutboxRow {
                 seq: 1,
@@ -566,7 +554,7 @@ mod tests {
                 dead_letter: false,
             };
             let sync = SyncUiStatus {
-                last_error: Some("connection refused".into()),
+                problem: Some(SyncProblem::Unreachable),
                 ..waiting(1, 3)
             };
             use_context_provider(|| Signal::new(ui::Locale::De));
@@ -579,13 +567,8 @@ mod tests {
         assert!(html.contains(&de.downloads_batch_failed(3)), "{html}");
         assert!(html.contains(de.settings_desktop_activity_sync_unfinished()));
         assert!(html.contains(de.settings_desktop_activity_sync_changes()));
-        for said in ["connection refused", "502 Bad Gateway"] {
-            let (before, _) = html.split_once(said).expect(said);
-            assert!(
-                before.rfind("<details") > before.rfind("</details>"),
-                "{said}"
-            );
-        }
+        assert!(html.contains(de.errors_server_unreachable()));
+        assert!(!html.contains("502 Bad Gateway"), "{html}");
     }
 
     fn sample_history_entry(sender_id: &str, sender_name: &str) -> ShareHistoryEntry {

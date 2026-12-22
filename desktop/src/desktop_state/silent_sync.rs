@@ -1,20 +1,80 @@
+use std::sync::Arc;
+
+use client_core::error::CoreError;
 use client_core::SoulbeetCore;
 use dioxus::prelude::*;
 
-use super::SyncUiStatus;
+use super::{AccountTasks, DesktopStudio, SyncUiStatus};
 
-/// Syncs without a notice and, on success, removes the failure an earlier sync left on the page.
-/// True when it succeeded and `current` still holds.
-pub(super) async fn sync_silently(
+/// Why a sync did not finish, as far as its listener can do something about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncProblem {
+    Unreachable,
+    SignedOut,
+    NavidromeRefused,
+    Server(u16),
+    OwnFiles,
+    Unknown,
+}
+
+impl SyncProblem {
+    pub(super) fn of(error: &CoreError) -> Self {
+        match error {
+            CoreError::Http(error) if error.is_decode() => Self::Unknown,
+            CoreError::Http(_) | CoreError::Offline(_) => Self::Unreachable,
+            CoreError::ServerHttp { status: 401, .. } => Self::SignedOut,
+            CoreError::ServerHttp { status, .. } => Self::Server(*status),
+            CoreError::Subsonic { code: 40, .. } => Self::NavidromeRefused,
+            CoreError::Db(_) | CoreError::Migrate(_) | CoreError::Io(_) => Self::OwnFiles,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// None when there is nothing to say but that it failed.
+    pub fn text(self, t: ui::Translator) -> Option<String> {
+        Some(match self {
+            Self::Unreachable => t.errors_server_unreachable().into(),
+            Self::SignedOut => t.errors_session_expired().into(),
+            Self::NavidromeRefused => t.errors_code_navidrome_auth_failed().into(),
+            Self::Server(status) => t.errors_server_status(status),
+            Self::OwnFiles => t.auth_local_files_failed().into(),
+            Self::Unknown => return None,
+        })
+    }
+}
+
+impl DesktopStudio {
+    /// Syncs the library of `core` without a notice, unless its account signs out before. True
+    /// when it succeeded and the account is still the one that is open.
+    pub(super) async fn sync_silently(&self, core: &Arc<SoulbeetCore>) -> bool {
+        let studio = *self;
+        let is_open = || studio.is_current_core(core) && !core.is_offline_only();
+        is_open() && sync_silently(core, self.account_tasks, self.sync_status, is_open).await
+    }
+
+    /// The library after a change the server confirmed.
+    pub(super) async fn sync_after_change(&mut self, core: &Arc<SoulbeetCore>) {
+        self.sync_silently(core).await;
+        if self.is_current_core(core) && !core.is_offline_only() {
+            self.refresh_cache_and_playlists().await;
+            self.bump_library();
+        }
+    }
+}
+
+/// On success it removes the failure an earlier sync left on the page.
+async fn sync_silently(
     core: &SoulbeetCore,
+    account: Signal<AccountTasks>,
     mut status: Signal<SyncUiStatus>,
-    current: impl Fn() -> bool,
+    is_open: impl Fn() -> bool,
 ) -> bool {
-    if core.sync_now(false).await.is_err() || !current() {
+    let synced = AccountTasks::while_signed_in(account, core.sync_now(false)).await;
+    if !matches!(synced, Some(Ok(_))) || !is_open() {
         return false;
     }
-    if status.peek().last_error.is_some() {
-        status.write().last_error = None;
+    if status.peek().problem.is_some() {
+        status.write().problem = None;
     }
     true
 }
@@ -45,7 +105,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_a_successful_silent_sync_of_the_same_account_removes_the_shown_failure() {
+    async fn a_failed_sync_is_forgotten_once_a_silent_one_of_the_same_account_succeeds() {
         let dir = tempfile::tempdir().unwrap();
         let core = SoulbeetCore::init(ClientConfig {
             db_path: dir.path().join("client.db"),
@@ -62,17 +122,23 @@ mod tests {
         })
         .await
         .unwrap();
+        let failed = core.sync_now(false).await.unwrap_err();
+        let problem = Some(SyncProblem::of(&failed));
         let dom = VirtualDom::new(|| rsx! {});
         let status = dom.in_scope(ScopeId::ROOT, || {
             Signal::new(SyncUiStatus {
-                last_error: Some("database is locked".into()),
+                problem,
                 ..Default::default()
             })
         });
-        let shown = || status.peek().last_error.clone();
+        let account = dom.in_scope(ScopeId::ROOT, || Signal::new(AccountTasks::default()));
+        let shown = || status.peek().problem;
 
-        assert!(!sync_silently(&core, status, || true).await, "no Navidrome yet");
-        assert_eq!(shown().as_deref(), Some("database is locked"));
+        assert!(
+            !sync_silently(&core, account, status, || true).await,
+            "no Navidrome yet"
+        );
+        assert_eq!(shown(), problem);
 
         core.set_navidrome_credentials(NavidromeCredentials {
             base_url: empty_navidrome().await,
@@ -83,10 +149,72 @@ mod tests {
             client_name: "Soulbeet".into(),
         })
         .await;
-        assert!(!sync_silently(&core, status, || false).await, "another account is open");
-        assert_eq!(shown().as_deref(), Some("database is locked"));
+        assert!(
+            !sync_silently(&core, account, status, || false).await,
+            "another account is open"
+        );
+        assert_eq!(shown(), problem);
 
-        assert!(sync_silently(&core, status, || true).await);
+        assert!(sync_silently(&core, account, status, || true).await);
         assert_eq!(shown(), None);
+    }
+
+    #[tokio::test]
+    async fn a_silent_sync_goes_no_further_than_its_account() {
+        let dom = VirtualDom::new(|| rsx! {});
+        let account = dom.in_scope(ScopeId::ROOT, || Signal::new(AccountTasks::default()));
+        let went_on = std::cell::Cell::new(false);
+        let (started, has_started) = tokio::sync::oneshot::channel();
+        let (server, answer) = tokio::sync::oneshot::channel::<()>();
+        let sync = AccountTasks::while_signed_in(account, async {
+            started.send(()).unwrap();
+            let _ = answer.await;
+            went_on.set(true);
+        });
+        let sign_out = async {
+            has_started.await.unwrap();
+            account.peek().invalidate();
+            tokio::task::yield_now().await;
+            // The answer comes for the account that is gone.
+            let _ = server.send(());
+        };
+        let (synced, ()) = tokio::join!(sync, sign_out);
+        assert_eq!(synced, None);
+        assert!(!went_on.get());
+
+        let next = AccountTasks::while_signed_in(account, async { 7 }).await;
+        assert_eq!(next, Some(7), "the next account syncs as before");
+    }
+
+    #[test]
+    fn a_failed_sync_is_told_in_words_a_listener_can_use() {
+        let db = CoreError::Db(sqlx::Error::PoolTimedOut);
+        let server = |status| CoreError::ServerHttp {
+            status,
+            body: "panicked at src/main.rs".into(),
+        };
+        let navidrome = |code| CoreError::Subsonic {
+            code,
+            message: "Wrong username or password".into(),
+        };
+        for (error, problem) in [
+            (db, SyncProblem::OwnFiles),
+            (server(401), SyncProblem::SignedOut),
+            (server(502), SyncProblem::Server(502)),
+            (navidrome(40), SyncProblem::NavidromeRefused),
+            (navidrome(0), SyncProblem::Unknown),
+            (
+                CoreError::Offline("song-1".into()),
+                SyncProblem::Unreachable,
+            ),
+        ] {
+            assert_eq!(SyncProblem::of(&error), problem);
+            use ui::Locale::{De, En, Es, Fr, Ru};
+            for locale in [En, De, Fr, Es, Ru] {
+                let said = problem.text(ui::Translator(locale)).unwrap_or_default();
+                assert_eq!(said.is_empty(), problem == SyncProblem::Unknown);
+                assert!(!said.contains(&error.to_string()), "{said}");
+            }
+        }
     }
 }
