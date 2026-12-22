@@ -1,3 +1,4 @@
+mod accounts;
 mod audio_storage;
 pub mod auto_browse;
 pub mod cache;
@@ -139,10 +140,14 @@ fn test_http_client() -> Client {
 }
 
 impl SoulbeetCore {
-    pub async fn init(mut config: ClientConfig) -> CoreResult<Self> {
+    pub async fn init(config: ClientConfig) -> CoreResult<Self> {
+        let pool = db::open_pool(&config.db_path).await?;
+        Self::with_pool(config, pool).await
+    }
+
+    async fn with_pool(mut config: ClientConfig, pool: SqlitePool) -> CoreResult<Self> {
         config.soulbeet_base_url = normalize_base_url(config.soulbeet_base_url);
         let runtime = tokio::runtime::Handle::current();
-        let pool = db::open_pool(&config.db_path).await?;
         let locale = Arc::new(LocaleState::load_from_db(&pool).await?);
         let http = api_http_client_builder().build()?;
         let subsonic_http =

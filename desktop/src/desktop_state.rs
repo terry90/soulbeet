@@ -66,6 +66,7 @@ use crate::media_controls::{
 use crate::mini_player::open_mini_player_window;
 use crate::views::ActivityTab;
 
+mod account;
 mod collections;
 mod hearts;
 mod history;
@@ -2148,6 +2149,9 @@ pub enum RemoteAlbumDownloadState {
     Queued { since: Instant },
     Failed(String),
 }
+
+/// How long signing out may wait for the server.
+const SIGN_OUT_SEND: Duration = Duration::from_secs(5);
 
 // Setup and the shell unmount each other. Account work belongs to their shared provider.
 #[derive(Default)]
@@ -8198,6 +8202,7 @@ impl DesktopStudio {
         self.load_gen.peek().fetch_add(1, Ordering::SeqCst);
         self.reset_discovery_history();
         self.config.set(next_config.clone());
+        let account = next_config.account();
         let mut client_cfg = next_config.to_client_config();
         if let Some(nav) = initial_bootstrap
             .as_ref()
@@ -8219,7 +8224,7 @@ impl DesktopStudio {
         self.account_tasks.peek().invalidate();
         self.sync_status.set(SyncUiStatus::default());
         AccountTasks::run(self.account_tasks, async move {
-            match SoulbeetCore::init(client_cfg).await {
+            match SoulbeetCore::init_for(client_cfg, &account).await {
                 Ok(core) => {
                     let core = Arc::new(core);
                     studio.pin_downloads.peek().cancel(None);
@@ -8340,8 +8345,8 @@ impl DesktopStudio {
         self.notices.clear();
         self.endless_sync.set(EndlessSync::Unavailable);
         self.endless_settings_gen.peek().fetch_add(1, Ordering::SeqCst);
-        // What can still be undone must not enter the shared outbox during a switch of accounts.
-        withdraw_removals(self.undo);
+        // What still waits for Undo goes to the changes of the account that signs out.
+        self.undo.leave();
         self.pending_drops.set(PendingDropQueue::default());
         self.in_flight_triage.write().clear();
         self.optimistic_kept.write().clear();
@@ -8367,6 +8372,10 @@ impl DesktopStudio {
         let old_core = self.core.peek().clone();
         AccountTasks::finish(self.account_tasks, async move {
             if let Some(core) = old_core {
+                // The last chance with this session. The rest waits until the account is back.
+                if !core.is_offline_only() {
+                    let _ = tokio::time::timeout(SIGN_OUT_SEND, core.drain_outbox()).await;
+                }
                 core.set_soulbeet_auth(None).await;
                 if let Err(err) = core.clear_locale_state().await {
                     tracing::warn!("Failed to clear locale state on disconnect: {err}");
@@ -8422,6 +8431,13 @@ impl DesktopStudio {
         self.selected_playlist_id.set(None);
         self.selected_album_id.set(None);
         self.selected_artist_id.set(None);
+        self.inspected_track.set(None);
+        self.active_drawer.set(None);
+        self.guard_modal_track.set(None);
+        self.guard_preview.set(None);
+        self.search_seed_query.set(String::new());
+        self.vibe_initial_filter.set(None);
+        self.vibe_editing_mix.set(None);
         self.collections.clear();
         self.share_modal.set(None);
         self.share_submitting.set(false);

@@ -39,6 +39,8 @@ use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Notify};
 
+#[path = "engine/accounts.rs"]
+mod accounts;
 #[path = "engine/car_moods.rs"]
 mod car_moods;
 #[path = "engine/discovery_play.rs"]
