@@ -10,6 +10,7 @@ import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -92,6 +93,7 @@ class TransfersSheetTest {
         needsAttentionCount = items.count { it.needsAttention }.toUInt(),
         completedCount = items.count { it.state == FfiTransferState.IN_LIBRARY }.toUInt(),
         keptItem = kept?.item, canImport = kept != null, removable = removable,
+        stillDownloading = if (items.any { it.needsAttention }) items.count { it.canCancel }.toUInt() else 0u,
     )
 
     private val nightGarden = group(
@@ -281,6 +283,71 @@ class TransfersSheetTest {
     }
 
     @Test
+    fun anOpenAlbumStaysOpenWhenTheDownloadAboveItLeaves() {
+        val amber = group(
+            "Amber", FfiTransferSection.IN_PROGRESS,
+            item("Amber", "Senders", FfiTransferState.DOWNLOADING), note = FfiTransferNote.Downloading(90u),
+        )
+        show(amber, copperSeason)
+        compose.onNodeWithText("Copper Season").performClick()
+        compose.onNodeWithText("Kiln Weather").assertIsDisplayed()
+        compose.runOnIdle { state.value = listing(copperSeason) }
+        compose.onNodeWithText("Amber").assertDoesNotExist()
+        compose.onNodeWithText("Kiln Weather").assertIsDisplayed()
+
+        // Nor does it close when one of its songs moves it to another section.
+        val failed = copperSeason.copy(
+            section = FfiTransferSection.FAILED,
+            note = FfiTransferNote.Problem(FfiTransferProblem.SOURCE_OFFLINE),
+        )
+        compose.runOnIdle { state.value = listing(failed) }
+        compose.onNodeWithText("Kiln Weather").assertIsDisplayed()
+    }
+
+    @Test
+    fun anAlbumWithAFailedSongSaysWhatStillLoadsAndCanBeStopped() {
+        val album = group(
+            "Copper Season", FfiTransferSection.FAILED,
+            item("Brass Orchard", "Marrow Choir", FfiTransferState.FAILED, "Copper Season"),
+            item("Kiln Weather", "Marrow Choir", FfiTransferState.DOWNLOADING, "Copper Season", progress = 44.0),
+            item("Low Furnace", "Marrow Choir", FfiTransferState.QUEUED, "Copper Season", progress = 0.0),
+            item("Salt Lamp", "Marrow Choir", FfiTransferState.DOWNLOADING, "Copper Season", progress = 71.0),
+            note = FfiTransferNote.Problem(FfiTransferProblem.SOURCE_OFFLINE),
+            removable = listOf("Brass Orchard.flac"),
+        )
+        show(album, paperLanterns)
+        save("transfers-failed-loading")
+        compose.onNodeWithText("The source went offline · 3 still downloading").assertIsDisplayed()
+        compose.onNodeWithContentDescription("More options for Copper Season").performClick()
+        compose.focusSheet()
+        save("menu-failed-loading")
+        compose.onNodeWithText("Discard downloaded files…").assertDoesNotExist()
+        compose.onNodeWithText("Cancel album downloads").performClick()
+        compose.runOnIdle { assertEquals(listOf("stop [Kiln Weather, Low Furnace, Salt Lamp]"), asked) }
+    }
+
+    @Test
+    fun whatARowShowsStartsAndEndsOnTheSameLines() {
+        val album = group(
+            "Night Garden", FfiTransferSection.NEEDS_MATCH,
+            item(names[0], "Hollow Pines", FfiTransferState.NEEDS_MATCH, "Night Garden"),
+            item(names[1], "Hollow Pines", FfiTransferState.IN_LIBRARY, "Night Garden"),
+            note = FfiTransferNote.AlreadyIn(1u),
+        )
+        show(album)
+        compose.onNodeWithText("Night Garden").performClick()
+        val button = compose.onNodeWithText("Choose match").getUnclippedBoundsInRoot()
+        val song = compose.onNodeWithText(names[1]).getUnclippedBoundsInRoot()
+        val inLibrary = compose.onNodeWithText("In library").getUnclippedBoundsInRoot()
+        val dots = compose.onNodeWithContentDescription("More options for Night Garden", useUnmergedTree = true)
+            .getUnclippedBoundsInRoot()
+        assertEquals(button.left.value, song.left.value, 0.5f)
+        assertEquals(button.right.value, inLibrary.right.value, 0.5f)
+        // The dots are 3.3 dp wide, in the middle of their icon.
+        assertEquals(button.right.value, (dots.left + dots.right).value / 2 + 1.7f, 0.5f)
+    }
+
+    @Test
     fun theMenuSetsTheDeletionApartAndOnlyOpensItsReview() {
         show(nightGarden, paperLanterns)
         val menus = compose.onAllNodesWithContentDescription("More options for", substring = true)
@@ -351,7 +418,9 @@ class TransfersSheetTest {
     fun backKeepsTheFilesAndTheSheet() {
         show(nightGarden)
         review(DiscardStep.Review("s1", files))
-        compose.runOnIdle { (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher.onBackPressed() }
+        compose.runOnIdle {
+            (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher.onBackPressed()
+        }
         compose.onNodeWithText("Keep files").assertDoesNotExist()
         compose.runOnIdle { assertEquals(listOf("keep"), asked) }
         compose.onNodeWithText("Night Garden").assertIsDisplayed()

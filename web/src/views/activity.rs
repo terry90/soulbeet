@@ -20,11 +20,11 @@ use shared::library_import::{
 use shared::playlist_import::ImportJobSummary;
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
-    dashboard::DeletionHistoryTab, friendly_error, use_player, Chevron, ChoicesLoader,
-    DetailsDialog, IconChevronRight, IconClock, IconDisc3, IconDownload, IconLibrary, IconLoader,
-    IconMusic, IconPause, IconPlay, IconRefreshCw, IconX, ImportHandler, ImportTarget,
-    InlineTransfers, JobDiagnosticsPanel, LibraryImportModal, ListHandlers, ListRow, ListSection,
-    MatchPicker, RowDetails, RowEnd, TransferAction, TransferList,
+    dashboard::DeletionHistoryTab, friendly_error, import_refusal, transfer_refusal, use_player,
+    Chevron, ChoicesLoader, DetailsDialog, IconChevronRight, IconClock, IconDisc3, IconDownload,
+    IconLibrary, IconLoader, IconMusic, IconPause, IconPlay, IconRefreshCw, IconX, ImportHandler,
+    ImportTarget, InlineTransfers, JobDiagnosticsPanel, LibraryImportModal, ListHandlers, ListRow,
+    ListSection, MatchPicker, RowDetails, RowEnd, TransferAction, TransferList,
 };
 
 use crate::auth::use_auth;
@@ -110,6 +110,121 @@ impl TabBadge {
             TabBadgeTone::Attention => t.activity_badge_attention(),
             TabBadgeTone::Active => t.activity_badge_active(),
             TabBadgeTone::Error => t.activity_badge_failed(),
+        }
+    }
+}
+
+/// One tab without its button. `named` shows its name, else it is there for screen readers only.
+#[component]
+fn TabFace(tab: ActivityTab, badge: Option<TabBadge>, named: bool) -> Element {
+    let t = use_i18n();
+    rsx! {
+        span { class: if named { "hidden sm:inline-flex items-center" } else { "inline-flex items-center" },
+            match tab {
+                ActivityTab::Transfers => rsx! { IconDownload { size: 16 } },
+                ActivityTab::Imports => rsx! { IconLibrary { size: 16 } },
+                ActivityTab::Upgrades => rsx! { IconDisc3 { size: 16 } },
+                ActivityTab::History => rsx! { IconClock { size: 16 } },
+            }
+        }
+        span { class: if !named { "sr-only" }, "{tab.label(t)}" }
+        if let Some(b) = badge {
+            span {
+                title: "{b.label_title(t)}",
+                class: "inline-flex items-center justify-center min-w-[18px] sm:min-w-[20px] h-[18px] sm:h-[20px] px-[4px] sm:px-[6px] rounded-full border tabular-nums-mono text-[10px] sm:text-[11px] font-semibold {b.class()}",
+                "{b.count}"
+                span { class: "sr-only", " {b.label_title(t)}" }
+            }
+        }
+    }
+}
+
+/// The tabs by name, or all but the selected one by icon where the names do not fit.
+#[component]
+fn ActivityTabs(
+    current: ActivityTab,
+    badges: [Option<TabBadge>; ActivityTab::ALL.len()],
+    on_select: Callback<ActivityTab>,
+) -> Element {
+    const BAR: &str = "flex items-center p-[4px] rounded-[12px] border";
+    const TAB: &str = "inline-flex items-center justify-center gap-[4px] sm:gap-[8px] h-[36px] rounded-[8px] border text-[12px] sm:text-[13px] font-medium whitespace-nowrap";
+    const NAMED: &str = "shrink-0 min-w-[44px] px-[8px] sm:px-[12px]";
+    // As wide as a finger needs, or less before a badge is cut.
+    const ICON: &str = "shrink basis-[44px] min-w-min px-[4px]";
+    let t = use_i18n();
+    let mut room = use_signal(|| f64::INFINITY);
+    let mut needed = use_signal(|| 0.0);
+    let width = |e: &Event<ResizeData>| e.get_border_box_size().map(|size| size.width);
+    // Sizes are rounded to fractions of a pixel.
+    let fits = use_memo(move || needed() <= room() + 0.5);
+    let tabs = || ActivityTab::ALL.into_iter().zip(badges);
+    rsx! {
+        div {
+            class: "relative",
+            onresize: move |e: Event<ResizeData>| {
+                if let Ok(width) = width(&e) {
+                    room.set(width);
+                }
+            },
+            // What the bar takes with every name, measured and never shown.
+            div { class: "absolute inset-x-0 h-0 overflow-hidden invisible", aria_hidden: "true",
+                div {
+                    class: "{BAR} w-max gap-[4px] border-transparent",
+                    onresize: move |e: Event<ResizeData>| {
+                        if let Ok(width) = width(&e) {
+                            needed.set(width);
+                        }
+                    },
+                    for (tab, badge) in tabs() {
+                        span { key: "{tab.id()}", class: "{TAB} {NAMED} border-transparent",
+                            TabFace { tab, badge, named: true }
+                        }
+                    }
+                }
+            }
+            div {
+                role: "tablist",
+                aria_label: t.activity_sections_aria(),
+                class: "{BAR} w-full sm:w-max bg-beet-surface-low border-beet-border-subtle",
+                class: if fits() { "gap-[4px]" },
+                for (idx, (tab, badge)) in tabs().enumerate() {
+                    button {
+                        key: "activity-tab-{tab.id()}",
+                        id: "activity-tab-{tab.id()}",
+                        r#type: "button",
+                        role: "tab",
+                        tabindex: if current == tab { "0" } else { "-1" },
+                        aria_selected: if current == tab { "true" } else { "false" },
+                        aria_controls: (current == tab).then(|| format!("activity-panel-{}", tab.id())),
+                        title: (!fits() && current != tab).then(|| tab.label(t)),
+                        class: format!(
+                            "relative before:absolute before:inset-x-0 before:-inset-y-[4px] {TAB} grow sm:grow-0 transition-colors cursor-pointer {} {}",
+                            if fits() || current == tab { NAMED } else { ICON },
+                            if current == tab {
+                                "bg-beet-surface-high border-beet-border-default text-beet-text-primary"
+                            } else {
+                                "border-transparent text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface/60"
+                            },
+                        ),
+                        onclick: move |_| on_select.call(tab),
+                        onkeydown: move |evt: Event<KeyboardData>| {
+                            let count = ActivityTab::ALL.len();
+                            let next = match evt.key() {
+                                Key::ArrowRight => Some((idx + 1) % count),
+                                Key::ArrowLeft => Some((idx + count - 1) % count),
+                                Key::Home => Some(0),
+                                Key::End => Some(count - 1),
+                                _ => None,
+                            };
+                            if let Some(next) = next {
+                                evt.prevent_default();
+                                on_select.call(ActivityTab::ALL[next]);
+                            }
+                        },
+                        TabFace { tab, badge, named: fits() || current == tab }
+                    }
+                }
+            }
         }
     }
 }
@@ -637,6 +752,7 @@ fn import_job_row(t: Translator, job: &ImportJobSummary) -> ListRow {
             item: job.job_id.clone(),
             batch_label: None,
         }),
+        stoppable: vec![],
         opens_details: matches!(section, Section::InProgress | Section::Completed),
     }
 }
@@ -722,14 +838,14 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
             active_tab.set(resolved);
         }
     }));
-    let mut select_activity_tab = move |next_tab: ActivityTab| {
+    let select_activity_tab = use_callback(move |next_tab: ActivityTab| {
         if *active_tab.peek() != next_tab {
             active_tab.set(next_tab);
         }
         nav.replace(Route::ActivityPage {
             tab: Some(next_tab.id().to_string()),
         });
-    };
+    });
     let mut refreshing_upgrades = use_signal(|| false);
 
     // Existing Library Import batches state
@@ -1106,7 +1222,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
         Box::pin(async move {
             auth.call(api::playlist_import_choices(job_id))
                 .await
-                .map_err(|e| friendly_error(&e))
+                .map_err(|e| transfer_refusal(&e, t))
         }) as Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>>
     });
 
@@ -1120,19 +1236,22 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
             job.error = None;
         }
     };
-    let import_track: ImportHandler = use_callback(move |(job_id, choice): (String, _)| {
-        Box::pin(async move {
-            let decision = PlaylistImportDecision::Import(choice);
-            let result = auth
-                .call(api::decide_playlist_import(job_id.clone(), decision))
-                .await;
-            if result.is_ok() {
-                set_import_state(&job_id, "importing");
-            }
-            load_import_jobs.restart();
-            result.map(|_| ()).map_err(|e| friendly_error(&e))
-        }) as Pin<Box<dyn Future<Output = Result<(), String>>>>
-    });
+    let import_track: ImportHandler =
+        use_callback(move |(job_id, choice): (String, ImportChoice)| {
+            Box::pin(async move {
+                let decision = PlaylistImportDecision::Import(choice.clone());
+                let result = auth
+                    .call(api::decide_playlist_import(job_id.clone(), decision))
+                    .await;
+                if result.is_ok() {
+                    set_import_state(&job_id, "importing");
+                }
+                load_import_jobs.restart();
+                result
+                    .map(|_| ())
+                    .map_err(|e| import_refusal(&e, &choice, t))
+            }) as Pin<Box<dyn Future<Output = Result<(), String>>>>
+        });
     let resolve_import_job =
         use_callback(move |(job_id, candidate_index): (String, Option<usize>)| {
             if resolving_job.peek().is_some() {
@@ -1148,7 +1267,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                         load_import_jobs.restart();
                     }
                     Err(e) => {
-                        studio.show_toast(t.activity_err_update_job(friendly_error(&e)));
+                        studio.show_toast(t.activity_err_update_job(transfer_refusal(&e, t)));
                     }
                 }
                 resolving_job.set(None);
@@ -1172,7 +1291,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                 studio.show_toast(t.activity_job_retry_queued());
                             }
                             Err(e) => {
-                                studio.show_toast(t.activity_retry_failed(friendly_error(&e)));
+                                studio.show_toast(t.activity_retry_failed(transfer_refusal(&e, t)));
                             }
                         }
                         resolving_job.set(None);
@@ -1181,7 +1300,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                 TransferAction::RemoveFromList => {
                     spawn(async move {
                         if let Err(e) = auth.call(api::dismiss_import_job(job_id)).await {
-                            studio.show_toast(t.activity_err_update_job(friendly_error(&e)));
+                            studio.show_toast(t.activity_err_update_job(transfer_refusal(&e, t)));
                         }
                         load_import_jobs.restart();
                     });
@@ -1196,14 +1315,14 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
         };
         let busy = resolving_job.read().is_some();
         rsx! {
-            div { class: "mt-3.5 pt-3.5 border-t border-beet-border-subtle flex flex-wrap items-center gap-2",
+            div { class: "mt-[14px] pt-[14px] border-t border-beet-border-subtle flex flex-wrap items-center gap-[8px]",
                 for cand in job.candidates.iter() {
                     button {
                         key: "{cand.candidate_index}",
                         r#type: "button",
                         disabled: busy,
                         title: "{cand.label}",
-                        class: "inline-flex flex-wrap items-center gap-x-2 min-h-11 px-4 py-1.5 rounded-[22px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest hover:border-beet-border-strong text-[13px] text-left text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+                        class: "inline-flex flex-wrap items-center gap-x-[8px] min-h-[44px] px-[16px] py-[6px] rounded-[22px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest hover:border-beet-border-strong text-[13px] text-left text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
                         onclick: {
                             let choice = (job_id.clone(), Some(cand.candidate_index));
                             move |_| resolve_import_job.call(choice.clone())
@@ -1220,7 +1339,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                 button {
                     r#type: "button",
                     disabled: busy,
-                    class: "inline-flex items-center min-h-11 px-4 rounded-full text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+                    class: "inline-flex items-center min-h-[44px] px-[16px] rounded-full text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
                     onclick: {
                         let job_id = job_id.clone();
                         move |_| resolve_import_job.call((job_id.clone(), None))
@@ -1244,7 +1363,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                     }
                 }
                 Err(e) => {
-                    studio.show_toast(t.activity_clear_failed(friendly_error(&e)));
+                    studio.show_toast(t.activity_clear_failed(transfer_refusal(&e, t)));
                 }
             }
             clearing_imports.set(false);
@@ -1312,70 +1431,10 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                     }
                 }
 
-                div {
-                    role: "tablist",
-                    aria_label: t.activity_sections_aria(),
-                    class: "w-full sm:w-auto flex sm:inline-flex items-center gap-1 p-1 rounded-[12px] bg-beet-surface-low border border-beet-border-subtle overflow-x-auto no-scrollbar",
-                    for (idx, tab) in ActivityTab::ALL.iter().copied().enumerate() {
-                        {
-                            let selected = current_tab == tab;
-                            let badge = match tab {
-                                ActivityTab::Transfers => transfers_badge,
-                                ActivityTab::Imports => imports_badge,
-                                ActivityTab::Upgrades => upgrades_badge,
-                                ActivityTab::History => None,
-                            };
-                            let tab_cls = if selected {
-                                "bg-beet-surface-high border-beet-border-default text-beet-text-primary"
-                            } else {
-                                "border-transparent text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface/60"
-                            };
-                            let tab_count = ActivityTab::ALL.len();
-                            rsx! {
-                                button {
-                                    key: "activity-tab-{tab.id()}",
-                                    id: "activity-tab-{tab.id()}",
-                                    r#type: "button",
-                                    role: "tab",
-                                    tabindex: if selected { "0" } else { "-1" },
-                                    aria_selected: if selected { "true" } else { "false" },
-                                    aria_controls: selected.then(|| format!("activity-panel-{}", tab.id())),
-                                    class: "flex-1 sm:flex-initial shrink-0 inline-flex items-center justify-center gap-1 sm:gap-2 h-9 px-2 sm:px-3 rounded-[8px] border text-[12px] sm:text-[13px] font-medium transition-colors cursor-pointer {tab_cls}",
-                                    onclick: move |_| select_activity_tab(tab),
-                                    onkeydown: move |evt: Event<KeyboardData>| {
-                                        let next_idx = match evt.key() {
-                                            Key::ArrowRight => Some((idx + 1) % tab_count),
-                                            Key::ArrowLeft => Some((idx + tab_count - 1) % tab_count),
-                                            Key::Home => Some(0),
-                                            Key::End => Some(tab_count - 1),
-                                            _ => None,
-                                        };
-                                        if let Some(target_idx) = next_idx {
-                                            evt.prevent_default();
-                                            select_activity_tab(ActivityTab::ALL[target_idx]);
-                                        }
-                                    },
-                                    span { class: "hidden sm:inline-flex items-center",
-                                        match tab {
-                                            ActivityTab::Transfers => rsx! { IconDownload { size: 15 } },
-                                            ActivityTab::Imports => rsx! { IconLibrary { size: 15 } },
-                                            ActivityTab::Upgrades => rsx! { IconDisc3 { size: 15 } },
-                                            ActivityTab::History => rsx! { IconClock { size: 15 } },
-                                        }
-                                    }
-                                    span { "{tab.label(t)}" }
-                                    if let Some(b) = badge {
-                                        span {
-                                            title: "{b.label_title(t)}",
-                                            class: "inline-flex items-center justify-center min-w-[18px] sm:min-w-[20px] h-[18px] sm:h-5 px-1 sm:px-1.5 rounded-full border tabular-nums-mono text-[10px] sm:text-[11px] font-semibold {b.class()}",
-                                            "{b.count}"
-                                            span { class: "sr-only", " {b.label_title(t)}" }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                ActivityTabs {
+                    current: current_tab,
+                    badges: [transfers_badge, imports_badge, upgrades_badge, None],
+                    on_select: select_activity_tab,
                 }
             }
 

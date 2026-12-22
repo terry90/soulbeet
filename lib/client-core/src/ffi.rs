@@ -40,7 +40,7 @@ use shared::download::{
 };
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessResponse, EndlessTrack};
 use shared::transfers::{
-    history_items, TransferCard, TransferNote, TransferProblem, TransferSection,
+    history_items, TransferCard, TransferNote, TransferProblem, TransferRefusal, TransferSection,
 };
 
 // ============================================================================
@@ -71,6 +71,8 @@ pub enum FfiError {
     Subsonic { code: i64, detail: String },
     #[error("server returned HTTP {status}: {body}")]
     ServerHttp { status: u16, body: String },
+    #[error("the server refused: {reason:?}")]
+    TransferRefused { reason: FfiTransferRefusal },
     #[error("invalid input: {detail}")]
     InvalidInput { detail: String },
     #[error("internal runtime error: {detail}")]
@@ -111,7 +113,35 @@ impl From<CoreError> for FfiError {
                 detail: message,
             },
             CoreError::ServerHttp { status, body } => Self::ServerHttp { status, body },
+            CoreError::TransferRefused(reason) => Self::TransferRefused {
+                reason: reason.into(),
+            },
             CoreError::InvalidInput(detail) => Self::InvalidInput { detail },
+        }
+    }
+}
+
+/// Why the server refused what was asked of a download.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiTransferRefusal {
+    /// It ended, or another device took care of it.
+    MovedOn,
+    FilesGone,
+    MatchUnusable,
+    LinkUnusable,
+    InputUnusable,
+    Other,
+}
+
+impl From<TransferRefusal> for FfiTransferRefusal {
+    fn from(v: TransferRefusal) -> Self {
+        match v {
+            TransferRefusal::MovedOn => Self::MovedOn,
+            TransferRefusal::FilesGone => Self::FilesGone,
+            TransferRefusal::MatchUnusable => Self::MatchUnusable,
+            TransferRefusal::LinkUnusable => Self::LinkUnusable,
+            TransferRefusal::InputUnusable => Self::InputUnusable,
+            TransferRefusal::Other => Self::Other,
         }
     }
 }
@@ -2457,6 +2487,8 @@ pub struct FfiTransferGroup {
     pub artist: String,
     pub section: FfiTransferSection,
     pub note: Option<FfiTransferNote>,
+    /// How many songs still download behind what it waits for.
+    pub still_downloading: u32,
     /// How much of it is downloaded, in percent.
     pub percent: u8,
     pub items: Vec<FfiTransferItem>,
@@ -2483,6 +2515,7 @@ impl From<TransferCard> for FfiTransferGroup {
             batch_id: v.rows.first().and_then(|row| row.batch_id.clone()),
             section: v.section().into(),
             note: v.note().map(Into::into),
+            still_downloading: u32::try_from(v.still_downloading()).unwrap_or(u32::MAX),
             percent: v.percent(),
             active_count: count(|item| item.is_active),
             needs_attention_count: count(|item| item.needs_attention),

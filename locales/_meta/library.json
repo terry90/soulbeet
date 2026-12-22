@@ -277,6 +277,10 @@
     "context": "Songs of an album",
     "android": "app"
   },
+  "downloads.still_downloading": {
+    "context": "Songs of an album, after the reason another song of it waits or failed",
+    "android": "app"
+  },
   "downloads.downloading_pct": {
     "android": "app"
   },
@@ -312,6 +316,27 @@
     "android": "app"
   },
   "downloads.problem_already_owned": {
+    "android": "app"
+  },
+  "downloads.refused_moved_on": {
+    "context": "After a stop or an import that came too late",
+    "android": "app"
+  },
+  "downloads.refused_files_gone": {
+    "context": "After an import whose files are not as they were",
+    "android": "app"
+  },
+  "downloads.refused_match": {
+    "context": "After an import with a release the server cannot use",
+    "android": "app"
+  },
+  "downloads.refused_link": {
+    "context": "After an import with a link to an artist, or to a release where a recording is needed",
+    "protected_terms": ["MusicBrainz"],
+    "android": "app"
+  },
+  "downloads.refused_input": {
+    "context": "After an import with a link or tags the server cannot read",
     "android": "app"
   },
   "downloads.state_needs_match": {

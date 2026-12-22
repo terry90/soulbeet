@@ -1,0 +1,244 @@
+// What the lists of Activity draw, and what they ask of the server. The updates socket is
+// answered here, so every state a download can have stands still.
+
+import { type BrowserContext, expect, type Locator, type Page, test, type WebSocketRoute } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { freshSession } from '../helpers/app.js';
+import { e2eRoot } from '../helpers/env.js';
+
+type Row = Record<string, unknown> & { item: string };
+
+const row = (item: string, state: unknown, over: Record<string, unknown> = {}): Row => ({
+  id: item, source: 'peer', item, size: 100, transferred: 50, state, percent: 50, speed: 0, error: null,
+  backend: 'slskd', batch_id: null, batch_label: null, index: null, ...over,
+});
+const album = (name: string, songs: [string, unknown, Record<string, unknown>?][]): Row[] =>
+  songs.map(([title, state, over]) =>
+    row(`${name}\\${title}.flac`, state, { batch_id: name, batch_label: `Hollow Pines - ${name}`, ...over }));
+
+const undecided = {
+  retryable: true, skip: { no_match: { candidates: 3 } }, percent: 100, local_path: '/downloads/kept.flac',
+};
+const listed = { index: 'listed', percent: 100 };
+
+/** Opens Activity on a list the test sends and changes. */
+async function openTransfers(
+  context: BrowserContext,
+  page: Page,
+): Promise<(rows: Row[]) => void> {
+  const sockets: WebSocketRoute[] = [];
+  await page.routeWebSocket(/\/api\/downloads\/updates/, (socket) => {
+    sockets.push(socket);
+  });
+  await freshSession(context, page, 'transfers');
+  sockets.length = 0;
+  await page.goto('/activity?tab=transfers');
+  await expect.poll(() => sockets.length).toBeGreaterThan(0);
+  return (rows) => {
+    for (const socket of sockets) {
+      socket.send(Buffer.from(JSON.stringify({ Progress: rows })));
+    }
+  };
+}
+
+/** The drawer has the same list, closed. */
+const section = (page: Page, name: string) => page.getByRole('main').getByTestId(`transfers-${name}`);
+
+const texts = (locale: string): Record<string, string> =>
+  JSON.parse(readFileSync(join(e2eRoot, '..', 'locales', locale, 'library.json'), 'utf8'));
+
+for (const locale of ['en', 'de', 'es', 'fr', 'ru']) {
+  test.describe(locale, () => {
+    test.use({ locale });
+
+    test('no tab of Activity is cut on a small screen', async ({ context, page }) => {
+      const names = ['transfers', 'imports', 'upgrades', 'history'].map((tab) => texts(locale)[`activity.tab_${tab}`]!);
+      await page.route('**/api/playlists/import/jobs', (route) =>
+        route.fulfill({
+          json: Array.from({ length: 12 }, (_, i) => (
+            { job_id: `j${i}`, batch_id: 'b', artist: 'Mira Vale', title: `Low Water ${i}`, state: 'failed' }
+          )),
+        }));
+      const send = await openTransfers(context, page);
+      send(Array.from({ length: 12 }, (_, i) => row(`${i}.flac`, 'ImportSkipped', undecided)));
+      const bar = page.getByRole('tablist');
+      const tabs = bar.getByRole('tab');
+      await expect(tabs.nth(0)).toContainText('12');
+      await expect(tabs.nth(1)).toContainText('12');
+
+      for (const width of [320, 360, 390, 767, 1280]) {
+        await page.setViewportSize({ width, height: 700 });
+        for (const selected of [0, 3]) {
+          await tabs.nth(selected).click();
+          await expect(tabs.nth(selected)).toHaveAttribute('aria-selected', 'true');
+          // A tab is whole when nothing of it, nor of its bar, is wider than the place it has. A
+          // finger needs 44 px of it.
+          await expect.poll(() => bar.evaluate((bar) => {
+            const box = bar.getBoundingClientRect();
+            const inside = Array.from(bar.querySelectorAll('[role=tab]')).every((tab) => {
+              const { left, right, width } = tab.getBoundingClientRect();
+              return left >= box.left && right <= box.right && width >= 44 && tab.scrollWidth <= tab.clientWidth;
+            });
+            return inside && bar.scrollWidth <= bar.clientWidth && box.right <= window.innerWidth;
+          }), `${locale} at ${width}`).toBe(true);
+          for (const [nth, name] of names.entries()) {
+            // The name is there for a screen reader, and as a tooltip where only the icon is seen.
+            await expect(tabs.nth(nth)).toHaveAccessibleName(new RegExp(`^${name}`));
+            const isNamed = ((await tabs.nth(nth).getByText(name, { exact: true }).boundingBox())?.width ?? 0) > 1;
+            if (nth === selected || width === 1280) {
+              expect(isNamed, `${name} at ${width}`).toBe(true);
+            }
+            if (!isNamed) {
+              await expect(tabs.nth(nth)).toHaveAttribute('title', name);
+              await expect(tabs.nth(nth).locator('svg')).toBeVisible();
+            }
+          }
+        }
+        await tabs.nth(0).click();
+      }
+    });
+  });
+}
+
+/** Where what is seen of a row starts and ends, from the edges of its card. */
+async function lines(
+  card: Locator,
+): Promise<{ left: number[]; right: number[]; targets: number[]; tile: number; hidden: number }> {
+  return card.evaluate((card) => {
+    const box = card.getBoundingClientRect();
+    const main = card.querySelector('[data-testid="transfer-row"]')!;
+    const tile = main.querySelector('svg')!.parentElement!.getBoundingClientRect();
+    const left = [tile.left - box.left];
+    const right: number[] = [];
+    const targets: number[] = [];
+    const text = (of: Element) => {
+      const range = document.createRange();
+      range.selectNodeContents(of);
+      return range.getBoundingClientRect();
+    };
+    for (const button of Array.from(card.querySelectorAll('button'))) {
+      const { width, height } = button.getBoundingClientRect();
+      const [ring, dots] = [button.querySelector('svg[width="36"]'), button.querySelector('svg[width="18"]')];
+      if (ring) {
+        right.push(box.right - ring.getBoundingClientRect().right);
+        targets.push(width, height);
+      } else if (button.getAttribute('aria-haspopup') === 'menu' && dots) {
+        // The last dot ends 3 of 24 inside its icon.
+        const icon = dots.getBoundingClientRect();
+        right.push(box.right - icon.right + icon.width / 8);
+        targets.push(width, height);
+      }
+    }
+    for (const song of Array.from(card.querySelectorAll('ul li'))) {
+      left.push(text(song.firstElementChild!).left - box.left);
+      if (!song.querySelector('button')) {
+        right.push(box.right - text(song.lastElementChild!).right);
+      }
+    }
+    const hidden = Math.max(
+      ...Array.from(card.querySelectorAll('[role="group"]')).map((row) => row.scrollWidth - row.clientWidth),
+    );
+    return { left, right, targets, tile: tile.width, hidden };
+  });
+}
+
+for (const width of [320, 390, 1280]) {
+  test(`rows start and end on the same lines at ${width} px`, async ({ context, page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const send = await openTransfers(context, page);
+    send([
+      ...album('Night Garden', [
+        ['01 Cold Frame', 'ImportSkipped', undecided],
+        ['02 Moth Lantern', 'Imported', listed],
+        ['03 Wisteria', 'InProgress'],
+      ]),
+      ...album('Copper Season', [['01 Brass Orchard', 'InProgress'], ['02 Kiln Weather', 'Queued']]),
+      row('Paper Lanterns.flac', 'Imported', listed),
+      row('Undertow.flac', 'Cancelled'),
+    ]);
+    const margin = width === 1280 ? 16 : 14;
+    // The card has a border of 1 px.
+    const line = margin + 1;
+    for (const name of ['needs-match', 'in-progress']) {
+      const card = section(page, name).locator('.rounded-\\[12px\\]').first();
+      await card.getByRole('button', { expanded: false }).first().click();
+      await expect(card.locator('ul li').first()).toBeVisible();
+      const seen = await lines(card);
+      expect(seen.tile).toBe(44);
+      // Nothing of a row, not even a target, is wider than its card.
+      expect(seen.hidden).toBe(0);
+      for (const edge of [...seen.left, ...seen.right]) {
+        expect(Math.abs(edge - line), `${name}: ${JSON.stringify(seen)}`).toBeLessThanOrEqual(0.5);
+      }
+      expect(Math.min(...seen.targets)).toBeGreaterThanOrEqual(44);
+    }
+    const clear = await page.getByRole('button', { name: 'Clear history' }).boundingBox();
+    expect(clear!.height).toBeGreaterThanOrEqual(44);
+  });
+}
+
+/** Holds the answers to the requests that stop a download, and notes what they name. */
+async function holdStops(page: Page): Promise<{ asked: string[]; answer: (status?: number, json?: unknown) => Promise<void> }> {
+  const asked: string[] = [];
+  const held: ((status: number, json: unknown) => Promise<void>)[] = [];
+  await page.route('**/api/downloads/cancel', (route) => {
+    asked.push(JSON.parse(route.request().postData() ?? '{}').req.id);
+    held.push((status, json) => route.fulfill({ status, json }));
+  });
+  return {
+    asked,
+    answer: async (status = 200, json = null) => {
+      await expect.poll(() => held.length).toBeGreaterThan(0);
+      await held.shift()!(status, json);
+    },
+  };
+}
+
+test('an album is stopped to its end while it moves to Failed, without the songs that ended', async ({
+  context,
+  page,
+}) => {
+  const stops = await holdStops(page);
+  const send = await openTransfers(context, page);
+  const songs = (first: unknown, third: unknown) => album('Night Garden', [
+    ['01 Cold Frame', first], ['02 Moth Lantern', 'InProgress'], ['03 Wisteria', third], ['04 Undertow', 'Queued'],
+  ]);
+  send(songs('InProgress', 'InProgress'));
+  await section(page, 'in-progress').getByRole('button', { name: 'Cancel album downloads' }).click();
+  await expect.poll(() => stops.asked.length).toBe(1);
+
+  send(songs({ Failed: 'timed out' }, 'Imported'));
+  const failed = section(page, 'failed');
+  await expect(failed.getByText('2 still downloading')).toBeVisible();
+  await stops.answer();
+  await stops.answer();
+  await stops.answer();
+  expect(stops.asked.map((id) => id.split('\\')[1])).toEqual([
+    '01 Cold Frame.flac', '02 Moth Lantern.flac', '04 Undertow.flac',
+  ]);
+  await expect(failed.getByText('still downloading')).toHaveCount(0);
+});
+
+test.describe('in German', () => {
+  test.use({ locale: 'de' });
+
+  test('a refused stop is told in the language of the listener', async ({ context, page }) => {
+    const stops = await holdStops(page);
+    const send = await openTransfers(context, page);
+    send([row('Low Water.flac', 'InProgress')]);
+    const card = section(page, 'in-progress');
+    await card.getByRole('button', { name: texts('de')['downloads.cancel_download']! }).click();
+    const failure = {
+      code: 'unknown_handle', stage: 'input', retry: 'not_retryable', message: 'Download not found',
+      cause: null, retry_after_seconds: null, user_action: null,
+    };
+    await stops.answer(409, {
+      message: 'error running server function: Download not found (details: Some(Object {}))',
+      code: 409,
+      data: { ServerError: { message: 'Download not found', code: 409, details: failure } },
+    });
+    await expect(card.getByText(texts('de')['downloads.refused_moved_on']!)).toBeVisible();
+    await expect(page.getByText('Download not found')).toHaveCount(0);
+  });
+});

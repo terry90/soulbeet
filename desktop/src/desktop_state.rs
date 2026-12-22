@@ -5524,17 +5524,27 @@ impl DesktopStudio {
         });
     }
 
-    /// Stops these downloads. The error says why the server refused one of them.
-    pub async fn cancel_server_transfers(self, rows: Vec<DownloadProgress>) -> Result<(), String> {
+    /// Stops the downloads of these items. The error says why the server refused one of them.
+    pub async fn cancel_server_transfers(self, items: Vec<String>) -> Result<(), String> {
         let core = self.transfers_core()?;
         let mut stopped = Ok(());
-        for row in rows {
+        for item in items {
+            // It can end while the songs before it are stopped.
+            let Some(row) = self.stoppable_transfer(&item) else {
+                continue;
+            };
             let answer = core.cancel_download(&row.id, &row.source, row.backend.as_deref());
             if let Err(e) = answer.await {
                 stopped = Err(self.transfer_refusal(&e));
             }
         }
         stopped
+    }
+
+    fn stoppable_transfer(&self, item: &str) -> Option<DownloadProgress> {
+        let snapshot = self.transfers_snapshot.peek();
+        let mut stoppable = snapshot.cards.iter().flat_map(|card| card.stoppable());
+        stoppable.find(|row| row.item == item).cloned()
     }
 
     pub async fn fetch_transfer_match_choices(self, item: String) -> Result<MatchChoices, String> {
@@ -5553,10 +5563,11 @@ impl DesktopStudio {
         accepted.map_err(|e| self.transfer_refusal(&e))
     }
 
-    /// The server words its refusals for the listener.
     fn transfer_refusal(&self, error: &CoreError) -> String {
+        let t = self.settings_translator();
         match error {
-            CoreError::ServerHttp { status, body } if *status < 500 => body.clone(),
+            CoreError::TransferRefused(refusal) => ui::refusal_text(t, *refusal).to_string(),
+            CoreError::ServerHttp { status: 401, .. } => t.errors_session_expired().to_string(),
             _ => self.discard_error(error),
         }
     }

@@ -9,8 +9,8 @@ use shared::download::{
     apply_discard, clear_history, dismiss_rows, DownloadProgress, DownloadState, ImportChoice,
     ImportRefusal, KeptImport, MatchChoices,
 };
-use shared::transfers::{history_items, transfer_cards, TransferCard};
-use soulbeet_i18n::use_i18n;
+use shared::transfers::{can_stop, history_items, transfer_cards, TransferCard, TransferRefusal};
+use soulbeet_i18n::{use_i18n, Translator};
 
 mod details;
 mod diagnostics;
@@ -26,13 +26,13 @@ pub use discard::{
 pub use list::{ImportHandler, ListHandlers, MatchesShown, StopHandler, TransferList};
 pub use picker::{ChoicesLoader, MatchPicker};
 pub use rows::{
-    transfer_row, AcquireStage, AcquireTransferRow, ImportTarget, ListRow, ListSection, RowEnd,
-    RowOptions, TransferAction,
+    refusal_text, transfer_row, AcquireStage, AcquireTransferRow, ImportTarget, ListRow,
+    ListSection, RowEnd, RowOptions, TransferAction,
 };
 
 use crate::{
-    button_classes, friendly_error, Auth, ButtonShape, ButtonSize, ButtonVariant, IconArrowRight,
-    IconDownload, IconLoader, IconX, Notices,
+    button_classes, friendly_error_in, Auth, ButtonShape, ButtonSize, ButtonVariant,
+    IconArrowRight, IconDownload, IconLoader, IconX, Notices,
 };
 
 async fn call_with_auth<T>(
@@ -81,6 +81,7 @@ fn use_hosted_list(
     acquire_items: Vec<AcquireTransferRow>,
     acquire: AcquireHandlers,
 ) -> HostedList {
+    let t = use_i18n();
     let auth = try_use_context::<Auth>();
     let notices = try_use_context::<Notices>();
     let mut dialog = use_signal(|| None::<OpenDialog>);
@@ -122,24 +123,26 @@ fn use_hosted_list(
 
     let stop = use_callback(
         move |items: Vec<String>| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
-            let rows: Vec<DownloadProgress> = (items.iter())
-                .filter_map(|item| downloads.peek().get(item).cloned())
-                .collect();
             Box::pin(async move {
                 let mut refused = Ok(());
-                for row in rows {
+                for item in items {
+                    // It can end while the songs before it are stopped, or the list itself can go.
+                    let Some(row) = (downloads.try_peek().ok())
+                        .and_then(|rows| rows.get(&item).filter(|row| can_stop(row)).cloned())
+                    else {
+                        continue;
+                    };
                     let request = CancelDownloadRequest {
                         id: row.id,
                         source: row.source,
                         backend: row.backend,
                     };
-                    match call_with_auth(auth, api::cancel_download(request)).await {
-                        Ok(_) => {
-                            if let Some(entry) = downloads.write().get_mut(&row.item) {
-                                entry.state = DownloadState::Cancelled;
-                            }
+                    if let Err(error) = call_with_auth(auth, api::cancel_download(request)).await {
+                        refused = Err(transfer_refusal(&error, t));
+                    } else if let Ok(mut rows) = downloads.try_write() {
+                        if let Some(row) = rows.get_mut(&item) {
+                            row.state = DownloadState::Cancelled;
                         }
-                        Err(error) => refused = Err(friendly_error(&error)),
                     }
                 }
                 refused
@@ -147,8 +150,8 @@ fn use_hosted_list(
         },
     );
 
-    let mut refused = move |item: &str, error: &ServerFnError| -> String {
-        let reason = note_refusal(&mut downloads.write(), item, error);
+    let mut refused = move |item: &str, choice: &ImportChoice, error: &ServerFnError| -> String {
+        let reason = note_refusal(&mut downloads.write(), item, choice, error, t);
         // A row whose files are gone starts over with what is left to do, and cannot say why.
         if let Some(notices) = notices.filter(|_| kept_after(error) == Some(KeptImport::Gone)) {
             notices.show(reason.clone());
@@ -158,9 +161,9 @@ fn use_hosted_list(
     let import = use_callback(
         move |(item, choice): (String, ImportChoice)| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
             Box::pin(async move {
-                call_with_auth(auth, api::retry_import(item.clone(), choice))
+                call_with_auth(auth, api::retry_import(item.clone(), choice.clone()))
                     .await
-                    .map_err(|error| refused(&item, &error))
+                    .map_err(|error| refused(&item, &choice, &error))
             })
         },
     );
@@ -169,7 +172,7 @@ fn use_hosted_list(
             Box::pin(async move {
                 call_with_auth(auth, api::import_choices(item.clone()))
                     .await
-                    .map_err(|error| refused(&item, &error))
+                    .map_err(|error| refused(&item, &ImportChoice::Auto, &error))
             })
         },
     );
@@ -402,7 +405,7 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
           aria_label: "{t.activity_tab_transfers()}",
           class: "relative w-full max-w-md bg-beet-surface-low border-l border-beet-border-subtle h-full transform transition-transform duration-200 ease-out flex flex-col safe-top safe-bottom safe-right {panel_translate}",
           // Header
-          div { class: "px-5 py-4 border-b border-beet-border-subtle flex justify-between items-center gap-3 shrink-0",
+          div { class: "px-[16px] py-[12px] border-b border-beet-border-subtle flex justify-between items-center gap-[12px] shrink-0",
             div { class: "min-w-0",
               h2 { class: "text-[17px] font-semibold tracking-tight text-beet-text-primary leading-snug",
                 "{t.activity_tab_transfers()}"
@@ -410,21 +413,24 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
             }
             button {
               r#type: "button",
-              class: "-mr-2 w-11 h-11 rounded-full inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0",
+              class: "group/close -mr-[16px] w-[44px] h-[44px] rounded-full inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer shrink-0",
               aria_label: "{t.downloads_close_aria()}",
               onmounted: move |e| close_button.set(Some(e.data())),
               onclick: move |_| close_drawer(),
-              IconX { size: 18 }
+              // The cross, not its target, ends where the cards do.
+              span { class: "w-[32px] h-[32px] rounded-full inline-flex items-center justify-center group-hover/close:bg-beet-surface-high transition-colors",
+                IconX { size: 18 }
+              }
             }
           }
 
           // Content
-          div { class: "flex-1 overflow-y-auto studio-scrollbar px-4 py-5",
+          div { class: "flex-1 overflow-y-auto studio-scrollbar px-[16px] py-[20px]",
             TransfersBody { hosted: hosted.clone(), empty_hint: t.downloads_empty_drawer_hint(), loaded: props.loaded }
           }
 
           if let Some(open_activity) = props.on_open_activity {
-            div { class: "px-4 py-3 border-t border-beet-border-subtle shrink-0 flex",
+            div { class: "px-[16px] py-[12px] border-t border-beet-border-subtle shrink-0 flex",
               button {
                 r#type: "button",
                 class: format!(
@@ -497,13 +503,38 @@ fn kept_after(error: &ServerFnError) -> Option<KeptImport> {
     }
 }
 
+/// Why a request about a download failed.
+pub fn transfer_refusal(error: &ServerFnError, t: Translator) -> String {
+    import_refusal(error, &ImportChoice::Auto, t)
+}
+
+/// Why an import with `choice` failed. The words a server sends with its refusal are English.
+pub fn import_refusal(error: &ServerFnError, choice: &ImportChoice, t: Translator) -> String {
+    // It also logs the error itself.
+    let friendly = friendly_error_in(error, t);
+    match error {
+        ServerFnError::ServerError {
+            code: api::REFUSAL_CODE,
+            details,
+            ..
+        } => {
+            let refusal = (details.as_ref()).map_or(TransferRefusal::Other, TransferRefusal::of);
+            refusal_text(t, refusal.of_choice(choice)).to_string()
+        }
+        ServerFnError::ServerError { code, .. } if *code != 401 => t.errors_try_again().to_string(),
+        _ => friendly,
+    }
+}
+
 /// Why the server refused an import of `item`, which offers nothing more once its files are gone.
 fn note_refusal(
     rows: &mut HashMap<String, DownloadProgress>,
     item: &str,
+    choice: &ImportChoice,
     error: &ServerFnError,
+    t: Translator,
 ) -> String {
-    let reason = friendly_error(error);
+    let reason = import_refusal(error, choice, t);
     if kept_after(error) == Some(KeptImport::Gone) {
         if let Some(row) = rows.get_mut(item) {
             row.retryable = false;
@@ -519,6 +550,8 @@ mod tests {
     use dioxus::core::ElementId;
     use dioxus::fullstack::RequestError;
     use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
+
+    const T: Translator = Translator(soulbeet_i18n::Locale::En);
 
     fn row(item: &str, state: DownloadState) -> DownloadProgress {
         DownloadProgress::queued(item.into(), "peer".into(), item.into(), 1).with_state(state)
@@ -668,14 +701,9 @@ mod tests {
 
     /// A refusal as the client gets it: built by the server's helper and
     /// sent through JSON.
-    fn refused(message: &str, kept: KeptImport) -> ServerFnError {
+    fn refused(code: FailureCode, message: &str, kept: KeptImport) -> ServerFnError {
         let refusal = ImportRefusal {
-            failure: Failure::new(
-                FailureCode::ImportChoiceInvalid,
-                Stage::Input,
-                RetryAdvice::NeedsDecision,
-                message,
-            ),
+            failure: Failure::new(code, Stage::Input, RetryAdvice::NeedsDecision, message),
             kept,
         };
         let sent = serde_json::to_value(api::import_refusal_error(refusal)).unwrap();
@@ -685,7 +713,8 @@ mod tests {
     #[test]
     fn the_server_says_what_a_refusal_keeps() {
         let kept = KeptImport::Kept;
-        assert_eq!(kept_after(&refused("x", kept)), Some(kept));
+        let invalid = FailureCode::ImportChoiceInvalid;
+        assert_eq!(kept_after(&refused(invalid, "x", kept)), Some(kept));
         let plain = api::failure_error(Failure::new(
             FailureCode::UnknownHandle,
             Stage::Input,
@@ -695,7 +724,7 @@ mod tests {
         assert_eq!(kept_after(&plain), None);
         let ServerFnError::ServerError {
             message, details, ..
-        } = refused("Nothing to retry", KeptImport::Gone)
+        } = refused(invalid, "Nothing to retry", KeptImport::Gone)
         else {
             panic!("not a server error")
         };
@@ -709,27 +738,79 @@ mod tests {
     #[test]
     fn a_refusal_takes_the_actions_away_only_once_the_files_are_gone() {
         let offline = ServerFnError::Request(RequestError::Request("connection refused".into()));
-        for (error, reason, offers) in [
+        let unfit = || {
+            refused(
+                FailureCode::ImportChoiceInvalid,
+                "Not a recording",
+                KeptImport::Kept,
+            )
+        };
+        let link = ImportChoice::MusicBrainz("a link to a release".into());
+        let auto = ImportChoice::Auto;
+        for (error, choice, reason, offers) in [
             (
-                refused("The kept files are gone", KeptImport::Gone),
-                "The kept files are gone",
+                refused(
+                    FailureCode::ImportFilesGone,
+                    "The kept files are gone",
+                    KeptImport::Gone,
+                ),
+                &link,
+                "The downloaded files are gone or have changed. Download the music again.",
                 false,
             ),
             (
-                refused("Not a recording", KeptImport::Kept),
-                "Not a recording",
+                unfit(),
+                &auto,
+                "That release does not fit. Choose another match.",
+                true,
+            ),
+            (
+                unfit(),
+                &link,
+                "That link does not fit. A track needs a MusicBrainz recording, an album a release.",
                 true,
             ),
             (
                 offline,
+                &link,
                 "Could not reach the server. Check your connection.",
                 true,
             ),
         ] {
             let mut rows = panel(vec![kept("a")]);
-            assert_eq!(note_refusal(&mut rows, "a", &error), reason);
+            assert_eq!(note_refusal(&mut rows, "a", choice, &error, T), reason);
             assert_eq!(rows["a"].retryable, offers, "{reason}");
             assert_eq!(rows["a"].error.is_some(), !offers, "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_is_told_in_the_language_of_the_listener() {
+        use soulbeet_i18n::Locale;
+        let gone = Failure::new(
+            FailureCode::UnknownHandle,
+            Stage::Input,
+            RetryAdvice::NotRetryable,
+            "Download not found",
+        );
+        let raw = |code| ServerFnError::ServerError {
+            message: "already said by the server".into(),
+            code,
+            details: None,
+        };
+        for (locale, moved_on, again) in [
+            (Locale::En, "already be finished", "Try again."),
+            (Locale::De, "vielleicht schon fertig", "erneut"),
+            (Locale::Es, "ya haya terminado", "Inténtalo"),
+            (Locale::Fr, "peut-être déjà terminé", "Réessayez"),
+            (Locale::Ru, "уже завершена", "раз"),
+        ] {
+            let told = |error: &ServerFnError| transfer_refusal(error, Translator(locale));
+            let refused = told(&api::failure_error(gone.clone()));
+            assert!(refused.contains(moved_on), "{refused}");
+            for code in [403, 409, 429, 500, 502] {
+                assert!(told(&raw(code)).contains(again), "{}", told(&raw(code)));
+            }
         }
     }
 

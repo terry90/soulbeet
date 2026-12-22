@@ -16,6 +16,8 @@ import org.soulbeet.app.data.TransferCleanupController
 import org.soulbeet.core.FfiDiscardReply
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiTransferItem
+import org.soulbeet.core.FfiTransferRefusal
+import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiTransferState
 import org.soulbeet.corebindings.CoreClient
 
@@ -95,7 +97,7 @@ class TransferCleanupControllerTest {
     @Test
     fun aSongIsStoppedOnceAndTheReasonOfARefusalIsToldOnce() = runTest {
         val h = Harness(this)
-        val refusal = FfiException.ServerHttp(409u, "Already finished")
+        val refusal = FfiException.TransferRefused(FfiTransferRefusal.MOVED_ON)
         repeat(2) { h.stops += suspend { throw refusal } }
         val songs = listOf("a", "b").map { song(it) }
         h.controller.stop(songs)
@@ -109,6 +111,30 @@ class TransferCleanupControllerTest {
         advanceUntilIdle()
         assertEquals(3, h.asked.size)
         assertEquals(1, h.stopFailures.size)
+    }
+
+    @Test
+    fun aSongThatEndsWhileOthersAreStoppedIsLeftAlone() = runTest {
+        val h = Harness(this)
+        val listed = { songs: List<FfiTransferItem> ->
+            h.state.update {
+                it.copy(
+                    transferSnapshot = FfiTransferSnapshot(
+                        connected = true, items = songs, groups = emptyList(), history = emptyList(),
+                        activeCount = 0u, needsAttentionCount = 0u,
+                    ),
+                )
+            }
+        }
+        val songs = listOf("a", "b", "c").map { song(it) }
+        listed(songs)
+        val ended = songs[1].copy(state = FfiTransferState.IN_LIBRARY, canCancel = false)
+        h.stops += suspend { listed(listOf(songs[0], ended, songs[2].copy(id = "c2", source = "peer2"))) }
+        h.stops += suspend { }
+        h.controller.stop(songs)
+        advanceUntilIdle()
+        assertEquals(listOf("stop a peer slskd", "stop c2 peer2 slskd"), h.asked)
+        assertEquals(emptyList<Throwable>(), h.stopFailures)
     }
 
     @Test

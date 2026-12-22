@@ -4,7 +4,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use dioxus::prelude::*;
-use shared::download::{DownloadProgress, ImportChoice, MatchCandidate, MatchChoices};
+use shared::download::{ImportChoice, MatchCandidate, MatchChoices};
 use shared::transfers::{history_items, TransferCard};
 use ui::{
     transfer_row, use_i18n, use_player, DiscardAnswer, DiscardRequests, DiscardReview,
@@ -47,13 +47,7 @@ pub(super) fn ServerTransfers() -> Element {
     });
     let stop = use_callback(
         move |items: Vec<String>| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
-            let snapshot = studio.transfers_snapshot.peek();
-            let rows: Vec<DownloadProgress> = (snapshot.cards.iter())
-                .flat_map(|card| &card.rows)
-                .filter(|row| items.contains(&row.item))
-                .cloned()
-                .collect();
-            Box::pin(studio.cancel_server_transfers(rows))
+            Box::pin(studio.cancel_server_transfers(items))
         },
     );
     let load_choices = use_callback(
@@ -142,7 +136,7 @@ fn Matches(choices: MatchChoices, busy: bool, on_choose: Callback<ImportChoice>)
     let t = use_i18n();
     let mut link = use_signal(String::new);
     rsx! {
-        div { class: "mt-3.5 pt-3.5 border-t border-beet-border-subtle space-y-3",
+        div { class: "mt-[14px] pt-[14px] border-t border-beet-border-subtle space-y-3",
             div {
                 p { class: "text-[13px] font-semibold text-beet-text-primary",
                     "{t.settings_desktop_activity_match_picker_title()}"
@@ -216,7 +210,7 @@ fn Matches(choices: MatchChoices, busy: bool, on_choose: Callback<ImportChoice>)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use shared::download::DownloadState as State;
+    use shared::download::{DownloadProgress, DownloadState as State};
     use shared::transfers::transfer_cards;
 
     fn song(item: &str, state: State) -> DownloadProgress {

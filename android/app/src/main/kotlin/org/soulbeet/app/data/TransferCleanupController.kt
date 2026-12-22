@@ -59,11 +59,21 @@ class TransferCleanupController(
         if (asked.isEmpty()) return
         scope.launch {
             val refused = withContext(ioDispatcher) {
-                asked.mapNotNull { runCatching { core.cancelDownload(it.id, it.source, it.backend) }.exceptionOrNull() }
+                asked.mapNotNull { stop ->
+                    current(stop)?.let {
+                        runCatching { core.cancelDownload(it.id, it.source, it.backend) }.exceptionOrNull()
+                    }
+                }
             }
             stopping -= asked.map { it.item }.toSet()
             refused.firstOrNull()?.let(onStopFailed)
         }
+    }
+
+    /** As it is once those before it are stopped, or null when it ended meanwhile. */
+    private fun current(asked: FfiTransferItem): FfiTransferItem? {
+        val items = readState().transferSnapshot?.items ?: return asked
+        return items.find { it.item == asked.item && it.canCancel }
     }
 
     fun clearHistory(items: List<String>) {

@@ -5,8 +5,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::download::{batch_album, DownloadProgress, DownloadState, IndexState, SkipKind};
-use crate::failure::{FailureCode, Stage};
+use crate::download::{
+    batch_album, DownloadProgress, DownloadState, ImportChoice, ImportRefusal, IndexState, SkipKind,
+};
+use crate::failure::{Failure, FailureCode, Stage};
 
 /// The sections of the list, in its order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -56,6 +58,50 @@ pub enum TransferProblem {
     AddedWithProblem,
     /// The library has it, and the server still keeps the new copy.
     AlreadyOwned,
+}
+
+/// Why the server refused what was asked of a download, for clients to say in their own words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferRefusal {
+    /// It ended, or another device took care of it.
+    MovedOn,
+    /// What was downloaded is not there any more, or not as it was.
+    FilesGone,
+    /// The match picked does not fit.
+    MatchUnusable,
+    /// The link typed leads to another kind of thing than what is imported.
+    LinkUnusable,
+    /// What was typed cannot be read.
+    InputUnusable,
+    Other,
+}
+
+impl TransferRefusal {
+    /// Reads the details a server sends with its refusal.
+    pub fn of(details: &serde_json::Value) -> Self {
+        let failure = Failure::deserialize(details)
+            .or_else(|_| ImportRefusal::deserialize(details).map(|refusal| refusal.failure));
+        match failure.map(|failure| (failure.code, failure.stage)) {
+            Ok((FailureCode::UnknownHandle, _)) => Self::MovedOn,
+            Ok((
+                FailureCode::ImportFilesGone
+                | FailureCode::SourceFileChanged
+                | FailureCode::ServerRestarted,
+                _,
+            )) => Self::FilesGone,
+            Ok((FailureCode::ImportChoiceInvalid, Stage::Input)) => Self::MatchUnusable,
+            Ok((FailureCode::InvalidInput, Stage::Input)) => Self::InputUnusable,
+            _ => Self::Other,
+        }
+    }
+
+    /// Why `choice` was refused. The server does not say whether it was picked or typed.
+    pub fn of_choice(self, choice: &ImportChoice) -> Self {
+        match (self, choice) {
+            (Self::MatchUnusable, ImportChoice::MusicBrainz(_)) => Self::LinkUnusable,
+            _ => self,
+        }
+    }
 }
 
 /// The line under a download's name.
@@ -202,8 +248,15 @@ impl TransferCard {
                 n => Some(TransferNote::AlreadyIn(n)),
             },
             TransferSection::Failed => {
-                let failed = |row: &&DownloadProgress| section(row) == TransferSection::Failed;
-                (self.rows.iter().find(failed)).map(|row| TransferNote::Problem(problem(row)))
+                let problems = || {
+                    (self.rows.iter())
+                        .filter(|row| section(row) == TransferSection::Failed)
+                        .map(problem)
+                };
+                // A song the library has lacks nothing, one that failed does.
+                (problems().find(|problem| *problem != TransferProblem::AlreadyOwned))
+                    .or_else(|| problems().next())
+                    .map(TransferNote::Problem)
             }
             TransferSection::InProgress => Some(self.progress_note()),
             TransferSection::Completed => match self.count(SongStatus::Cancelled) {
@@ -262,16 +315,24 @@ impl TransferCard {
         self.rows.iter().filter(|row| can_stop(row))
     }
 
+    /// How many songs still download behind what the card waits for.
+    pub fn still_downloading(&self) -> usize {
+        match self.section().needs_attention() {
+            true => self.stoppable().count(),
+            false => 0,
+        }
+    }
+
     /// The song whose kept download another import, or a discard, is asked for.
     pub fn kept(&self) -> Option<&DownloadProgress> {
-        (self.rows.iter())
-            .filter(|row| row.keeps_download())
-            .min_by_key(|row| section(row))
+        (self.importable()).or_else(|| self.rows.iter().find(|row| row.keeps_download()))
     }
 
     /// The kept song another import can still add. A song the library already has needs none.
     pub fn importable(&self) -> Option<&DownloadProgress> {
-        (self.kept()).filter(|row| row.skip != Some(SkipKind::AlreadyInLibrary))
+        (self.rows.iter())
+            .filter(|row| row.keeps_download() && row.skip != Some(SkipKind::AlreadyInLibrary))
+            .min_by_key(|row| section(row))
     }
 
     /// The items "Remove from list" takes off.
@@ -628,6 +689,84 @@ mod tests {
         let owned_only = card(&[had_before]);
         assert_eq!(owned_only.importable(), None);
         assert_eq!(owned_only.kept().unwrap().item, "02.flac");
+    }
+
+    #[test]
+    fn a_song_the_library_has_hides_no_failed_song_of_its_album() {
+        let had_before = kept(owned(track("01 Owned.flac", State::ImportSkipped)));
+        let lost = track("02 Lost.flac", State::Queued);
+        let not_added = failure(FailureCode::ImportBeetsFailed, Stage::Import);
+        let offline = failure(FailureCode::PeerOffline, Stage::Transfer);
+
+        let import = card(&[
+            had_before.clone(),
+            kept(lost.clone().failed_with(not_added)),
+        ]);
+        assert_eq!(import.importable().unwrap().item, "02 Lost.flac");
+        assert_eq!(import.kept().unwrap().item, "02 Lost.flac");
+        assert_eq!(
+            import.note(),
+            Some(TransferNote::Problem(TransferProblem::NotAdded))
+        );
+
+        let download = card(&[had_before, lost.failed_with(offline)]);
+        assert_eq!(download.importable(), None);
+        assert_eq!(download.kept().unwrap().item, "01 Owned.flac");
+        assert_eq!(
+            download.note(),
+            Some(TransferNote::Problem(TransferProblem::SourceOffline))
+        );
+    }
+
+    #[test]
+    fn a_card_that_waits_says_how_much_still_downloads() {
+        let coming = [
+            track("02.flac", State::InProgress),
+            track("03.flac", State::Queued),
+            track("04.flac", State::Importing),
+        ];
+        let with = |first: DownloadProgress| {
+            let card = card(&[&[first], &coming[..]].concat());
+            (card.section(), card.still_downloading())
+        };
+        let failed = track("01.flac", State::Failed("offline".into()));
+        assert_eq!(with(failed), (TransferSection::Failed, 2));
+        let undecided = kept(track("01.flac", State::ImportSkipped));
+        assert_eq!(with(undecided), (TransferSection::NeedsMatch, 2));
+        let done = track("01.flac", State::Imported);
+        assert_eq!(with(done), (TransferSection::InProgress, 0));
+    }
+
+    #[test]
+    fn a_refusal_is_read_from_a_failure_with_or_without_what_is_kept() {
+        use crate::download::KeptImport;
+        use TransferRefusal::*;
+        for (code, stage, reason) in [
+            (FailureCode::UnknownHandle, Stage::Input, MovedOn),
+            (FailureCode::ImportFilesGone, Stage::Import, FilesGone),
+            (FailureCode::SourceFileChanged, Stage::Verify, FilesGone),
+            (
+                FailureCode::ImportChoiceInvalid,
+                Stage::Input,
+                MatchUnusable,
+            ),
+            (FailureCode::InvalidInput, Stage::Input, InputUnusable),
+            (FailureCode::ImportChoiceInvalid, Stage::Import, Other),
+            (FailureCode::BackendUnreachable, Stage::Transfer, Other),
+        ] {
+            let failure = failure(code, stage);
+            let alone = serde_json::to_value(&failure).unwrap();
+            assert_eq!(TransferRefusal::of(&alone), reason, "{code:?}");
+            let kept = KeptImport::Kept;
+            let import = serde_json::to_value(ImportRefusal { failure, kept }).unwrap();
+            assert_eq!(TransferRefusal::of(&import), reason, "{code:?}");
+        }
+        let link = ImportChoice::MusicBrainz("a link to an artist".into());
+        assert_eq!(MatchUnusable.of_choice(&link), LinkUnusable);
+        assert_eq!(MatchUnusable.of_choice(&ImportChoice::Auto), MatchUnusable);
+        assert_eq!(FilesGone.of_choice(&link), FilesGone);
+        let unknown = serde_json::json!({ "code": "from_a_newer_server" });
+        assert_eq!(TransferRefusal::of(&unknown), Other);
     }
 
     #[test]

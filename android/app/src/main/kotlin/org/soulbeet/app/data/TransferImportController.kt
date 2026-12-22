@@ -1,6 +1,5 @@
 package org.soulbeet.app.data
 
-import androidx.annotation.StringRes
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -11,6 +10,7 @@ import org.soulbeet.app.MatchPickerUiState
 import org.soulbeet.app.R
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiImportChoice
+import org.soulbeet.core.FfiTransferRefusal
 import org.soulbeet.corebindings.CoreClient
 
 /** Finds the matches of a kept download, and imports it again the way its listener chose. */
@@ -75,13 +75,20 @@ class TransferImportController(
     }
 }
 
-/** The server words its refusals for the listener. */
-internal fun transferRefusal(error: Throwable, text: (Int) -> String): String {
-    @StringRes val own = when (error) {
+/** Why a request about a download failed. The words a server sends with its refusal are English. */
+internal fun transferRefusal(error: Throwable, text: (Int) -> String): String = text(
+    when (error) {
+        is FfiException.TransferRefused -> when (error.reason) {
+            FfiTransferRefusal.MOVED_ON -> R.string.downloads_refused_moved_on
+            FfiTransferRefusal.FILES_GONE -> R.string.downloads_refused_files_gone
+            FfiTransferRefusal.MATCH_UNUSABLE -> R.string.downloads_refused_match
+            FfiTransferRefusal.LINK_UNUSABLE -> R.string.downloads_refused_link
+            FfiTransferRefusal.INPUT_UNUSABLE -> R.string.downloads_refused_input
+            FfiTransferRefusal.OTHER -> R.string.errors_try_again
+        }
         is FfiException.ServerHttp ->
-            if (error.status.toInt() < 500 && error.body.isNotBlank()) return error.body else R.string.errors_try_again
+            if (error.status.toInt() == 401) R.string.errors_session_expired else R.string.errors_try_again
         is FfiException.Http, is FfiException.Offline -> R.string.errors_server_unreachable
         else -> R.string.errors_try_again
-    }
-    return text(own)
-}
+    },
+)

@@ -2,7 +2,9 @@
 //! imports alike.
 
 use shared::download::DownloadProgress;
-use shared::transfers::{SongStatus, TransferCard, TransferNote, TransferProblem, TransferSection};
+use shared::transfers::{
+    SongStatus, TransferCard, TransferNote, TransferProblem, TransferRefusal, TransferSection,
+};
 use soulbeet_i18n::Translator;
 
 use super::details::RowDetails;
@@ -36,6 +38,8 @@ pub enum TransferAction {
     TryAgain,
     MatchAgain,
     CurrentTags,
+    /// Stops the songs of an album that still download behind the one it waits for.
+    StopDownloads,
     Details,
     RemoveFromList,
     /// Opens the review of a discard. By itself it deletes nothing.
@@ -46,11 +50,8 @@ pub enum TransferAction {
 #[derive(Debug, Clone, PartialEq)]
 pub enum RowEnd {
     None,
-    /// Stops the download of these items.
-    Stop {
-        percent: u8,
-        items: Vec<String>,
-    },
+    /// Stops what the row can stop, at this much downloaded.
+    Stop(u8),
     Working,
     InLibrary,
     Over(&'static str),
@@ -83,6 +84,8 @@ pub struct ListRow {
     /// The songs of an album. A song by itself has none.
     pub songs: Vec<SongRow>,
     pub import: Option<ImportTarget>,
+    /// The items whose download can still be stopped.
+    pub stoppable: Vec<String>,
     /// Whether pressing the row itself opens its details.
     pub opens_details: bool,
 }
@@ -120,6 +123,10 @@ pub fn transfer_row(t: Translator, card: &TransferCard, options: RowOptions) -> 
         _ if card.removable().is_empty() => (None, vec![]),
         _ => (Some(Action::RemoveFromList), vec![]),
     };
+    let still_downloading = card.still_downloading();
+    if still_downloading > 0 {
+        menu.push(Action::StopDownloads);
+    }
     if section.needs_attention() {
         menu.push(Action::Details);
         if card.kept().is_some() {
@@ -133,15 +140,15 @@ pub fn transfer_row(t: Translator, card: &TransferCard, options: RowOptions) -> 
     let end = match section {
         TransferSection::NeedsMatch | TransferSection::Failed => RowEnd::None,
         TransferSection::InProgress if stoppable.is_empty() => RowEnd::Working,
-        TransferSection::InProgress => RowEnd::Stop {
-            percent: card.percent(),
-            items: stoppable,
-        },
+        TransferSection::InProgress => RowEnd::Stop(card.percent()),
         TransferSection::Completed if card.is_cancelled() => {
             RowEnd::Over(t.downloads_state_cancelled())
         }
         TransferSection::Completed => RowEnd::InLibrary,
     };
+    let line: Vec<String> = (card.note().map(|note| note_text(t, note)).into_iter())
+        .chain((still_downloading > 0).then(|| t.downloads_still_downloading(still_downloading)))
+        .collect();
     let songs = match card.is_album {
         true => &card.rows[..],
         false => &[],
@@ -151,7 +158,7 @@ pub fn transfer_row(t: Translator, card: &TransferCard, options: RowOptions) -> 
         section: section.into(),
         title: card.title.clone(),
         artist: card.artist.clone(),
-        note: card.note().map(|note| note_text(t, note)),
+        note: (!line.is_empty()).then(|| line.join(" · ")),
         end,
         main,
         menu,
@@ -163,6 +170,7 @@ pub fn transfer_row(t: Translator, card: &TransferCard, options: RowOptions) -> 
             })
             .collect(),
         import,
+        stoppable,
         opens_details: options.retry_and_details && !card.is_album && !section.needs_attention(),
     }
 }
@@ -199,6 +207,18 @@ fn problem_text(t: Translator, problem: TransferProblem) -> &'static str {
         TransferProblem::NotListed => t.downloads_problem_not_listed(),
         TransferProblem::AddedWithProblem => t.downloads_problem_added_with_problem(),
         TransferProblem::AlreadyOwned => t.downloads_problem_already_owned(),
+    }
+}
+
+/// Why the server refused what was asked of a download.
+pub fn refusal_text(t: Translator, refusal: TransferRefusal) -> &'static str {
+    match refusal {
+        TransferRefusal::MovedOn => t.downloads_refused_moved_on(),
+        TransferRefusal::FilesGone => t.downloads_refused_files_gone(),
+        TransferRefusal::MatchUnusable => t.downloads_refused_match(),
+        TransferRefusal::LinkUnusable => t.downloads_refused_link(),
+        TransferRefusal::InputUnusable => t.downloads_refused_input(),
+        TransferRefusal::Other => t.errors_try_again(),
     }
 }
 
@@ -306,6 +326,7 @@ pub(super) fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
         menu,
         songs: vec![],
         import: None,
+        stoppable: vec![],
         opens_details: section == ListSection::InProgress,
     }
 }
@@ -429,7 +450,11 @@ mod tests {
 
     #[test]
     fn the_end_of_a_row_stops_what_still_downloads_or_says_how_it_ended() {
-        let end = |rows: &[DownloadProgress]| listed(rows, WEB).end;
+        let end = |rows: &[DownloadProgress]| {
+            let row = listed(rows, WEB);
+            (row.end, row.stoppable.join(" "))
+        };
+        let nothing_to_stop = |end| (end, String::new());
         let track = |item: &str, state| {
             song(item, state).with_batch("b1".into(), "Hollow Pines - Night Garden".into())
         };
@@ -443,20 +468,42 @@ mod tests {
                 track("02 B.flac", State::Queued),
                 track("03 C.flac", State::Imported),
             ]),
-            RowEnd::Stop {
-                percent: 50,
-                items: vec!["01 A.flac".into(), "02 B.flac".into()],
+            (RowEnd::Stop(50), "01 A.flac 02 B.flac".into())
+        );
+        for (state, ending) in [
+            (State::Importing, RowEnd::Working),
+            (State::Imported, RowEnd::InLibrary),
+            (State::Cancelled, RowEnd::Over("Cancelled")),
+            (State::Failed("timed out".into()), RowEnd::None),
+        ] {
+            assert_eq!(end(&[song("a.flac", state)]), nothing_to_stop(ending));
+        }
+    }
+
+    #[test]
+    fn what_still_downloads_behind_a_song_that_waits_can_be_stopped_on_every_client() {
+        let track = |item: &str, state| {
+            song(item, state).with_batch("b1".into(), "Hollow Pines - Night Garden".into())
+        };
+        let undecided = kept(track("01 A.flac", State::ImportSkipped));
+        let failed = track("01 A.flac", State::Failed("timed out".into()));
+        for (first, note) in [
+            (undecided, "2 still downloading"),
+            (failed, "The download did not finish · 2 still downloading"),
+        ] {
+            let rows = [
+                first,
+                track("02 B.flac", State::InProgress),
+                track("03 C.flac", State::Queued),
+            ];
+            for options in [WEB, NATIVE] {
+                let row = listed(&rows, options);
+                assert_eq!(row.note.as_deref(), Some(note));
+                assert!(row.menu.contains(&StopDownloads), "{:?}", row.menu);
+                assert_eq!(row.stoppable, ["02 B.flac", "03 C.flac"]);
+                assert!(!listed(&rows[..1], options).menu.contains(&StopDownloads));
             }
-        );
-        let importing = song("a.flac", State::Importing);
-        assert_eq!(end(&[importing]), RowEnd::Working);
-        assert_eq!(end(&[song("a.flac", State::Imported)]), RowEnd::InLibrary);
-        let cancelled = song("a.flac", State::Cancelled);
-        assert_eq!(end(&[cancelled]), RowEnd::Over("Cancelled"));
-        assert_eq!(
-            end(&[song("a.flac", State::Failed("timed out".into()))]),
-            RowEnd::None
-        );
+        }
     }
 
     fn request(stage: AcquireStage) -> AcquireTransferRow {

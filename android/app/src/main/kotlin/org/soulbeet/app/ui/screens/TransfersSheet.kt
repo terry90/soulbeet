@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -151,7 +152,13 @@ fun TransfersSheet(
                         }
                     }
 
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                    // The cross, not its target, ends where the cards do.
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .offset(x = 17.dp)
+                            .size(48.dp),
+                    ) {
                         Icon(
                             imageVector = Icons.Filled.Close,
                             contentDescription = stringResource(R.string.android_common_close),

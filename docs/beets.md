@@ -80,6 +80,7 @@ Open the three dots of the download for other ways to finish it. Its kept folder
 
 -   **Try matching again** runs beets again on the same download, for example after a configuration change.
 -   **Import with current tags** keeps the file’s own tags and skips lookup (`-A`). Each track needs an artist and title, plus an album name in album mode. If tags are missing, open **Choose match** and **Edit tags** to enter them before importing. This check prevents beets from filing unrelated songs under the same empty name and replacing one when `duplicate_action: remove` is enabled.
+-   **Cancel album downloads**, in **Transfers**, stops the songs of the album that are still downloading. It is only there while some are.
 -   **Discard downloaded files…**, in **Transfers**, lists the files it would delete. Nothing is deleted until you confirm that list. If the files change while you look at it, Soulbeet shows the new list and asks again. Songs already in your library stay. For a playlist track, this skips the track without adding it to the playlist.
 
 **Clear history** under **Completed** only takes finished and cancelled songs off the list. It never deletes music, and imports that still need a match stay where they are.

@@ -1024,6 +1024,11 @@
     <string name="downloads_queued_at_source">In Warteschlange bei Quelle</string>
     <string name="downloads_queued_pos">Warteschlange #%1$s</string>
     <string name="downloads_queued_pos_source">Warteschlange #%1$s bei Quelle</string>
+    <string name="downloads_refused_files_gone">Die heruntergeladenen Dateien fehlen oder wurden geändert. Lade die Musik erneut herunter.</string>
+    <string name="downloads_refused_input">Prüfe deine Eingabe und versuche es erneut.</string>
+    <string name="downloads_refused_link">Dieser Link passt nicht. Ein Titel braucht eine MusicBrainz-Aufnahme, ein Album eine Veröffentlichung.</string>
+    <string name="downloads_refused_match">Diese Veröffentlichung passt nicht. Wähle einen anderen Treffer.</string>
+    <string name="downloads_refused_moved_on">Dieser Download ist vielleicht schon fertig oder wurde auf einem anderen Gerät erledigt.</string>
     <string name="downloads_state_cancelled">Abgebrochen</string>
     <string name="downloads_state_completed">Abgeschlossen</string>
     <string name="downloads_state_failed">Fehlgeschlagen</string>
@@ -1033,7 +1038,9 @@
     <string name="downloads_state_queued">Eingereiht</string>
     <string name="downloads_state_waiting">Wartend</string>
     <string name="downloads_state_waiting_ahead">Wartet auf Mediathek (%1$s davor)</string>
+    <string name="downloads_still_downloading">Noch %1$d im Download</string>
     <string name="errors_server_unreachable">Der Server ist nicht erreichbar. Prüfe deine Verbindung.</string>
+    <string name="errors_session_expired">Sitzung abgelaufen. Bitte melde dich erneut an.</string>
     <string name="errors_try_again">Etwas ist schiefgelaufen. Versuch es erneut.</string>
     <plurals name="guard_album_protected_body">
         <item quantity="one">Das Album bleibt in der Mediathek. Du entfernst %1$d Song aus deinen Favoriten und bewertest ihn mit 1 Stern.</item>

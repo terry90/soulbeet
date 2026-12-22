@@ -17,6 +17,7 @@ use shared::navidrome::DiscoveryProgress;
 use shared::notifications::UserNotificationDto;
 use shared::transfers::{
     attention_count, can_stop, song_name, song_status, transfer_cards, SongStatus, TransferCard,
+    TransferRefusal,
 };
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, watch, Mutex as TokioMutex, RwLock};
@@ -500,7 +501,12 @@ impl TransfersClient {
         });
         let resp = self.authorized_post(&url).await.json(&body).send().await?;
         if !resp.status().is_success() {
-            return Err(self.import_refused(item, resp).await);
+            return Err(match self.import_refused(item, resp).await {
+                CoreError::TransferRefused(why) => {
+                    CoreError::TransferRefused(why.of_choice(&choice))
+                }
+                error => error,
+            });
         }
         Ok(())
     }
@@ -513,10 +519,7 @@ impl TransfersClient {
             self.update_rows(|rows| apply_discard(rows, item, &DiscardReply::Gone))
                 .await;
         }
-        CoreError::ServerHttp {
-            status,
-            body: extract_server_error(body),
-        }
+        transfer_refused(status, &body)
     }
 
     /// Takes those of `items` that are finished history off the list, and returns how many. The
@@ -587,10 +590,7 @@ impl TransfersClient {
                     .await;
                 Ok(DiscardReply::Gone)
             }
-            _ => Err(CoreError::ServerHttp {
-                status,
-                body: extract_server_error(body),
-            }),
+            _ => Err(transfer_refused(status, &body)),
         }
     }
 
@@ -641,7 +641,7 @@ impl TransfersClient {
         let status = resp.status();
         let renewed_token = extract_auth_cookie_from_headers(resp.headers());
         if !status.is_success() {
-            let body = extract_server_error(resp.text().await.unwrap_or_default());
+            let body = extract_server_error(&resp.text().await.unwrap_or_default());
             return Err(CoreError::ServerHttp {
                 status: status.as_u16(),
                 body,
@@ -680,11 +680,8 @@ impl TransfersClient {
         let resp = self.authorized_post(url).await.json(body).send().await?;
         let status = resp.status();
         if !status.is_success() {
-            let text = extract_server_error(resp.text().await.unwrap_or_default());
-            return Err(CoreError::ServerHttp {
-                status: status.as_u16(),
-                body: text,
-            });
+            let body = resp.text().await.unwrap_or_default();
+            return Err(transfer_refused(status.as_u16(), &body));
         }
         Ok(())
     }
@@ -1094,36 +1091,40 @@ fn extract_auth_cookie_from_headers(headers: &reqwest::header::HeaderMap) -> Opt
     None
 }
 
+/// What a server function sent beside its error, from the body of the answer.
+fn error_details(body: &str) -> Option<Value> {
+    let mut answer: Value = serde_json::from_str(body).ok()?;
+    Some(answer.pointer_mut("/data/ServerError/details")?.take())
+}
+
 /// Whether the import a request was refused for is still kept, from the refusal's body.
 fn refusal_kept(body: &str) -> Option<KeptImport> {
-    let mut answer: Value = serde_json::from_str(body).ok()?;
-    let details = answer.pointer_mut("/data/ServerError/details")?.take();
-    let refusal: ImportRefusal = serde_json::from_value(details).ok()?;
+    let refusal: ImportRefusal = serde_json::from_value(error_details(body)?).ok()?;
     Some(refusal.kept)
 }
 
-fn extract_server_error(raw: String) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return "Request failed".to_string();
+/// The body can be a page of a proxy, so only a refusal of the server's own is read.
+fn transfer_refused(status: u16, body: &str) -> CoreError {
+    match error_details(body).filter(|details| !details.is_null()) {
+        Some(details) => CoreError::TransferRefused(TransferRefusal::of(&details)),
+        None => CoreError::ServerHttp {
+            status,
+            body: extract_server_error(body),
+        },
     }
-    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-        if let Some(msg) = val
-            .get("message")
-            .and_then(Value::as_str)
-            .or_else(|| val.get("error").and_then(Value::as_str))
-            .or_else(|| {
-                val.get("ServerError")
-                    .and_then(Value::as_str)
-            })
-            .or_else(|| val.as_str())
-        {
-            if !msg.trim().is_empty() {
-                return msg.trim().to_string();
-            }
-        }
-    }
-    trimmed.to_string()
+}
+
+/// The server's own words. The `message` beside its `data` is a debug dump of the whole error.
+fn extract_server_error(body: &str) -> String {
+    let answer: Value = serde_json::from_str(body).unwrap_or_default();
+    let said = match answer.get("data") {
+        Some(_) => answer.pointer("/data/ServerError/message"),
+        None => answer.get("message").or_else(|| answer.get("error")),
+    };
+    (said.and_then(Value::as_str).map(str::trim))
+        .filter(|said| !said.is_empty())
+        .unwrap_or("Request failed")
+        .to_string()
 }
 
 #[cfg(test)]
@@ -1623,7 +1624,7 @@ mod tests {
     /// As the server words it.
     fn refusal(kept: &str) -> Value {
         json!({
-            "message": "error running server function: Nothing to retry",
+            "message": "error running server function: Nothing to retry (details: Some(Object {}))",
             "code": 409,
             "data": { "ServerError": {
                 "message": "Nothing to retry",
@@ -1699,6 +1700,81 @@ mod tests {
                 let rows = client.inner.read().await.raw_rows.clone();
                 assert_eq!(rows["needs-match.flac"].keeps_download(), still_offered);
                 assert!(rows["failed-import.flac"].keeps_download());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_link_that_does_not_fit_is_told_apart_from_a_match_that_does_not() {
+        let mut unfit = refusal("Kept");
+        let code = unfit.pointer_mut("/data/ServerError/details/failure/code");
+        *code.unwrap() = json!("import_choice_invalid");
+        let (client, _) = client_with(mixed_album(), StatusCode::CONFLICT, unfit).await;
+        let picked = ImportChoice::Candidate {
+            data_source: "MusicBrainz".into(),
+            id: "r1".into(),
+        };
+        let typed = ImportChoice::MusicBrainz("a link to a release".into());
+        for (choice, why) in [
+            (picked, TransferRefusal::MatchUnusable),
+            (typed, TransferRefusal::LinkUnusable),
+        ] {
+            let answer = client.resolve_import_choice("needs-match.flac", choice);
+            assert!(
+                matches!(answer.await, Err(CoreError::TransferRefused(told)) if told == why),
+                "{why:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_error_is_told_in_the_words_of_the_server_or_none() {
+        for (body, said) in [
+            (refusal("Kept").to_string(), "Nothing to retry"),
+            (
+                json!({ "message": "Wrong password" }).to_string(),
+                "Wrong password",
+            ),
+            (json!({ "error": "Too many" }).to_string(), "Too many"),
+            (
+                json!({ "message": "error (debug)", "data": {} }).to_string(),
+                "Request failed",
+            ),
+            ("<html>Bad gateway</html>".to_string(), "Request failed"),
+            (String::new(), "Request failed"),
+        ] {
+            assert_eq!(extract_server_error(&body), said, "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refusal_never_carries_the_debug_text_or_page_the_server_sent() {
+        let page = json!("<!doctype html><html>Blocked by the proxy</html>");
+        for (status, body, reason) in [
+            (
+                StatusCode::CONFLICT,
+                refusal("Kept"),
+                Some(TransferRefusal::MovedOn),
+            ),
+            (StatusCode::FORBIDDEN, page, None),
+        ] {
+            let (client, _) = client_with(mixed_album(), status, body).await;
+            let kept = "needs-match.flac";
+            let refused = [
+                client.cancel_download("t1", "peer", None).await.err(),
+                client.fetch_import_choices(kept).await.err(),
+                (client.resolve_import_choice(kept, ImportChoice::Auto).await).err(),
+            ];
+            for error in refused.map(Option::unwrap) {
+                let told = match &error {
+                    CoreError::TransferRefused(reason) => Some(*reason),
+                    _ => None,
+                };
+                assert_eq!(told, reason);
+                let said = error.to_string();
+                for raw in ["running server function", "details", "<html>"] {
+                    assert!(!said.contains(raw), "{said}");
+                }
             }
         }
     }

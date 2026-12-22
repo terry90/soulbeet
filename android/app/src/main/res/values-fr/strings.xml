@@ -1024,6 +1024,11 @@
     <string name="downloads_queued_at_source">En file à la source</string>
     <string name="downloads_queued_pos">En file n° %1$s</string>
     <string name="downloads_queued_pos_source">En file n° %1$s à la source</string>
+    <string name="downloads_refused_files_gone">Les fichiers téléchargés ont disparu ou ont changé. Téléchargez à nouveau la musique.</string>
+    <string name="downloads_refused_input">Vérifiez votre saisie et réessayez.</string>
+    <string name="downloads_refused_link">Ce lien ne convient pas. Il faut un enregistrement MusicBrainz pour un titre, une sortie pour un album.</string>
+    <string name="downloads_refused_match">Cette édition ne convient pas. Choisissez-en une autre.</string>
+    <string name="downloads_refused_moved_on">Ce téléchargement est peut-être déjà terminé, ou géré sur un autre appareil.</string>
     <string name="downloads_state_cancelled">Annulé</string>
     <string name="downloads_state_completed">Terminé</string>
     <string name="downloads_state_failed">Échec</string>
@@ -1033,7 +1038,9 @@
     <string name="downloads_state_queued">En file</string>
     <string name="downloads_state_waiting">En attente</string>
     <string name="downloads_state_waiting_ahead">En attente de la bibliothèque (%1$s avant)</string>
+    <string name="downloads_still_downloading">%1$d encore en téléchargement</string>
     <string name="errors_server_unreachable">Impossible de joindre le serveur. Vérifiez votre connexion.</string>
+    <string name="errors_session_expired">Session expirée. Veuillez vous reconnecter.</string>
     <string name="errors_try_again">Une erreur est survenue. Réessayez.</string>
     <plurals name="guard_album_protected_body">
         <item quantity="one">L’album reste dans la bibliothèque. Vous retirerez %1$d titre de vos favoris et lui donnerez 1 étoile.</item>

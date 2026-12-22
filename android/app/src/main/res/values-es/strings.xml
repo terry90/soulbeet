@@ -1024,6 +1024,11 @@
     <string name="downloads_queued_at_source">En cola en la fuente</string>
     <string name="downloads_queued_pos">En cola #%1$s</string>
     <string name="downloads_queued_pos_source">En cola #%1$s en fuente</string>
+    <string name="downloads_refused_files_gone">Los archivos descargados ya no están o han cambiado. Vuelve a descargar la música.</string>
+    <string name="downloads_refused_input">Revisa lo que has escrito e inténtalo de nuevo.</string>
+    <string name="downloads_refused_link">Ese enlace no encaja. Una canción necesita una grabación de MusicBrainz, un álbum un lanzamiento.</string>
+    <string name="downloads_refused_match">Ese lanzamiento no encaja. Elige otra coincidencia.</string>
+    <string name="downloads_refused_moved_on">Puede que esta descarga ya haya terminado o se haya gestionado en otro dispositivo.</string>
     <string name="downloads_state_cancelled">Cancelado</string>
     <string name="downloads_state_completed">Completado</string>
     <string name="downloads_state_failed">Fallido</string>
@@ -1033,7 +1038,9 @@
     <string name="downloads_state_queued">En cola</string>
     <string name="downloads_state_waiting">Esperando</string>
     <string name="downloads_state_waiting_ahead">Esperando a la biblioteca (%1$s delante)</string>
+    <string name="downloads_still_downloading">%1$d aún en descarga</string>
     <string name="errors_server_unreachable">No se pudo conectar con el servidor. Comprueba tu conexión.</string>
+    <string name="errors_session_expired">La sesión ha caducado. Inicia sesión de nuevo.</string>
     <string name="errors_try_again">Algo salió mal. Inténtalo de nuevo.</string>
     <plurals name="guard_album_protected_body">
         <item quantity="one">El álbum seguirá en la biblioteca. Quitarás %1$d canción de tus favoritos y le darás 1 estrella.</item>

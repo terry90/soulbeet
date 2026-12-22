@@ -1,11 +1,12 @@
 //! The Transfers list of every client that renders with Dioxus: what needs its listener, then
 //! what is moving, then what is over.
 
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 
-use dioxus::core::Task;
+use dioxus::core::{spawn_forever, Task};
 use dioxus::prelude::*;
 use shared::download::{ImportChoice, MatchChoices};
 use shared::transfers::SongStatus;
@@ -63,6 +64,7 @@ fn action_label(t: Translator, action: TransferAction) -> &'static str {
         TransferAction::TryAgain => t.downloads_try_again(),
         TransferAction::MatchAgain => t.downloads_match_again(),
         TransferAction::CurrentTags => t.downloads_current_tags(),
+        TransferAction::StopDownloads => t.downloads_cancel_album(),
         TransferAction::Details => t.downloads_diag_details(),
         TransferAction::RemoveFromList => t.downloads_dismiss(),
         TransferAction::Discard => t.downloads_discard_files(),
@@ -87,7 +89,9 @@ fn action_icon(action: TransferAction) -> Element {
         }
         TransferAction::CurrentTags => rsx! { IconFolderInput { size: 16 } },
         TransferAction::Details => rsx! { IconInfo { size: 16 } },
-        TransferAction::RemoveFromList => rsx! { IconX { size: 16 } },
+        TransferAction::StopDownloads | TransferAction::RemoveFromList => {
+            rsx! { IconX { size: 16 } }
+        }
         TransferAction::Discard => rsx! { IconTrash2 { size: 16 } },
     }
 }
@@ -109,6 +113,48 @@ fn section_id(section: ListSection) -> &'static str {
         ListSection::Failed => "failed",
         ListSection::InProgress => "in-progress",
         ListSection::Completed => "completed",
+    }
+}
+
+/// What a row keeps while it moves from one section to another.
+#[derive(Clone, Copy, PartialEq)]
+struct Kept {
+    /// The rows whose songs are shown, by key.
+    open: Signal<HashSet<String>>,
+    /// The items the server was asked to stop.
+    stopping: Signal<HashSet<String>>,
+    /// Why it refused, by the key of the row.
+    refused: Signal<HashMap<String, String>>,
+    stop: Callback<(String, Vec<String>)>,
+}
+
+fn use_kept(stop: Option<StopHandler>) -> Kept {
+    let mut stopping = use_signal(HashSet::<String>::new);
+    let mut refused = use_signal(HashMap::<String, String>::new);
+    let stop = use_callback(move |(key, mut items): (String, Vec<String>)| {
+        items.retain(|item| !stopping.peek().contains(item));
+        let Some(stop) = stop.filter(|_| !items.is_empty()) else {
+            return;
+        };
+        refused.write().remove(&key);
+        stopping.write().extend(items.iter().cloned());
+        let answer = stop.call(items.clone());
+        // An album takes one request per song, which leaving the list does not cut short.
+        spawn_forever(async move {
+            let answer = answer.await;
+            if let Ok(mut stopping) = stopping.try_write() {
+                stopping.retain(|item| !items.contains(item));
+            }
+            if let (Err(reason), Ok(mut refused)) = (answer, refused.try_write()) {
+                refused.insert(key, reason);
+            }
+        });
+    });
+    Kept {
+        open: use_signal(HashSet::new),
+        stopping,
+        refused,
+        stop,
     }
 }
 
@@ -138,15 +184,21 @@ pub fn TransferList(
         on_action,
         ..handlers
     };
+    let kept = use_kept(handlers.stop);
     let mut rows = rows;
     rows.sort_by_key(|row| row.section);
     let sections: Vec<Vec<ListRow>> = (rows.chunk_by(|a, b| a.section == b.section))
         .map(<[ListRow]>::to_vec)
         .collect();
-    let gap = if nested { "space-y-5" } else { "space-y-7" };
+    // Sizes are in px: a rem is smaller on phones.
+    let gap = match (wide(), nested) {
+        (true, _) => "space-y-[32px]",
+        (false, true) => "space-y-[20px]",
+        (false, false) => "space-y-[28px]",
+    };
     rsx! {
         div {
-            class: if wide() { format!("{gap} sm:space-y-8 outline-none") } else { format!("{gap} outline-none") },
+            class: "{gap} outline-none",
             tabindex: "-1",
             "data-focus-list": "",
             onmounted: move |e| list.set(Some(e.data())),
@@ -163,6 +215,7 @@ pub fn TransferList(
                     wide: wide(),
                     nested,
                     handlers,
+                    kept,
                     on_clear: move |()| {
                         on_clear.call(());
                         focus(list.peek().clone());
@@ -181,6 +234,7 @@ fn Section(
     wide: bool,
     nested: bool,
     handlers: ListHandlers,
+    kept: Kept,
     on_clear: EventHandler,
     clearing: bool,
 ) -> Element {
@@ -201,10 +255,10 @@ fn Section(
         section {
             aria_label: title,
             "data-testid": "transfers-{section_id(section)}",
-            class: "space-y-3",
-            div { class: "space-y-1",
-                div { class: "flex items-center justify-between gap-3",
-                    div { class: "flex items-center gap-2 min-w-0",
+            class: "space-y-[12px]",
+            div { class: "space-y-[4px]",
+                div { class: "flex items-center justify-between gap-[12px]",
+                    div { class: "flex items-center gap-[8px] min-w-0",
                         match section {
                             ListSection::NeedsSource | ListSection::NeedsMatch => rsx! {
                                 IconAlertTriangle { size: 18, class: "text-beet-gold" }
@@ -227,7 +281,7 @@ fn Section(
                         button {
                             r#type: "button",
                             // The target is taller than the line it is on.
-                            class: "-my-3 -mr-2 inline-flex items-center min-h-11 px-2 rounded-[8px] text-[13px] font-medium text-right text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-wait",
+                            class: "-my-[12px] -mr-[8px] inline-flex items-center min-h-[44px] px-[8px] rounded-[8px] text-[13px] font-medium text-right text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-wait",
                             disabled: clearing,
                             onclick: move |_| on_clear.call(()),
                             "{t.downloads_clear_history()}"
@@ -249,6 +303,7 @@ fn Section(
                             row,
                             wide,
                             handlers,
+                            kept,
                         }
                     }
                 }
@@ -258,15 +313,13 @@ fn Section(
 }
 
 #[component]
-fn Row(row: ListRow, wide: bool, handlers: ListHandlers) -> Element {
+fn Row(row: ListRow, wide: bool, handlers: ListHandlers, kept: Kept) -> Element {
     use TransferAction as Action;
     let t = use_i18n();
-    let mut songs_open = use_signal(|| false);
     // The matches, or the sources, are open inside the card.
     let mut panel_open = use_signal(|| false);
     let mut loading = use_signal(|| None::<Task>);
     let mut importing = use_signal(|| false);
-    let mut stopping = use_signal(|| false);
     let mut notice = use_signal(|| None::<String>);
     let draft = use_picker_draft();
 
@@ -312,25 +365,13 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers) -> Element {
             }
         });
     });
-    let stop = use_callback(move |items: Vec<String>| {
-        let Some(stop) = handlers.stop.filter(|_| !*stopping.peek()) else {
-            return;
-        };
-        notice.set(None);
-        stopping.set(true);
-        let answer = stop.call(items);
-        spawn(async move {
-            if let Err(reason) = answer.await {
-                notice.set(Some(reason));
-            }
-            stopping.set(false);
-        });
-    });
     let (key, target) = (row.key.clone(), row.import.clone());
+    let stoppable = row.stoppable.clone();
     let act = use_callback(move |action: TransferAction| match (action, &target) {
         (Action::ChooseMatch, Some(target)) => load.call(target.clone()),
         (Action::TryAgain | Action::MatchAgain, Some(_)) => import.call(ImportChoice::Auto),
         (Action::CurrentTags, Some(_)) => import.call(ImportChoice::AsIs),
+        (Action::StopDownloads, _) => kept.stop.call((key.clone(), stoppable.clone())),
         (Action::PickSource, _) if handlers.sources.is_some() => panel_open.set(true),
         _ => handlers.on_action.call((key.clone(), action)),
     });
@@ -374,8 +415,28 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers) -> Element {
     });
     let (beside, below) = if wide { (button, None) } else { (None, button) };
     let has_songs = !row.songs.is_empty();
+    let songs_open = has_songs && kept.open.read().contains(&row.key);
+    let toggle_songs = {
+        let (mut open, key) = (kept.open, row.key.clone());
+        move |_| {
+            let mut open = open.write();
+            if !open.remove(&key) {
+                open.insert(key.clone());
+            }
+        }
+    };
+    let is_stopping = |item: &String| kept.stopping.read().contains(item);
+    let stops_all = !row.stoppable.is_empty() && row.stoppable.iter().all(is_stopping);
+    // Once nothing is left to stop, the row itself says how that went.
+    let not_stopped = (kept.refused.read().get(&row.key))
+        .filter(|_| !row.stoppable.is_empty())
+        .cloned();
+    let key = row.key.clone();
+    let on_stop_song = use_callback(move |item: String| {
+        kept.stop.call((key.clone(), vec![item]));
+    });
     let lead = rsx! {
-        span { class: "w-11 h-11 shrink-0 rounded-[8px] bg-beet-surface-high inline-flex items-center justify-center text-beet-text-secondary",
+        span { class: "w-[44px] h-[44px] shrink-0 rounded-[8px] bg-beet-surface-high inline-flex items-center justify-center text-beet-text-secondary",
             if has_songs {
                 IconDisc3 { size: 20 }
             } else {
@@ -393,9 +454,9 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers) -> Element {
                         if !row.artist.is_empty() {
                             " · "
                         }
-                        span { class: "inline-flex items-center gap-1 whitespace-nowrap",
+                        span { class: "inline-flex items-center gap-[4px] whitespace-nowrap",
                             "{t.player_track_count(row.songs.len() as u64)}"
-                            if songs_open() {
+                            if songs_open {
                                 IconChevronUp { size: 14 }
                             } else {
                                 IconChevronDown { size: 14 }
@@ -412,21 +473,26 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers) -> Element {
         }
     };
     // The end gives way before the text does.
-    const LEAD: &str = "grow shrink basis-[12.5rem] min-w-0 flex items-center gap-3 text-left";
+    const LEAD: &str = "grow shrink basis-[200px] min-w-0 flex items-center gap-[12px] text-left";
+    // What is seen ends as far from the right edge of the card as it starts from the left one.
+    let (margins, songs_margins) = match wide {
+        true => ("px-[16px]", "-mx-[16px] px-[16px]"),
+        false => ("px-[14px]", "-mx-[14px] px-[14px]"),
+    };
     rsx! {
         div {
             role: "group",
             aria_label: "{row.title}",
             "data-testid": "transfer-row",
             "data-focus-row": "",
-            class: if wide { "p-3.5 pl-4" } else { "p-3.5" },
-            div { class: "flex items-center gap-3",
+            class: "py-[14px] {margins}",
+            div { class: "flex items-center gap-[12px]",
                 if has_songs {
                     button {
                         r#type: "button",
                         class: "{LEAD} rounded-[8px] cursor-pointer",
-                        aria_expanded: songs_open(),
-                        onclick: move |_| songs_open.toggle(),
+                        aria_expanded: songs_open,
+                        onclick: toggle_songs,
                         {lead}
                     }
                 } else if row.opens_details {
@@ -441,20 +507,20 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers) -> Element {
                     div { class: LEAD, {lead} }
                 }
                 {beside}
-                match row.end.clone() {
+                match row.end {
                     RowEnd::None => rsx! {},
-                    RowEnd::Stop { percent, items } => rsx! {
+                    RowEnd::Stop(percent) => rsx! {
                         StopButton {
                             percent,
                             label: if has_songs { t.downloads_cancel_album() } else { t.downloads_cancel_download() },
-                            class: "-mr-1.5",
-                            busy: stopping(),
-                            onclick: move |()| stop.call(items.clone()),
+                            busy: stops_all,
+                            onclick: move |()| act.call(Action::StopDownloads),
                         }
                     },
+                    // As large as the ring before it, which it follows.
                     RowEnd::Working => rsx! {
-                        span { class: "-mr-1.5 w-11 h-11 shrink-0 inline-flex items-center justify-center text-beet-accent-text",
-                            IconLoader { size: 20 }
+                        span { class: "h-[44px] shrink-0 inline-flex items-center",
+                            Ring { percent: 25, class: "stroke-beet-accent-text", turning: true }
                         }
                     },
                     RowEnd::InLibrary => rsx! { InLibrary {} },
@@ -463,11 +529,11 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers) -> Element {
                     },
                 }
                 if !menu.is_empty() {
-                    RowMenu { title: row.title.clone(), actions: menu, on_action: act }
+                    RowMenu { title: row.title.clone(), actions: menu, stopping: stops_all, on_action: act }
                 }
             }
             {below}
-            PickerNotice { notice }
+            PickerNotice { text: notice().or(not_stopped) }
             if is_open {
                 if let (Some(_), Some(choices)) = (&row.import, draft.choices()) {
                     match handlers.matches {
@@ -480,14 +546,14 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers) -> Element {
                     {show.call(row.key.clone())}
                 }
             }
-            if songs_open() {
-                ul { class: "mt-3.5 -mx-3.5 -mb-3.5 px-4 py-1 border-t border-beet-border-subtle",
+            if songs_open {
+                ul { class: "mt-[14px] -mb-[14px] {songs_margins} py-[4px] border-t border-beet-border-subtle",
                     for song in row.songs.iter().cloned() {
                         Song {
                             key: "{song.item}",
+                            stopping: is_stopping(&song.item),
                             song,
-                            stopping: stopping(),
-                            on_stop: move |item| stop.call(vec![item]),
+                            on_stop: on_stop_song,
                         }
                     }
                 }
@@ -516,7 +582,7 @@ fn MainButton(
             class: format!(
                 "{} font-semibold {} {}",
                 button_classes(variant, ButtonSize::Lg, ButtonShape::Pill),
-                if wide { "shrink-0 min-w-[168px]" } else { "mt-3.5 w-full" },
+                if wide { "shrink-0 min-w-[168px]" } else { "mt-[14px] w-full" },
                 if busy { "cursor-wait" } else { "" },
             ),
             aria_expanded: expanded,
@@ -539,19 +605,46 @@ fn MainButton(
     }
 }
 
-/// How much is downloaded, around the cross that stops it.
+/// 36 px across, with this much of it drawn.
+#[component]
+fn Ring(percent: u8, class: &'static str, #[props(default)] turning: bool) -> Element {
+    rsx! {
+        svg {
+            width: "36",
+            height: "36",
+            view_box: "0 0 36 36",
+            fill: "none",
+            stroke_width: "2.5",
+            "aria-hidden": "true",
+            class: if turning { "animate-spin motion-reduce:animate-none" } else { "absolute -rotate-90" },
+            circle { class: "stroke-beet-surface-highest", cx: "18", cy: "18", r: "16.75" }
+            if percent > 0 {
+                circle {
+                    class: "{class} transition-[stroke-dasharray] duration-300 motion-reduce:transition-none",
+                    cx: "18",
+                    cy: "18",
+                    r: "16.75",
+                    path_length: "100",
+                    stroke_dasharray: "{percent} 100",
+                    stroke_linecap: "round",
+                }
+            }
+        }
+    }
+}
+
+/// How much is downloaded, around the cross that stops it. The target reaches over the ring.
 #[component]
 fn StopButton(
     percent: u8,
     #[props(into)] label: String,
-    #[props(default)] class: &'static str,
     busy: bool,
     onclick: EventHandler,
 ) -> Element {
     rsx! {
         button {
             r#type: "button",
-            class: "group/stop relative w-11 h-11 shrink-0 rounded-full inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-crimson-text transition-colors cursor-pointer aria-disabled:cursor-wait {class}",
+            class: "relative -mx-[4px] w-[44px] h-[44px] shrink-0 rounded-full inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-crimson-text transition-colors cursor-pointer aria-disabled:cursor-wait",
             title: "{label}",
             aria_label: "{label}",
             aria_disabled: busy,
@@ -560,27 +653,7 @@ fn StopButton(
                     onclick.call(());
                 }
             },
-            svg {
-                width: "35",
-                height: "35",
-                view_box: "0 0 35 35",
-                fill: "none",
-                stroke_width: "2.5",
-                "aria-hidden": "true",
-                class: "absolute -rotate-90",
-                circle { class: "stroke-beet-surface-highest", cx: "17.5", cy: "17.5", r: "16.25" }
-                if percent > 0 {
-                    circle {
-                        class: "stroke-beet-leaf-solid transition-[stroke-dasharray] duration-300 motion-reduce:transition-none",
-                        cx: "17.5",
-                        cy: "17.5",
-                        r: "16.25",
-                        path_length: "100",
-                        stroke_dasharray: "{percent} 100",
-                        stroke_linecap: "round",
-                    }
-                }
-            }
+            Ring { percent, class: "stroke-beet-leaf-solid" }
             IconX { size: 14 }
         }
     }
@@ -594,8 +667,9 @@ fn InLibrary() -> Element {
     rsx! {
         span {
             title: label,
-            class: "shrink-[999] min-w-4 h-5 overflow-hidden flex flex-wrap justify-end gap-x-1.5 text-[13px] leading-5 text-beet-leaf-text",
-            span { class: "h-5 inline-flex items-center", IconCheck { size: 16 } }
+            class: "shrink-[999] min-w-[14px] h-[20px] overflow-hidden flex flex-wrap justify-end gap-x-[8px] text-[13px] leading-[20px] text-beet-leaf-text",
+            // The check ends 2 px inside its icon.
+            span { class: "-mr-[2px] h-[20px] inline-flex items-center", IconCheck { size: 16 } }
             span { class: "whitespace-nowrap", "{label}" }
         }
     }
@@ -616,7 +690,7 @@ fn Song(song: SongRow, stopping: bool, on_stop: EventHandler<String>) -> Element
     };
     let SongRow { item, title, .. } = song;
     rsx! {
-        li { class: "flex items-center justify-between gap-3 min-h-[52px]",
+        li { class: "flex items-center justify-between gap-[12px] min-h-[52px]",
             span { class: "grow shrink basis-32 min-w-0 text-[14px] leading-snug text-beet-text-primary [overflow-wrap:anywhere]",
                 "{title}"
             }
@@ -629,7 +703,6 @@ fn Song(song: SongRow, stopping: bool, on_stop: EventHandler<String>) -> Element
                 StopButton {
                     percent,
                     label: "{t.downloads_cancel_download()}: {title}",
-                    class: "-ml-1.5 -mr-2",
                     busy: stopping,
                     onclick: move |()| on_stop.call(item.clone()),
                 }
@@ -642,6 +715,8 @@ fn Song(song: SongRow, stopping: bool, on_stop: EventHandler<String>) -> Element
 fn RowMenu(
     title: String,
     actions: Vec<TransferAction>,
+    /// The server was asked to stop all it can already.
+    stopping: bool,
     on_action: Callback<TransferAction>,
 ) -> Element {
     let t = use_i18n();
@@ -658,17 +733,21 @@ fn RowMenu(
     others.retain(|action| *action != TransferAction::Discard);
     let has_discard = others.len() < all;
     rsx! {
-        div { class: "relative shrink-0 -mr-1.5",
+        // The dots, not their target, end where the text of other rows does. The target ends with
+        // the card, so the dots sit 1 px off its middle.
+        div { class: "relative shrink-0 -ml-[12px] -mr-[14px]",
             button {
                 r#type: "button",
                 aria_haspopup: "menu",
                 aria_expanded: open(),
                 aria_label: "{name}",
                 title: "{name}",
-                class: "w-11 h-11 rounded-full inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high aria-expanded:bg-beet-surface-highest aria-expanded:text-beet-text-primary transition-colors cursor-pointer",
+                class: "group/dots w-[44px] h-[44px] pl-[2px] rounded-full inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary aria-expanded:text-beet-text-primary transition-colors cursor-pointer",
                 onmounted: move |e| trigger.set(Some(MenuTriggerRef(e.data()))),
                 onclick: move |_| open.toggle(),
-                IconMoreHorizontal { size: 18 }
+                span { class: "w-[32px] h-[32px] rounded-full inline-flex items-center justify-center group-hover/dots:bg-beet-surface-high group-aria-expanded/dots:bg-beet-surface-highest transition-colors",
+                    IconMoreHorizontal { size: 18 }
+                }
             }
             if open() {
                 StudioMenu {
@@ -677,11 +756,16 @@ fn RowMenu(
                     trigger_el: trigger(),
                     on_close: move |_| open.set(false),
                     for action in others.iter().copied() {
-                        MenuItem { key: "{action:?}", action, on_pick }
+                        MenuItem {
+                            key: "{action:?}",
+                            action,
+                            disabled: stopping && action == TransferAction::StopDownloads,
+                            on_pick,
+                        }
                     }
                     if has_discard {
                         if !others.is_empty() {
-                            div { role: "separator", class: "my-1.5 border-t border-beet-border-default" }
+                            div { role: "separator", class: "my-[6px] border-t border-beet-border-default" }
                         }
                         MenuItem { action: TransferAction::Discard, on_pick }
                     }
@@ -692,7 +776,11 @@ fn RowMenu(
 }
 
 #[component]
-fn MenuItem(action: TransferAction, on_pick: EventHandler<TransferAction>) -> Element {
+fn MenuItem(
+    action: TransferAction,
+    #[props(default)] disabled: bool,
+    on_pick: EventHandler<TransferAction>,
+) -> Element {
     let t = use_i18n();
     let (icon_tone, text_tone) = match action {
         TransferAction::Discard => ("text-beet-crimson-text", "text-beet-crimson-text"),
@@ -702,11 +790,12 @@ fn MenuItem(action: TransferAction, on_pick: EventHandler<TransferAction>) -> El
         button {
             r#type: "button",
             role: "menuitem",
-            class: "w-full min-h-11 flex items-start gap-3 px-2.5 py-2.5 rounded-[8px] text-left hover:bg-beet-surface-highest focus:bg-beet-surface-highest transition-colors cursor-pointer",
+            disabled,
+            class: "w-full min-h-[44px] flex items-start gap-[12px] p-[10px] rounded-[8px] text-left hover:bg-beet-surface-highest focus:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-wait",
             onclick: move |_| on_pick.call(action),
-            span { class: "h-5 inline-flex items-center shrink-0 {icon_tone}", {action_icon(action)} }
+            span { class: "h-[20px] inline-flex items-center shrink-0 {icon_tone}", {action_icon(action)} }
             span { class: "min-w-0 flex-1",
-                span { class: "block text-[14px] font-medium leading-5 {text_tone}", "{action_label(t, action)}" }
+                span { class: "block text-[14px] font-medium leading-[20px] {text_tone}", "{action_label(t, action)}" }
                 if let Some(hint) = action_hint(t, action) {
                     span { class: "block text-[12px] leading-[1.45] text-beet-text-secondary", "{hint}" }
                 }
@@ -723,10 +812,15 @@ mod tests {
     use shared::download::{DownloadProgress, DownloadState as State, MatchKind};
     use shared::transfers::transfer_cards;
     use soulbeet_i18n::Locale;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
+    use std::task::{Poll, Waker};
 
     thread_local! {
         static ASKED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        static ROWS: RefCell<Option<Signal<Vec<DownloadProgress>>>> = const { RefCell::new(None) };
+        /// How many stops the server still answers, and who waits for the next answer.
+        static ANSWERS: Cell<usize> = const { Cell::new(0) };
+        static WAITS: RefCell<Option<Waker>> = const { RefCell::new(None) };
         static CHOICES: RefCell<Option<Result<MatchChoices, String>>> =
             const { RefCell::new(None) };
     }
@@ -739,9 +833,38 @@ mod tests {
         ASKED.with(|asked| std::mem::take(&mut *asked.borrow_mut()))
     }
 
+    /// Lets the server answer the next stop.
+    fn answer(dom: &mut VirtualDom) {
+        ANSWERS.set(ANSWERS.get() + 1);
+        if let Some(waits) = WAITS.take() {
+            waits.wake();
+        }
+        crate::settle_and_find(dom, "click");
+    }
+
+    async fn answered() {
+        std::future::poll_fn(|cx| {
+            if ANSWERS.get() == 0 {
+                WAITS.replace(Some(cx.waker().clone()));
+                return Poll::Pending;
+            }
+            ANSWERS.set(ANSWERS.get() - 1);
+            Poll::Ready(())
+        })
+        .await
+    }
+
+    /// The downloads change while the list is shown.
+    fn change(dom: &mut VirtualDom, rows: Vec<DownloadProgress>) {
+        let mut shown = ROWS.with(|rows| rows.borrow().unwrap());
+        dom.in_scope(ScopeId::ROOT, || shown.set(rows));
+        crate::settle_and_find(dom, "click");
+    }
+
     /// The list of these downloads, whose handlers write down what they are asked.
     fn list(rows: Vec<DownloadProgress>) -> VirtualDom {
         asked();
+        ANSWERS.set(0);
         VirtualDom::new_with_props(
             |rows: Vec<DownloadProgress>| {
                 let handlers = ListHandlers {
@@ -749,8 +872,13 @@ mod tests {
                         ask(format!("{action:?} {key}"));
                     }),
                     stop: Some(use_callback(|items: Vec<String>| {
-                        ask(format!("stop {}", items.join(" + ")));
-                        Box::pin(async { Err("The source is busy.".to_string()) })
+                        Box::pin(async move {
+                            for item in items {
+                                ask(format!("stop {item}"));
+                                answered().await;
+                            }
+                            Err("The source is busy.".to_string())
+                        })
                             as Pin<Box<dyn Future<Output = Result<(), String>>>>
                     })),
                     load_choices: use_callback(|item: String| {
@@ -775,7 +903,9 @@ mod tests {
                 let options = RowOptions {
                     retry_and_details: true,
                 };
-                let rows: Vec<ListRow> = (transfer_cards(&rows).iter())
+                let shown = use_signal(|| rows);
+                use_hook(|| ROWS.set(Some(shown)));
+                let rows: Vec<ListRow> = (transfer_cards(&*shown.read()).iter())
                     .map(|card| transfer_row(Translator(Locale::En), card, options))
                     .collect();
                 rsx! {
@@ -985,10 +1115,15 @@ mod tests {
             "{page}"
         );
         crate::click(&mut dom, ring);
+        answer(&mut dom);
         assert_eq!(
             asked(),
-            ["stop Night Garden/01 Cold Frame.flac + Night Garden/02 Moth Lantern.flac"]
+            [
+                "stop Night Garden/01 Cold Frame.flac",
+                "stop Night Garden/02 Moth Lantern.flac"
+            ]
         );
+        answer(&mut dom);
         // A refusal is told on the row.
         assert!(html(&dom).contains("The source is busy."));
 
@@ -1008,6 +1143,50 @@ mod tests {
         assert_eq!(songs.len(), 2, "{page}");
         crate::click(&mut dom, songs[1]);
         assert_eq!(asked(), ["stop Night Garden/02 Moth Lantern.flac"]);
+    }
+
+    #[test]
+    fn an_album_with_a_failed_song_says_what_still_downloads_and_can_be_stopped() {
+        let (mut dom, clicks) = waiting(vec![
+            track(
+                "Night Garden/01 Cold Frame.flac",
+                State::Failed("timed out".into()),
+            ),
+            track("Night Garden/02 Moth Lantern.flac", State::InProgress),
+            track("Night Garden/03 Greenhouse Radio.flac", State::Queued),
+        ]);
+        let page = html(&dom);
+        assert!(
+            page.contains(">The download did not finish · 2 still downloading<"),
+            "{page}"
+        );
+        crate::click(&mut dom, clicks[1]);
+        let page = html(&dom);
+        assert!(page.contains(">Cancel album downloads<"), "{page}");
+    }
+
+    #[test]
+    fn a_stop_goes_on_while_its_album_moves_to_another_section() {
+        let album = |first: State| {
+            vec![
+                track("Night Garden/01 Cold Frame.flac", first),
+                track("Night Garden/02 Moth Lantern.flac", State::InProgress),
+                track("Night Garden/03 Greenhouse Radio.flac", State::Queued),
+            ]
+        };
+        let mut dom = list(album(State::InProgress));
+        let ring = crate::listeners(&mut dom, "click")[0];
+        crate::click(&mut dom, ring);
+        assert_eq!(asked(), ["stop Night Garden/01 Cold Frame.flac"]);
+        change(&mut dom, album(State::Failed("timed out".into())));
+        assert!(html(&dom).contains(">Failed</h3>"));
+        for next in ["02 Moth Lantern", "03 Greenhouse Radio"] {
+            answer(&mut dom);
+            assert_eq!(asked(), [format!("stop Night Garden/{next}.flac")]);
+        }
+        answer(&mut dom);
+        let page = html(&dom);
+        assert!(page.contains("The source is busy."), "{page}");
     }
 
     #[test]

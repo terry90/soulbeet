@@ -16,6 +16,7 @@ import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiMatchKind
+import org.soulbeet.core.FfiTransferRefusal
 import org.soulbeet.corebindings.CoreClient
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -23,6 +24,17 @@ class TransferImportControllerTest {
     private val kept = "Hollow Pines/Night Garden/01.flac"
     private val other = "Low Water.flac"
     private val choices = FfiMatchChoices(FfiMatchKind.ALBUM, emptyList(), missingTags = false)
+
+    private val reasons = mapOf(
+        R.string.downloads_refused_moved_on to "moved on",
+        R.string.downloads_refused_files_gone to "files gone",
+        R.string.downloads_refused_match to "no fit",
+        R.string.downloads_refused_link to "wrong link",
+        R.string.downloads_refused_input to "check it",
+        R.string.errors_server_unreachable to "offline",
+        R.string.errors_session_expired to "signed out",
+        R.string.errors_try_again to "again",
+    )
 
     private inner class Harness(scope: TestScope) {
         val asked = mutableListOf<String>()
@@ -46,7 +58,7 @@ class TransferImportControllerTest {
             readState = { state.value },
             updateState = { transform -> state.update(transform) },
             coreProvider = { core },
-            text = { if (it == R.string.errors_server_unreachable) "offline" else "again" },
+            text = { reasons.getValue(it) },
             onRefused = { refused += it },
             ioDispatcher = StandardTestDispatcher(scope.testScheduler),
         )
@@ -75,7 +87,14 @@ class TransferImportControllerTest {
     @Test
     fun aRefusalIsReadOnTheCardInPlainWords() = runTest {
         for ((error, reason) in listOf(
-            FfiException.ServerHttp(409u, "The kept files are gone") to "The kept files are gone",
+            FfiException.TransferRefused(FfiTransferRefusal.MOVED_ON) to "moved on",
+            FfiException.TransferRefused(FfiTransferRefusal.FILES_GONE) to "files gone",
+            FfiException.TransferRefused(FfiTransferRefusal.MATCH_UNUSABLE) to "no fit",
+            FfiException.TransferRefused(FfiTransferRefusal.LINK_UNUSABLE) to "wrong link",
+            FfiException.TransferRefused(FfiTransferRefusal.INPUT_UNUSABLE) to "check it",
+            FfiException.TransferRefused(FfiTransferRefusal.OTHER) to "again",
+            FfiException.ServerHttp(401u, "Unauthorized") to "signed out",
+            FfiException.ServerHttp(403u, "<html>Forbidden</html>") to "again",
             FfiException.ServerHttp(500u, "panic at main.rs") to "again",
             FfiException.Http("connection reset") to "offline",
         )) {
@@ -101,9 +120,9 @@ class TransferImportControllerTest {
         h.controller.import(kept, FfiImportChoice.AsIs)
         advanceUntilIdle()
         h.controller.findMatches(other)
-        late.completeExceptionally(FfiException.ServerHttp(409u, "Someone else imports it"))
+        late.completeExceptionally(FfiException.TransferRefused(FfiTransferRefusal.MOVED_ON))
         advanceUntilIdle()
-        assertEquals(listOf("Someone else imports it"), h.refused)
+        assertEquals(listOf("moved on"), h.refused)
         assertEquals(MatchPickerUiState(other, choices = choices), h.picker)
     }
 }

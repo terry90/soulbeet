@@ -40,6 +40,9 @@ pub enum CoreError {
     #[error("server returned HTTP {status}: {body}")]
     ServerHttp { status: u16, body: String },
 
+    #[error("the server refused: {0:?}")]
+    TransferRefused(shared::transfers::TransferRefusal),
+
     #[error("invalid input: {0}")]
     InvalidInput(String),
 }

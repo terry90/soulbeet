@@ -1072,6 +1072,11 @@
     <string name="downloads_queued_at_source">В очереди у источника</string>
     <string name="downloads_queued_pos">В очереди #%1$s</string>
     <string name="downloads_queued_pos_source">В очереди #%1$s у источника</string>
+    <string name="downloads_refused_files_gone">Скачанные файлы удалены или изменены. Скачайте музыку заново.</string>
+    <string name="downloads_refused_input">Проверьте введенные данные и повторите попытку.</string>
+    <string name="downloads_refused_link">Эта ссылка не подходит. Для трека нужна запись MusicBrainz, для альбома нужен релиз.</string>
+    <string name="downloads_refused_match">Этот релиз не подходит. Выберите другое совпадение.</string>
+    <string name="downloads_refused_moved_on">Возможно, загрузка уже завершена или обработана на другом устройстве.</string>
     <string name="downloads_state_cancelled">Отменено</string>
     <string name="downloads_state_completed">Завершено</string>
     <string name="downloads_state_failed">Ошибка</string>
@@ -1081,7 +1086,9 @@
     <string name="downloads_state_queued">В очереди</string>
     <string name="downloads_state_waiting">Ожидание</string>
     <string name="downloads_state_waiting_ahead">Ожидание медиатеки (%1$s впереди)</string>
+    <string name="downloads_still_downloading">Еще загружается: %1$d</string>
     <string name="errors_server_unreachable">Не удалось подключиться к серверу. Проверьте соединение.</string>
+    <string name="errors_session_expired">Сессия истекла. Войдите снова.</string>
     <string name="errors_try_again">Что-то пошло не так. Попробуйте ещё раз.</string>
     <plurals name="guard_album_protected_body">
         <item quantity="one">Альбом останется в медиатеке. Вы уберёте из избранного %1$d трек и поставите ему 1 звезду.</item>

@@ -35,7 +35,8 @@
   "errors.session_expired": {
     "slot": "error_banner",
     "max_chars": 72,
-    "context": "Banner shown when the user's session returns HTTP 401"
+    "context": "Banner shown when the user's session returns HTTP 401",
+    "android": "app"
   },
   "errors.try_again": {
     "android": "app"

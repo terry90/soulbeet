@@ -394,19 +394,19 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                 PickerBody { draft, choices, busy, on_choose, notice }
             }
         }
-        PickerNotice { notice }
+        PickerNotice { text: notice() }
     }
 }
 
 /// Why the last load or import failed. It is there before it has text, so it is read out.
 #[component]
-pub(super) fn PickerNotice(notice: Signal<Option<String>>) -> Element {
+pub(super) fn PickerNotice(text: Option<String>) -> Element {
     rsx! {
         p {
-            class: if notice.read().is_some() { "mt-2 text-[13px] text-beet-crimson-text break-words" } else { "sr-only" },
+            class: if text.is_some() { "mt-[8px] text-[13px] text-beet-crimson-text break-words" } else { "sr-only" },
             role: "status",
             aria_live: "polite",
-            if let Some(text) = notice() { "{text}" }
+            if let Some(text) = &text { "{text}" }
         }
     }
 }

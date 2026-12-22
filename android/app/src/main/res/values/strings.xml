@@ -1024,6 +1024,11 @@
     <string name="downloads_queued_at_source">Queued at source</string>
     <string name="downloads_queued_pos">Queued #%1$s</string>
     <string name="downloads_queued_pos_source">Queued #%1$s at source</string>
+    <string name="downloads_refused_files_gone">The downloaded files are gone or have changed. Download the music again.</string>
+    <string name="downloads_refused_input">Check what you entered and try again.</string>
+    <string name="downloads_refused_link">That link does not fit. A track needs a MusicBrainz recording, an album a release.</string>
+    <string name="downloads_refused_match">That release does not fit. Choose another match.</string>
+    <string name="downloads_refused_moved_on">This download may already be finished, or handled on another device.</string>
     <string name="downloads_state_cancelled">Cancelled</string>
     <string name="downloads_state_completed">Completed</string>
     <string name="downloads_state_failed">Failed</string>
@@ -1033,7 +1038,9 @@
     <string name="downloads_state_queued">Queued</string>
     <string name="downloads_state_waiting">Waiting</string>
     <string name="downloads_state_waiting_ahead">Waiting for library (%1$s ahead)</string>
+    <string name="downloads_still_downloading">%1$d still downloading</string>
     <string name="errors_server_unreachable">Could not reach the server. Check your connection.</string>
+    <string name="errors_session_expired">Session expired. Please log in again.</string>
     <string name="errors_try_again">Something went wrong. Try again.</string>
     <plurals name="guard_album_protected_body">
         <item quantity="one">The album stays in the library. You’ll remove %1$d song from your favorites and rate it 1 star.</item>

@@ -541,6 +541,7 @@ class AcquireAndSyncLifecycleTest {
             keptItem = null,
             canImport = false,
             removable = emptyList(),
+            stillDownloading = 0u,
         )
         val state = AppUiState(
             albums = listOf(localAlbum),
@@ -867,6 +868,7 @@ class AcquireAndSyncLifecycleTest {
                     keptItem = null,
                     canImport = false,
                     removable = emptyList(),
+                    stillDownloading = 0u,
                 ),
                 FfiTransferGroup(
                     groupId = "g-cancel",
@@ -884,6 +886,7 @@ class AcquireAndSyncLifecycleTest {
                     keptItem = null,
                     canImport = false,
                     removable = emptyList(),
+                    stillDownloading = 0u,
                 ),
                 FfiTransferGroup(
                     groupId = "g-match",
@@ -901,6 +904,7 @@ class AcquireAndSyncLifecycleTest {
                     keptItem = "alb-3",
                     canImport = true,
                     removable = emptyList(),
+                    stillDownloading = 0u,
                 ),
             ),
             history = listOf("job-cancel", cancelAlbumItem.item),
