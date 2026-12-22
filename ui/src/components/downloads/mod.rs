@@ -20,6 +20,7 @@ mod diagnostics;
 mod discard;
 mod list;
 mod picker;
+mod presses;
 mod rows;
 pub use details::{DetailsDialog, LiveDetails, RowDetails, SourceFile};
 pub use diagnostics::{DiagnosticsLoader, JobDiagnosticsPanel};

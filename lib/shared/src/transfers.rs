@@ -306,6 +306,17 @@ impl LooksSeen {
     }
 }
 
+/// The entries of an open menu: those it was opened with, in their places, each with whether it is
+/// `offered` still.
+pub fn open_menu(
+    opened: &[TransferAction],
+    offered: &[TransferAction],
+) -> Vec<(TransferAction, bool)> {
+    (opened.iter())
+        .map(|action| (*action, offered.contains(action)))
+        .collect()
+}
+
 /// The section a row is in by itself.
 fn section(row: &DownloadProgress) -> TransferSection {
     if row.is_missed() {

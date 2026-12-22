@@ -10,12 +10,13 @@ use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use shared::download::{ImportChoice, MatchChoices};
 use shared::transfers::{
-    CheckOffer, LookEnd, LooksSeen, SongStatus, TransferAction, TransferSection,
+    open_menu, CheckOffer, LookEnd, LooksSeen, SongStatus, TransferAction, TransferSection,
 };
 use soulbeet_i18n::{use_i18n, Translator};
 
 use super::focus;
 use super::picker::{use_picker_draft, ChoicesLoader, PickerBody, PickerNotice};
+use super::presses::{use_held, Held, Spot, HELD};
 use super::rows::{ImportTarget, ListRow, RowEnd, SongRow};
 use crate::{
     button_classes, restore_focus_to_trigger, ButtonShape, ButtonSize, ButtonVariant,
@@ -255,6 +256,7 @@ pub fn TransferList(
     #[props(default)]
     empty: Option<Element>,
 ) -> Element {
+    let t = use_i18n();
     // The width of the list itself decides: the drawer is narrow on a wide screen.
     let mut wide = use_signal(|| None::<bool>);
     // The buttons that take rows off the list go with them.
@@ -291,6 +293,15 @@ pub fn TransferList(
     } else {
         looks.set(LooksSeen::default());
     }
+    rows.sort_by_key(|row| row.section);
+    let held = use_held(&rows, &shared.open.read(), |row, song| {
+        let refused = REFUSED.read();
+        let told = RowTold::of(t, row, &refused);
+        match song {
+            Some(song) => told.of_song(song, &refused).is_some(),
+            None => told.refusal.is_some() || told.under_button().is_some(),
+        }
+    });
     // A download that starts over starts without the reasons of the last one.
     use_effect(use_reactive((&rows,), move |(rows,)| {
         let is_over = |key: &String, refusal: &Refusal| !refusal.asked.is_offered_by(key, &rows);
@@ -300,7 +311,6 @@ pub fn TransferList(
                 .retain(|key, refusal| !is_over(key, refusal));
         }
     }));
-    rows.sort_by_key(|row| row.section);
     let sections: Vec<Vec<ListRow>> = (rows.chunk_by(|a, b| a.section == b.section))
         .map(<[ListRow]>::to_vec)
         .collect();
@@ -335,6 +345,7 @@ pub fn TransferList(
                     nested,
                     handlers,
                     shared,
+                    held: held.clone(),
                     on_clear: move |()| {
                         on_clear.call(());
                         focus(list.peek().clone());
@@ -354,11 +365,13 @@ fn Section(
     nested: bool,
     handlers: ListHandlers,
     shared: Shared,
+    held: Held,
     on_clear: EventHandler,
     clearing: bool,
 ) -> Element {
     let t = use_i18n();
     let section = rows[0].section;
+    let is_held = held.has(Spot::Heading(section));
     let title = section_title(t, section);
     let hint = match section {
         TransferSection::NeedsSource => Some(t.downloads_needs_source_hint().to_string()),
@@ -403,7 +416,10 @@ fn Section(
             "data-testid": "transfers-{section_id(section)}",
             class: "space-y-[12px]",
             div { class: "space-y-[7px]",
-                div { class: "flex items-center justify-between gap-[12px]",
+                div {
+                    class: "flex items-center justify-between gap-[12px]",
+                    class: if is_held { "{HELD}" },
+                    onmousedown: move |e| keep_focus(is_held, e),
                     div { class: "flex items-center gap-[8px] min-w-0",
                         match section {
                             TransferSection::NeedsSource
@@ -457,6 +473,7 @@ fn Section(
                             wide,
                             handlers,
                             shared,
+                            held: held.clone(),
                         }
                     }
                 }
@@ -465,8 +482,15 @@ fn Section(
     }
 }
 
+/// A press that does not count leaves the keyboard focus where it is.
+fn keep_focus(is_held: bool, press: Event<MouseData>) {
+    if is_held {
+        press.prevent_default();
+    }
+}
+
 #[component]
-fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Element {
+fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: Held) -> Element {
     use TransferAction as Action;
     let t = use_i18n();
     // The matches, or the sources, are open inside the card.
@@ -624,26 +648,10 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
             }
         }
     });
-    let refusal = (REFUSED.read().get(&row.key))
-        .filter(|refusal| refusal.asked.is_offered(&row))
-        .cloned();
-    // How the last look for the missing songs went stands where it was asked for.
-    let (looked, refusal) = match refusal {
-        Some(Refusal {
-            asked: Asked::Check,
-            reason,
-        }) => (Some(Told::reason(reason)), None),
-        refusal => (None, refusal),
-    };
-    let looked = (row
-        .check
-        .as_ref()
-        .filter(|check| check.offer == CheckOffer::Ready))
-    .and_then(|check| looked.or_else(|| check.ended.map(|end| Told::look(t, end))));
-    let looks_here = row.main == Some(Action::CheckLibrary);
+    let told = RowTold::of(t, &row, &REFUSED.read());
     // Why an import was refused stands beside the buttons that asked for it.
     let choices = draft.choices().filter(|_| is_open && row.import.is_some());
-    let (beside, below) = match refusal {
+    let (beside, below) = match told.refusal.clone() {
         Some(Refusal {
             asked: Asked::Import(_),
             reason,
@@ -756,6 +764,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
         false => ("px-[14px]", "-mx-[14px] px-[14px]"),
     };
     let (mut focused, stands) = (shared.focused, place(&row));
+    let is_held = held.has(Spot::Row(row.key.clone()));
     rsx! {
         div {
             role: "group",
@@ -763,6 +772,8 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
             "data-testid": "transfer-row",
             "data-focus-row": "",
             class: "py-[14px] {margins}",
+            class: if is_held { "{HELD}" },
+            onmousedown: move |e| keep_focus(is_held, e),
             onfocusin: move |_| focused.set(Some(stands.clone())),
             onfocusout: move |_| focused.set(None),
             div { class: "flex items-center gap-x-[12px] {line}",
@@ -824,21 +835,19 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
                         span { class: "shrink-0 text-[13px] text-beet-text-secondary", "{label}" }
                     },
                 }
-                if !menu.is_empty() {
-                    RowMenu {
-                        title: row.title.clone(),
-                        actions: menu,
-                        held: if stops_all { vec![Action::StopDownloads] } else { vec![] },
-                        on_action: act,
-                    }
+                RowMenu {
+                    title: row.title.clone(),
+                    actions: menu,
+                    held: if stops_all { vec![Action::StopDownloads] } else { vec![] },
+                    on_action: act,
                 }
             }
             div { class: if wide { "pl-[56px]" } else { "" },
                 PickerNotice { text: below }
-                if looks_here {
+                if told.looks_here {
                     PickerNotice {
-                        quiet: looked.as_ref().is_some_and(|told| told.quiet),
-                        text: looked.as_ref().map(|told| told.text.clone()),
+                        quiet: told.under_button().is_some_and(|told| told.quiet),
+                        text: told.under_button().map(|told| told.text.clone()),
                     }
                 }
             }
@@ -858,11 +867,8 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
                         Song {
                             key: "{song.item}",
                             stopping: is_stopping(&song.item),
-                            told: match song.status {
-                                SongStatus::NeedsAttention if !looks_here => looked.clone(),
-                                _ => (REFUSED.read().get(&song.key))
-                                    .map(|refusal| Told::reason(refusal.reason.clone())),
-                            },
+                            told: told.of_song(&song, &REFUSED.read()),
+                            is_held: held.has(Spot::Song(song.item.clone())),
                             song,
                             on_stop: move |item| stop.call(vec![item]),
                             on_action: act_on_song,
@@ -1059,10 +1065,55 @@ impl Told {
     }
 }
 
+/// What a card says of what was asked of it last.
+struct RowTold {
+    /// Whether its own button looks for the songs that miss.
+    looks_here: bool,
+    /// How the last look for them went.
+    looked: Option<Told>,
+    /// Why something else was refused.
+    refusal: Option<Refusal>,
+}
+
+impl RowTold {
+    fn of(t: Translator, row: &ListRow, refused: &HashMap<String, Refusal>) -> Self {
+        let refusal = refused.get(&row.key).filter(|r| r.asked.is_offered(row));
+        let (look, refusal) = match refusal.cloned() {
+            Some(refusal) if refusal.asked == Asked::Check => (Some(refusal.reason), None),
+            refusal => (None, refusal),
+        };
+        let check = (row.check.as_ref()).filter(|check| check.offer == CheckOffer::Ready);
+        Self {
+            looks_here: row.main == Some(TransferAction::CheckLibrary),
+            looked: check.and_then(|check| match look {
+                Some(reason) => Some(Told::reason(reason)),
+                None => check.ended.map(|end| Told::look(t, end)),
+            }),
+            refusal,
+        }
+    }
+
+    /// How the look went stands where it was asked for: here, or under each song it is about.
+    fn under_button(&self) -> Option<&Told> {
+        self.looked.as_ref().filter(|_| self.looks_here)
+    }
+
+    fn of_song(&self, song: &SongRow, refused: &HashMap<String, Refusal>) -> Option<Told> {
+        if song.menu.is_empty() {
+            return None;
+        }
+        match song.status {
+            SongStatus::NeedsAttention if !self.looks_here => self.looked.clone(),
+            _ => (refused.get(&song.key)).map(|refusal| Told::reason(refusal.reason.clone())),
+        }
+    }
+}
+
 #[component]
 fn Song(
     song: SongRow,
     stopping: bool,
+    is_held: bool,
     told: Option<Told>,
     on_stop: EventHandler<String>,
     on_action: Callback<(SongRow, TransferAction)>,
@@ -1093,7 +1144,10 @@ fn Song(
     let (own, menu) = (song.clone(), song.menu);
     let SongRow { item, title, .. } = song;
     rsx! {
-        li { class: "flex items-center justify-between gap-[12px] min-h-[52px] py-[4px]",
+        li {
+            class: "flex items-center justify-between gap-[12px] min-h-[52px] py-[4px]",
+            class: if is_held { "{HELD}" },
+            onmousedown: move |e| keep_focus(is_held, e),
             span { class: "grow shrink basis-[128px] min-w-0 [overflow-wrap:anywhere]",
                 span { class: "block text-[14px] leading-snug text-beet-text-primary", "{title}" }
                 if let Some(reason) = song.reason {
@@ -1125,13 +1179,11 @@ fn Song(
                     onclick: move |()| on_stop.call(item.clone()),
                 }
             }
-            if !menu.is_empty() {
-                RowMenu {
-                    title,
-                    actions: menu,
-                    held,
-                    on_action: move |action| on_action.call((own.clone(), action)),
-                }
+            RowMenu {
+                title,
+                actions: menu,
+                held,
+                on_action: move |action| on_action.call((own.clone(), action)),
             }
         }
     }
@@ -1152,6 +1204,7 @@ fn SongNotice(told: Option<Told>) -> Element {
     }
 }
 
+/// Nothing without actions, once it is closed.
 #[component]
 fn RowMenu(
     title: String,
@@ -1161,54 +1214,56 @@ fn RowMenu(
     on_action: Callback<TransferAction>,
 ) -> Element {
     let t = use_i18n();
-    let mut open = use_signal(|| false);
+    // The actions it was opened with.
+    let mut opened = use_signal(|| None::<Vec<TransferAction>>);
     let mut trigger = use_signal(|| None::<MenuTriggerRef>);
     let name = t.track_row_actions_for(&title);
     let on_pick = use_callback(move |action| {
-        open.set(false);
+        opened.set(None);
         restore_focus_to_trigger(trigger());
         on_action.call(action);
     });
-    let mut others = actions;
-    let all = others.len();
-    others.retain(|action| *action != TransferAction::Discard);
-    let has_discard = others.len() < all;
+    let entries = opened.read().as_ref().map(|had| open_menu(had, &actions));
+    if entries.is_none() && actions.is_empty() {
+        return rsx! {};
+    }
+    let is_open = entries.is_some();
     rsx! {
         // It ends on the margin of the card, and so does its menu.
         div { class: "relative shrink-0 -ml-[12px]",
             button {
                 r#type: "button",
                 aria_haspopup: "menu",
-                aria_expanded: open(),
+                aria_expanded: is_open,
                 aria_label: "{name}",
                 title: "{name}",
                 // The dots, not their target, end where the text of other rows does. The target ends
                 // with the card, so the dots sit 1 px off its middle.
                 class: "group/dots -mr-[14px] w-[44px] h-[44px] pl-[2px] rounded-full inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary aria-expanded:text-beet-text-primary transition-colors cursor-pointer",
                 onmounted: move |e| trigger.set(Some(MenuTriggerRef(e.data()))),
-                onclick: move |_| open.toggle(),
+                onclick: move |_| {
+                    let is_open = opened.peek().is_some();
+                    opened.set((!is_open).then(|| actions.clone()));
+                },
                 span { class: "w-[32px] h-[32px] rounded-full inline-flex items-center justify-center group-hover/dots:bg-beet-surface-high group-aria-expanded/dots:bg-beet-surface-highest transition-colors",
                     IconMoreHorizontal { size: 18 }
                 }
             }
-            if open() {
+            if let Some(entries) = entries {
                 StudioMenu {
                     aria_label: name.clone(),
                     trigger_el: trigger(),
-                    on_close: move |_| open.set(false),
-                    for action in others.iter().copied() {
-                        MenuItem {
-                            key: "{action:?}",
-                            action,
-                            disabled: held.contains(&action),
-                            on_pick,
-                        }
-                    }
-                    if has_discard {
-                        if !others.is_empty() {
+                    on_close: move |_| opened.set(None),
+                    for (nth , (action , is_offered)) in entries.into_iter().enumerate() {
+                        // It is always the last one.
+                        if action == TransferAction::Discard && nth > 0 {
                             div { role: "separator", class: "my-[6px] border-t border-beet-border-default" }
                         }
-                        MenuItem { action: TransferAction::Discard, on_pick }
+                        MenuItem {
+                            action,
+                            off: !is_offered || held.contains(&action),
+                            on_pick,
+                        }
                     }
                 }
             }
@@ -1219,7 +1274,8 @@ fn RowMenu(
 #[component]
 fn MenuItem(
     action: TransferAction,
-    #[props(default)] disabled: bool,
+    /// It keeps its place, and the keyboard focus.
+    off: bool,
     on_pick: EventHandler<TransferAction>,
 ) -> Element {
     let t = use_i18n();
@@ -1231,10 +1287,14 @@ fn MenuItem(
         button {
             r#type: "button",
             role: "menuitem",
-            disabled,
+            aria_disabled: off,
             // A menu of 288 px, or as wide as a menu gets.
-            class: "w-full min-w-[min(274px,calc(18rem-14px))] min-h-[44px] flex items-start gap-[12px] p-[10px] rounded-[8px] text-left hover:bg-beet-surface-highest focus:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-wait",
-            onclick: move |_| on_pick.call(action),
+            class: "w-full min-w-[min(274px,calc(18rem-14px))] min-h-[44px] flex items-start gap-[12px] p-[10px] rounded-[8px] text-left hover:bg-beet-surface-highest focus:bg-beet-surface-highest transition-colors cursor-pointer aria-disabled:opacity-50 aria-disabled:cursor-default",
+            onclick: move |_| {
+                if !off {
+                    on_pick.call(action);
+                }
+            },
             span { class: "h-[20px] inline-flex items-center shrink-0 {icon_tone}", {action_icon(action)} }
             span { class: "min-w-0 flex-1",
                 span { class: "block text-[14px] font-medium leading-[20px] {text_tone}", "{action_label(t, action)}" }
@@ -2119,6 +2179,52 @@ mod tests {
     }
 
     #[test]
+    fn an_open_menu_keeps_its_entries_in_their_places() {
+        let album = |second| {
+            vec![
+                missed_at(track("Night Garden/01 Cold Frame.flac", State::Queued), 5),
+                track("Night Garden/02 Moth Lantern.flac", second),
+            ]
+        };
+        /// Each entry of the open menu, with whether it is off.
+        fn entries(dom: &VirtualDom) -> Vec<(String, bool)> {
+            let page = html(dom);
+            let menu = after(&page, "role=\"menu\"");
+            (menu.split("<button").skip(1))
+                .map(|entry| {
+                    (
+                        texts(entry)[0].to_string(),
+                        entry.contains("aria-disabled=true"),
+                    )
+                })
+                .collect()
+        }
+        let entry = |word: &str, off| (word.to_string(), off);
+        let (mut dom, clicks) = waiting(album(State::InProgress));
+        let items = crate::click_and_find(&mut dom, clicks[1], "click");
+        let opened = [
+            entry("Cancel album downloads", false),
+            entry("Details", false),
+        ];
+        assert_eq!(entries(&dom), opened);
+
+        change(&mut dom, album(State::Failed("offline".into())));
+        let off = [
+            entry("Cancel album downloads", true),
+            entry("Details", false),
+        ];
+        assert_eq!(entries(&dom), off);
+        crate::click(&mut dom, items[2]);
+        assert!(asked().is_empty());
+        crate::click(&mut dom, items[3]);
+        assert_eq!(asked(), ["Details batch:b1"]);
+        // Opened again, it offers what there is now.
+        crate::click(&mut dom, clicks[1]);
+        let now = [entry("Details", false), entry("Remove from list", false)];
+        assert_eq!(entries(&dom), now);
+    }
+
+    #[test]
     fn the_words_at_the_end_of_a_row_go_below_its_name_where_they_have_no_room() {
         let owned = DownloadProgress {
             skip: Some(SkipKind::AlreadyInLibrary),
@@ -2178,6 +2284,92 @@ mod tests {
         let undecided = rows(&[kept(song("a.flac", State::ImportSkipped))]);
         let left = place(&undecided[0]);
         assert_eq!(heading_after(&left, &rows(&[listed(a)])), None);
+    }
+
+    /// What stands in the list, from the top down, that pointer and finger pass over.
+    fn held(dom: &VirtualDom) -> Vec<String> {
+        let page = html(dom);
+        (page.split('<'))
+            .zip(1..)
+            .filter(|(tag, _)| tag.contains("_*]:pointer-events-none"))
+            .map(|(_, nth)| {
+                let inside: Vec<&str> = page.split('<').skip(nth).collect();
+                texts(&format!("<{}", inside.join("<")))[0].to_string()
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn what_moved_cannot_be_pressed_for_half_a_second() {
+        let [a, b] = ["Cinder Psalm.flac", "Glass Meadow.flac"].map(|i| song(i, State::Queued));
+        let loads = |percent| DownloadProgress {
+            percent,
+            ..song("Salt Choir.flac", State::InProgress)
+        };
+        let misses = |row: &DownloadProgress| missed_at(row.clone(), 5);
+        let mut dom = list(vec![misses(&a), misses(&b), loads(10.0)]);
+        let rows = crate::listeners(&mut dom, "mousedown");
+        assert!(held(&dom).is_empty(), "{:?}", held(&dom));
+
+        change(&mut dom, vec![misses(&a), listed(b.clone()), loads(10.0)]);
+        // The song above it did not move.
+        let below = ["In progress", "Salt Choir", "Completed", "Glass Meadow"];
+        assert_eq!(held(&dom), below);
+        // The keyboard focus stays where it is.
+        let pressed: Vec<bool> = rows
+            .iter()
+            .map(|row| crate::press(&mut dom, *row))
+            .collect();
+        assert!(
+            pressed.contains(&true) && pressed.contains(&false),
+            "{pressed:?}"
+        );
+
+        // Progress moves nothing, and a second move does not end the first hold.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        change(&mut dom, vec![misses(&a), listed(b.clone()), loads(40.0)]);
+        assert_eq!(held(&dom), below);
+        change(&mut dom, vec![misses(&a), listed(b.clone())]);
+        assert_eq!(held(&dom), below[2..]);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        crate::settle_and_find(&mut dom, "click");
+        assert_eq!(held(&dom), below[2..]);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        crate::settle_and_find(&mut dom, "click");
+        assert!(held(&dom).is_empty(), "{:?}", held(&dom));
+        change(&mut dom, vec![misses(&a), listed(b)]);
+        assert!(held(&dom).is_empty(), "{:?}", held(&dom));
+    }
+
+    #[tokio::test]
+    async fn a_button_with_another_action_cannot_be_pressed_for_half_a_second() {
+        let broken = song("Ash Window.flac", State::Failed("offline".into()));
+        let mut dom = list(vec![kept(broken.clone())]);
+        dom.rebuild_in_place();
+        assert!(says(&html(&dom), "Try again"));
+        change(&mut dom, vec![broken]);
+        assert!(says(&html(&dom), "Remove from list"), "{}", html(&dom));
+        assert_eq!(held(&dom), ["Ash Window"]);
+    }
+
+    #[tokio::test]
+    async fn the_line_under_a_button_holds_what_it_moves() {
+        let album = |check| {
+            vec![
+                missed(
+                    track("Night Garden/01 Cold Frame.flac", State::Queued),
+                    Some(check),
+                ),
+                track("Night Garden/02 Moth Lantern.flac", State::InProgress),
+                missed_at(song("Paper Lanterns.flac", State::Queued), 5),
+            ]
+        };
+        let (mut dom, _) = waiting(album(LibraryCheck::Missed { at: Some(5) }));
+        change(&mut dom, album(LibraryCheck::Again { last: Some(5) }));
+        change(&mut dom, album(LibraryCheck::Missed { at: Some(9) }));
+        assert!(html(&dom).contains(NOT_THERE), "{}", html(&dom));
+        // The album and its button stand where they stood.
+        assert_eq!(held(&dom), ["Paper Lanterns"]);
     }
 
     #[test]
