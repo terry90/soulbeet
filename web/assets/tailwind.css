@@ -6684,6 +6684,14 @@ input[type="search"]::-webkit-search-decoration, input[type="search"]::-webkit-s
   padding-right: calc(var(--mood-side, 14px) + env(safe-area-inset-right, 0px));
 }
 @media (max-width: 63.99rem) {
+  .beet-mood {
+    margin-top: -100vh;
+    padding-top: 100vh;
+    pointer-events: none;
+  }
+  .beet-mood > * {
+    pointer-events: auto;
+  }
   .beet-mood :is(button, input):not(.beet-mood-bar *) {
     scroll-margin-bottom: 88px;
   }

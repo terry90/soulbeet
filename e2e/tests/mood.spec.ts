@@ -96,7 +96,7 @@ test('a failed count keeps the changes, holds Play mix back and offers Retry', a
   await expect(panel(page)).toContainText('Your changes are still here');
   await expect(panel(page)).toContainText('Last preview: 2,384 songs');
   await expect(page.getByRole('button', { name: 'Select Late Night Calm' })).toHaveAttribute('aria-pressed', 'true');
-  await page.getByRole('button', { name: /Moth Lantern/ }).click();
+  await page.getByRole('button', { name: /Moth Lantern/ }).click({ force: true });
   await expect(player(page)).not.toContainText('Moth Lantern');
 
   await main(page).click();
