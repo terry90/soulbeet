@@ -860,11 +860,17 @@ pub fn apply_check(
     }
 }
 
-/// The server looks for songs again when asked, which the rows an older one sent do not say.
-pub fn allow_checks(panel: &mut std::collections::HashMap<String, DownloadProgress>) {
-    for row in panel.values_mut() {
-        if row.is_missed() && row.library_check.is_none() {
-            row.library_check = Some(LibraryCheck::Missed { at: None });
+/// Notes whether the server looks for songs again when asked, `checks`. It can be another one than
+/// the one that sent the rows.
+pub fn note_checks(panel: &mut std::collections::HashMap<String, DownloadProgress>, checks: bool) {
+    for row in panel.values_mut().filter(|row| row.is_missed()) {
+        match row.library_check {
+            None if checks => row.library_check = Some(LibraryCheck::Missed { at: None }),
+            Some(LibraryCheck::Missed { .. } | LibraryCheck::Again { .. }) if !checks => {
+                row.library_check = None;
+                row.check_sent = false;
+            }
+            _ => {}
         }
     }
 }
@@ -2053,14 +2059,22 @@ mod tests {
     }
 
     #[test]
-    fn a_server_that_was_updated_can_look_for_the_songs_missed_before() {
+    fn only_a_server_that_looks_again_is_asked_for_the_songs_missed_before() {
         let mut rows = panel(vec![
             missed("a", None),
+            missed("b", MISSED),
             missed("gone", Some(LibraryCheck::Gone)),
         ]);
-        allow_checks(&mut rows);
-        assert!(rows["a"].can_check());
+        note_checks(&mut rows, true);
+        assert!(rows["a"].can_check() && rows["b"].can_check());
+        assert_eq!(rows["b"].library_check, MISSED);
         assert!(!rows["gone"].can_check());
+
+        begin_check(&mut rows, &["a".into()]);
+        note_checks(&mut rows, false);
+        assert_eq!(rows["a"], missed("a", None));
+        assert_eq!(rows["b"], missed("b", None));
+        assert!(!rows["a"].can_check());
     }
 
     #[test]

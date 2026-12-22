@@ -11,8 +11,8 @@ use crate::transfer_registry::TransferRegistry;
 use serde::{Deserialize, Serialize};
 use shared::backends::Delivery;
 use shared::download::{
-    DownloadProgress, DownloadQuery, DownloadableGroup, DownloadableItem, JobSlot, MatchChoices,
-    SearchStats,
+    DownloadProgress, DownloadQuery, DownloadableGroup, DownloadableItem, JobSlot, LibraryLook,
+    LibraryLookAnswer, MatchChoices, SearchStats,
 };
 use shared::failure::Failure;
 use shared::recommendation::normalize_for_matching;
@@ -735,6 +735,14 @@ pub enum Transitioned {
     NoOptions,
 }
 
+/// What `look_again` did.
+#[derive(Debug, Default)]
+pub struct LookedAgain {
+    pub answer: LibraryLookAnswer,
+    /// The rows of the songs that wait for Navidrome again because of it.
+    pub moved: Vec<DownloadProgress>,
+}
+
 pub struct NewSearch {
     pub id: String,
     pub user: UserId,
@@ -1009,6 +1017,24 @@ impl Ledger {
         Ok(changed)
     }
 
+    /// The songs of `looks` as they stand. One of `user`'s whose wait for Navidrome failed waits
+    /// again from `now`; nothing else changes, so asking twice is asking once.
+    pub async fn look_again(
+        &self,
+        user: &UserId,
+        looks: Vec<LibraryLook>,
+        now: i64,
+    ) -> Result<LookedAgain, LedgerError> {
+        let user = user.clone();
+        self.write(|reply| Write::LookAgain {
+            user,
+            looks,
+            now,
+            reply,
+        })
+        .await
+    }
+
     /// Records `search` as its user's for SEARCH_KEPT_SECS. A search of the same
     /// id is renewed instead: kept SEARCH_KEPT_SECS from now, its candidates
     /// dropped until it ends again.
@@ -1281,7 +1307,7 @@ pub fn start_server_ledger() {
 mod tests {
     use super::*;
     use crate::server_fns::download::test_support::{group, item};
-    use shared::download::{DownloadProgress, DownloadState, IndexState};
+    use shared::download::{DownloadProgress, DownloadState, IndexState, LibraryCheck};
     use shared::failure::{FailureCode, RetryAdvice, Stage};
 
     async fn ledger() -> (Ledger, SqlitePool, String, String) {
@@ -3557,6 +3583,199 @@ mod tests {
                 }
             )]
         );
+    }
+
+    /// Job `id` of `user`: slot 0 missed by the library, slot 1 still downloading, slot 2 listed.
+    async fn partly_missed(ledger: &Ledger, id: &str, user: &str, folder: &str) {
+        let items = ["a/01.flac", "a/02.flac", "a/03.flac"];
+        let picked = (0..).zip(items.map(|it| item("peer_a", "Carol", it)));
+        ledger
+            .create(
+                NewJob {
+                    picked: picked.collect(),
+                    ..job(id, user, folder, JobState::Queued, None)
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        for slot in [0, 2] {
+            let row = row_of(id, slot, items[slot as usize], DownloadState::Imported, 100);
+            let wait = IndexWait {
+                import: format!("/downloads/{}", items[slot as usize]),
+                library: "/music".into(),
+                items: vec![],
+                since: 10,
+                baseline: None,
+                checked: chrono::DateTime::from_timestamp(30, 0),
+            };
+            ledger.record(JobEvent::ImportDone(Box::new(ImportDone {
+                import: StoredImport {
+                    stamps: None,
+                    sources: vec![wait.import.clone().into()],
+                    files: vec![wait.import.clone().into()],
+                    target: "/music".into(),
+                    album: false,
+                    cleanup_root: None,
+                    choices: None,
+                    choice: DriverChoice::Auto,
+                    duplicates: DuplicateRule::Guarded,
+                    last_run: None,
+                    rows: vec![(row.job.clone().unwrap(), row.clone())],
+                },
+                results: vec![(
+                    row.job.clone().unwrap(),
+                    SlotResult::Imported {
+                        applied: vec![],
+                        untagged: false,
+                        listed: None,
+                        replaced: vec![],
+                        not_replaced: vec![],
+                    },
+                )],
+                rows: vec![row.clone()],
+                next: JobState::Indexing,
+                index: Some(wait),
+            })));
+            let (state, index) = match slot {
+                0 => (
+                    JobState::Failed,
+                    IndexState::Failed(crate::core::index::not_found_after_scan()),
+                ),
+                _ => (JobState::Done, IndexState::Listed),
+            };
+            let row = DownloadProgress {
+                library_check: (slot == 0).then_some(LibraryCheck::Missed { at: Some(20) }),
+                index: Some(index),
+                ..row
+            };
+            ledger.record(JobEvent::Slots {
+                state,
+                rows: vec![row],
+            });
+        }
+        ledger.record(JobEvent::Slots {
+            state: JobState::Downloading,
+            rows: vec![row_of(id, 1, items[1], DownloadState::InProgress, 40)],
+        });
+        ledger.settled().await;
+    }
+
+    fn look(job: &str, item: &str) -> LibraryLook {
+        LibraryLook {
+            job_id: job.into(),
+            item: item.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn looking_again_moves_only_the_missed_songs_of_their_owner_and_only_once() {
+        let (ledger, db, alice, bob) = ledger().await;
+        partly_missed(&ledger, "j1", "alice", &alice).await;
+        partly_missed(&ledger, "j2", "bob", &bob).await;
+        let user = UserId::new("alice");
+        let looks = vec![
+            look("j1", "a/01.flac"),
+            look("j1", "a/02.flac"),
+            look("j1", "a/03.flac"),
+            look("j1", "picked before.flac"),
+            look("j2", "a/01.flac"),
+            look("no such job", "a/01.flac"),
+        ];
+        let count = "SELECT (SELECT COUNT(*) FROM jobs) || ' ' || (SELECT COUNT(*) FROM searches) \
+                     || ' ' || (SELECT COUNT(*) FROM job_attempts)";
+        let before: String = sqlx::query_scalar(count).fetch_one(&db).await.unwrap();
+
+        let looked = ledger.look_again(&user, looks.clone(), 77).await.unwrap();
+        let said = |rows: &[DownloadProgress]| {
+            (rows.iter())
+                .map(|row| (row.item.clone(), row.library_check, row.is_missed()))
+                .collect::<Vec<_>>()
+        };
+        let again = Some(LibraryCheck::Again { last: Some(20) });
+        assert_eq!(said(&looked.moved), [("a/01.flac".into(), again, true)]);
+        let rows = [
+            ("a/01.flac".to_string(), again, true),
+            ("a/02.flac".into(), None, false),
+            ("a/03.flac".into(), None, false),
+        ];
+        assert_eq!(said(&looked.answer.rows), rows);
+        let gone = ["picked before.flac", "a/01.flac", "a/01.flac"];
+        assert_eq!(looked.answer.gone, gone);
+        assert_eq!(
+            store::job_state(&db, "j1").await,
+            Some(JobState::Downloading)
+        );
+
+        // Pressed again, here or on another device, while it is looked for.
+        let changes = *ledger.changes().borrow();
+        let looked = ledger.look_again(&user, looks, 78).await.unwrap();
+        assert!(looked.moved.is_empty());
+        assert_eq!(said(&looked.answer.rows), rows);
+        assert_eq!(*ledger.changes().borrow(), changes);
+
+        let waiting = store::indexing_slots(&db).await.unwrap().slots;
+        let waits: Vec<_> = (waiting.iter())
+            .map(|s| {
+                (
+                    s.slot.job.as_str(),
+                    s.slot.slot,
+                    s.wait.since,
+                    s.wait.checked,
+                )
+            })
+            .collect();
+        assert_eq!(waits, [("j1", 0, 77, None)]);
+        // A list read anew says it too, and the song that still downloads is as it was.
+        let open = store::open_rows(&db, &user).await.unwrap();
+        assert_eq!(said(&open), [rows[0].clone(), rows[1].clone()]);
+        assert_eq!(open[1].transferred, 40);
+        let after: String = sqlx::query_scalar(count).fetch_one(&db).await.unwrap();
+        assert_eq!(after, before);
+    }
+
+    #[tokio::test]
+    async fn a_song_missed_before_an_upgrade_is_looked_for_again() {
+        let (ledger, db, alice, _) = ledger().await;
+        partly_missed(&ledger, "j1", "alice", &alice).await;
+        let user = UserId::new("alice");
+        let set = |change: &'static str| {
+            let db = db.clone();
+            async move {
+                sqlx::query(&format!(
+                    "UPDATE job_tracks SET {change} WHERE job_id = 'j1' AND slot = 0"
+                ))
+                .execute(&db)
+                .await
+                .unwrap();
+            }
+        };
+        let looks = || vec![look("j1", "a/01.flac")];
+        // A row as every version before this one stored it.
+        set("last_row = json_remove(last_row, '$.library_check')").await;
+        let looked = ledger.look_again(&user, looks(), 77).await.unwrap();
+        let again = Some(LibraryCheck::Again { last: None });
+        assert_eq!(looked.moved[0].library_check, again);
+
+        // The runner tells one wait from the next by its time, so no two have the same.
+        set("state = 'failed'").await;
+        ledger.look_again(&user, looks(), 77).await.unwrap();
+        let waiting = store::indexing_slots(&db).await.unwrap().slots;
+        assert_eq!(waiting[0].wait.since, 78);
+
+        // What cannot be waited for again is said to be gone, and nothing is stuck.
+        for lost in [
+            "result = NULL",
+            "index_wait = '{'",
+            "index_wait = NULL",
+            "last_row = '{'",
+        ] {
+            set("state = 'failed'").await;
+            set(lost).await;
+            let looked = ledger.look_again(&user, looks(), 90).await.unwrap();
+            assert!(looked.moved.is_empty(), "{lost}");
+            assert_eq!(looked.answer.gone, ["a/01.flac"], "{lost}");
+        }
     }
 
     #[tokio::test]

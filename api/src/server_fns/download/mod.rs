@@ -2,8 +2,8 @@ use dioxus::fullstack::{WebSocketOptions, Websocket};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use shared::download::{
-    DiscardOutcome, DiscardPreview, DownloadEvent, DownloadableItem, ImportChoice, MatchChoices,
-    QueuedDownload,
+    DiscardOutcome, DiscardPreview, DownloadEvent, DownloadableItem, ImportChoice, LibraryLook,
+    LibraryLookAnswer, MatchChoices, QueuedDownload,
 };
 
 #[cfg(feature = "server")]
@@ -132,7 +132,7 @@ fn hello_frame(user: &UserId) -> DownloadEvent {
         build_id: crate::build_id::BUILD_ID.to_string(),
         server_epoch: crate::events::server_epoch().to_string(),
         revisions: crate::events::current_revisions(user),
-        checks_library: false,
+        checks_library: true,
     }
 }
 
@@ -436,6 +436,16 @@ pub async fn retry_import(item: String, choice: ImportChoice) -> Result<(), Serv
         .map_err(import_refusal_error)
 }
 
+/// Looks in the library again for imported songs it did not list. It only asks Navidrome: nothing
+/// is searched, downloaded or imported, and no file changes.
+#[post("/api/downloads/check-library", auth: AuthSession)]
+pub async fn check_library(looks: Vec<LibraryLook>) -> Result<LibraryLookAnswer, ServerFnError> {
+    let now = chrono::Utc::now().timestamp();
+    crate::core::index::look_again(&crate::ledger::LEDGER, &auth.0.id(), looks, now)
+        .await
+        .map_err(server_error)
+}
+
 /// The matches a skipped row can be imported with.
 #[post("/api/downloads/import-choices", auth: AuthSession)]
 pub async fn import_choices(item: String) -> Result<MatchChoices, ServerFnError> {
@@ -628,7 +638,13 @@ mod tests {
         match frames_for(rx.recv().await, Some(true), Some(true), None, &db, &alice).await {
             Ok(frames) => {
                 assert_eq!(frames.len(), 2);
-                assert!(matches!(frames[0], DownloadEvent::Hello { .. }));
+                assert!(matches!(
+                    frames[0],
+                    DownloadEvent::Hello {
+                        checks_library: true,
+                        ..
+                    }
+                ));
                 match &frames[1] {
                     DownloadEvent::Snapshot(rows) => assert_eq!(
                         rows.iter()

@@ -1107,7 +1107,12 @@ async fn process_progress_row(
     emitted_indexing: &mut bool,
 ) -> Option<AcquireAndPlayStage> {
     let user = user_ctx.id();
-    match (&row.state, &row.index) {
+    // The library is looked at again, so it did not fail yet.
+    let index = match row.is_checking() {
+        true => &Some(IndexState::Waiting),
+        false => &row.index,
+    };
+    match (&row.state, index) {
         (DownloadState::ImportQueued(_) | DownloadState::Importing, _) => {
             if !*emitted_importing {
                 *emitted_importing = true;
@@ -1540,7 +1545,7 @@ mod tests {
     use crate::test_navidrome::{native_song, NavidromeStub};
     use async_trait::async_trait;
     use shared::backends::Switch;
-    use shared::download::{JobSlot, SearchState};
+    use shared::download::{JobSlot, LibraryCheck, SearchState};
     use soulbeet::navidrome::NavidromeClient;
 
     struct StubNavidrome(Option<Arc<NavidromeClient>>);
@@ -1935,6 +1940,14 @@ mod tests {
         indexing_row.index = Some(IndexState::Waiting);
         tx.send(DownloadEvent::Progress(vec![indexing_row]))
             .unwrap();
+
+        // The library did not list it, and its listener asked to look again.
+        let mut again_row = base_row().with_state(DownloadState::Imported);
+        again_row.index = Some(IndexState::Failed(
+            crate::core::index::not_found_after_scan(),
+        ));
+        again_row.library_check = Some(LibraryCheck::Again { last: None });
+        tx.send(DownloadEvent::Progress(vec![again_row])).unwrap();
 
         // 3. Record indexed song in ledger, then emit Listed
         let song_facts = SongFacts {
