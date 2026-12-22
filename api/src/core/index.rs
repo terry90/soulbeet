@@ -56,9 +56,11 @@ pub(crate) async fn look_again(
     looks: Vec<LibraryLook>,
     now: i64,
 ) -> Result<LibraryLookAnswer, LedgerError> {
+    let untold = ledger.untold(looks.iter().map(|look| look.job_id.clone()).collect());
     let looked = ledger.look_again(user, looks, now).await?;
     if !looked.moved.is_empty() {
         send_user_event(user, DownloadEvent::Progress(looked.moved)).await;
+        drop(untold);
         LOOK.notify_one();
     }
     Ok(looked.answer)
@@ -550,6 +552,7 @@ impl Import {
 /// - Listed: rows with index Listed, Settled { Done } with each slot's result listing the songs
 ///   listed() found. Fail(f): rows with index Failed(f), Slots { Failed }. A changed wait:
 ///   Indexing. Rows go out with send_user_event.
+/// - A job whose own rows are still on their way (`Untold`) is left to the next round.
 pub(crate) async fn index_round(
     db: &SqlitePool,
     ledger: &Ledger,
@@ -557,7 +560,10 @@ pub(crate) async fn index_round(
     runner: &mut IndexRunner,
     now: i64,
 ) {
-    let store::Indexing { slots, unreadable } = match store::indexing_slots(db).await {
+    let store::Indexing {
+        mut slots,
+        unreadable,
+    } = match store::indexing_slots(db).await {
         Ok(indexing) => indexing,
         Err(e) => {
             warn!("Could not read the imports waiting for Navidrome: {e}");
@@ -580,6 +586,7 @@ pub(crate) async fn index_round(
     for slot in &slots {
         runner.held_since.entry(slot.slot.clone()).or_insert(now);
     }
+    slots.retain(|held| !ledger.is_untold(&held.slot.job));
     for (user, imports, new) in group(runner, slots) {
         let navi = match navidrome.navidrome_of(&user).await {
             Err(NavidromeLookupError::NotLinked | NavidromeLookupError::NoServer) => {
@@ -1066,6 +1073,8 @@ mod tests {
     use super::*;
     use crate::auth::UserId;
     use crate::core::delete_guard::test_support::{mtime, set_mtime};
+    use crate::import_queue::test_support::{RecordingDeps, StubImporter};
+    use crate::import_queue::{Duplicates, ImportJob, ImportQueue, JobOwner};
     use crate::ledger::{
         store, DuplicateRule, ImportDone, IndexWait, JobEvent, JobKind, JobState, Ledger, NewJob,
         ScanBaseline, SlotResult, StoredImport,
@@ -1081,8 +1090,9 @@ mod tests {
     use shared::transfers::{song_status, SongStatus};
     use soulbeet::navidrome::models::NativeSong;
     use soulbeet::navidrome::ScanStatus;
-    use soulbeet::{DriverChoice, ImportMode, ImportedItem};
+    use soulbeet::{DriverChoice, ImportMode, ImportPlacement, ImportedItem};
     use sqlx::SqlitePool;
+    use std::future::Future;
     use std::path::Path;
     use tokio::sync::broadcast;
 
@@ -2129,16 +2139,17 @@ mod tests {
         assert!(indexes(&mut rx).is_empty());
     }
 
-    /// `indexing`, whose song the library did not list, asked for again by its listener at 2_000.
-    async fn asked_for_again(
+    /// `indexing`, whose song the library did not list, and what its listener asks for then.
+    async fn not_listed(
         library: &Path,
     ) -> (
         Ledger,
         SqlitePool,
         broadcast::Receiver<DownloadEvent>,
         UserId,
+        Vec<LibraryLook>,
     ) {
-        let (ledger, db, mut rx, user) = indexing(imported_in(library)).await;
+        let (ledger, db, rx, user) = indexing(imported_in(library)).await;
         let row = store::indexing_slots(&db)
             .await
             .unwrap()
@@ -2158,6 +2169,19 @@ mod tests {
             job_id: "j1".into(),
             item: "01.mp3".into(),
         }];
+        (ledger, db, rx, user, looks)
+    }
+
+    /// `not_listed`, asked for again by its listener at 2_000.
+    async fn asked_for_again(
+        library: &Path,
+    ) -> (
+        Ledger,
+        SqlitePool,
+        broadcast::Receiver<DownloadEvent>,
+        UserId,
+    ) {
+        let (ledger, db, mut rx, user, looks) = not_listed(library).await;
         let answer = look_again(&ledger, &user, looks, 2_000).await.unwrap();
         assert_eq!(answer.rows.len(), 1);
         let again = LibraryCheck::Again { last: Some(1_700) };
@@ -2566,6 +2590,77 @@ mod tests {
             result_of(&db).await,
             SlotResult::Imported { listed: None, .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn how_the_wait_ends_is_told_after_the_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ledger, db, mut rx, user) = queued_job(1).await;
+        let deps = RecordingDeps::into_ledger(Arc::new(StubImporter::new()), ledger.clone());
+        let nobody = || NavidromeFor(Err(|| NavidromeLookupError::NotLinked));
+        // The loop comes by once the import is stored, before its row is out.
+        let (its_db, its_ledger) = (db.clone(), ledger.clone());
+        deps.set_on_applied(move || {
+            let (db, ledger) = (its_db.clone(), its_ledger.clone());
+            Box::pin(async move {
+                let mut runner = IndexRunner::default();
+                index_round(&db, &ledger, &nobody(), &mut runner, 1_005).await;
+            })
+        });
+        let staged = dir.path().join("downloads/0.mp3");
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        std::fs::write(&staged, b"aaaa").unwrap();
+        let row = DownloadProgress::queued("t-01".into(), "peer_a".into(), "0.mp3".into(), 4)
+            .with_job(slot(0));
+        let import = ImportJob {
+            stamps: None,
+            sources: vec![staged.clone()],
+            files: vec![staged],
+            target: dir.path().join("library"),
+            mode: ImportMode::Singleton,
+            owner: Some(JobOwner {
+                user_id: user.clone(),
+                rows: vec![row],
+            }),
+            snapshot_target: false,
+            cleanup_root: Some(dir.path().join("downloads")),
+            choice: DriverChoice::Auto,
+            choices: None,
+            duplicates: Duplicates::AsConfigured,
+            last_run: None,
+            lock_retries: 0,
+            placement: ImportPlacement::CopyOnly,
+        };
+        let queue = ImportQueue::new(deps.clone());
+        queue.submit(import).await.wait().await;
+        let told = deps.rows_for(&user).pop().unwrap();
+        assert_eq!(told[0].index, Some(IndexState::Waiting));
+        assert!(checks(&mut rx).is_empty());
+
+        let mut runner = IndexRunner::default();
+        index_round(&db, &ledger, &nobody(), &mut runner, 1_010).await;
+        ledger.settled().await;
+        assert_eq!(checks(&mut rx), [(false, Some(LibraryCheck::NotNeeded))]);
+        assert_eq!(store::job_state(&db, "j1").await, Some(JobState::Done));
+    }
+
+    #[tokio::test]
+    async fn a_song_is_told_to_be_looked_for_before_what_the_look_finds() {
+        let library = tempfile::tempdir().unwrap();
+        let (ledger, _db, _rx, user, looks) = not_listed(library.path()).await;
+        let mut look = std::pin::pin!(look_again(&ledger, &user, looks, 2_000));
+        let mut waited = false;
+        std::future::poll_fn(|cx| {
+            let polled = look.as_mut().poll(cx);
+            if polled.is_pending() {
+                waited = true;
+                assert!(ledger.is_untold("j1"));
+            }
+            polled
+        })
+        .await
+        .unwrap();
+        assert!(waited && !ledger.is_untold("j1"));
     }
 
     #[tokio::test]

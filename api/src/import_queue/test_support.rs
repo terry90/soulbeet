@@ -4,8 +4,9 @@ use super::{ImportQueue, QueueDeps};
 use crate::auth::UserId;
 use crate::core::delete_guard::test_support::FakeNavidrome;
 use crate::core::delete_guard::Guard;
-use crate::ledger::{JobEvent, Ledger};
+use crate::ledger::{JobEvent, Ledger, Untold};
 use async_trait::async_trait;
+use futures::future::BoxFuture;
 use shared::download::{
     DownloadEvent, DownloadProgress, DownloadState, MatchCandidate, MatchChoices, MatchKind,
 };
@@ -665,6 +666,7 @@ impl MusicImporter for StubImporter {
 }
 
 type EmitHook = Box<dyn Fn(&UserId, &DownloadEvent) + Send + Sync>;
+type AppliedHook = Box<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>;
 
 /// Hands out one importer and, when given one, a delete guard; records every event per user id
 /// and every ledger event, and hands the ledger events to a ledger when given one.
@@ -675,6 +677,7 @@ pub struct RecordingDeps {
     ledger: Mutex<Vec<JobEvent>>,
     scans: Mutex<Vec<UserId>>,
     on_emit: Mutex<Option<EmitHook>>,
+    on_applied: Mutex<Option<AppliedHook>>,
     into: Option<Ledger>,
 }
 
@@ -719,6 +722,7 @@ impl RecordingDeps {
             ledger: Mutex::new(vec![]),
             scans: Mutex::new(vec![]),
             on_emit: Mutex::new(None),
+            on_applied: Mutex::new(None),
             into: None,
         }
     }
@@ -726,6 +730,14 @@ impl RecordingDeps {
     /// Installs a hook invoked synchronously inside `emit` right when an event is sent.
     pub fn set_on_emit(&self, hook: impl Fn(&UserId, &DownloadEvent) + Send + Sync + 'static) {
         *self.on_emit.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    /// Installs a hook that runs whenever the queue waited for the ledger.
+    pub fn set_on_applied(
+        &self,
+        hook: impl Fn() -> BoxFuture<'static, ()> + Send + Sync + 'static,
+    ) {
+        *self.on_applied.lock().unwrap() = Some(Box::new(hook));
     }
 
     /// Users for whom a best-effort Navidrome scan was triggered.
@@ -784,6 +796,14 @@ impl QueueDeps for RecordingDeps {
         if let Some(ledger) = &self.into {
             let _ = ledger.applied().await;
         }
+        let hook = (self.on_applied.lock().unwrap().as_ref()).map(|hook| hook());
+        if let Some(hook) = hook {
+            hook.await;
+        }
+    }
+
+    fn untold(&self, jobs: HashSet<String>) -> Option<Untold> {
+        self.into.as_ref().map(|ledger| ledger.untold(jobs))
     }
 
     fn trigger_scan(&self, user: &UserId) {

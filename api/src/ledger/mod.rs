@@ -801,6 +801,25 @@ impl std::fmt::Display for LedgerError {
 /// 8.3): progress ticks never reach the disk.
 type LiveRows = Arc<Mutex<HashMap<JobSlot, DownloadProgress>>>;
 
+/// Jobs with rows on their way to their user. While this lives the wait for Navidrome leaves them
+/// alone, so that how it ends is told last.
+#[must_use]
+pub struct Untold {
+    held: Arc<Mutex<Vec<String>>>,
+    jobs: HashSet<String>,
+}
+
+impl Drop for Untold {
+    fn drop(&mut self) {
+        let mut held = (self.held.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        for job in &self.jobs {
+            if let Some(at) = held.iter().position(|it| it == job) {
+                held.swap_remove(at);
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Ledger {
     writes: mpsc::UnboundedSender<Write>,
@@ -814,6 +833,8 @@ pub struct Ledger {
     stranded: Arc<Mutex<HashSet<String>>>,
     /// When the wait for Navidrome failed of the songs it failed for a moment ago.
     missed: Arc<Mutex<HashMap<JobSlot, i64>>>,
+    /// The jobs of every `Untold`, once for each.
+    untold: Arc<Mutex<Vec<String>>>,
     /// No writer reads `writes`: requests are answered at once, events wait for `Recorded`.
     #[cfg(test)]
     recording: bool,
@@ -833,6 +854,7 @@ impl Ledger {
             db: None,
             stranded: Arc::default(),
             missed: Arc::default(),
+            untold: Arc::default(),
             #[cfg(test)]
             recording: false,
         };
@@ -1039,6 +1061,25 @@ impl Ledger {
         let mut missed = (self.missed.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
         missed.retain(|_, at| is_just_missed(*at, now));
         missed.extend(slots.into_iter().map(|slot| (slot, now)));
+    }
+
+    /// Holds `jobs` back from the wait for Navidrome. Taken before what makes them wait is
+    /// recorded, and kept until the rows that say so were sent.
+    pub fn untold(&self, jobs: HashSet<String>) -> Untold {
+        (self.untold.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(jobs.iter().cloned());
+        Untold {
+            held: self.untold.clone(),
+            jobs,
+        }
+    }
+
+    pub fn is_untold(&self, job: &str) -> bool {
+        (self.untold.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|held| held == job)
     }
 
     /// The songs of `looks` as they stand. One of `user`'s whose wait for Navidrome failed more

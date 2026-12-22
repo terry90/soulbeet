@@ -29,7 +29,7 @@ use crate::core::library_import::tag_edits::PendingTagEdits;
 use crate::core::tracks::cow::FolderMutationLocks;
 use crate::ledger::{
     self, ArchivalTarget, DuplicateRule, ImportDone, IndexWait, JobEvent, Replacement, SlotResult,
-    StoredImport,
+    StoredImport, Untold,
 };
 use crate::server_fns::download::monitor::{source_changed, FileStamp};
 use crate::server_fns::download::utils::is_inside;
@@ -388,6 +388,10 @@ pub trait QueueDeps: Send + Sync {
     /// to SQLite. Used before deleting `CopyOnly` staged files after a
     /// successful import so a crash never leaves the ledger behind disk state.
     async fn ledger_applied(&self) {}
+    /// Holds `jobs` back from the wait for Navidrome until their rows are out.
+    fn untold(&self, _jobs: HashSet<String>) -> Option<Untold> {
+        None
+    }
     /// Best-effort trigger for a Navidrome library scan when a partial import
     /// imported some items while keeping its ledger slots in `NeedsDecision`.
     fn trigger_scan(&self, _user: &UserId) {}
@@ -1754,6 +1758,11 @@ impl Shared {
             true => Some(Arc::new(last_run(job, &outcome.result))),
             false => job.last_run.clone(),
         };
+        let untold = (job.owner.as_ref()).and_then(|owner| {
+            let slots = owner.rows.iter().filter_map(|row| row.job.as_ref());
+            self.deps
+                .untold(slots.map(|slot| slot.job.clone()).collect())
+        });
 
         if let Some((imported_files, remaining_files)) = partial {
             let originals = job.originals();
@@ -1968,6 +1977,7 @@ impl Shared {
                         .await;
                 }
             }
+            drop(untold);
             self.cleanup_evicted(evicted).await;
             self.clear_in_flight(library);
             state.send_replace(JobState::Done(Box::new(outcome)));
@@ -2042,6 +2052,7 @@ impl Shared {
                 prune_source_ancestors(&job, root).await;
             }
         }
+        drop(untold);
         self.cleanup_evicted(evicted).await;
         if let Some(wait) = outcome.retry_in {
             let queue = ImportQueue {
@@ -2592,6 +2603,10 @@ impl QueueDeps for LiveDeps {
 
     async fn ledger_applied(&self) {
         let _ = ledger::LEDGER.applied().await;
+    }
+
+    fn untold(&self, jobs: HashSet<String>) -> Option<Untold> {
+        Some(ledger::LEDGER.untold(jobs))
     }
 
     fn trigger_scan(&self, user: &UserId) {
