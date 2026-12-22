@@ -395,6 +395,8 @@ pub fn SetupView() -> Element {
             busy.set(None);
             match result {
                 Ok((resolved_base, exchanged)) => {
+                    // The code is used up, also when the library does not open now.
+                    pairing_input.set(String::new());
                     let (next_cfg, boot) =
                         apply_native_exchange_to_config(base_cfg, resolved_base, exchanged);
                     studio.connect_with_config(next_cfg, Some(boot), player);

@@ -995,6 +995,25 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_sign_in_is_taken_back_at_its_limit() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let taken_back = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            assert!(stream.read(&mut request).await.unwrap() > 0);
+            // A late answer would have nobody left to go to.
+            let end = stream.read(&mut request);
+            tokio::time::timeout(std::time::Duration::from_secs(60), end).await
+        });
+        let asked = tokio::time::Instant::now();
+        let signed_in = crate::desktop_state::login_with_password(&base, "ann", "pw").await;
+        assert_eq!(signed_in, Err(SignInFailure::NoAnswer));
+        assert_eq!(asked.elapsed().as_secs(), 20);
+        assert!(matches!(taken_back.await.unwrap(), Ok(Ok(0) | Err(_))));
+    }
+
     #[tokio::test]
     async fn a_refused_code_is_told_from_every_other_failure() {
         for (status, body, pairing, browser) in [
