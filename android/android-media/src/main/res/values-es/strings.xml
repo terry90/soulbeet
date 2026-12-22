@@ -29,6 +29,6 @@
     <string name="player_retry_song">Reintentar %1$s</string>
     <string name="player_retrying">Reintentando…</string>
     <string name="player_skipped_to_saved">%1$s no está guardada aquí. Suena una canción guardada.</string>
-    <string name="player_trying_again">Probando de nuevo…</string>
+    <string name="player_trying_again">Otro intento…</string>
     <string name="search_open_settings">Abrir Ajustes</string>
 </resources>

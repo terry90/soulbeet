@@ -138,7 +138,7 @@
   "player.failed_missing_detail": "Esta canción ya no está en tu biblioteca.",
   "player.failed_not_ready": "Aún no importada",
   "player.failed_not_ready_detail": "Esta canción aún no ha llegado a tu biblioteca.",
-  "player.trying_again": "Probando de nuevo…",
+  "player.trying_again": "Otro intento…",
   "player.retrying": "Reintentando…",
   "player.retry_song": "Reintentar {title}",
   "player.go_online": "Conectarse",
