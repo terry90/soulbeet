@@ -12734,6 +12734,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_a_confirmed_removal_asks_for_the_file_to_be_deleted() {
+        let mut sent = Vec::new();
+        for removal in [Removal::Delete, Removal::Drop, Removal::Hide] {
+            let tmp = tempfile::tempdir().unwrap();
+            let cfg = test_client_config(tmp.path());
+            let core = SoulbeetCore::init(cfg).await.unwrap();
+            let item = PendingDropItem {
+                song_id: "song-1".into(),
+                discovery_track_id: None,
+                title: "Moth Lantern".into(),
+            };
+            enqueue_removal(&core, &item, removal).await.unwrap();
+            for row in core.pending_outbox().await.unwrap() {
+                sent.push(serde_json::from_str::<OutboxMutation>(&row.payload_json).unwrap());
+            }
+        }
+        let song_id = String::from("song-1");
+        let dropped = |confirm_delete| OutboxMutation::Drop {
+            song_id: song_id.clone(),
+            discovery_track_id: None,
+            confirm_delete,
+        };
+        let hidden = [
+            OutboxMutation::Star {
+                song_id: song_id.clone(),
+                starred: false,
+                discovery_track_id: None,
+            },
+            OutboxMutation::Rate {
+                song_id: song_id.clone(),
+                rating: 1,
+                discovery_track_id: None,
+            },
+        ];
+        assert_eq!(sent[..2], [dropped(true), dropped(false)]);
+        assert_eq!(sent[2..], hidden);
+    }
+
+    #[tokio::test]
     async fn desktop_triage_excludes_seasonals_while_pending_map_retains_them() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = test_client_config(tmp.path());
