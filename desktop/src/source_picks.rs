@@ -116,7 +116,7 @@ fn pick_server(studio: DesktopStudio) -> PickServer {
                 rows: (snapshot.cards.iter())
                     .flat_map(|card| card.rows.iter().cloned())
                     .collect(),
-                loaded: snapshot.connected,
+                loaded: snapshot.freshness.allows_changes(),
             }
         }),
     }

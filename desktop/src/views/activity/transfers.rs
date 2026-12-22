@@ -6,10 +6,11 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 use shared::download::{ImportChoice, JobDiagnostics, MatchCandidate, MatchChoices};
+use shared::freshness::Freshness;
 use ui::{
-    use_hosted_list, use_i18n, use_player, AcquireHandlers, DiscardAnswer, DiscardRequests,
-    HostedList, HostedTransfers, IconCheck, MatchesShown, TransferRequests, TransfersDrawer,
-    TransfersEmptyState, Translator,
+    use_freshness, use_held, use_hosted_list, use_i18n, use_player, AcquireHandlers, DiscardAnswer,
+    DiscardRequests, HostedList, HostedTransfers, IconCheck, MatchesShown, NoTransfers,
+    TransferRequests, TransfersDrawer, Translator, HELD_LOOK,
 };
 
 use crate::desktop_state::use_desktop_studio;
@@ -72,12 +73,12 @@ fn use_desktop_transfers() -> DesktopTransfers {
         })),
     };
     let list = use_hosted_list(cards, vec![], AcquireHandlers::default(), requests);
-    let missing = if !studio.has_soulbeet_server() {
-        Some(t.settings_desktop_activity_connect_transfers_hint())
-    } else if player.offline_only() {
-        Some(t.settings_desktop_activity_offline_transfers_hint())
-    } else {
-        None
+    let missing = match use_freshness() {
+        Freshness::Off if player.offline_only() && studio.has_soulbeet_server() => {
+            Some(t.settings_desktop_activity_offline_transfers_hint())
+        }
+        Freshness::Off => Some(t.settings_desktop_activity_connect_transfers_hint()),
+        _ => None,
     };
     let empty = match missing {
         Some(hint) => rsx! {
@@ -85,7 +86,7 @@ fn use_desktop_transfers() -> DesktopTransfers {
                 "{hint}"
             }
         },
-        None => rsx! { TransfersEmptyState { hint: t.downloads_empty_inline_hint() } },
+        None => rsx! { NoTransfers { hint: t.downloads_empty_inline_hint() } },
     };
     DesktopTransfers { list, empty }
 }
@@ -141,6 +142,7 @@ fn Matches(
     on_choose: Callback<ImportChoice>,
 ) -> Element {
     let t = use_i18n();
+    let held = use_held();
     let mut link = use_signal(String::new);
     // The release tried last. The reason stands under it, as the list can be longer than the window.
     let mut tried = use_signal(|| None::<String>);
@@ -188,7 +190,10 @@ fn Matches(
                         button {
                             r#type: "button",
                             disabled: busy,
+                            aria_disabled: held.is_some(),
+                            title: held,
                             class: "inline-flex items-center gap-1 h-7 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-wait",
+                            class: if held.is_some() { "{HELD_LOOK}" },
                             onclick: {
                                 let choice = ImportChoice::Candidate {
                                     data_source: candidate.data_source.clone(),
@@ -196,6 +201,9 @@ fn Matches(
                                 };
                                 let id = candidate.id.clone();
                                 move |_| {
+                                    if held.is_some() {
+                                        return;
+                                    }
                                     tried.set(Some(id.clone()));
                                     on_choose.call(choice.clone());
                                 }
@@ -221,8 +229,14 @@ fn Matches(
                 button {
                     r#type: "button",
                     disabled: busy || link().trim().is_empty(),
+                    aria_disabled: held.is_some(),
+                    title: held,
                     class: "h-8 px-3 rounded-[8px] bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text text-[12px] font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
+                    class: if held.is_some() { "{HELD_LOOK}" },
                     onclick: move |_| {
+                        if held.is_some() {
+                            return;
+                        }
                         tried.set(None);
                         on_choose.call(ImportChoice::MusicBrainz(link.peek().trim().to_string()));
                     },
@@ -243,7 +257,7 @@ mod tests {
     use client_core::error::CoreError;
     use dioxus::core::{ElementId, Mutation, Mutations};
     use dioxus::html::{PlatformEventData, SerializedMouseData};
-    use shared::download::{DownloadProgress, DownloadState as State};
+    use shared::download::{DownloadProgress, DownloadState as State, MatchKind};
     use shared::transfers::{transfer_cards, TransferRefusal};
     use std::any::Any;
     use std::cell::RefCell;
@@ -486,6 +500,56 @@ mod tests {
             "asked about job-1",
         ] {
             assert!(html.contains(told), "{told} in {html}");
+        }
+    }
+
+    #[tokio::test]
+    async fn no_release_is_imported_from_an_old_list() {
+        thread_local!(static CHOSEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+        fn page(freshness: Freshness) -> Element {
+            let freshness = use_signal(|| freshness);
+            let attempt = use_callback(|()| Box::pin(async {}) as ui::Attempt);
+            ui::use_transfers_link_provider(freshness.into(), attempt);
+            let release = MatchCandidate {
+                data_source: "MusicBrainz".into(),
+                id: "release-1".into(),
+                artist: "Hollow Pines".into(),
+                title: "Night Garden".into(),
+                album: None,
+                year: None,
+                country: None,
+                disambig: None,
+                per_mille: 900,
+                differs: vec![],
+                length_secs: None,
+                tracks: None,
+            };
+            let choices = MatchChoices {
+                kind: MatchKind::Album,
+                candidates: vec![release],
+                missing_tags: false,
+            };
+            rsx! {
+                Matches {
+                    choices,
+                    busy: false,
+                    refusal: None,
+                    on_choose: |_| CHOSEN.set(CHOSEN.get() + 1),
+                }
+            }
+        }
+        for (freshness, chosen) in [(Freshness::Live, 1), (Freshness::Stale, 0)] {
+            CHOSEN.set(0);
+            let mut dom = VirtualDom::new_with_props(page, freshness);
+            let buttons: Vec<ElementId> = clickable(dom.rebuild_to_vec()).collect();
+            click(&mut dom, buttons[0]);
+            assert_eq!(CHOSEN.get(), chosen, "{freshness:?}");
+            let html = dioxus_ssr::render(&dom);
+            assert_eq!(
+                html.contains("title=\"Reconnecting…\""),
+                chosen == 0,
+                "{html}"
+            );
         }
     }
 }

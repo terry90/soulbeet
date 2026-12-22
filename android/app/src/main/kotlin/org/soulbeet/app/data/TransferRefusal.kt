@@ -24,8 +24,8 @@ data class TransferRefusal(val asked: TransferRequest, val reason: String) {
 
 /** A download that starts over starts without the reasons of the last one. */
 internal fun AppUiState.withTransfers(snapshot: FfiTransferSnapshot?): AppUiState {
-    // While the connection is down, the list says nothing about a download.
-    if (snapshot?.connected != true || transferRefusals.isEmpty()) return copy(transferSnapshot = snapshot)
+    // An old list says nothing about how a download goes now.
+    if (snapshot?.freshness?.allowsChanges != true || transferRefusals.isEmpty()) return copy(transferSnapshot = snapshot)
     val left = transferRefusals.filter { (item, refusal) ->
         snapshot.groups.any { TransferRefusal.of(it, mapOf(item to refusal)) != null }
     }

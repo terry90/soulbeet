@@ -25,6 +25,10 @@ use ui::{Auth, PlayerContext};
 
 #[cfg(feature = "web")]
 use crate::navidrome_web::{fetch_playlists, fetch_recent_albums, fetch_starred_tracks};
+#[cfg(feature = "web")]
+use crate::websocket::{
+    use_supervised_websocket, ReconnectConfig, Redial, SocketState, Supervised,
+};
 
 #[cfg(feature = "web")]
 use super::mix_context::fetch_contextual_mixes_with_context;
@@ -208,18 +212,18 @@ pub(super) fn use_downloads_and_state_sync_ws(
     connect: ConnectSignals,
     player_ctx: PlayerContext,
     auto_download_signal: Signal<Option<shared::download::AutoDownloadEvent>>,
+    redial: Redial,
 ) {
     let player_state = playback.player_state;
     let mut local_backup = connect.local_backup;
     let downloads = studio.downloads;
-    let downloads_loaded = studio.downloads_loaded;
     let outdated = studio.outdated;
     let library_import_event = studio.library_import_event;
     let ws_connected = studio.ws_connected;
     let mut auto_download_signal = auto_download_signal;
 
     let mut dl_sig = downloads;
-    let mut dl_loaded_sig = downloads_loaded;
+    let list_freshness = studio.list_freshness;
     let mut outdated_sig = outdated;
     let mut lib_import_sig = library_import_event;
     let mut ws_conn_sig = ws_connected;
@@ -483,25 +487,20 @@ pub(super) fn use_downloads_and_state_sync_ws(
         }
     };
 
-    crate::websocket::use_resilient_websocket_with_state(
-        move || {
-            let mut dl_loaded_err = dl_loaded_sig;
-            async move {
-                let res = api::download_updates_ws(
-                    Some(true),
-                    Some(true),
-                    Some(true),
-                    Some(true),
-                    dioxus::fullstack::WebSocketOptions::new(),
-                )
-                .await;
-                if res.is_err() && !*dl_loaded_err.peek() {
-                    dl_loaded_err.set(true);
-                }
-                res
-            }
+    let account = use_memo(move || auth.user_id());
+    let socket = Supervised {
+        connect: move || {
+            api::download_updates_ws(
+                Some(true),
+                Some(true),
+                Some(true),
+                Some(true),
+                dioxus::fullstack::WebSocketOptions::new(),
+            )
         },
-        move |event: DownloadEvent| {
+        // A greeting or a progress message says nothing about the rest of the list.
+        is_awaited: |event: &DownloadEvent| matches!(event, DownloadEvent::Snapshot(_)),
+        on_message: move |event: DownloadEvent| {
             if *outdated_sig.peek() {
                 return;
             }
@@ -511,15 +510,10 @@ pub(super) fn use_downloads_and_state_sync_ws(
                     for file in data {
                         map.insert(file.item.clone(), file);
                     }
-                    if !*dl_loaded_sig.peek() {
-                        dl_loaded_sig.set(true);
-                    }
                 }
                 DownloadEvent::Snapshot(rows) => {
                     shared::download::apply_snapshot(&mut dl_sig.write(), rows);
-                    if !*dl_loaded_sig.peek() {
-                        dl_loaded_sig.set(true);
-                    }
+                    list_freshness.listed();
                 }
                 DownloadEvent::Replaced {
                     previous_item,
@@ -528,9 +522,6 @@ pub(super) fn use_downloads_and_state_sync_ws(
                     let mut map = dl_sig.write();
                     map.remove(&previous_item);
                     map.insert(entry.item.clone(), *entry);
-                    if !*dl_loaded_sig.peek() {
-                        dl_loaded_sig.set(true);
-                    }
                 }
                 DownloadEvent::AutoDownload(auto_event) => {
                     auto_download_signal.set(Some(auto_event));
@@ -725,13 +716,22 @@ pub(super) fn use_downloads_and_state_sync_ws(
                 }
             }
         },
-        move |connected| {
-            if *ws_conn_sig.peek() != connected {
-                ws_conn_sig.set(connected);
+        on_state: move |state| {
+            match state {
+                SocketState::Asking => list_freshness.start(),
+                SocketState::Open => {}
+                SocketState::Gone => list_freshness.gone(),
+                SocketState::Off => list_freshness.stop(),
+            }
+            let is_open = state == SocketState::Open;
+            if *ws_conn_sig.peek() != is_open {
+                ws_conn_sig.set(is_open);
             }
         },
-        crate::websocket::ReconnectConfig::default(),
-    );
+        // Signs out here when the server ended the session.
+        still_answers: move || async move { auth.call(api::get_current_user()).await.is_ok() },
+    };
+    use_supervised_websocket(account.into(), redial, ReconnectConfig::default(), socket);
 }
 
 #[cfg(test)]

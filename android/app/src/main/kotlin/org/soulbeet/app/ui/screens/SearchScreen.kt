@@ -1147,6 +1147,10 @@ private fun RemoteAlbumCard(
 }
 
 @Composable
+private fun stageText(stage: String, lastUpdate: Int?): String =
+    lastUpdate?.let { stringResource(R.string.downloads_last_update, it.toString()) } ?: stage
+
+@Composable
 internal fun RemoteTrackRow(
     match: FfiOnlineTrackMatch,
     acquireState: TrackAcquireState?,
@@ -1197,7 +1201,7 @@ internal fun RemoteTrackRow(
         null -> colors.textPrimary
     }
     val pillLabel = when (acquireState) {
-        is TrackAcquireState.InFlight -> acquireState.stageLabel
+        is TrackAcquireState.InFlight -> stageText(acquireState.stageLabel, acquireState.lastUpdate)
         is TrackAcquireState.InLibrary -> stringResource(R.string.android_common_in_library)
         is TrackAcquireState.NeedsManualChoice -> stringResource(R.string.android_search_pick_source)
         is TrackAcquireState.Failed -> stringResource(R.string.android_common_retry)
@@ -1572,7 +1576,7 @@ internal fun RemoteAlbumDetailSheet(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = albumDownloadState.stageLabel,
+                                        text = stageText(albumDownloadState.stageLabel, albumDownloadState.lastUpdate),
                                         style = buttonText,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,

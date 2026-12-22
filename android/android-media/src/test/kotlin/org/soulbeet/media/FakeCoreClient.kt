@@ -26,6 +26,7 @@ import org.soulbeet.core.FfiEndlessState
 import org.soulbeet.core.FfiEndlessSync
 import org.soulbeet.core.FfiEndlessTrack
 import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiFreshness
 import org.soulbeet.core.FfiHttpHeader
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiLibraryStats
@@ -507,6 +508,7 @@ open class FakeCoreClient : CoreClient {
         throw UnsupportedOperationException()
     override suspend fun transferSnapshot(): FfiTransferSnapshot = FfiTransferSnapshot(
         connected = false,
+        freshness = FfiFreshness.OFF,
         items = emptyList(),
         groups = emptyList(),
         history = emptyList(),

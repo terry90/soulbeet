@@ -1,11 +1,12 @@
 // What the lists of Activity draw, and what they ask of the server. The updates socket is
 // answered here, so every state a download can have stands still.
 
-import { type BrowserContext, expect, type Locator, type Page, test, type WebSocketRoute } from '@playwright/test';
+import { type BrowserContext, expect, type Locator, type Page, test } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { freshSession } from '../helpers/app.js';
 import { e2eRoot } from '../helpers/env.js';
+import { answerUpdates } from '../helpers/updates.js';
 
 type Row = Record<string, unknown> & { item: string };
 
@@ -27,19 +28,13 @@ async function openTransfers(
   context: BrowserContext,
   page: Page,
 ): Promise<(rows: Row[]) => void> {
-  const sockets: WebSocketRoute[] = [];
-  await page.routeWebSocket(/\/api\/downloads\/updates/, (socket) => {
-    sockets.push(socket);
-  });
+  const updates = await answerUpdates(page);
+  updates.list([]);
   await freshSession(context, page, 'transfers');
-  sockets.length = 0;
+  const before = updates.made();
   await page.goto('/activity?tab=transfers');
-  await expect.poll(() => sockets.length).toBeGreaterThan(0);
-  return (rows) => {
-    for (const socket of sockets) {
-      socket.send(Buffer.from(JSON.stringify({ Progress: rows })));
-    }
-  };
+  await expect.poll(updates.made).toBeGreaterThan(before);
+  return updates.progress;
 }
 
 /** The drawer has the same list, closed. */

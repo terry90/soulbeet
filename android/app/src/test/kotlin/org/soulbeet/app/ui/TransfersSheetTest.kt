@@ -56,6 +56,7 @@ import org.soulbeet.app.data.TransferRequest
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.TransfersSheet
 import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiFreshness
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiMatchCandidate
 import org.soulbeet.core.FfiMatchChoices
@@ -188,7 +189,7 @@ class TransfersSheetTest {
         val items = groups.flatMap { it.items }
         return AppUiState(
             transferSnapshot = FfiTransferSnapshot(
-                connected = true, items = items, groups = groups.toList(),
+                connected = true, freshness = FfiFreshness.LIVE, items = items, groups = groups.toList(),
                 history = groups.filter { it.section == FfiTransferSection.COMPLETED }
                     .flatMap { group -> group.items.map { it.item } },
                 activeCount = 0u, needsAttentionCount = items.count { it.needsAttention }.toUInt(),

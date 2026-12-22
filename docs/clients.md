@@ -59,6 +59,14 @@ Desktop and Android count temporary music, automatic downloads and manual downlo
 
 Replacing a download can require room for both versions. On Android, saving to a shared folder also needs space for a temporary private copy. If the folder becomes inaccessible or removal fails, the old copy still counts until Soulbeet can confirm it is gone. Restore folder access so the app can check. Active downloads also reserve space.
 
+## Transfers without a connection
+
+When the connection to the server is gone for more than a second, Transfers says **Reconnecting…** beside its title on the web, on desktop and on Android. The last list stays. A download then shows the last share the server reported, such as **Last update · 41%**, without a speed.
+
+You can still open albums, read **Details** and close open matches. Buttons that change something on the server wait until a new list has arrived. A press on one of them is never sent later. The server goes on downloading in the meantime.
+
+The apps try again by themselves, with longer pauses after each failure. **Retry now** starts the next attempt at once. In **Offline Only** and after signing out, no attempts are made.
+
 ## Web Studio Player
 
 The web player uses the connection details returned by `/api/client/bootstrap` to browse your Navidrome library, play music, load covers and record plays. The server chooses a connection for each account.

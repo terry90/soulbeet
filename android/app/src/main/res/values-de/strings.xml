@@ -916,14 +916,8 @@
     <string name="android_track_sound_similar_heading">Klingt ähnlich</string>
     <string name="android_track_sound_tempo">Tempo</string>
     <string name="android_track_sound_title">Klangprofil &amp; Ähnliche</string>
-    <string name="android_transfers_connecting">VERBINDET</string>
-    <string name="android_transfers_connecting_msg">Verbindung zu den Transfers...</string>
     <string name="android_transfers_differs">Abweichung: %1$s</string>
-    <string name="android_transfers_disconnected">GETRENNT</string>
-    <string name="android_transfers_disconnected_sub">Live-Updates sind pausiert. Verbinde dich neu, um aktive Downloads zu prüfen.</string>
-    <string name="android_transfers_disconnected_title">Von den Transfers getrennt</string>
     <string name="android_transfers_empty_sub">Downloads aus Suche, Entdecken oder dem Web erscheinen hier live.</string>
-    <string name="android_transfers_empty_title">Keine aktiven Transfers</string>
     <string name="android_transfers_match_picker">Trefferauswahl</string>
     <string name="android_transfers_match_picker_sub">Wähle die richtige Ausgabe oder importiere mit vorhandenen Tags.</string>
     <string name="android_transfers_matched_tracks">%1$s/%2$s Titel</string>
@@ -996,6 +990,7 @@
     <string name="downloads_batch_cancelled">%1$d abgebrochen</string>
     <string name="downloads_cancel_album">Album-Downloads abbrechen</string>
     <string name="downloads_cancel_download">Download abbrechen</string>
+    <string name="downloads_checking">Transfers werden geprüft…</string>
     <string name="downloads_choose_match">Treffer wählen</string>
     <string name="downloads_clear_history">Verlauf leeren</string>
     <string name="downloads_clear_history_hint">Beim Leeren des Verlaufs bleibt die Musik in deiner Mediathek.</string>
@@ -1051,11 +1046,13 @@
     <string name="downloads_label_size">Größe</string>
     <string name="downloads_label_source">Quelle</string>
     <string name="downloads_label_speed">Geschwindigkeit</string>
+    <string name="downloads_last_update">Letzter Stand · %1$s %%</string>
     <string name="downloads_match_again">Abgleich wiederholen</string>
     <string name="downloads_match_again_hint">Sucht noch einmal nach der richtigen Veröffentlichung.</string>
     <string name="downloads_needs_match_hint">Wähle die richtige Veröffentlichung, um diese Titel zu deiner Mediathek hinzuzufügen.</string>
     <string name="downloads_needs_source">Quelle nötig</string>
     <string name="downloads_needs_source_hint">Wähle, woher dieser Titel geladen werden soll.</string>
+    <string name="downloads_none_active">Keine aktiven Transfers</string>
     <string name="downloads_percent">%1$s %%</string>
     <string name="downloads_pick_source">Quelle wählen</string>
     <string name="downloads_problem_added_with_problem">Zur Mediathek hinzugefügt, aber nicht alles hat geklappt</string>
@@ -1072,12 +1069,14 @@
     <string name="downloads_queued_at_source">In Warteschlange bei Quelle</string>
     <string name="downloads_queued_pos">Warteschlange #%1$s</string>
     <string name="downloads_queued_pos_source">Warteschlange #%1$s bei Quelle</string>
+    <string name="downloads_reconnecting">Verbinde erneut…</string>
     <string name="downloads_refused_files_gone">Die heruntergeladenen Dateien fehlen oder wurden geändert. Lade die Musik erneut herunter.</string>
     <string name="downloads_refused_input">Prüfe deine Eingabe und versuche es erneut.</string>
     <string name="downloads_refused_link">Dieser Link passt nicht. Ein Titel braucht eine MusicBrainz-Aufnahme, ein Album eine Veröffentlichung.</string>
     <string name="downloads_refused_match">Diese Veröffentlichung passt nicht. Wähle einen anderen Treffer.</string>
     <string name="downloads_refused_moved_on">Dieser Download ist vielleicht schon fertig oder wurde auf einem anderen Gerät erledigt.</string>
     <string name="downloads_refused_source_gone">Diese Quelle ist nicht mehr verfügbar. Suche erneut.</string>
+    <string name="downloads_retry_now">Jetzt versuchen</string>
     <string name="downloads_state_cancelled">Abgebrochen</string>
     <string name="downloads_state_completed">Abgeschlossen</string>
     <string name="downloads_state_failed">Fehlgeschlagen</string>
@@ -1089,6 +1088,7 @@
     <string name="downloads_state_waiting_ahead">Wartet auf Mediathek (%1$s davor)</string>
     <string name="downloads_still_downloading">Noch %1$d im Download</string>
     <string name="downloads_try_again">Erneut versuchen</string>
+    <string name="downloads_waiting_for_list">Warte auf die aktuelle Liste.</string>
     <string name="errors_code_already_in_flight_other_folder">Diese Veröffentlichung wird bereits in einen anderen Ordner heruntergeladen.</string>
     <string name="errors_code_already_in_flight_other_user">Ein anderes Haushaltsmitglied lädt diese Veröffentlichung bereits herunter.</string>
     <string name="errors_code_backend_not_configured">Das Download-Backend ist nicht konfiguriert.</string>
@@ -1284,6 +1284,7 @@
     <string name="settings_queue_summary">%2$s Titel übrig → %1$s hinzufügen</string>
     <string name="settings_scope_account">Dein Konto</string>
     <string name="settings_scope_device">Dieses Gerät</string>
+    <string name="settings_status_connected">Verbunden</string>
     <string name="settings_tab_account">Konto</string>
     <string name="settings_tab_advanced">Erweitert</string>
     <string name="settings_tab_connections">Verbindungen</string>

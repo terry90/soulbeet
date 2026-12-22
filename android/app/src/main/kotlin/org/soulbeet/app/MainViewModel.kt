@@ -90,6 +90,7 @@ import org.soulbeet.app.data.VibePresetUi
 import org.soulbeet.app.data.VibeStudioController
 import org.soulbeet.app.data.VibeStudioUiState
 import org.soulbeet.app.data.WeatherConditionUi
+import org.soulbeet.app.data.allowsChanges
 import org.soulbeet.app.data.formatShareError
 import org.soulbeet.app.data.parseAudioQualityProfile
 import org.soulbeet.app.data.parseNotificationEpochSec
@@ -320,6 +321,8 @@ data class RemoteArtistDetailUi(
 sealed interface TrackAcquireState {
     data class InFlight(
         val stageLabel: String,
+        /** The share known last, while the list of transfers is not up to date. */
+        val lastUpdate: Int? = null,
         val requestId: String? = null,
         val jobId: String? = null,
         val batchId: String? = null,
@@ -356,6 +359,8 @@ sealed interface TrackAcquireState {
 sealed interface AlbumDownloadState {
     data class InFlight(
         val stageLabel: String,
+        /** The share known last, while the list of transfers is not up to date. */
+        val lastUpdate: Int? = null,
         val batchId: String? = null,
         val trackedTransferKeys: Set<String> = emptySet(),
         val progress: Double? = null,
@@ -693,7 +698,6 @@ data class AppUiState(
     val showSettingsSheet: Boolean = false,
     val showTransfersSheet: Boolean = false,
     val transferSnapshot: FfiTransferSnapshot? = null,
-    val isConnectingTransfersWs: Boolean = false,
     val matchPickerState: MatchPickerUiState? = null,
     /** The items the server was asked to stop. */
     val stoppingTransfers: Set<String> = emptySet(),
@@ -1484,11 +1488,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            connectController.isConnectingTransfersWs.collect { connecting ->
-                _uiState.update { it.copy(isConnectingTransfersWs = connecting) }
-            }
-        }
-        viewModelScope.launch {
             ManualPinDownloads.savedTracks.collect { ids ->
                 _uiState.update { it.copy(offlineTrackIds = it.offlineTrackIds + ids) }
             }
@@ -2159,7 +2158,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     optimisticRemoteVolume = null,
                     optimisticRemoteMuted = null,
                     isConnectingConnectWs = false,
-                    isConnectingTransfersWs = false,
                     isRefreshingDiscovery = false,
                     pinningTargets = emptyMap(),
                     unpinningTargets = emptySet(),
@@ -2244,7 +2242,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     hasLoadedCultureProfile = false,
                     isCompletingInitialSync = false,
                     isConnectingConnectWs = false,
-                    isConnectingTransfersWs = false,
                     isLoadingQueue = false,
                     contextualMixes = emptyList(),
                     cultureProfile = null,
@@ -2372,7 +2369,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 optimisticRemoteMuted = if (next) null else state.optimisticRemoteMuted,
                 isConnectingConnectWs = if (next) false else state.isConnectingConnectWs,
                 transferSnapshot = if (next) null else state.transferSnapshot,
-                isConnectingTransfersWs = if (next) false else state.isConnectingTransfersWs,
                 matchPickerState = if (next) null else state.matchPickerState,
                 stoppingTransfers = if (next) emptySet() else state.stoppingTransfers,
                 transferRefusals = if (next) emptyMap() else state.transferRefusals,
@@ -2905,71 +2901,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // =========================================================================
 
     fun setShowTransfersSheet(show: Boolean) {
-        val cfg = _uiState.value.config
-        val onlineConfigured = cfg.isConfigured && !cfg.offlineOnly
-        val willCheckDial = show && onlineConfigured && _uiState.value.transferSnapshot?.connected != true
         _uiState.update {
-            it.copy(
-                showTransfersSheet = show,
-                matchPickerState = if (show) it.matchPickerState else null,
-                isConnectingTransfersWs = if (willCheckDial) true else it.isConnectingTransfersWs,
-            )
+            it.copy(showTransfersSheet = show, matchPickerState = if (show) it.matchPickerState else null)
         }
-        if (show) {
-            viewModelScope.launch {
-                var handedOffDial = false
-                try {
-                    val core = SoulbeetCoreProvider.getOrNull()
-                    if (core == null || core.isOfflineOnly() || _uiState.value.config.offlineOnly || !_uiState.value.config.isConfigured) {
-                        _uiState.update { it.copy(isConnectingTransfersWs = false) }
-                        return@launch
-                    }
-                    val snap = withContext(Dispatchers.IO) {
-                        runCatching { core.transferSnapshot() }.getOrNull()
-                    }
-                    val needDial = snap == null || !snap.connected
-                    connectController.updateCachedTransferSnapshot(snap)
-                    _uiState.update {
-                        it.copy(
-                            transferSnapshot = snap ?: it.transferSnapshot,
-                            isConnectingTransfersWs = if (needDial) {
-                                true
-                            } else {
-                                connectController.isTransfersDialActive()
-                            },
-                        )
-                    }
-                    if (needDial) {
-                        handedOffDial = true
-                        launchTransfersWsDial(core, force = false)
-                    }
-                } finally {
-                    if (willCheckDial && !handedOffDial && !connectController.isTransfersDialActive()) {
-                        connectController.setConnectingTransfersWs(false)
-                        _uiState.update { it.copy(isConnectingTransfersWs = false) }
-                    }
-                }
-            }
-        }
+        if (show) askForTransfers()
     }
 
-    fun reconnectTransfers() {
-        val cfg = _uiState.value.config
-        if (!cfg.isConfigured) {
-            _uiState.update { it.copy(isConnectingTransfersWs = false) }
-            return
-        }
-        if (cfg.offlineOnly) {
-            _uiState.update { it.copy(isConnectingTransfersWs = false) }
-            showNotice("Disable Offline Only to reconnect")
-            return
-        }
-        val core = SoulbeetCoreProvider.getOrNull()
-        if (core == null || core.isOfflineOnly()) {
-            _uiState.update { it.copy(isConnectingTransfersWs = false) }
-            return
-        }
-        launchTransfersWsDial(core, force = true, notifyOnFailure = true)
+    /** Until the list came or the attempt failed. */
+    suspend fun reconnectTransfers() {
+        askForTransfers()?.join()
+    }
+
+    private fun askForTransfers(): Job? = SoulbeetCoreProvider.getOrNull()?.let { core ->
+        connectController.launchTransfersWsDial(core, _uiState.value.config)
     }
 
     fun findTransferMatches(item: String) = transferImportController.findMatches(item)
@@ -4293,41 +4237,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val core = SoulbeetCoreProvider.getOrNull()
                 if (core == null || core.isOfflineOnly() || _uiState.value.config.offlineOnly || !_uiState.value.config.isConfigured) {
-                    _uiState.update {
-                        it.copy(
-                            isConnectingConnectWs = false,
-                            isConnectingTransfersWs = false,
-                        )
-                    }
+                    _uiState.update { it.copy(isConnectingConnectWs = false) }
                     return@launch
                 }
                 val liveState = withContext(Dispatchers.IO) {
                     runCatching { core.connectState() }.getOrNull()
                 }
-                val liveTransfers = withContext(Dispatchers.IO) {
-                    runCatching { core.transferSnapshot() }.getOrNull()
-                }
                 val needConnectDial = force || liveState?.connected != true
-                val needTransfersDial = force || liveTransfers?.connected != true
                 if (liveState != null) {
                     connectController.updateCachedConnectState(liveState)
-                }
-                if (liveTransfers != null) {
-                    connectController.updateCachedTransferSnapshot(liveTransfers)
                 }
                 _uiState.update {
                     it.copy(
                         connectState = liveState ?: it.connectState,
-                        transferSnapshot = liveTransfers ?: it.transferSnapshot,
                         isConnectingConnectWs = if (needConnectDial) {
                             true
                         } else {
                             connectController.isConnectDialActive()
-                        },
-                        isConnectingTransfersWs = if (needTransfersDial) {
-                            true
-                        } else {
-                            connectController.isTransfersDialActive()
                         },
                     )
                 }
@@ -4335,9 +4261,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     handedOffConnectDial = true
                     launchConnectWsDial(core, force = force)
                 }
-                if (needTransfersDial) {
-                    launchTransfersWsDial(core, force = force)
-                }
+                // An open connection may have died while the phone slept, which only asking shows.
+                askForTransfers()
             } finally {
                 if (willCheckConnect && !handedOffConnectDial && !connectController.isConnectDialActive()) {
                     connectController.setConnectingConnectWs(false)
@@ -8007,9 +7932,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         var shouldSyncLibrary = false
         val nextTracks = trackStates.toMutableMap()
         val nextAlbums = albumStates.toMutableMap()
+        val isLive = snapshot.freshness.allowsChanges
 
-        for ((key, value) in trackStates) {
-            if (value !is TrackAcquireState.InFlight) continue
+        for ((key, known) in trackStates) {
+            if (known !is TrackAcquireState.InFlight) continue
+            val value = if (isLive) known.copy(lastUpdate = null) else known
+            if (value != known) {
+                nextTracks[key] = value
+                tracksChanged = true
+            }
             val batchId = value.batchId?.takeIf { it.isNotBlank() }
             val jobId = value.jobId?.takeIf { it.isNotBlank() }
             val trackedKeys = value.trackedTransferKeys
@@ -8025,7 +7956,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         normalizeOwnershipToken(item.title) == normTitle)
             }
             if (matchedItems.isEmpty()) {
-                if (snapshot.connected) {
+                if (isLive) {
                     val elapsedMs = nowMs - value.startedAtMs
                     val hasServerKey = batchId != null || jobId != null || trackedKeys.isNotEmpty()
                     val isPastSearchStage = trackedKeys.isNotEmpty() ||
@@ -8092,16 +8023,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         "Downloading…"
                     }
-                    if (value.stageLabel != nextLabel) {
-                        nextTracks[key] = value.copy(stageLabel = nextLabel)
+                    val lastUpdate = pct.takeIf { !isLive && it in 1..99 }
+                    if (value.stageLabel != nextLabel || value.lastUpdate != lastUpdate) {
+                        nextTracks[key] = value.copy(stageLabel = nextLabel, lastUpdate = lastUpdate)
                         tracksChanged = true
                     }
                 }
             }
         }
 
-        for ((key, value) in albumStates) {
-            if (value !is AlbumDownloadState.InFlight) continue
+        for ((key, known) in albumStates) {
+            if (known !is AlbumDownloadState.InFlight) continue
+            val value = if (isLive) known.copy(lastUpdate = null) else known
+            if (value != known) {
+                nextAlbums[key] = value
+                albumsChanged = true
+            }
             val batchId = value.batchId?.takeIf { it.isNotBlank() }
             val trackedKeys = value.trackedTransferKeys
             val group = snapshot.groups.firstOrNull { g ->
@@ -8114,7 +8051,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 emptyList()
             }
             if (group == null && matchedItems.isEmpty()) {
-                if (snapshot.connected) {
+                if (isLive) {
                     val elapsedMs = nowMs - value.startedAtMs
                     val hasServerKey = batchId != null || trackedKeys.isNotEmpty()
                     val isPastSearchStage = trackedKeys.isNotEmpty() ||
@@ -8184,8 +8121,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         pct in 1..99 -> "Downloading $pct%"
                         else -> "Downloading…"
                     }
-                    if (value.stageLabel != nextLabel || value.progress != rawProgress) {
-                        nextAlbums[key] = value.copy(stageLabel = nextLabel, progress = rawProgress)
+                    val lastUpdate = pct.takeIf { !isLive && !anyOrganizing && it in 1..99 }
+                    if (value.stageLabel != nextLabel || value.progress != rawProgress || value.lastUpdate != lastUpdate) {
+                        nextAlbums[key] = value.copy(stageLabel = nextLabel, lastUpdate = lastUpdate, progress = rawProgress)
                         albumsChanged = true
                     }
                 }
@@ -10081,19 +10019,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         force: Boolean = false,
     ) {
         connectController.launchConnectWsDial(core, _uiState.value.config, force = force)
-    }
-
-    private fun launchTransfersWsDial(
-        core: CoreClient,
-        force: Boolean = false,
-        notifyOnFailure: Boolean = false,
-    ) {
-        connectController.launchTransfersWsDial(
-            core = core,
-            cfg = _uiState.value.config,
-            force = force,
-            notifyOnFailure = notifyOnFailure,
-        )
     }
 
     private fun connectWsIfOnline(

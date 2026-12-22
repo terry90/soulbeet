@@ -32,6 +32,7 @@ use crate::navidrome_web::{SubsonicAlbumSummary, SubsonicPlaylistSummary};
 use crate::views::active_translator;
 
 use super::connect::save_device_name;
+use super::list_freshness::ListFreshness;
 #[cfg(target_arch = "wasm32")]
 use super::mix_context::LIVE_WEATHER_LOCATION_KEY;
 use super::mix_context::{local_browser_hour, local_browser_weekday};
@@ -53,7 +54,8 @@ pub struct WebStudioContext {
     pub mixes_loaded: Signal<bool>,
     pub culture_loaded: Signal<bool>,
     pub upgrades_loaded: Signal<bool>,
-    pub downloads_loaded: Signal<bool>,
+    /// How fresh `downloads` is.
+    pub list_freshness: ListFreshness,
     pub connect_devices: Signal<Vec<ConnectDevice>>,
     pub connect_status: Signal<ConnectHubStatus>,
     pub local_device_id: Signal<String>,
@@ -523,7 +525,6 @@ impl WebStudioContext {
         self.mixes_loaded.set(false);
         self.culture_loaded.set(false);
         self.upgrades_loaded.set(false);
-        self.downloads_loaded.set(false);
         self.notifications.set(Vec::new());
         self.notifications_loaded.set(false);
         self.unread_notifications.set(0);

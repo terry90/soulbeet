@@ -19,6 +19,7 @@ import org.soulbeet.app.data.withTransfers
 import org.soulbeet.app.ui.noTransferDetails
 import org.soulbeet.core.FfiDiscardReply
 import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiFreshness
 import org.soulbeet.core.FfiTransferGroup
 import org.soulbeet.core.FfiTransferItem
 import org.soulbeet.core.FfiTransferRefusal
@@ -148,8 +149,12 @@ class TransferCleanupControllerTest {
         val stop = TransferRefusal(TransferRequest.STOP, "again")
         val import = TransferRefusal(TransferRequest.IMPORT, "no fit")
         val state = AppUiState(transferRefusals = mapOf("a.flac" to stop, "k.flac" to import))
-        fun listed(vararg items: FfiTransferItem, kept: String?, connected: Boolean = true) = FfiTransferSnapshot(
-            connected = connected, items = items.toList(), history = emptyList(),
+        fun listed(
+            vararg items: FfiTransferItem,
+            kept: String?,
+            freshness: FfiFreshness = FfiFreshness.LIVE,
+        ) = FfiTransferSnapshot(
+            connected = true, freshness = freshness, items = items.toList(), history = emptyList(),
             groups = items.map { transferGroup(it, kept.takeIf { _ -> it.item == kept }) },
             activeCount = 0u, needsAttentionCount = 0u,
         )
@@ -162,9 +167,11 @@ class TransferCleanupControllerTest {
         )
         assertEquals(mapOf("a.flac" to stop), state.withTransfers(listed(loading, kept = null)).transferRefusals)
         assertEquals(emptyMap<String, TransferRefusal>(), state.withTransfers(listed(over, kept = null)).transferRefusals)
-        // An empty list without a connection says nothing about a download.
-        val offline = state.withTransfers(listed(kept = null, connected = false))
-        assertEquals(state.transferRefusals, offline.transferRefusals)
+        // Until a list is up to date, it says nothing about a download.
+        for (freshness in FfiFreshness.entries - FfiFreshness.LIVE) {
+            val old = state.withTransfers(listed(over, kept = null, freshness = freshness))
+            assertEquals(state.transferRefusals, old.transferRefusals)
+        }
     }
 
     @Test

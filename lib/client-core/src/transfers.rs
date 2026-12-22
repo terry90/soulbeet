@@ -1,9 +1,6 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
+use std::sync::Arc;
 
-use futures::{SinkExt, StreamExt};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -14,36 +11,23 @@ use shared::download::{
     MatchChoices, SkipKind,
 };
 use shared::events::{CurationPatch, DomainRevisions, StateDomain};
+use shared::freshness::{Freshness, FreshnessWatch};
 use shared::navidrome::DiscoveryProgress;
 use shared::notifications::UserNotificationDto;
 use shared::transfers::{
     attention_count, can_stop, song_name, song_status, transfer_cards, SongStatus, TransferCard,
     TransferRefusal,
 };
-use tokio::net::TcpStream;
-use tokio::sync::{broadcast, watch, Mutex as TokioMutex, RwLock};
-use tokio::task::JoinHandle;
-use tokio::time::Instant;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
-use tokio_tungstenite::tungstenite::{Error as WsError, Message};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use tokio::sync::{broadcast, watch, RwLock};
 use url::Url;
 
 use crate::connect::http_to_ws_url;
 use crate::error::{CoreError, CoreResult};
 use crate::models::SoulbeetAuth;
 
-const INITIAL_RECONNECT_BACKOFF: Duration = Duration::from_secs(1);
-const MAX_RECONNECT_BACKOFF: Duration = Duration::from_secs(30);
-const HEALTHY_CONNECTION_RESET: Duration = Duration::from_secs(10);
-const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
-const PING_INTERVAL: Duration = Duration::from_secs(25);
-const WS_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
-const READ_LIVENESS_TIMEOUT: Duration = Duration::from_secs(65);
-const EVENT_BROADCAST_CAPACITY: usize = 256;
+mod connection;
 
-type TransfersWsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
+use connection::{Feed, Supervisor};
 
 /// Plain-language lifecycle state for a server transfer row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,7 +73,10 @@ pub struct TransferItem {
 /// Live snapshot of all server transfers tracked over `WS /api/downloads/updates`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TransferSnapshot {
+    /// Whether a socket is open, which says nothing about `items`.
     pub connected: bool,
+    /// How far `items` and `cards` can be trusted.
+    pub freshness: Freshness,
     pub items: Vec<TransferItem>,
     /// The same downloads as the list shows them, in its order.
     pub cards: Vec<TransferCard>,
@@ -132,9 +119,39 @@ pub enum TransferEvent {
 
 #[derive(Default)]
 struct TransfersInner {
+    /// Whose list it is.
+    account: Option<SoulbeetAuth>,
     connected: bool,
+    watch: FreshnessWatch,
     raw_rows: HashMap<String, DownloadProgress>,
     reported_imported: HashSet<String>,
+}
+
+impl TransfersInner {
+    /// An attempt at a connection for `account` begins. The rows of the same account stay as its
+    /// last known list, those of another one never do.
+    fn start(&mut self, account: Option<SoulbeetAuth>, now: u64) {
+        let known = self.watch.at(now);
+        if self.account != account || known == Freshness::Off {
+            self.stop();
+            self.account = account;
+            self.watch.start(now);
+        } else if known.has_list() {
+            self.connected = false;
+            self.watch.gone(now);
+        }
+    }
+
+    fn stop(&mut self) {
+        *self = Self::default();
+    }
+
+    fn put(&mut self, row: DownloadProgress) {
+        if row.in_flight() {
+            self.reported_imported.remove(&row.item);
+        }
+        self.raw_rows.insert(row.item.clone(), row);
+    }
 }
 
 /// Live client for Soulbeet's `/api/downloads/updates` WebSocket and transfer/account actions.
@@ -142,13 +159,8 @@ pub struct TransfersClient {
     http: Client,
     soulbeet_base_url: Option<String>,
     soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
-    inner: Arc<RwLock<TransfersInner>>,
-    snapshot_tx: watch::Sender<TransferSnapshot>,
-    events_tx: broadcast::Sender<TransferEvent>,
-    tasks: Arc<StdMutex<Vec<JoinHandle<()>>>>,
-    cancel_tx: Arc<StdMutex<Option<watch::Sender<bool>>>>,
-    conn_gen: Arc<AtomicU64>,
-    connect_op_lock: TokioMutex<()>,
+    feed: Feed,
+    supervisor: Supervisor,
 }
 
 impl TransfersClient {
@@ -157,295 +169,106 @@ impl TransfersClient {
         soulbeet_base_url: Option<String>,
         soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
     ) -> Self {
-        let (snapshot_tx, _) = watch::channel(TransferSnapshot::default());
-        let (events_tx, _) = broadcast::channel(EVENT_BROADCAST_CAPACITY);
         Self {
             http,
             soulbeet_base_url,
             soulbeet_auth,
-            inner: Arc::new(RwLock::new(TransfersInner::default())),
-            snapshot_tx,
-            events_tx,
-            tasks: Arc::new(StdMutex::new(Vec::new())),
-            cancel_tx: Arc::new(StdMutex::new(None)),
-            conn_gen: Arc::new(AtomicU64::new(0)),
-            connect_op_lock: TokioMutex::new(()),
+            feed: Feed::new(),
+            supervisor: Supervisor::new(),
         }
     }
 
     pub fn subscribe_snapshot(&self) -> watch::Receiver<TransferSnapshot> {
-        self.snapshot_tx.subscribe()
+        self.feed.snapshot_tx.subscribe()
     }
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<TransferEvent> {
-        self.events_tx.subscribe()
+        self.feed.events_tx.subscribe()
     }
 
     pub async fn snapshot(&self) -> TransferSnapshot {
-        let guard = self.inner.read().await;
-        build_snapshot(guard.connected, &guard.raw_rows)
+        self.feed.snapshot().await
     }
 
-    /// Connects to `ws(s)://<soulbeet_base_url>/api/downloads/updates?snapshot=true` and runs a
-    /// supervised reconnect loop with exponential backoff until `disconnect()` or `Drop`.
+    /// Follows the list of the account that is signed in, over one connection that is renewed by
+    /// itself. Asked again, it only makes sure of that connection as `retry_now` does. An error
+    /// tells how the attempt went; only a refusal is the last one.
     pub async fn connect(&self) -> CoreResult<()> {
+        let url = self.updates_url()?;
+        let account = self.soulbeet_auth.read().await.clone();
+        if self.supervisor.is_running() && self.feed.is_of(&account).await {
+            return match self.retry_now().await {
+                true => Ok(()),
+                false => Err(CoreError::WebSocket("no list of transfers yet".to_string())),
+            };
+        }
+        let first = self
+            .supervisor
+            .start(&self.feed, url, self.soulbeet_auth.clone());
+        first.await.unwrap_or_else(|_| {
+            Err(CoreError::WebSocket(
+                "transfers connect cancelled".to_string(),
+            ))
+        })
+    }
+
+    fn updates_url(&self) -> CoreResult<Url> {
         let base = self
             .soulbeet_base_url
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or(CoreError::NotConfigured("soulbeet_base_url"))?;
-        let ws_base = http_to_ws_url(base, "/api/downloads/updates")?;
-        let mut ws_url = Url::parse(&ws_base)?;
-        ws_url
-            .query_pairs_mut()
+        let mut url = Url::parse(&http_to_ws_url(base, "/api/downloads/updates")?)?;
+        url.query_pairs_mut()
             .append_pair("snapshot", "true")
             .append_pair("events", "true")
             .append_pair("notifications", "true");
+        Ok(url)
+    }
 
-        let gen = {
-            let _op_guard = self.connect_op_lock.lock().await;
-            self.disconnect_locked().await;
-            self.conn_gen.fetch_add(1, Ordering::SeqCst) + 1
-        };
+    /// See [`Supervisor::retry_now`].
+    pub async fn retry_now(&self) -> bool {
+        self.supervisor.retry_now(&self.feed).await
+    }
 
-        let dial_result = dial_transfers_ws(&ws_url, &self.soulbeet_auth).await;
-
-        let _op_guard = self.connect_op_lock.lock().await;
-        if self.conn_gen.load(Ordering::SeqCst) != gen {
-            return Err(CoreError::WebSocket(
-                "transfers connect cancelled".to_string(),
-            ));
+    /// The list of one account is never shown to the next one.
+    pub(crate) async fn account_changed(&self) {
+        let account = self.soulbeet_auth.read().await.clone();
+        if account.is_none() {
+            self.disconnect().await;
+        } else if self.supervisor.is_running() && !self.feed.is_of(&account).await {
+            if let Ok(url) = self.updates_url() {
+                // Its first attempt is awaited by nobody.
+                drop(
+                    self.supervisor
+                        .start(&self.feed, url, self.soulbeet_auth.clone()),
+                );
+            }
         }
-
-        let (initial_conn, initial_err) = match dial_result {
-            Ok(stream) => {
-                let snap = {
-                    let mut st = self.inner.write().await;
-                    st.connected = true;
-                    build_snapshot(st.connected, &st.raw_rows)
-                };
-                let _ = self.snapshot_tx.send(snap);
-                (Some(stream), None)
-            }
-            Err(err @ CoreError::ServerHttp { status: 401 | 403, .. }) => {
-                return Err(err);
-            }
-            Err(err) => (None, Some(err)),
-        };
-
-        let (cancel_tx, mut cancel_rx) = watch::channel(false);
-        let soulbeet_auth = self.soulbeet_auth.clone();
-        let inner = self.inner.clone();
-        let snapshot_tx = self.snapshot_tx.clone();
-        let events_tx = self.events_tx.clone();
-        let conn_gen = self.conn_gen.clone();
-
-        let had_initial_failure = initial_conn.is_none();
-        let supervisor_task = tokio::spawn(async move {
-            let mut current_conn = initial_conn;
-            let mut backoff = INITIAL_RECONNECT_BACKOFF;
-
-            if had_initial_failure {
-                tokio::select! {
-                    _ = cancel_rx.changed() => return,
-                    _ = tokio::time::sleep(backoff) => {}
-                }
-                backoff = (backoff * 2).min(MAX_RECONNECT_BACKOFF);
-            }
-
-            loop {
-                if *cancel_rx.borrow() || conn_gen.load(Ordering::SeqCst) != gen {
-                    break;
-                }
-
-                let ws_stream = match current_conn.take() {
-                    Some(stream) => stream,
-                    None => {
-                        let dial = tokio::select! {
-                            _ = cancel_rx.changed() => break,
-                            res = dial_transfers_ws(&ws_url, &soulbeet_auth) => res,
-                        };
-                        match dial {
-                            Ok(stream) => {
-                                if conn_gen.load(Ordering::SeqCst) != gen {
-                                    break;
-                                }
-                                let snap = {
-                                    let mut st = inner.write().await;
-                                    st.connected = true;
-                                    build_snapshot(st.connected, &st.raw_rows)
-                                };
-                                let _ = snapshot_tx.send(snap);
-                                stream
-                            }
-                            Err(CoreError::ServerHttp {
-                                status: 401 | 403, ..
-                            }) => {
-                                tracing::warn!(
-                                    "Transfers WS rejected with HTTP 401/403; stopping reconnect loop"
-                                );
-                                break;
-                            }
-                            Err(err) => {
-                                tracing::debug!(
-                                    "Transfers WS dial failed ({err}); retrying in {}s",
-                                    backoff.as_secs()
-                                );
-                                tokio::select! {
-                                    _ = cancel_rx.changed() => break,
-                                    _ = tokio::time::sleep(backoff) => {}
-                                }
-                                backoff = (backoff * 2).min(MAX_RECONNECT_BACKOFF);
-                                continue;
-                            }
-                        }
-                    }
-                };
-
-                let connected_at = Instant::now();
-                run_single_connection(
-                    ws_stream,
-                    gen,
-                    &conn_gen,
-                    &inner,
-                    &snapshot_tx,
-                    &events_tx,
-                    &mut cancel_rx,
-                )
-                .await;
-
-                if conn_gen.load(Ordering::SeqCst) == gen {
-                    let snap = {
-                        let mut st = inner.write().await;
-                        st.connected = false;
-                        build_snapshot(st.connected, &st.raw_rows)
-                    };
-                    let _ = snapshot_tx.send(snap);
-                }
-
-                if *cancel_rx.borrow() || conn_gen.load(Ordering::SeqCst) != gen {
-                    break;
-                }
-
-                if connected_at.elapsed() >= HEALTHY_CONNECTION_RESET {
-                    backoff = INITIAL_RECONNECT_BACKOFF;
-                }
-
-                tokio::select! {
-                    _ = cancel_rx.changed() => break,
-                    _ = tokio::time::sleep(backoff) => {}
-                }
-                backoff = (backoff * 2).min(MAX_RECONNECT_BACKOFF);
-            }
-        });
-
-        {
-            let mut guard = self
-                .cancel_tx
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *guard = Some(cancel_tx);
-        }
-        {
-            let mut tasks = self
-                .tasks
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            for handle in tasks.drain(..) {
-                handle.abort();
-            }
-            *tasks = vec![supervisor_task];
-        }
-
-        if let Some(err) = initial_err {
-            return Err(err);
-        }
-        Ok(())
     }
 
     pub async fn disconnect(&self) {
-        let _op_guard = self.connect_op_lock.lock().await;
-        self.disconnect_locked().await;
+        let gen = self.abort_sync();
+        self.finish_offline_disconnect(gen).await;
     }
 
-    /// Synchronously cancels the reconnect supervisor and aborts active socket tasks without
-    /// waiting on async locks (used by `SoulbeetCore::set_offline_only(true)`).
-    /// Returns the newly claimed generation so `finish_offline_disconnect` can clear
-    /// `connected = false` without touching a newer `connect()` session.
+    /// Ends the connection and its next attempts without waiting on async locks (used by
+    /// `SoulbeetCore::set_offline_only(true)`). Pass the result to `finish_offline_disconnect`,
+    /// which empties the list unless a newer `connect()` owns it by then.
     pub(crate) fn abort_sync(&self) -> u64 {
-        let gen = self.conn_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        {
-            let mut guard = self
-                .cancel_tx
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(tx) = guard.take() {
-                let _ = tx.send(true);
-            }
-        }
-        {
-            let mut tasks = self
-                .tasks
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            for handle in tasks.drain(..) {
-                handle.abort();
-            }
-        }
-        gen
+        self.supervisor.abort(&self.feed)
     }
 
     pub(crate) async fn finish_offline_disconnect(&self, aborted_gen: u64) {
-        let _op_guard = self.connect_op_lock.lock().await;
-        if self.conn_gen.load(Ordering::SeqCst) != aborted_gen {
-            return;
-        }
-        let snap = {
-            let mut st = self.inner.write().await;
-            st.connected = false;
-            st.raw_rows.clear();
-            st.reported_imported.clear();
-            build_snapshot(false, &st.raw_rows)
-        };
-        let _ = self.snapshot_tx.send(snap);
-    }
-
-    async fn disconnect_locked(&self) {
-        self.conn_gen.fetch_add(1, Ordering::SeqCst);
-        {
-            let mut guard = self
-                .cancel_tx
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(tx) = guard.take() {
-                let _ = tx.send(true);
-            }
-        }
-        {
-            let mut tasks = self
-                .tasks
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            for handle in tasks.drain(..) {
-                handle.abort();
-            }
-        }
-        let snap = {
-            let mut st = self.inner.write().await;
-            st.connected = false;
-            st.raw_rows.clear();
-            st.reported_imported.clear();
-            build_snapshot(false, &st.raw_rows)
-        };
-        let _ = self.snapshot_tx.send(snap);
+        Supervisor::clear(&self.feed, aborted_gen).await;
     }
 
     /// Stops the downloads of `items`, one after the other. Tells why the server refused one, if
     /// it did.
     pub async fn stop_downloads(&self, items: &[String]) -> CoreResult<()> {
         let asked: Vec<DownloadProgress> = {
-            let rows = &self.inner.read().await.raw_rows;
+            let rows = &self.feed.inner.read().await.raw_rows;
             items
                 .iter()
                 .filter_map(|item| rows.get(item).cloned())
@@ -453,9 +276,9 @@ impl TransfersClient {
         };
         let mut stopped = Ok(());
         for row in asked {
-            // It can end while the songs before it are stopped. A new connection empties the list
-            // until the server sends it again, so a missing song has not ended.
-            let row = match self.inner.read().await.raw_rows.get(&row.item) {
+            // It can end while the songs before it are stopped. The list can also be emptied in
+            // between, so a missing song has not ended.
+            let row = match self.feed.inner.read().await.raw_rows.get(&row.item) {
                 Some(now) if !can_stop(now) => continue,
                 Some(now) => now.clone(),
                 None => row,
@@ -654,13 +477,13 @@ impl TransfersClient {
         &self,
         change: impl FnOnce(&mut HashMap<String, DownloadProgress>) -> T,
     ) -> T {
-        let mut guard = self.inner.write().await;
-        let st = &mut *guard;
-        let changed = change(&mut st.raw_rows);
-        let rows = &st.raw_rows;
-        st.reported_imported.retain(|item| rows.contains_key(item));
-        let _ = self.snapshot_tx.send(build_snapshot(st.connected, rows));
-        changed
+        let change = |st: &mut TransfersInner, _| {
+            let changed = change(&mut st.raw_rows);
+            let rows = &st.raw_rows;
+            st.reported_imported.retain(|item| rows.contains_key(item));
+            changed
+        };
+        self.feed.change(change).await
     }
 
     /// Changes the authenticated user's password via `POST /api/users/password`.
@@ -708,7 +531,13 @@ impl TransfersClient {
             // Bearer JWTs as well as old session cookies. Always adopt the renewed
             // session token so subsequent HTTP and WebSocket calls stay authenticated.
             let mut auth_guard = self.soulbeet_auth.write().await;
-            *auth_guard = Some(SoulbeetAuth::SessionCookie(token.clone()));
+            let renewed = Some(SoulbeetAuth::SessionCookie(token.clone()));
+            // It is still the list of the same account.
+            let mut list = self.feed.inner.write().await;
+            if list.account == *auth_guard {
+                list.account = renewed.clone();
+            }
+            *auth_guard = renewed;
         }
         Ok(renewed_token)
     }
@@ -743,277 +572,64 @@ impl TransfersClient {
     }
 }
 
-impl Drop for TransfersClient {
-    fn drop(&mut self) {
-        self.conn_gen.fetch_add(1, Ordering::SeqCst);
-        {
-            let mut guard = self
-                .cancel_tx
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(tx) = guard.take() {
-                let _ = tx.send(true);
-            }
-        }
-        {
-            let mut tasks = self
-                .tasks
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            for handle in tasks.drain(..) {
-                handle.abort();
-            }
-        }
-    }
-}
-
-async fn dial_transfers_ws(
-    ws_url: &Url,
-    soulbeet_auth: &Arc<RwLock<Option<SoulbeetAuth>>>,
-) -> CoreResult<TransfersWsStream> {
-    let mut request = ws_url
-        .as_str()
-        .into_client_request()
-        .map_err(|e| CoreError::WebSocket(e.to_string()))?;
-    if let Some(auth) = soulbeet_auth.read().await.as_ref() {
-        let (name, value) = auth.header_name_and_value();
-        let header_name = HeaderName::from_bytes(name.as_bytes())
-            .map_err(|e| CoreError::WebSocket(e.to_string()))?;
-        let header_value =
-            HeaderValue::from_str(&value).map_err(|e| CoreError::WebSocket(e.to_string()))?;
-        request.headers_mut().insert(header_name, header_value);
-    }
-
-    crate::ensure_tls_provider();
-    let (ws_stream, _) = tokio::time::timeout(
-        DIAL_TIMEOUT,
-        tokio_tungstenite::connect_async(request),
-    )
-    .await
-    .map_err(|_| CoreError::WebSocket("transfers websocket handshake timed out".to_string()))?
-    .map_err(|e| match e {
-        WsError::Http(resp) => {
-            let status = resp.status().as_u16();
-            let body = resp
-                .into_body()
-                .map(|b| String::from_utf8_lossy(&b).into_owned())
-                .unwrap_or_default();
-            CoreError::ServerHttp { status, body }
-        }
-        other => CoreError::WebSocket(other.to_string()),
-    })?;
-    Ok(ws_stream)
-}
-
-async fn run_single_connection(
-    ws_stream: TransfersWsStream,
-    gen: u64,
-    conn_gen: &Arc<AtomicU64>,
-    inner: &Arc<RwLock<TransfersInner>>,
-    snapshot_tx: &watch::Sender<TransferSnapshot>,
-    events_tx: &broadcast::Sender<TransferEvent>,
-    cancel_rx: &mut watch::Receiver<bool>,
-) {
-    let (mut ws_sink, mut ws_source) = ws_stream.split();
-    let mut ping_ticker = tokio::time::interval(PING_INTERVAL);
-    ping_ticker.tick().await;
-    let read_deadline = tokio::time::sleep(READ_LIVENESS_TIMEOUT);
-    tokio::pin!(read_deadline);
-
-    loop {
-        if *cancel_rx.borrow() || conn_gen.load(Ordering::SeqCst) != gen {
-            break;
-        }
-
-        tokio::select! {
-            _ = cancel_rx.changed() => break,
-            _ = &mut read_deadline => {
-                tracing::warn!(
-                    timeout_secs = READ_LIVENESS_TIMEOUT.as_secs(),
-                    "Transfers WS read liveness timeout elapsed; closing half-open socket"
-                );
-                break;
-            }
-            _ = ping_ticker.tick() => {
-                let send_res = tokio::time::timeout(
-                    WS_WRITE_TIMEOUT,
-                    ws_sink.send(Message::Ping(Vec::new().into())),
-                )
-                .await;
-                if !matches!(send_res, Ok(Ok(()))) {
-                    break;
-                }
-            }
-            maybe_frame = ws_source.next() => {
-                let Some(Ok(msg)) = maybe_frame else {
-                    break;
-                };
-                read_deadline
-                    .as_mut()
-                    .reset(Instant::now() + READ_LIVENESS_TIMEOUT);
-                match msg {
-                    Message::Ping(payload) => {
-                        let _ = tokio::time::timeout(
-                            WS_WRITE_TIMEOUT,
-                            ws_sink.send(Message::Pong(payload)),
-                        )
-                        .await;
-                    }
-                    Message::Pong(_) => {}
-                    Message::Close(_) => break,
-                    Message::Text(text) => {
-                        match serde_json::from_str::<DownloadEvent>(&text) {
-                            Ok(event) => {
-                                handle_download_event(
-                                    event,
-                                    gen,
-                                    conn_gen,
-                                    inner,
-                                    snapshot_tx,
-                                    events_tx,
-                                )
-                                .await;
-                            }
-                            Err(err) => {
-                                tracing::warn!("Failed to decode transfers WS text frame: {err}");
-                            }
-                        }
-                    }
-                    Message::Binary(bytes) => {
-                        match serde_json::from_slice::<DownloadEvent>(&bytes) {
-                            Ok(event) => {
-                                handle_download_event(
-                                    event,
-                                    gen,
-                                    conn_gen,
-                                    inner,
-                                    snapshot_tx,
-                                    events_tx,
-                                )
-                                .await;
-                            }
-                            Err(err) => {
-                                tracing::warn!("Failed to decode transfers WS binary frame: {err}");
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-}
-
-async fn handle_download_event(
-    event: DownloadEvent,
-    gen: u64,
-    conn_gen: &Arc<AtomicU64>,
-    inner: &Arc<RwLock<TransfersInner>>,
-    snapshot_tx: &watch::Sender<TransferSnapshot>,
-    events_tx: &broadcast::Sender<TransferEvent>,
-) {
-    match event {
+/// Takes a message of the connection `gen` into the list, and passes on what others wait for.
+async fn hear(event: DownloadEvent, feed: &Feed, gen: u64) {
+    let passed_on = match event {
         DownloadEvent::Snapshot(rows) => {
-            let (snap, imported_events) = {
-                let mut st = inner.write().await;
-                if conn_gen.load(Ordering::SeqCst) != gen {
-                    return;
-                }
+            feed.hear_rows(gen, |st| {
                 apply_snapshot(&mut st.raw_rows, rows);
-                let imported = collect_newly_imported(&mut st);
-                let snap = build_snapshot(st.connected, &st.raw_rows);
-                (snap, imported)
-            };
-            let _ = snapshot_tx.send(snap);
-            for ev in imported_events {
-                let _ = events_tx.send(ev);
-            }
+                st.watch.listed();
+            })
+            .await;
+            return;
         }
         DownloadEvent::Progress(rows) => {
-            let (snap, imported_events) = {
-                let mut st = inner.write().await;
-                if conn_gen.load(Ordering::SeqCst) != gen {
-                    return;
-                }
-                for row in rows {
-                    if row.in_flight() {
-                        st.reported_imported.remove(&row.item);
-                    }
-                    st.raw_rows.insert(row.item.clone(), row);
-                }
-                let imported = collect_newly_imported(&mut st);
-                let snap = build_snapshot(st.connected, &st.raw_rows);
-                (snap, imported)
-            };
-            let _ = snapshot_tx.send(snap);
-            for ev in imported_events {
-                let _ = events_tx.send(ev);
-            }
+            feed.hear_rows(gen, |st| rows.into_iter().for_each(|row| st.put(row)))
+                .await;
+            return;
         }
         DownloadEvent::Replaced {
             previous_item,
             entry,
         } => {
-            let (snap, imported_events) = {
-                let mut st = inner.write().await;
-                if conn_gen.load(Ordering::SeqCst) != gen {
-                    return;
-                }
+            feed.hear_rows(gen, |st| {
                 st.raw_rows.remove(&previous_item);
                 st.reported_imported.remove(&previous_item);
-                let entry = *entry;
-                if entry.in_flight() {
-                    st.reported_imported.remove(&entry.item);
-                }
-                st.raw_rows.insert(entry.item.clone(), entry);
-                let imported = collect_newly_imported(&mut st);
-                let snap = build_snapshot(st.connected, &st.raw_rows);
-                (snap, imported)
-            };
-            let _ = snapshot_tx.send(snap);
-            for ev in imported_events {
-                let _ = events_tx.send(ev);
-            }
+                st.put(*entry);
+            })
+            .await;
+            return;
         }
-        DownloadEvent::AcquireAndPlay(ev) => {
-            let _ = events_tx.send(TransferEvent::AcquireAndPlay(ev));
-        }
-        DownloadEvent::AutoDownload(ev) => {
-            let _ = events_tx.send(TransferEvent::AutoDownload(ev));
-        }
+        DownloadEvent::AcquireAndPlay(ev) => TransferEvent::AcquireAndPlay(ev),
+        DownloadEvent::AutoDownload(ev) => TransferEvent::AutoDownload(ev),
         DownloadEvent::Hello {
             server_epoch,
             revisions,
             ..
-        } => {
-            let _ = events_tx.send(TransferEvent::RevisionsSync {
-                server_epoch,
-                revisions,
-            });
-        }
+        } => TransferEvent::RevisionsSync {
+            server_epoch,
+            revisions,
+        },
         DownloadEvent::DomainChanged {
             domain,
             rev,
             curation_patch,
             resource_id,
-        } => {
-            let _ = events_tx.send(TransferEvent::DomainChanged {
-                domain,
-                rev,
-                curation_patch,
-                resource_id,
-            });
-        }
-        DownloadEvent::DiscoveryProgress(progress) => {
-            let _ = events_tx.send(TransferEvent::DiscoveryProgress(progress));
-        }
+        } => TransferEvent::DomainChanged {
+            domain,
+            rev,
+            curation_patch,
+            resource_id,
+        },
+        DownloadEvent::DiscoveryProgress(progress) => TransferEvent::DiscoveryProgress(progress),
         DownloadEvent::Notification { notification, rev } => {
-            let _ = events_tx.send(TransferEvent::Notification { notification, rev });
+            TransferEvent::Notification { notification, rev }
         }
         DownloadEvent::LibraryImport(_)
         | DownloadEvent::Build(_)
-        | DownloadEvent::LibraryCareProgress(_) => {}
-    }
+        | DownloadEvent::LibraryCareProgress(_) => return,
+    };
+    let _ = feed.events_tx.send(passed_on);
 }
 
 fn collect_newly_imported(st: &mut TransfersInner) -> Vec<TransferEvent> {
@@ -1042,11 +658,8 @@ fn collect_newly_imported(st: &mut TransfersInner) -> Vec<TransferEvent> {
     newly_imported
 }
 
-pub(crate) fn build_snapshot(
-    connected: bool,
-    raw_rows: &HashMap<String, DownloadProgress>,
-) -> TransferSnapshot {
-    let cards = transfer_cards(raw_rows.values());
+fn build_snapshot(list: &TransfersInner, now: u64) -> TransferSnapshot {
+    let cards = transfer_cards(list.raw_rows.values());
     let items: Vec<TransferItem> = (cards.iter())
         .flat_map(|card| {
             card.rows
@@ -1056,7 +669,8 @@ pub(crate) fn build_snapshot(
         .collect();
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     TransferSnapshot {
-        connected,
+        connected: list.connected,
+        freshness: list.watch.at(now),
         active_count: count(items.iter().filter(|item| item.is_active).count()),
         needs_attention_count: count(attention_count(&cards)),
         items,
@@ -1187,6 +801,9 @@ fn extract_server_error(body: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex as StdMutex;
+    use std::time::Duration;
+
     use super::*;
     use axum::extract::ws::{Message as AxumWsMsg, WebSocket, WebSocketUpgrade};
     use axum::http::{header, StatusCode};
@@ -1229,7 +846,12 @@ mod tests {
         raw.insert(row1.item.clone(), row1);
         raw.insert(row2.item.clone(), row2);
 
-        let snap = build_snapshot(true, &raw);
+        let list = TransfersInner {
+            connected: true,
+            raw_rows: raw,
+            ..TransfersInner::default()
+        };
+        let snap = build_snapshot(&list, 0);
         assert!(snap.connected);
         assert_eq!(snap.items.len(), 2);
         assert_eq!(snap.active_count, 1);
@@ -1523,7 +1145,7 @@ mod tests {
             Some(format!("http://{addr}")),
             Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer("jwt".into())))),
         );
-        client.inner.write().await.raw_rows = rows
+        client.feed.inner.write().await.raw_rows = rows
             .into_iter()
             .map(|row| (row.item.clone(), row))
             .collect();
@@ -1769,7 +1391,7 @@ mod tests {
                     panic!("{refused:?}")
                 };
                 assert_eq!(gone, !still_offered);
-                let rows = client.inner.read().await.raw_rows.clone();
+                let rows = client.feed.inner.read().await.raw_rows.clone();
                 assert_eq!(rows["needs-match.flac"].keeps_download(), still_offered);
                 assert!(rows["failed-import.flac"].keeps_download());
             }
@@ -1788,7 +1410,7 @@ mod tests {
             matches!(refused, Some(CoreError::TransferRefused { gone: true, .. })),
             "{refused:?}"
         );
-        let rows = client.inner.read().await.raw_rows.clone();
+        let rows = client.feed.inner.read().await.raw_rows.clone();
         assert!(!rows["needs-match.flac"].keeps_download());
     }
 
@@ -1802,7 +1424,7 @@ mod tests {
         import().await.unwrap();
         assert_eq!(requests.lock().unwrap().len(), 1);
         let again = mixed_album().into_iter().filter(|row| row.item == item);
-        apply_snapshot(&mut client.inner.write().await.raw_rows, again.collect());
+        apply_snapshot(&mut client.feed.inner.write().await.raw_rows, again.collect());
         import().await.unwrap();
         assert_eq!(requests.lock().unwrap().len(), 2);
 
@@ -1828,7 +1450,7 @@ mod tests {
             let (mut client, _) =
                 client_with(rows.to_vec(), StatusCode::OK, json!(null)).await;
             let asked = Arc::new(StdMutex::new(Vec::new()));
-            let (seen, inner) = (asked.clone(), client.inner.clone());
+            let (seen, inner) = (asked.clone(), client.feed.inner.clone());
             let app = Router::new().fallback(move |Json(payload): Json<Value>| {
                 let (seen, inner) = (seen.clone(), inner.clone());
                 async move {

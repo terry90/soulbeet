@@ -369,6 +369,29 @@
   "downloads.downloading_pct": {
     "android": "app"
   },
+  "downloads.none_active": {
+    "android": "app"
+  },
+  "downloads.last_update": {
+    "context": "In place of Downloading 41% while the connection is gone. Keep it as short: it must fit on the same line",
+    "android": "app"
+  },
+  "downloads.checking": {
+    "context": "The first list of transfers is on its way",
+    "android": "app"
+  },
+  "downloads.reconnecting": {
+    "context": "Beside the title of a page, with little room",
+    "android": "app"
+  },
+  "downloads.waiting_for_list": {
+    "context": "Under Reconnecting, while there is no list yet",
+    "android": "app"
+  },
+  "downloads.retry_now": {
+    "context": "A small button beside Reconnecting",
+    "android": "app"
+  },
   "downloads.percent": {
     "context": "How much of a song is downloaded",
     "android": "app"

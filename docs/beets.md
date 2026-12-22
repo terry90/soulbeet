@@ -70,7 +70,7 @@ Default `beet import` flags used:
 
 ## Skipped imports
 
-In quiet mode, beets skips files it cannot match confidently. Soulbeet keeps the download. For a playlist, open **Activity > Imports** and find the track under **Needs a match** in **Playlist Imports**. You can finish the import there even if Transfers is disconnected. Every other download is under **Needs a match** in **Transfers**.
+In quiet mode, beets skips files it cannot match confidently. Soulbeet keeps the download. For a playlist, open **Activity > Imports** and find the track under **Needs a match** in **Playlist Imports**. You can finish the import there even if the list of **Transfers** has not loaded yet. While the page says **Reconnecting…**, its buttons wait. Every other download is under **Needs a match** in **Transfers**.
 
 Press **Choose match** to compare recordings or albums. Check the version, artist, duration and any differences, then select a row and choose **Import with this match**. You can also use the arrow keys to move between suggestions. Soulbeet applies the selected match (`-S <id>`) even when beets would have skipped it.
 

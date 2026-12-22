@@ -3,6 +3,7 @@
 
 use shared::backends::BackendMeta;
 use shared::download::DownloadProgress;
+use shared::freshness::Freshness;
 use shared::transfers::{
     SongStatus, TransferAction, TransferCard, TransferNote, TransferProblem, TransferRefusal,
     TransferSection,
@@ -60,7 +61,8 @@ pub struct ListRow {
     pub opens_details: bool,
 }
 
-pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
+/// The row of a card, from a list this fresh.
+pub fn transfer_row(t: Translator, card: &TransferCard, freshness: Freshness) -> ListRow {
     let section = card.section();
     let offer = card.offer();
     let still_downloading = card.still_downloading();
@@ -74,7 +76,9 @@ pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
         TransferSection::Completed => RowEnd::InLibrary,
         _ => RowEnd::None,
     };
-    let note = (card.note().map(|note| note_text(t, note)).into_iter())
+    let note = (card.note())
+        .map(|note| note_text(t, note.when(freshness)))
+        .into_iter()
         .chain((still_downloading > 0).then(|| t.downloads_still_downloading(still_downloading)))
         .collect();
     let songs = match card.is_album {
@@ -114,6 +118,7 @@ fn note_text(t: Translator, note: TransferNote) -> String {
         TransferNote::AlreadyIn(songs) => t.downloads_already_in(songs as u64),
         TransferNote::Problem(problem) => problem_text(t, problem).to_string(),
         TransferNote::Downloading(percent) => t.downloads_downloading_pct(percent),
+        TransferNote::LastUpdate(percent) => t.downloads_last_update(percent),
         TransferNote::Queued {
             at_source,
             position,
@@ -300,7 +305,7 @@ mod tests {
     fn listed(rows: &[DownloadProgress]) -> ListRow {
         let cards = transfer_cards(rows);
         assert_eq!(cards.len(), 1, "{cards:?}");
-        transfer_row(T, &cards[0])
+        transfer_row(T, &cards[0], Freshness::Live)
     }
 
     #[test]

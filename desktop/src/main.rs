@@ -522,7 +522,7 @@ fn DesktopShell() -> Element {
                             StudioNavSection::Discover => rsx! { DiscoverView {} },
                             StudioNavSection::Search => rsx! { SearchView {} },
                             StudioNavSection::Library => rsx! { LibraryView {} },
-                            StudioNavSection::Activity => rsx! { ActivityView {} },
+                            StudioNavSection::Activity => rsx! { ActivityView { drawer_is_open: transfers_open() } },
                             StudioNavSection::Settings => rsx! { SettingsView { target: settings_target } },
                         }
                     }

@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
+use std::rc::Rc;
 
 use api::models::track_share::{LinkMode, ShareDirection, ShareHistoryEntry, ShareOrigin};
 use api::PlaylistImportDecision;
@@ -25,8 +26,9 @@ use ui::{
     transfer_refusal, use_player, Chevron, ChoicesLoader, IconChevronRight, IconClock, IconDisc3,
     IconDownload, IconLibrary, IconLoader, IconMusic, IconPause, IconPlay, IconRefreshCw, IconX,
     ImportHandler, ImportTarget, InlineTransfers, JobDiagnosticsPanel, LibraryImportModal,
-    ListHandlers, ListRow, LiveDetails, MatchPicker, RowDetails, RowEnd, SharedMusicMessage,
-    StripTab, TabBadge, TabBadgeTone, TabStrip, TransferAction, TransferList, TransferSection,
+    ListByItself, ListHandlers, ListRow, LiveDetails, MatchPicker, RowDetails, RowEnd,
+    SharedMusicMessage, StripTab, TabBadge, TabBadgeTone, TabStrip, TransferAction, TransferList,
+    TransferSection, TransfersStatus,
 };
 
 use crate::auth::use_auth;
@@ -1257,6 +1259,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
     let upgrades_badge = upgrades_tab_badge(&upgrades);
 
     let current_tab = active_tab();
+    let mut title = use_signal(|| None::<Rc<MountedData>>);
 
     let refresh_upgrades = move |_| {
         refreshing_upgrades.set(true);
@@ -1275,8 +1278,20 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
             // Page header & Segmented Studio Tab Strip (matching Settings)
             header { class: "space-y-4",
                 div { class: "space-y-1",
-                    h1 { class: "text-[24px] font-bold tracking-[-0.02em] leading-[1.2] text-beet-text-primary",
-                        "{t.activity_title()}"
+                    div { class: "flex items-center",
+                        h1 {
+                            class: "min-w-0 text-[24px] font-bold tracking-[-0.02em] leading-[1.2] text-beet-text-primary outline-none",
+                            tabindex: "-1",
+                            onmounted: move |e| title.set(Some(e.data())),
+                            "{t.activity_title()}"
+                        }
+                        if matches!(current_tab, ActivityTab::Transfers | ActivityTab::Imports) {
+                            TransfersStatus {
+                                title,
+                                is_covered: (studio.downloads_drawer_open)(),
+                                class: "ml-[12px]",
+                            }
+                        }
                     }
                     p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
                         "{t.activity_subtitle()}"
@@ -1316,7 +1331,6 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                 on_dismiss_acquire: Some(EventHandler::new(move |key: String| {
                                     studio.dismiss_acquire_state(&key);
                                 })),
-                                loaded: (studio.downloads_loaded)(),
                             }
                         }
                     },
@@ -1615,13 +1629,14 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                                                 .filter(|(id, _)| id == &item.id)
                                                                                 .map(|(_, msg)| msg.clone());
                                                                             rsx! {
-                                                                                LibraryImportItemRow {
-                                                                                    key: "lib-item-{item.id}",
-                                                                                    item: item.clone(),
-                                                                                    mode: batch.mode,
-                                                                                    busy: item_busy,
-                                                                                    resolve_error: item_err,
-                                                                                    on_resolve: move |pair| handle_resolve_library_item.call(pair),
+                                                                                ListByItself { key: "lib-item-{item.id}",
+                                                                                    LibraryImportItemRow {
+                                                                                        item: item.clone(),
+                                                                                        mode: batch.mode,
+                                                                                        busy: item_busy,
+                                                                                        resolve_error: item_err,
+                                                                                        on_resolve: move |pair| handle_resolve_library_item.call(pair),
+                                                                                    }
                                                                                 }
                                                                             }
                                                                         }
@@ -1726,38 +1741,40 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                 }
                             }
 
-                            TransferList {
-                                rows: import_job_list.iter()
-                                    .map(|job| import_job_row(t, job, asked_jobs.read().contains(&job.job_id)))
-                                    .collect::<Vec<_>>(),
-                                empty: Some(if import_jobs_loaded() {
-                                    rsx! {
-                                        div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 text-[13px] leading-[1.4] text-beet-text-secondary",
-                                            "{t.activity_no_playlist_imports()}"
+                            ListByItself {
+                                TransferList {
+                                    rows: import_job_list.iter()
+                                        .map(|job| import_job_row(t, job, asked_jobs.read().contains(&job.job_id)))
+                                        .collect::<Vec<_>>(),
+                                    empty: Some(if import_jobs_loaded() {
+                                        rsx! {
+                                            div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 text-[13px] leading-[1.4] text-beet-text-secondary",
+                                                "{t.activity_no_playlist_imports()}"
+                                            }
                                         }
-                                    }
-                                } else {
-                                    rsx! {
-                                        div {
-                                            role: "status",
-                                            aria_busy: "true",
-                                            class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
-                                            IconLoader { size: 14 }
-                                            span { "{t.activity_loading_playlist_imports()}" }
+                                    } else {
+                                        rsx! {
+                                            div {
+                                                role: "status",
+                                                aria_busy: "true",
+                                                class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
+                                                IconLoader { size: 14 }
+                                                span { "{t.activity_loading_playlist_imports()}" }
+                                            }
                                         }
-                                    }
-                                }),
-                                handlers: ListHandlers {
-                                    on_action: on_import_action,
-                                    stop: None,
-                                    load_choices: load_matches,
-                                    import: import_track,
-                                    matches: None,
-                                    sources: Some(import_sources),
-                                },
-                                on_clear: clear_import_history,
-                                clearing: clearing_imports(),
-                                nested: true,
+                                    }),
+                                    handlers: ListHandlers {
+                                        on_action: on_import_action,
+                                        stop: None,
+                                        load_choices: load_matches,
+                                        import: import_track,
+                                        matches: None,
+                                        sources: Some(import_sources),
+                                    },
+                                    on_clear: clear_import_history,
+                                    clearing: clearing_imports(),
+                                    nested: true,
+                                }
                             }
                         }
                     },

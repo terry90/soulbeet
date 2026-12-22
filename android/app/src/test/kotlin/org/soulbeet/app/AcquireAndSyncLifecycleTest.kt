@@ -30,6 +30,7 @@ import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.app.ui.noTransferDetails
+import org.soulbeet.core.FfiFreshness
 import org.soulbeet.core.FfiTransferAction
 import org.soulbeet.media.PlaybackContinuation
 import org.soulbeet.core.FfiAcquireAndPlayEvent
@@ -575,6 +576,7 @@ class AcquireAndSyncLifecycleTest {
             ),
             transferSnapshot = FfiTransferSnapshot(
                 connected = true,
+                freshness = FfiFreshness.LIVE,
                 items = activeGroup.items,
                 groups = listOf(activeGroup),
                 history = emptyList(),
@@ -873,6 +875,7 @@ class AcquireAndSyncLifecycleTest {
         )
         val snapshot = FfiTransferSnapshot(
             connected = true,
+            freshness = FfiFreshness.LIVE,
             items = listOf(
                 makeItem(
                     id = "t-1",
@@ -996,10 +999,27 @@ class AcquireAndSyncLifecycleTest {
             after.albumDownloadStates[aMatchKey],
         )
 
+        // While the connection is gone the share stays, named as old, and nothing counts as lost.
+        fun shares() = vm.uiState.value.run {
+            (trackAcquireStates[tProgressKey] as? TrackAcquireState.InFlight)?.lastUpdate to
+                (albumDownloadStates[aProgressKey] as? AlbumDownloadState.InFlight)?.lastUpdate
+        }
+        assertEquals(null to null, shares())
+        vm.reconcileAcquisitionsFromTransferSnapshot(snapshot.copy(freshness = FfiFreshness.STALE), nowMs = 6_000L)
+        assertEquals(47 to 63, shares())
+        vm.reconcileAcquisitionsFromTransferSnapshot(
+            snapshot.copy(freshness = FfiFreshness.STALE, items = emptyList(), groups = emptyList()),
+            nowMs = 500_000L,
+        )
+        assertEquals(47 to 63, shares())
+        vm.reconcileAcquisitionsFromTransferSnapshot(snapshot, nowMs = 7_000L)
+        assertEquals(null to null, shares())
+
         // Orphaned manual InFlight expires cleanly once absent from connected snapshot for > 20s
         vm.reconcileAcquisitionsFromTransferSnapshot(
             FfiTransferSnapshot(
                 connected = true,
+                freshness = FfiFreshness.LIVE,
                 items = emptyList(),
                 groups = emptyList(),
                 history = emptyList(),

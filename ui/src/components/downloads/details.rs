@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 use shared::backends::BackendMeta;
+use shared::freshness::Freshness;
 use shared::transfers::{SongResult, TransferCard};
 use soulbeet_i18n::format::format_bytes;
 use soulbeet_i18n::{use_i18n, Translator};
@@ -61,7 +62,11 @@ fn results(t: Translator, card: &TransferCard) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn transfer_details(t: Translator, card: &TransferCard) -> RowDetails {
+pub(super) fn transfer_details(
+    t: Translator,
+    card: &TransferCard,
+    freshness: Freshness,
+) -> RowDetails {
     let known = card.details();
     let bytes = |bytes: u64| (bytes > 0).then(|| format_bytes(t.0, bytes));
     RowDetails {
@@ -71,7 +76,9 @@ pub(super) fn transfer_details(t: Translator, card: &TransferCard) -> RowDetails
         backend: known.service,
         source: (!known.sources.is_empty()).then(|| known.sources.join(", ")),
         size: bytes(known.size_bytes),
-        speed: bytes(known.speed_bps as u64).map(|speed| format!("{speed}/s")),
+        speed: bytes(known.speed_bps as u64)
+            .filter(|_| freshness.allows_changes())
+            .map(|speed| format!("{speed}/s")),
         file: known.file,
         kept_in: known.kept_in,
         output: known.output,

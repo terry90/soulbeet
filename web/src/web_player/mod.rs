@@ -4,6 +4,7 @@
 
 mod connect;
 mod curation;
+mod list_freshness;
 mod mix_context;
 mod player_host;
 pub mod resume;
@@ -141,7 +142,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let mixes_loaded = use_signal(|| false);
     let culture_loaded = use_signal(|| false);
     let upgrades_loaded = use_signal(|| false);
-    let downloads_loaded = use_signal(|| false);
+    let list_freshness = list_freshness::use_list_freshness();
     let connect_devices = use_signal(Vec::<ConnectDevice>::new);
     let connect_status = use_signal(|| ConnectHubStatus::Connecting);
     let local_device_id = use_signal(load_or_create_device_id);
@@ -257,6 +258,20 @@ pub fn WebStudioProvider(children: Element) -> Element {
 
     let auto_download_signal = use_signal(|| None::<shared::download::AutoDownloadEvent>);
     use_context_provider(|| AutoDownloadSignal(auto_download_signal));
+
+    #[cfg(feature = "web")]
+    let redial = use_hook(crate::websocket::Redial::default);
+    let attempt = use_callback({
+        #[cfg(feature = "web")]
+        let redial = redial.clone();
+        move |()| -> ui::Attempt {
+            #[cfg(feature = "web")]
+            return Box::pin(redial.now());
+            #[cfg(not(feature = "web"))]
+            return Box::pin(async {});
+        }
+    });
+    ui::use_transfers_link_provider(list_freshness.shown(), attempt);
     use_context_provider(|| ui::LiveDiscoverySync {
         progress: discovery_progress,
         ws_connected,
@@ -270,7 +285,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         mixes_loaded,
         culture_loaded,
         upgrades_loaded,
-        downloads_loaded,
+        list_freshness,
         connect_devices,
         connect_status,
         local_device_id,
@@ -573,21 +588,6 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 }
             });
 
-            // Fallback guard so a blocked/stalled downloads WebSocket never leaves
-            // `downloads_loaded` stuck `false` indefinitely.
-            #[cfg(feature = "web")]
-            {
-                let mut studio_dl_timeout = studio;
-                spawn(async move {
-                    gloo_timers::future::TimeoutFuture::new(5_000).await;
-                    if *boot_gen.peek() == my_boot_gen
-                        && !*studio_dl_timeout.downloads_loaded.peek()
-                    {
-                        studio_dl_timeout.downloads_loaded.set(true);
-                    }
-                });
-            }
-
             // Bootstrap (OpenSubsonic coordinates + capabilities), then Navidrome browse data.
             let nav_for_restore = match auth.call(api::get_client_bootstrap()).await {
                 Ok(boot) if auth.peek_user_id().as_ref() == Some(&boot.user_id) => {
@@ -790,6 +790,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         connect,
         player_ctx,
         auto_download_signal,
+        redial,
     );
 
     #[cfg(feature = "web")]

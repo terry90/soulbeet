@@ -75,6 +75,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
@@ -114,10 +115,12 @@ import org.soulbeet.app.MatchPickerUiState
 import org.soulbeet.app.R
 import org.soulbeet.app.data.TransferRefusal
 import org.soulbeet.app.data.TransferRequest
+import org.soulbeet.app.data.allowsChanges
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ChangingWords
+import org.soulbeet.core.FfiFreshness
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiTransferAction
 import org.soulbeet.core.FfiTransferGroup
@@ -136,6 +139,8 @@ private val SongWidth = 128.dp
 
 /** What is open, and what the server was asked, beside the downloads themselves. */
 internal class TransferListState(
+    /** How far the list can be trusted. An old one changes nothing. */
+    val freshness: FfiFreshness = FfiFreshness.LIVE,
     val matchPicker: MatchPickerUiState? = null,
     /** The items the server was asked to stop. */
     val stopping: Set<String> = emptySet(),
@@ -192,7 +197,7 @@ internal fun TransferList(
                 val rows = groups.withIndex().filter { it.value.section == section }
                 if (rows.isEmpty()) return@forEach
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    SectionHeading(section, actions.clearHistory)
+                    SectionHeading(section, canClear = state.freshness.allowsChanges, actions.clearHistory)
                     // Rows with a button stand by themselves, the others share a card. A shared card is
                     // told apart by its place among them, so it stays when its first row goes.
                     var sharedCards = 0
@@ -246,7 +251,7 @@ private fun <T> shareCards(rows: List<T>, shares: (T) -> Boolean): List<List<T>>
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SectionHeading(section: FfiTransferSection, onClearHistory: () -> Unit) {
+private fun SectionHeading(section: FfiTransferSection, canClear: Boolean, onClearHistory: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val (title, hint) = when (section) {
@@ -290,13 +295,14 @@ private fun SectionHeading(section: FfiTransferSection, onClearHistory: () -> Un
             if (section == FfiTransferSection.COMPLETED) {
                 val line = with(LocalDensity.current) { type.bodySm.lineHeight.toDp() }
                 TextButton(
-                    onClick = onClearHistory,
+                    onClick = { if (canClear) onClearHistory() },
                     shape = SoulbeetShapes.sm,
                     contentPadding = PaddingValues(horizontal = 8.dp),
                     modifier = Modifier
                         .align(Alignment.CenterVertically)
                         .reachesOver(start = 8.dp, end = 8.dp, vertical = ((48.dp - line) / 2).coerceAtLeast(0.dp))
-                        .heightIn(min = 48.dp),
+                        .heightIn(min = 48.dp)
+                        .heldBack(!canClear),
                 ) {
                     Text(
                         text = stringResource(R.string.downloads_clear_history),
@@ -311,12 +317,16 @@ private fun SectionHeading(section: FfiTransferSection, onClearHistory: () -> Un
 }
 
 /** Reaches over what is around it, so a large target takes no more room than what is seen of it. */
-private fun Modifier.reachesOver(start: Dp, end: Dp, vertical: Dp) = layout { measurable, constraints ->
+internal fun Modifier.reachesOver(start: Dp, end: Dp, vertical: Dp) = layout { measurable, constraints ->
     val (left, y) = start.roundToPx() to vertical.roundToPx()
     val sides = left + end.roundToPx()
     val placeable = measurable.measure(constraints.offset(sides, 2 * y))
     layout(placeable.width - sides, placeable.height - 2 * y) { placeable.placeRelative(-left, -y) }
 }
+
+/** At half strength, in its place, and said to be off. The press itself is ignored by its button. */
+internal fun Modifier.heldBack(isHeld: Boolean): Modifier =
+    if (isHeld) alpha(0.5f).semantics { disabled() } else this
 
 private data class ActionFace(@StringRes val label: Int, val icon: ImageVector, @StringRes val hint: Int? = null)
 
@@ -370,6 +380,7 @@ private fun TransferRow(
     }
     val stoppable = group.items.filter { it.canCancel }
     val isStopping = stoppable.isNotEmpty() && stoppable.all { it.item in state.stopping }
+    val isOld = !state.freshness.allowsChanges
     // Why an import was refused stands beside the buttons that asked for it.
     val refusal = TransferRefusal.of(group, state.refusals)
     val isBeside = choices != null && refusal?.asked == TransferRequest.IMPORT
@@ -382,6 +393,8 @@ private fun TransferRow(
                 isFinding = matchPicker != null && choices == null,
                 isOpen = choices != null,
                 isImporting = group.importSent,
+                // Hiding the matches changes nothing.
+                isHeld = main in group.held && choices == null,
                 onClick = { if (choices != null) actions.closeMatches() else actions.start(action, group) },
                 modifier = width,
             )
@@ -472,7 +485,11 @@ private fun TransferRow(
                                 Text(
                                     text = if (nth < parts.lastIndex) "$part ·" else part,
                                     style = line,
-                                    color = colors.textPrimary,
+                                    color = if (isOld && group.section == FfiTransferSection.IN_PROGRESS) {
+                                        colors.textSecondary
+                                    } else {
+                                        colors.textPrimary
+                                    },
                                 )
                             }
                         }
@@ -482,9 +499,11 @@ private fun TransferRow(
                 if (isOverBeside) {
                     Text(overLabel, style = type.bodySm, color = colors.textSecondary)
                 } else if (!isOver) {
-                    RowEnd(group, rowWidth, isStopping) { actions.stop(stoppable) }
+                    RowEnd(group, rowWidth, isStopping, isOld) { actions.stop(stoppable) }
                 }
-                RowMenu(group.title, group.menu.filter { it != main }, isStopping, margin) { actions.start(it, group) }
+                RowMenu(group.title, group.menu.filter { it != main }, group.held, isStopping, margin) {
+                    actions.start(it, group)
+                }
             }
             if (!isWide && button != null) {
                 Spacer(Modifier.size(14.dp))
@@ -500,6 +519,7 @@ private fun TransferRow(
             MatchPickerSection(
                 choices = choices,
                 busy = group.importSent,
+                isHeld = isOld,
                 refusal = refusal?.reason?.takeIf { isBeside },
                 onChoose = { choice -> actions.import(matchPicker.itemKey, choice) },
             )
@@ -508,7 +528,9 @@ private fun TransferRow(
             HorizontalDivider(color = colors.borderSubtle)
             Column(Modifier.padding(horizontal = margin, vertical = 4.dp)) {
                 group.items.forEach { item ->
-                    SongRow(item, rowWidth, isStopping = item.item in state.stopping) { actions.stop(listOf(item)) }
+                    SongRow(item, rowWidth, isStopping = item.item in state.stopping, isOld = isOld) {
+                        actions.stop(listOf(item))
+                    }
                 }
             }
         }
@@ -565,6 +587,7 @@ private fun MainButton(
     isFinding: Boolean,
     isOpen: Boolean,
     isImporting: Boolean,
+    isHeld: Boolean,
     onClick: () -> Unit,
     modifier: Modifier,
 ) {
@@ -586,7 +609,7 @@ private fun MainButton(
     val isGold = asks && !isOpen
     Button(
         // It keeps its colours, and the focus, while it waits.
-        onClick = { if (!isBusy) onClick() },
+        onClick = { if (!isBusy && !isHeld) onClick() },
         shape = SoulbeetShapes.full,
         colors = ButtonDefaults.buttonColors(
             containerColor = if (isGold) colors.gold else colors.surfaceHigh,
@@ -600,7 +623,8 @@ private fun MainButton(
             .semantics {
                 contentDescription = "$label: $title"
                 if (isBusy) disabled()
-            },
+            }
+            .heldBack(isHeld),
     ) {
         // Everything it can say lies in one place, so its size never changes.
         Box(contentAlignment = Alignment.Center) {
@@ -624,12 +648,21 @@ private fun MainButton(
 }
 
 @Composable
-private fun RowEnd(group: FfiTransferGroup, rowWidth: Dp, isStopping: Boolean, onStop: () -> Unit) {
+private fun RowEnd(
+    group: FfiTransferGroup,
+    rowWidth: Dp,
+    isStopping: Boolean,
+    isOld: Boolean,
+    onStop: () -> Unit,
+) {
     val colors = LocalSoulbeetColors.current
     when (group.section) {
         FfiTransferSection.NEEDS_SOURCE, FfiTransferSection.NEEDS_MATCH, FfiTransferSection.FAILED -> {}
         FfiTransferSection.IN_PROGRESS -> {
-            if (group.items.none { it.canCancel }) {
+            if (group.items.none { it.canCancel } && isOld) {
+                // Nothing turns that nobody has word of.
+                Canvas(Modifier.size(RingSize)) { ring(0, colors.surfaceHighest, colors.textMuted) }
+            } else if (group.items.none { it.canCancel }) {
                 // As large as the ring before it, which it follows.
                 CircularProgressIndicator(
                     color = colors.accentText,
@@ -643,6 +676,7 @@ private fun RowEnd(group: FfiTransferGroup, rowWidth: Dp, isStopping: Boolean, o
                     action = if (group.isAlbum) R.string.downloads_cancel_album else R.string.downloads_cancel_download,
                     title = group.title,
                     isStopping = isStopping,
+                    isOld = isOld,
                     onClick = onStop,
                 )
             }
@@ -710,37 +744,43 @@ private fun StopButton(
     title: String,
     /** The server was asked to already. */
     isStopping: Boolean,
+    /** The ring shows what was known last, and only the cross is held back. */
+    isOld: Boolean,
     onClick: () -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
     IconButton(
         // It keeps its colours, and the focus, while it waits.
-        onClick = { if (!isStopping) onClick() },
+        onClick = { if (!isStopping && !isOld) onClick() },
         modifier = Modifier
             .reachesOver(start = 6.dp, end = 6.dp, vertical = TargetReach)
             .size(48.dp)
-            .semantics { if (isStopping) disabled() },
+            .semantics { if (isStopping || isOld) disabled() },
     ) {
         Canvas(Modifier.size(RingSize)) {
-            val stroke = Stroke(width = RingStroke.toPx(), cap = StrokeCap.Round)
-            val edge = stroke.width / 2
-            val ring = Size(size.width - stroke.width, size.height - stroke.width)
-            drawArc(colors.surfaceHighest, 0f, 360f, false, Offset(edge, edge), ring, style = stroke)
-            if (percent > 0) {
-                drawArc(colors.leafSolid, -90f, 3.6f * percent, false, Offset(edge, edge), ring, style = stroke)
-            }
+            ring(percent, colors.surfaceHighest, if (isOld) colors.textMuted else colors.leafSolid)
         }
         Icon(
             imageVector = Icons.Outlined.Close,
             contentDescription = "${stringResource(action)}: $title",
             tint = colors.textSecondary,
-            modifier = Modifier.size(14.dp),
+            modifier = Modifier
+                .size(14.dp)
+                .alpha(if (isOld) 0.5f else 1f),
         )
     }
 }
 
+private fun DrawScope.ring(percent: Int, track: Color, done: Color) {
+    val stroke = Stroke(width = RingStroke.toPx(), cap = StrokeCap.Round)
+    val edge = Offset(stroke.width / 2, stroke.width / 2)
+    val ring = Size(size.width - stroke.width, size.height - stroke.width)
+    drawArc(track, 0f, 360f, false, edge, ring, style = stroke)
+    if (percent > 0) drawArc(done, -90f, 3.6f * percent, false, edge, ring, style = stroke)
+}
+
 @Composable
-private fun SongRow(item: FfiTransferItem, width: Dp, isStopping: Boolean, onStop: () -> Unit) {
+private fun SongRow(item: FfiTransferItem, width: Dp, isStopping: Boolean, isOld: Boolean, onStop: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     Row(
@@ -772,6 +812,7 @@ private fun SongRow(item: FfiTransferItem, width: Dp, isStopping: Boolean, onSto
                 action = R.string.downloads_cancel_download,
                 title = item.title,
                 isStopping = isStopping,
+                isOld = isOld,
                 onClick = onStop,
             )
         }
@@ -806,6 +847,7 @@ private fun noteText(note: FfiTransferNote): String = when (note) {
     is FfiTransferNote.AlreadyIn -> stringResource(R.string.downloads_already_in, note.songs.toInt())
     is FfiTransferNote.Problem -> stringResource(problemText(note.problem))
     is FfiTransferNote.Downloading -> stringResource(R.string.downloads_downloading_pct, note.percent.toString())
+    is FfiTransferNote.LastUpdate -> stringResource(R.string.downloads_last_update, note.percent.toString())
     is FfiTransferNote.Queued -> {
         val position = note.position?.toString()
         when {
@@ -840,6 +882,8 @@ internal fun problemText(problem: FfiTransferProblem): Int = when (problem) {
 private fun RowMenu(
     title: String,
     menu: List<FfiTransferAction>,
+    /** What waits for a list that is up to date. */
+    held: List<FfiTransferAction>,
     /** The server was asked to stop all it can already. */
     isStopping: Boolean,
     margin: Dp,
@@ -897,7 +941,10 @@ private fun RowMenu(
                                     modifier = Modifier.padding(vertical = 6.dp),
                                 )
                             }
-                            RowMenuItem(action, enabled = !isStopping || action != FfiTransferAction.STOP_DOWNLOADS) {
+                            RowMenuItem(
+                                action = action,
+                                enabled = action !in held && (!isStopping || action != FfiTransferAction.STOP_DOWNLOADS),
+                            ) {
                                 expanded = false
                                 onPick(action)
                             }

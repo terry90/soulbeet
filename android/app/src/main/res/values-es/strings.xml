@@ -916,14 +916,8 @@
     <string name="android_track_sound_similar_heading">Suena parecido</string>
     <string name="android_track_sound_tempo">Tempo</string>
     <string name="android_track_sound_title">Perfil sonoro y similares</string>
-    <string name="android_transfers_connecting">CONECTANDO</string>
-    <string name="android_transfers_connecting_msg">Conectando con transferencias...</string>
     <string name="android_transfers_differs">Difiere: %1$s</string>
-    <string name="android_transfers_disconnected">DESCONECTADO</string>
-    <string name="android_transfers_disconnected_sub">Las actualizaciones en vivo están en pausa. Reconecta para ver descargas activas.</string>
-    <string name="android_transfers_disconnected_title">Desconectado de transferencias</string>
     <string name="android_transfers_empty_sub">Las descargas iniciadas desde Buscar, Descubrir o la web aparecerán aquí en vivo.</string>
-    <string name="android_transfers_empty_title">Sin transferencias activas</string>
     <string name="android_transfers_match_picker">Selector de coincidencia</string>
     <string name="android_transfers_match_picker_sub">Elige la edición correcta o importa conservando las etiquetas.</string>
     <string name="android_transfers_matched_tracks">%1$s/%2$s canciones</string>
@@ -996,6 +990,7 @@
     <string name="downloads_batch_cancelled">%1$d canceladas</string>
     <string name="downloads_cancel_album">Cancelar descargas del álbum</string>
     <string name="downloads_cancel_download">Cancelar descarga</string>
+    <string name="downloads_checking">Comprobando transferencias…</string>
     <string name="downloads_choose_match">Elegir coincidencia</string>
     <string name="downloads_clear_history">Borrar historial</string>
     <string name="downloads_clear_history_hint">Al borrar el historial, la música sigue en tu biblioteca.</string>
@@ -1051,11 +1046,13 @@
     <string name="downloads_label_size">Tamaño</string>
     <string name="downloads_label_source">Fuente</string>
     <string name="downloads_label_speed">Velocidad</string>
+    <string name="downloads_last_update">Último estado · %1$s %%</string>
     <string name="downloads_match_again">Volver a buscar coincidencia</string>
     <string name="downloads_match_again_hint">Busca otra vez el lanzamiento correcto.</string>
     <string name="downloads_needs_match_hint">Elige el lanzamiento correcto para añadir estas canciones a tu biblioteca.</string>
     <string name="downloads_needs_source">Necesita fuente</string>
     <string name="downloads_needs_source_hint">Elige de dónde descargar esta canción.</string>
+    <string name="downloads_none_active">Sin transferencias activas</string>
     <string name="downloads_percent">%1$s %%</string>
     <string name="downloads_pick_source">Elegir fuente</string>
     <string name="downloads_problem_added_with_problem">Añadido a tu biblioteca, pero no todo salió bien</string>
@@ -1072,12 +1069,14 @@
     <string name="downloads_queued_at_source">En cola en la fuente</string>
     <string name="downloads_queued_pos">En cola #%1$s</string>
     <string name="downloads_queued_pos_source">En cola #%1$s en fuente</string>
+    <string name="downloads_reconnecting">Reconectando…</string>
     <string name="downloads_refused_files_gone">Los archivos descargados ya no están o han cambiado. Vuelve a descargar la música.</string>
     <string name="downloads_refused_input">Revisa lo que has escrito e inténtalo de nuevo.</string>
     <string name="downloads_refused_link">Ese enlace no encaja. Una canción necesita una grabación de MusicBrainz, un álbum un lanzamiento.</string>
     <string name="downloads_refused_match">Ese lanzamiento no encaja. Elige otra coincidencia.</string>
     <string name="downloads_refused_moved_on">Puede que esta descarga ya haya terminado o se haya gestionado en otro dispositivo.</string>
     <string name="downloads_refused_source_gone">Esta fuente ya no está disponible. Vuelve a buscar.</string>
+    <string name="downloads_retry_now">Reintentar ahora</string>
     <string name="downloads_state_cancelled">Cancelado</string>
     <string name="downloads_state_completed">Completado</string>
     <string name="downloads_state_failed">Fallido</string>
@@ -1089,6 +1088,7 @@
     <string name="downloads_state_waiting_ahead">Esperando a la biblioteca (%1$s delante)</string>
     <string name="downloads_still_downloading">%1$d aún en descarga</string>
     <string name="downloads_try_again">Reintentar</string>
+    <string name="downloads_waiting_for_list">Esperando la lista más reciente.</string>
     <string name="errors_code_already_in_flight_other_folder">Este lanzamiento ya se está descargando en otra carpeta.</string>
     <string name="errors_code_already_in_flight_other_user">Otro miembro del hogar ya está descargando este lanzamiento.</string>
     <string name="errors_code_backend_not_configured">El backend de descargas no está configurado.</string>
@@ -1284,6 +1284,7 @@
     <string name="settings_queue_summary">Añadir %1$s al quedar %2$s</string>
     <string name="settings_scope_account">Tu cuenta</string>
     <string name="settings_scope_device">Este dispositivo</string>
+    <string name="settings_status_connected">Conectado</string>
     <string name="settings_tab_account">Cuenta</string>
     <string name="settings_tab_advanced">Avanzados</string>
     <string name="settings_tab_connections">Conexiones</string>

@@ -10,6 +10,7 @@ use crate::download::{
     batch_album, DownloadProgress, DownloadState, ImportChoice, ImportRefusal, IndexState, SkipKind,
 };
 use crate::failure::{Failure, FailureCode, Stage};
+use crate::freshness::Freshness;
 
 /// The sections of the list, in its order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -190,6 +191,8 @@ pub enum TransferNote {
     AlreadyIn(usize),
     Problem(TransferProblem),
     Downloading(u8),
+    /// What was downloaded when the connection went.
+    LastUpdate(u8),
     Queued {
         at_source: bool,
         position: Option<u32>,
@@ -200,6 +203,17 @@ pub enum TransferNote {
     Adding,
     /// How many songs of a finished album were cancelled.
     Cancelled(usize),
+}
+
+impl TransferNote {
+    /// The note of a list this fresh. Only a share says that it is an old one: the words of the
+    /// other states would need another line for that.
+    pub fn when(self, freshness: Freshness) -> Self {
+        match self {
+            Self::Downloading(percent) if !freshness.allows_changes() => Self::LastUpdate(percent),
+            note => note,
+        }
+    }
 }
 
 /// The section a row is in by itself.

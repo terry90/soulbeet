@@ -1224,6 +1224,12 @@ impl SoulbeetCore {
         self.transfers.connect().await
     }
 
+    /// Asks for the list of transfers now instead of at the end of the pause before the next
+    /// attempt. Resolves once that attempt is over, to whether the list is up to date.
+    pub async fn retry_transfers_now(&self) -> bool {
+        self.transfers.retry_now().await
+    }
+
     pub async fn disconnect_transfers_ws(&self) {
         self.transfers.disconnect().await;
     }

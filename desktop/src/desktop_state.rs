@@ -39,6 +39,7 @@ use shared::download::{
     ImportChoice, JobDiagnostics, MatchChoices, StateDomain,
 };
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessTrack, QueueItemOrigin};
+use shared::freshness::Freshness;
 use shared::navidrome::{DiscoveryProgress, GenerationStatus, ProfilePhase};
 use shared::recommendation::{
     ContextualMixKind, ContextualMixSummary, CultureSteering, SteerSeasonalPackRequest,
@@ -5184,7 +5185,26 @@ impl DesktopStudio {
             // Call `connect_transfers_ws()` once: `TransfersClient::connect()` already spawns its
             // own internal exponential-backoff reconnect supervisor on transient dial failures.
             // Stop cleanly on HTTP 401/403 or unconfigured/offline errors instead of retrying forever.
-            match core.connect_transfers_ws().await {
+            let dialed = {
+                let dial = core.connect_transfers_ws();
+                tokio::pin!(dial);
+                loop {
+                    tokio::select! {
+                        dialed = &mut dial => break dialed,
+                        Ok(()) = snap_rx.changed() => {
+                            let snap = snap_rx.borrow_and_update().clone();
+                            if gen_arc.load(Ordering::SeqCst) == my_gen {
+                                studio.transfers_snapshot.set(snap);
+                            }
+                        }
+                    }
+                }
+            };
+            if gen_arc.load(Ordering::SeqCst) == my_gen {
+                let told = core.transfer_snapshot().await;
+                studio.transfers_snapshot.set(told);
+            }
+            match dialed {
                 Ok(()) => {}
                 Err(CoreError::ServerHttp {
                     status: 401 | 403, ..
@@ -5210,9 +5230,6 @@ impl DesktopStudio {
             if gen_arc.load(Ordering::SeqCst) != my_gen || core.is_offline_only() {
                 return;
             }
-
-            let initial = snap_rx.borrow_and_update().clone();
-            studio.transfers_snapshot.set(initial);
 
             let import_sync_gen = Arc::new(AtomicU64::new(0));
             let domain_sync_gen = Arc::new(AtomicU64::new(0));
@@ -5527,13 +5544,17 @@ impl DesktopStudio {
             }
 
             if gen_arc.load(Ordering::SeqCst) == my_gen {
-                let mut snap = studio.transfers_snapshot.peek().clone();
-                if snap.connected {
-                    snap.connected = false;
-                    studio.transfers_snapshot.set(snap);
-                }
+                studio.transfers_snapshot.set(TransferSnapshot::default());
             }
         });
+    }
+
+    /// How far the list of transfers can be trusted.
+    pub fn list_freshness(&self, player: PlayerContext) -> Freshness {
+        if player.offline_only() || !self.has_soulbeet_server() {
+            return Freshness::Off;
+        }
+        self.transfers_snapshot.read().freshness
     }
 
     /// Stops the downloads of these items. The error says why the server refused one of them.
@@ -10491,6 +10512,17 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
             }
         }
     });
+
+    let list_freshness = use_memo(move || studio.list_freshness(player_ctx));
+    let ask_for_list = use_callback(move |()| -> ui::Attempt {
+        let core = studio.core.peek().clone();
+        Box::pin(async move {
+            if let Some(core) = core {
+                core.retry_transfers_now().await;
+            }
+        })
+    });
+    ui::use_transfers_link_provider(list_freshness.into(), ask_for_list);
 
     // Publish the configured player, including the listener's queue feedback.
     use_context_provider(|| player_ctx);

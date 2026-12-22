@@ -39,6 +39,7 @@ use shared::download::{
     TrackFit,
 };
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessResponse, EndlessTrack};
+use shared::freshness::Freshness;
 use shared::transfers::{
     history_items, problem, SongResult, TransferAction, TransferCard, TransferNote,
     TransferProblem, TransferRefusal, TransferSection,
@@ -2451,6 +2452,10 @@ pub enum FfiTransferNote {
     Downloading {
         percent: u8,
     },
+    /// What was downloaded when the connection went.
+    LastUpdate {
+        percent: u8,
+    },
     Queued {
         at_source: bool,
         position: Option<u32>,
@@ -2475,6 +2480,7 @@ impl From<TransferNote> for FfiTransferNote {
                 problem: problem.into(),
             },
             TransferNote::Downloading(percent) => Self::Downloading { percent },
+            TransferNote::LastUpdate(percent) => Self::LastUpdate { percent },
             TransferNote::Queued {
                 at_source,
                 position,
@@ -2615,6 +2621,9 @@ pub struct FfiTransferGroup {
     pub main: Option<FfiTransferAction>,
     /// What is behind its dots.
     pub menu: Vec<FfiTransferAction>,
+    /// Those of `main` and `menu` that wait for an up to date list.
+    #[uniffi(default = [])]
+    pub held: Vec<FfiTransferAction>,
     /// Whether pressing the row itself opens its details.
     pub opens_details: bool,
     pub details: FfiTransferDetails,
@@ -2622,8 +2631,8 @@ pub struct FfiTransferGroup {
     pub removable: Vec<String>,
 }
 
-impl From<TransferCard> for FfiTransferGroup {
-    fn from(v: TransferCard) -> Self {
+impl FfiTransferGroup {
+    fn of(v: TransferCard, freshness: Freshness) -> Self {
         let items: Vec<TransferItem> = (v.rows.iter())
             .map(|row| map_transfer_item(row, v.is_album))
             .collect();
@@ -2631,10 +2640,18 @@ impl From<TransferCard> for FfiTransferGroup {
             u32::try_from(items.iter().filter(|item| which(item)).count()).unwrap_or(u32::MAX)
         };
         let offer = v.offer();
+        let held = (offer.main.iter().chain(&offer.menu).copied())
+            .filter(|&action| !freshness.allows(action))
+            .map(Into::into)
+            .collect();
+        let mut details = FfiTransferDetails::from(&v);
+        if !freshness.allows_changes() {
+            details.speed_bps = 0.0;
+        }
         Self {
             batch_id: v.rows.first().and_then(|row| row.batch_id.clone()),
             section: v.section().into(),
-            note: v.note().map(Into::into),
+            note: v.note().map(|note| note.when(freshness).into()),
             still_downloading: u32::try_from(v.still_downloading()).unwrap_or(u32::MAX),
             percent: v.percent(),
             active_count: count(|item| item.is_active),
@@ -2645,8 +2662,9 @@ impl From<TransferCard> for FfiTransferGroup {
             lossy_service: v.lossy_service().map(|service| service.name.to_string()),
             main: offer.main.map(Into::into),
             menu: offer.menu.into_iter().map(Into::into).collect(),
+            held,
             opens_details: v.opens_details(),
-            details: FfiTransferDetails::from(&v),
+            details,
             removable: v.removable(),
             group_id: v.key,
             is_album: v.is_album,
@@ -2657,9 +2675,39 @@ impl From<TransferCard> for FfiTransferGroup {
     }
 }
 
+/// See [`Freshness`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiFreshness {
+    /// Asked for the first time.
+    Asking,
+    /// Still no list, after an attempt that failed or took long. The next one is on its way.
+    Unanswered,
+    /// The list is up to date.
+    Live,
+    /// The last complete list. Its connection is gone, and the next one is on its way.
+    Stale,
+    /// Nobody asks for a list: signed out, refused, or Offline Only.
+    Off,
+}
+
+impl From<Freshness> for FfiFreshness {
+    fn from(v: Freshness) -> Self {
+        match v {
+            Freshness::Asking => Self::Asking,
+            Freshness::Unanswered => Self::Unanswered,
+            Freshness::Live => Self::Live,
+            Freshness::Stale => Self::Stale,
+            Freshness::Off => Self::Off,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FfiTransferSnapshot {
+    /// Whether a socket is open, which says nothing about the list.
     pub connected: bool,
+    /// How far the list can be trusted.
+    pub freshness: FfiFreshness,
     pub items: Vec<FfiTransferItem>,
     pub groups: Vec<FfiTransferGroup>,
     /// The items "Clear history" takes off.
@@ -2672,9 +2720,12 @@ impl From<TransferSnapshot> for FfiTransferSnapshot {
     fn from(v: TransferSnapshot) -> Self {
         Self {
             connected: v.connected,
+            freshness: v.freshness.into(),
             items: v.items.into_iter().map(Into::into).collect(),
             history: history_items(&v.cards),
-            groups: v.cards.into_iter().map(Into::into).collect(),
+            groups: (v.cards.into_iter())
+                .map(|card| FfiTransferGroup::of(card, v.freshness))
+                .collect(),
             active_count: v.active_count,
             needs_attention_count: v.needs_attention_count,
         }

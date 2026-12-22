@@ -2,6 +2,7 @@ package org.soulbeet.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -19,8 +20,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.Icons
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
@@ -40,7 +41,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -48,12 +48,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.R
+import org.soulbeet.app.data.allowsChanges
+import org.soulbeet.app.data.hasList
+import org.soulbeet.app.data.listFreshness
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.SheetContent
 import org.soulbeet.app.UiNotice
+import org.soulbeet.core.FfiFreshness
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiMatchCandidate
 import org.soulbeet.core.FfiMatchChoices
@@ -76,7 +80,8 @@ fun TransfersSheet(
     onFindMatches: (item: String) -> Unit,
     onCloseMatchPicker: () -> Unit,
     onResolveImportChoice: (item: String, choice: FfiImportChoice) -> Unit,
-    onReconnect: () -> Unit = {},
+    /** Asks for the list again, until the answer is there or it failed. */
+    onReconnect: suspend () -> Unit = {},
     notice: UiNotice? = state.notice,
     onDismissNotice: () -> Unit = {},
 ) {
@@ -84,16 +89,11 @@ fun TransfersSheet(
     val type = LocalSoulbeetTypography.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val snapshot = state.transferSnapshot
-    val isConnecting = !state.config.offlineOnly &&
-        state.isConnectingTransfersWs &&
-        snapshot?.connected != true
-    val isDisconnected = !state.config.offlineOnly &&
-        !isConnecting &&
-        snapshot?.connected != true
+    val freshness = state.listFreshness
+    val retry = rememberListRetry(onReconnect)
     val groups = snapshot?.groups.orEmpty()
     val open = groups.filter { it.section != FfiTransferSection.COMPLETED }
 
-    // Kept here, as the list goes while the connection is down.
     var openAlbums by rememberSaveable { mutableStateOf(emptySet<String>()) }
 
     // They stay, as they were last known, until they are closed.
@@ -124,46 +124,23 @@ fun TransfersSheet(
     ) {
         FloatingNotice(notice, onDismissNotice)
         SheetContent {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 32.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
+            val scroll = rememberScrollState()
+            // It stays while the list scrolls under it.
+            Box(Modifier.fillMaxWidth()) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    TitleWithStatus(
+                        title = stringResource(R.string.android_transfers_title),
+                        freshness = freshness,
+                        retry = retry,
+                        // To 8 dp before the target of the cross.
+                        reach = 9.dp,
                         modifier = Modifier.weight(1f),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.android_transfers_title),
-                            style = type.titleLg,
-                            color = colors.textPrimary,
-                        )
-                        if (isConnecting) {
-                            StatusPill(
-                                text = stringResource(R.string.android_transfers_connecting),
-                                containerColor = colors.surface,
-                                borderColor = colors.borderDefault,
-                                textColor = colors.textSecondary,
-                            )
-                        } else if (isDisconnected) {
-                            StatusPill(
-                                text = stringResource(R.string.android_transfers_disconnected),
-                                containerColor = colors.surface,
-                                borderColor = colors.borderDefault,
-                                textColor = colors.textMuted,
-                            )
-                        }
-                    }
-
+                    )
                     // The cross, not its target, ends where the cards do.
                     IconButton(
                         onClick = onDismiss,
@@ -178,33 +155,40 @@ fun TransfersSheet(
                         )
                     }
                 }
-
+                if (scroll.canScrollBackward) {
+                    HorizontalDivider(color = colors.borderSubtle, modifier = Modifier.align(Alignment.BottomCenter))
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(scroll)
+                    .padding(start = 20.dp, top = 14.dp, end = 20.dp, bottom = 32.dp),
+            ) {
                 when {
-                    state.config.offlineOnly -> {
-                        EmptyTransfersCard(
-                            title = stringResource(R.string.android_common_offline_only_mode),
-                            subtitle = stringResource(R.string.android_transfers_offline_sub),
-                        )
-                    }
+                    state.config.offlineOnly -> EmptyTransfersCard(
+                        title = stringResource(R.string.android_common_offline_only_mode),
+                        subtitle = stringResource(R.string.android_transfers_offline_sub),
+                    )
 
-                    isConnecting -> {
-                        ConnectingTransfersCard()
-                    }
+                    // The server refused the session, and asking again would not change that.
+                    freshness == FfiFreshness.OFF -> EmptyTransfersCard(
+                        title = stringResource(R.string.errors_session_expired),
+                        subtitle = null,
+                    )
 
-                    isDisconnected -> {
-                        DisconnectedTransfersCard(onReconnect = onReconnect)
-                    }
+                    !freshness.hasList -> FirstList(isLate = freshness == FfiFreshness.UNANSWERED, retry)
 
-                    groups.isEmpty() -> {
-                        EmptyTransfersCard(
-                            title = stringResource(R.string.android_transfers_empty_title),
-                            subtitle = stringResource(R.string.android_transfers_empty_sub),
-                        )
-                    }
+                    groups.isEmpty() -> EmptyTransfersCard(
+                        title = stringResource(R.string.downloads_none_active),
+                        subtitle = stringResource(R.string.android_transfers_empty_sub),
+                    )
 
                     else -> TransferList(
                         groups = groups,
                         state = TransferListState(
+                            freshness = freshness,
                             matchPicker = state.matchPickerState,
                             stopping = state.stoppingTransfers,
                             refusals = state.transferRefusals,
@@ -235,6 +219,7 @@ fun TransfersSheet(
         DiscardReviewDialog(
             review = review,
             onCheckAgain = onCheckDiscardAgain,
+            isHeld = !freshness.allowsChanges,
             onConfirm = onConfirmDiscard,
             onClose = onCloseDiscardReview,
         )
@@ -242,88 +227,9 @@ fun TransfersSheet(
 }
 
 @Composable
-private fun ConnectingTransfersCard() {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    Surface(
-        color = colors.surface,
-        shape = SoulbeetShapes.md,
-        border = BorderStroke(1.dp, colors.borderSubtle),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 22.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            CircularProgressIndicator(
-                color = colors.leafSolid,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = stringResource(R.string.android_transfers_connecting_msg),
-                style = type.bodySm,
-                color = colors.textSecondary,
-            )
-        }
-    }
-}
-
-@Composable
-private fun DisconnectedTransfersCard(
-    onReconnect: () -> Unit,
-) {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    Surface(
-        color = colors.surface,
-        shape = SoulbeetShapes.md,
-        border = BorderStroke(1.dp, colors.borderSubtle),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 22.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.android_transfers_disconnected_title),
-                style = type.body,
-                color = colors.textPrimary,
-                textAlign = TextAlign.Center,
-            )
-            Text(
-                text = stringResource(R.string.android_transfers_disconnected_sub),
-                style = type.bodySm,
-                color = colors.textSecondary,
-                textAlign = TextAlign.Center,
-            )
-            OutlinedButton(
-                onClick = onReconnect,
-                shape = SoulbeetShapes.full,
-                border = BorderStroke(1.dp, colors.leafText.copy(alpha = 0.45f)),
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.android_transfers_reconnect),
-                    style = type.bodySm,
-                    color = colors.leafText,
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun EmptyTransfersCard(
     title: String,
-    subtitle: String,
+    subtitle: String?,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -340,8 +246,8 @@ private fun EmptyTransfersCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(text = title, style = type.body, color = colors.textPrimary)
-            Text(text = subtitle, style = type.bodySm, color = colors.textSecondary)
+            Text(text = title, style = type.body, color = colors.textPrimary, textAlign = TextAlign.Center)
+            subtitle?.let { Text(text = it, style = type.bodySm, color = colors.textSecondary) }
         }
     }
 }
@@ -350,6 +256,8 @@ private fun EmptyTransfersCard(
 internal fun MatchPickerSection(
     choices: FfiMatchChoices,
     busy: Boolean,
+    /** The list is not up to date. */
+    isHeld: Boolean,
     /** Why the last choice was refused. */
     refusal: String?,
     onChoose: (FfiImportChoice) -> Unit,
@@ -385,7 +293,7 @@ internal fun MatchPickerSection(
         choices.candidates.take(5).forEach { cand ->
             MatchCandidateRow(
                 candidate = cand,
-                enabled = !busy,
+                enabled = !busy && !isHeld,
                 onSelect = {
                     tried = cand.id
                     onChoose(FfiImportChoice.Candidate(dataSource = cand.dataSource, id = cand.id))
@@ -427,7 +335,7 @@ internal fun MatchPickerSection(
                         onChoose(FfiImportChoice.MusicBrainz(query = trimmed))
                     }
                 },
-                enabled = !busy && mbQuery.trim().isNotEmpty(),
+                enabled = !busy && !isHeld && mbQuery.trim().isNotEmpty(),
                 shape = SoulbeetShapes.full,
                 border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.5f)),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
@@ -529,29 +437,5 @@ private fun MatchCandidateRow(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun StatusPill(
-    text: String,
-    containerColor: Color,
-    borderColor: Color,
-    textColor: Color,
-) {
-    val type = LocalSoulbeetTypography.current
-    Surface(
-        color = containerColor,
-        shape = SoulbeetShapes.full,
-        border = BorderStroke(1.dp, borderColor),
-    ) {
-        Text(
-            text = text,
-            style = type.monoXs,
-            color = textColor,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-        )
     }
 }

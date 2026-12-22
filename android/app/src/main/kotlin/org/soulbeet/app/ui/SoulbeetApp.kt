@@ -105,7 +105,9 @@ import org.soulbeet.app.ContainerKind
 import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.PlaybackOrigin
 import org.soulbeet.app.R
+import org.soulbeet.app.data.allowsChanges
 import org.soulbeet.app.data.friendlyDiscoveryProfileLabel
+import org.soulbeet.app.data.listFreshness
 import org.soulbeet.app.data.rollingMixFor
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
@@ -1020,7 +1022,7 @@ private fun MainStudioShell(
     sourcePick?.let { shown ->
         DownloadOptionsSheet(
             shown = shown,
-            isLive = state.transferSnapshot?.connected == true,
+            isLive = state.listFreshness.allowsChanges,
             onViewTransfers = viewTransfers,
             onDismiss = viewModel.sourcePicks::hide,
             notice = state.notice,

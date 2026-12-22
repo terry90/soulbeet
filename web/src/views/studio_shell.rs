@@ -997,7 +997,6 @@ fn StudioShellContent() -> Element {
                         tab: Some("transfers".to_string()),
                     });
                 })),
-                loaded: (studio.downloads_loaded)(),
             }
 
             // Release Notes Modal (manual "What's new" or when a new version ships)

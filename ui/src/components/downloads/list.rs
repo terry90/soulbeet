@@ -12,9 +12,9 @@ use shared::download::{ImportChoice, MatchChoices};
 use shared::transfers::{SongStatus, TransferAction, TransferSection};
 use soulbeet_i18n::{use_i18n, Translator};
 
-use super::focus;
 use super::picker::{use_picker_draft, ChoicesLoader, PickerBody, PickerNotice};
 use super::rows::{ImportTarget, ListRow, RowEnd, SongRow};
+use super::{focus, use_freshness, use_held, HELD_LOOK};
 use crate::{
     button_classes, restore_focus_to_trigger, ButtonShape, ButtonSize, ButtonVariant,
     ChangingWords, IconAlertCircle, IconAlertTriangle, IconCheck, IconChevronDown, IconChevronUp,
@@ -311,6 +311,7 @@ fn Section(
     clearing: bool,
 ) -> Element {
     let t = use_i18n();
+    let held = use_held();
     let section = rows[0].section;
     let title = section_title(t, section);
     let hint = match section {
@@ -366,8 +367,15 @@ fn Section(
                             r#type: "button",
                             // The target is taller than the line it is on.
                             class: "-my-[12px] -mr-[8px] inline-flex items-center min-h-[44px] px-[8px] rounded-[8px] text-[13px] font-medium text-right text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-wait",
+                            class: if held.is_some() { "{HELD_LOOK}" },
                             disabled: clearing,
-                            onclick: move |_| on_clear.call(()),
+                            aria_disabled: held.is_some(),
+                            title: held,
+                            onclick: move |_| {
+                                if held.is_none() {
+                                    on_clear.call(());
+                                }
+                            },
                             "{t.downloads_clear_history()}"
                         }
                     }
@@ -400,6 +408,7 @@ fn Section(
 fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Element {
     use TransferAction as Action;
     let t = use_i18n();
+    let (freshness, held) = (use_freshness(), use_held());
     // The matches, or the sources, are open inside the card.
     let mut panel_open = use_signal(|| false);
     let mut loading = use_signal(|| false);
@@ -443,7 +452,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
     });
     let (key, target) = (row.key.clone(), row.import.clone());
     let import = use_callback(move |choice: ImportChoice| {
-        let Some(target) = target.clone().filter(|_| !is_busy) else {
+        let Some(target) = target.clone().filter(|_| !is_busy && held.is_none()) else {
             return;
         };
         loading.set(false);
@@ -455,7 +464,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
     let key = row.key.clone();
     let stop = use_callback(move |mut items: Vec<String>| {
         items.retain(|item| !STOPPING.peek().contains(item));
-        let Some(stop) = handlers.stop.filter(|_| !items.is_empty()) else {
+        let Some(stop) = (handlers.stop).filter(|_| !items.is_empty() && held.is_none()) else {
             return;
         };
         STOPPING.write().extend(items.iter().cloned());
@@ -470,6 +479,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
     let (key, target) = (row.key.clone(), row.import.clone());
     let stoppable = row.stoppable.clone();
     let act = use_callback(move |action: TransferAction| match (action, &target) {
+        _ if !freshness.allows(action) => {}
         (Action::ChooseMatch, Some(target)) => load.call(target.clone()),
         (Action::TryAgain | Action::MatchAgain, Some(_)) => import.call(ImportChoice::Auto),
         (Action::CurrentTags, Some(_)) => import.call(ImportChoice::AsIs),
@@ -515,6 +525,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
                 open_word,
                 gold: matches!(own, Action::ChooseMatch | Action::PickSource) && !is_open,
                 wide,
+                held: held.filter(|_| !(is_open && has_panel)),
                 expanded: has_panel.then_some(is_open),
                 onclick: move |()| {
                     if is_open && has_panel {
@@ -554,6 +565,11 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
                 open.insert(key.clone());
             }
         }
+    };
+    let is_moving = row.section == TransferSection::InProgress || !row.stoppable.is_empty();
+    let note_tone = match is_moving && held.is_some() {
+        true => "text-beet-text-secondary",
+        false => "text-beet-text-primary",
     };
     let is_stopping = |item: &String| STOPPING.read().contains(item);
     let stops_all = !row.stoppable.is_empty() && row.stoppable.iter().all(is_stopping);
@@ -596,7 +612,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
                 }
             }
             if !row.note.is_empty() {
-                span { class: "block text-[13px] leading-[1.5] text-beet-text-primary [overflow-wrap:anywhere]",
+                span { class: "block text-[13px] leading-[1.5] {note_tone} [overflow-wrap:anywhere]",
                     // A part that does not fit goes to the next line as a whole.
                     for (nth, part) in row.note.iter().enumerate() {
                         if nth > 0 {
@@ -673,7 +689,12 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
                     // As large as the ring before it, which it follows.
                     RowEnd::Working => rsx! {
                         span { class: "h-[44px] shrink-0 inline-flex items-center",
-                            Ring { percent: 25, class: "stroke-beet-accent-text", turning: true }
+                            // A quarter that stands still would say 25 %.
+                            if held.is_some() {
+                                Ring { percent: 0, class: "" }
+                            } else {
+                                Ring { percent: 25, class: "animate-spin motion-reduce:animate-none", arc: "stroke-beet-accent-text" }
+                            }
                         }
                     },
                     RowEnd::InLibrary => rsx! { InLibrary {} },
@@ -724,6 +745,8 @@ fn MainButton(
     open_word: Option<&'static str>,
     gold: bool,
     wide: bool,
+    /// Why it cannot be pressed now.
+    held: Option<&'static str>,
     /// Whether what it opens inside the card is open.
     expanded: Option<bool>,
     onclick: EventHandler,
@@ -733,6 +756,7 @@ fn MainButton(
         false => ButtonVariant::Secondary,
     };
     let busy = waiting.is_some();
+    let held = held.filter(|_| !busy);
     let says_open = !busy && expanded == Some(true);
     let now = |word: &'static str, is_said: bool| if is_said { word } else { "" };
     const CELL: &str = "col-start-1 row-start-1 place-items-center";
@@ -743,14 +767,19 @@ fn MainButton(
                 "{} font-semibold {} {}",
                 button_classes(variant, ButtonSize::Lg, ButtonShape::Pill),
                 if wide { "shrink-0 min-w-[192px]" } else { "order-last basis-full mt-[14px]" },
-                if busy { "cursor-wait" } else { "" },
+                match held {
+                    Some(_) => HELD_LOOK,
+                    None if busy => "cursor-wait",
+                    None => "",
+                },
             ),
+            title: held,
             aria_expanded: expanded,
             aria_busy: busy,
             // It keeps the keyboard focus while it waits.
-            aria_disabled: busy,
+            aria_disabled: busy || held.is_some(),
             onclick: move |_| {
-                if !busy {
+                if !busy && held.is_none() {
                     onclick.call(());
                 }
             },
@@ -776,7 +805,7 @@ fn MainButton(
 
 /// 36 px across, with this much of it drawn.
 #[component]
-fn Ring(percent: u8, class: &'static str, #[props(default)] turning: bool) -> Element {
+fn Ring(percent: u8, class: &'static str, #[props(default)] arc: &'static str) -> Element {
     rsx! {
         svg {
             width: "36",
@@ -785,11 +814,11 @@ fn Ring(percent: u8, class: &'static str, #[props(default)] turning: bool) -> El
             fill: "none",
             stroke_width: "2.5",
             "aria-hidden": "true",
-            class: if turning { "animate-spin motion-reduce:animate-none" } else { "absolute -rotate-90" },
+            class,
             circle { class: "stroke-beet-surface-highest", cx: "18", cy: "18", r: "16.75" }
             if percent > 0 {
                 circle {
-                    class: "{class} transition-[stroke-dasharray] duration-300 motion-reduce:transition-none",
+                    class: "{arc} transition-[stroke-dasharray] duration-300 motion-reduce:transition-none",
                     cx: "18",
                     cy: "18",
                     r: "16.75",
@@ -810,20 +839,26 @@ fn StopButton(
     busy: bool,
     onclick: EventHandler,
 ) -> Element {
+    let held = use_held();
+    let arc = match held {
+        Some(_) => "stroke-beet-text-tertiary",
+        None => "stroke-beet-leaf-solid",
+    };
     rsx! {
         button {
             r#type: "button",
-            class: "relative -mx-[4px] w-[44px] h-[44px] shrink-0 rounded-full inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-crimson-text transition-colors cursor-pointer aria-disabled:cursor-wait",
-            title: "{label}",
+            class: "relative -mx-[4px] w-[44px] h-[44px] shrink-0 rounded-full inline-flex items-center justify-center text-beet-text-secondary not-aria-disabled:hover:text-beet-crimson-text transition-colors cursor-pointer",
+            class: if held.is_some() { "aria-disabled:cursor-default" } else { "aria-disabled:cursor-wait" },
+            title: held.map_or_else(|| label.clone(), str::to_string),
             aria_label: "{label}",
-            aria_disabled: busy,
+            aria_disabled: busy || held.is_some(),
             onclick: move |_| {
-                if !busy {
+                if !busy && held.is_none() {
                     onclick.call(());
                 }
             },
-            Ring { percent, class: "stroke-beet-leaf-solid" }
-            IconX { size: 14 }
+            Ring { percent, class: "absolute -rotate-90", arc }
+            IconX { size: 14, class: if held.is_some() { "opacity-50" } else { "" } }
         }
     }
 }
@@ -889,6 +924,8 @@ fn RowMenu(
     on_action: Callback<TransferAction>,
 ) -> Element {
     let t = use_i18n();
+    let (freshness, held) = (use_freshness(), use_held());
+    let held = |action| held.filter(|_| !freshness.allows(action));
     let mut open = use_signal(|| false);
     let mut trigger = use_signal(|| None::<MenuTriggerRef>);
     let name = t.track_row_actions_for(&title);
@@ -929,6 +966,7 @@ fn RowMenu(
                             key: "{action:?}",
                             action,
                             disabled: stopping && action == TransferAction::StopDownloads,
+                            held: held(action),
                             on_pick,
                         }
                     }
@@ -936,7 +974,7 @@ fn RowMenu(
                         if !others.is_empty() {
                             div { role: "separator", class: "my-[6px] border-t border-beet-border-default" }
                         }
-                        MenuItem { action: TransferAction::Discard, on_pick }
+                        MenuItem { action: TransferAction::Discard, held: held(TransferAction::Discard), on_pick }
                     }
                 }
             }
@@ -948,6 +986,8 @@ fn RowMenu(
 fn MenuItem(
     action: TransferAction,
     #[props(default)] disabled: bool,
+    /// Why it cannot be picked now.
+    held: Option<&'static str>,
     on_pick: EventHandler<TransferAction>,
 ) -> Element {
     let t = use_i18n();
@@ -962,7 +1002,14 @@ fn MenuItem(
             disabled,
             // A menu of 288 px, or as wide as a menu gets.
             class: "w-full min-w-[min(274px,calc(18rem-14px))] min-h-[44px] flex items-start gap-[12px] p-[10px] rounded-[8px] text-left hover:bg-beet-surface-highest focus:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-wait",
-            onclick: move |_| on_pick.call(action),
+            class: if held.is_some() { "{HELD_LOOK}" },
+            aria_disabled: held.is_some(),
+            title: held,
+            onclick: move |_| {
+                if held.is_none() {
+                    on_pick.call(action);
+                }
+            },
             span { class: "h-[20px] inline-flex items-center shrink-0 {icon_tone}", {action_icon(action)} }
             span { class: "min-w-0 flex-1",
                 span { class: "block text-[14px] font-medium leading-[20px] {text_tone}", "{action_label(t, action)}" }
@@ -977,9 +1024,11 @@ fn MenuItem(
 #[cfg(test)]
 mod tests {
     use super::super::rows::transfer_row;
+    use super::super::status::testing::{becomes, use_list_that_is};
     use super::*;
     use dioxus::core::{ElementId, Mutation};
     use shared::download::{DownloadProgress, DownloadState as State, MatchKind};
+    use shared::freshness::Freshness;
     use shared::transfers::transfer_cards;
     use soulbeet_i18n::Locale;
     use std::cell::{Cell, RefCell};
@@ -1058,6 +1107,7 @@ mod tests {
         ANSWERS.set(0);
         VirtualDom::new_with_props(
             |rows: Vec<DownloadProgress>| {
+                use_list_that_is(Freshness::Live);
                 let handlers = ListHandlers {
                     on_action: use_callback(|(key, action): (String, TransferAction)| {
                         ask(format!("{action:?} {key}"));
@@ -1106,7 +1156,7 @@ mod tests {
                 // They count their seconds with tokio.
                 let notices = tokio::runtime::Handle::try_current().map(|_| crate::use_notices());
                 let rows: Vec<ListRow> = (transfer_cards(&*shown.read()).iter())
-                    .map(|card| transfer_row(Translator(Locale::En), card))
+                    .map(|card| transfer_row(Translator(Locale::En), card, use_freshness()))
                     .collect();
                 rsx! {
                     if is_there() {
@@ -1581,6 +1631,134 @@ mod tests {
         assert!(page.contains("Nothing here"), "{page}");
         change(&mut dom, vec![song("Listed.flac", State::Imported)]);
         assert!(!html(&dom).contains("Nothing here"));
+    }
+
+    /// Every kind of row, with an album whose songs are open.
+    fn every_row() -> Vec<DownloadProgress> {
+        vec![
+            DownloadProgress {
+                percent: 41.0,
+                ..track("01 Moving.flac", State::InProgress)
+            },
+            track("02 Waits its turn.flac", State::Queued),
+            song("Adding.flac", State::Importing),
+            kept(song("Unsure.flac", State::ImportSkipped)),
+            song("Broken.flac", State::Failed("timed out".into())),
+            song("Listed.flac", State::Imported),
+        ]
+    }
+
+    /// Presses everything on the page, then everything in the menu or panel that opens.
+    fn asked_by_every_press(freshness: Freshness) -> Vec<String> {
+        let is_open = |dom: &VirtualDom| html(dom).contains("Waits its turn");
+        let open_with = |nth: usize| {
+            let mut dom = list(every_row());
+            let mut clicks = crate::listeners(&mut dom, "click");
+            let songs = crate::click_and_find(&mut dom, clicks[nth], "click");
+            clicks.extend(songs);
+            (dom, clicks)
+        };
+        let album = (0..).find(|nth| is_open(&open_with(*nth).0)).unwrap();
+        let page = || {
+            let (mut dom, clicks) = open_with(album);
+            becomes(&mut dom, freshness);
+            asked();
+            (dom, clicks)
+        };
+        let mut said = Vec::new();
+        for nth in 0..page().1.len() {
+            let (mut dom, clicks) = page();
+            let opened = crate::click_and_find(&mut dom, clicks[nth], "click");
+            said.extend(asked());
+            for then in 0..opened.len() {
+                let (mut dom, clicks) = page();
+                let opened = crate::click_and_find(&mut dom, clicks[nth], "click");
+                crate::click(&mut dom, opened[then]);
+                said.extend(asked());
+            }
+        }
+        said.sort();
+        said.dedup();
+        said
+    }
+
+    #[test]
+    fn nothing_on_an_old_list_asks_for_a_change() {
+        let live = asked_by_every_press(Freshness::Live);
+        for wanted in [
+            "clear",
+            "matches",
+            "import",
+            "stop",
+            "Discard",
+            "RemoveFromList",
+        ] {
+            assert!(live.iter().any(|what| what.starts_with(wanted)), "{live:?}");
+        }
+        let old = asked_by_every_press(Freshness::Stale);
+        assert!(!old.is_empty());
+        for what in &old {
+            assert!(what.starts_with("Details "), "{old:?}");
+        }
+    }
+
+    #[test]
+    fn an_old_list_keeps_its_rows_and_stands_still() {
+        let mut dom = list(every_row());
+        dom.rebuild_in_place();
+        let live = html(&dom);
+        becomes(&mut dom, Freshness::Stale);
+        let old = html(&dom);
+        let titles = |page: &str| page.matches("data-testid=\"transfer-row\"").count();
+        assert_eq!(titles(&old), titles(&live));
+        assert!(texts(&live).contains(&"Downloading 21%"), "{live}");
+        assert!(texts(&old).contains(&"Last update · 21%"), "{old}");
+        // The text of a row that does not move stays as strong as it was.
+        for still in ["Adding to library", "Last update · 21%"] {
+            let at = old.find(still).unwrap();
+            let line = old[..at].rfind("block text-[13px]").unwrap();
+            assert!(old[line..at].contains("text-beet-text-secondary"), "{old}");
+        }
+        for (moving, is_live) in [(&live, true), (&old, false)] {
+            assert_eq!(moving.contains("animate-spin"), is_live, "{moving}");
+            assert_eq!(
+                moving.contains("stroke-beet-leaf-solid"),
+                is_live,
+                "{moving}"
+            );
+            assert_eq!(
+                moving.contains("title=\"Reconnecting…\""),
+                !is_live,
+                "{moving}"
+            );
+        }
+        // Held back, a button is still there for the keyboard.
+        assert_eq!(old.matches(" disabled=true").count(), 0, "{old}");
+        assert!(old.contains("aria-disabled=true"), "{old}");
+
+        becomes(&mut dom, Freshness::Live);
+        assert_eq!(html(&dom), live);
+    }
+
+    #[test]
+    fn an_open_picker_keeps_what_was_entered_and_imports_nothing_from_an_old_list() {
+        let (mut dom, button) = choose(Some(Ok(MatchChoices {
+            kind: MatchKind::Track,
+            candidates: vec![],
+            missing_tags: false,
+        })));
+        assert!(says(&html(&dom), "Hide matches"));
+        becomes(&mut dom, Freshness::Stale);
+        let page = html(&dom);
+        assert!(says(&page, "Hide matches"), "{page}");
+        let import = crate::opening_tag(&page, "bg-beet-leaf-solid border-transparent");
+        assert!(import.contains("title=\"Reconnecting…\""), "{import}");
+        // What only hides something still works, and what would load it again does not.
+        crate::click(&mut dom, button);
+        assert!(says(&html(&dom), "Choose match"));
+        asked();
+        crate::click(&mut dom, button);
+        assert_eq!(asked(), Vec::<String>::new());
     }
 
     #[test]

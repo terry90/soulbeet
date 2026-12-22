@@ -570,6 +570,9 @@
   .-my-\[7px\] {
     margin-block: calc(7px * -1);
   }
+  .-my-\[8px\] {
+    margin-block: calc(8px * -1);
+  }
   .-my-\[12px\] {
     margin-block: calc(12px * -1);
   }
@@ -681,8 +684,14 @@
   .mr-1 {
     margin-right: var(--spacing);
   }
+  .mr-\[6px\] {
+    margin-right: 6px;
+  }
   .mr-\[8px\] {
     margin-right: 8px;
+  }
+  .mr-\[44px\] {
+    margin-right: 44px;
   }
   .-mb-2 {
     margin-bottom: calc(var(--spacing) * -2);
@@ -750,11 +759,20 @@
   .ml-3 {
     margin-left: calc(var(--spacing) * 3);
   }
+  .ml-\[6px\] {
+    margin-left: 6px;
+  }
   .ml-\[8px\] {
     margin-left: 8px;
   }
+  .ml-\[12px\] {
+    margin-left: 12px;
+  }
   .ml-\[20px\] {
     margin-left: 20px;
+  }
+  .ml-\[22px\] {
+    margin-left: 22px;
   }
   .ml-auto {
     margin-left: auto;
@@ -824,6 +842,10 @@
   .size-\[16px\] {
     width: 16px;
     height: 16px;
+  }
+  .size-\[32px\] {
+    width: 32px;
+    height: 32px;
   }
   .size-\[44px\] {
     width: 44px;
@@ -2996,6 +3018,9 @@
   .stroke-beet-surface-highest {
     stroke: var(--color-beet-surface-highest);
   }
+  .stroke-beet-text-tertiary {
+    stroke: var(--color-beet-text-tertiary);
+  }
   .object-cover {
     object-fit: cover;
   }
@@ -3128,6 +3153,9 @@
   .px-\[20px\] {
     padding-inline: 20px;
   }
+  .px-\[23px\] {
+    padding-inline: 23px;
+  }
   .px-\[24px\] {
     padding-inline: 24px;
   }
@@ -3211,6 +3239,9 @@
   }
   .py-\[20px\] {
     padding-block: 20px;
+  }
+  .py-\[47px\] {
+    padding-block: 47px;
   }
   .py-\[48px\] {
     padding-block: 48px;
@@ -4434,6 +4465,10 @@
     content: var(--tw-content);
     position: absolute;
   }
+  .before\:-inset-\[7px\]::before {
+    content: var(--tw-content);
+    inset: calc(7px * -1);
+  }
   .before\:inset-x-0::before {
     content: var(--tw-content);
     inset-inline: 0px;
@@ -4445,6 +4480,10 @@
   .before\:-inset-y-\[5px\]::before {
     content: var(--tw-content);
     inset-block: calc(5px * -1);
+  }
+  .before\:rounded-full::before {
+    content: var(--tw-content);
+    border-radius: calc(infinity * 1px);
   }
   .after\:absolute::after {
     content: var(--tw-content);
@@ -4865,6 +4904,9 @@
     }
     .not-aria-disabled\:hover\:bg-beet-surface-highest:not([aria-disabled="true"]):hover {
       background-color: var(--color-beet-surface-highest);
+    }
+    .not-aria-disabled\:hover\:text-beet-crimson-text:not([aria-disabled="true"]):hover {
+      color: var(--color-beet-crimson-text);
     }
     .not-aria-disabled\:hover\:brightness-105:not([aria-disabled="true"]):hover {
       --tw-brightness: brightness(105%);

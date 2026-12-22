@@ -49,6 +49,8 @@ import org.soulbeet.app.theme.SoulbeetShapes
 @Composable
 fun DiscardReviewDialog(
     review: DiscardReviewUiState,
+    /** The list is not up to date, so nothing is deleted from it. */
+    isHeld: Boolean,
     onCheckAgain: () -> Unit,
     onConfirm: () -> Unit,
     onClose: () -> Unit,
@@ -162,7 +164,7 @@ fun DiscardReviewDialog(
                         LaunchedEffect(deleting) { if (!deleting) keep.requestFocus() }
                     }
                     files != null -> Button(
-                        onClick = onConfirm,
+                        onClick = { if (!isHeld) onConfirm() },
                         enabled = !deleting,
                         shape = SoulbeetShapes.full,
                         colors = ButtonDefaults.buttonColors(
@@ -170,7 +172,7 @@ fun DiscardReviewDialog(
                             contentColor = Color.White,
                         ),
                         contentPadding = ButtonPadding,
-                        modifier = width.heightIn(min = 48.dp),
+                        modifier = width.heightIn(min = 48.dp).heldBack(isHeld),
                     ) {
                         if (deleting) {
                             CircularProgressIndicator(
@@ -183,11 +185,11 @@ fun DiscardReviewDialog(
                         }
                     }
                     else -> OutlinedButton(
-                        onClick = onCheckAgain,
+                        onClick = { if (!isHeld) onCheckAgain() },
                         shape = SoulbeetShapes.full,
                         border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.5f)),
                         contentPadding = ButtonPadding,
-                        modifier = width.heightIn(min = 48.dp),
+                        modifier = width.heightIn(min = 48.dp).heldBack(isHeld),
                     ) { Label(label, colors.accentText) }
                 }
             }

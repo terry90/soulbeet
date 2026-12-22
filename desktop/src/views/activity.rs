@@ -3,6 +3,7 @@
 
 mod transfers;
 
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -11,7 +12,7 @@ use client_core::{ShareDirection, ShareHistoryEntry};
 use dioxus::prelude::*;
 use ui::{
     use_i18n, use_player, IconClock, IconDownload, IconRefreshCw, SharedMusicMessage, StripTab,
-    TabBadge, TabBadgeTone, TabStrip, Translator,
+    TabBadge, TabBadgeTone, TabStrip, TransfersStatus, Translator,
 };
 
 pub use self::transfers::DesktopTransfersDrawer;
@@ -133,8 +134,9 @@ pub(crate) fn is_outgoing_share(
 }
 
 #[component]
-pub fn ActivityView() -> Element {
+pub fn ActivityView(drawer_is_open: bool) -> Element {
     let t = use_i18n();
+    let mut title = use_signal(|| None::<Rc<MountedData>>);
     let mut studio = use_desktop_studio();
     let tab = (studio.activity_tab)();
     let tabs = {
@@ -149,8 +151,16 @@ pub fn ActivityView() -> Element {
         div { class: "p-[24px] space-y-[32px] max-w-4xl mx-auto",
             header { class: "space-y-[16px]",
                 div { class: "space-y-[4px]",
-                    h2 { class: "text-[24px] font-bold tracking-[-0.02em] leading-[1.2] text-beet-text-primary",
-                        "{t.activity_title()}"
+                    div { class: "flex items-center",
+                        h2 {
+                            class: "min-w-0 text-[24px] font-bold tracking-[-0.02em] leading-[1.2] text-beet-text-primary outline-none",
+                            tabindex: "-1",
+                            onmounted: move |e| title.set(Some(e.data())),
+                            "{t.activity_title()}"
+                        }
+                        if tab == ActivityTab::Transfers {
+                            TransfersStatus { title, is_covered: drawer_is_open, class: "ml-[12px]" }
+                        }
                     }
                     p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
                         "{t.settings_desktop_activity_subtitle()}"
