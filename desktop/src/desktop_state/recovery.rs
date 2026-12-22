@@ -16,7 +16,10 @@ pub(super) fn merge_mpv_status(
     mapped: &PlaybackStatus,
     same_load: bool,
 ) -> Option<PlaybackStatus> {
-    let waiting = matches!(current, PlaybackStatus::Recovering(_) | PlaybackStatus::Error(_));
+    let waiting = matches!(
+        current,
+        PlaybackStatus::Recovering(_) | PlaybackStatus::Error(_)
+    );
     let silent = matches!(
         mapped,
         PlaybackStatus::Idle | PlaybackStatus::Loading | PlaybackStatus::Buffering
@@ -143,7 +146,11 @@ mod tests {
             for quiet in [Idle, Loading, Buffering] {
                 assert_eq!(merge_mpv_status(current, &quiet, true), None);
             }
-            assert_eq!(merge_mpv_status(current, &Playing, false), None, "an older song");
+            assert_eq!(
+                merge_mpv_status(current, &Playing, false),
+                None,
+                "an older song"
+            );
         }
         assert_eq!(merge_mpv_status(&trying, &Playing, true), Some(Playing));
         assert_eq!(merge_mpv_status(&retrying, &Paused, true), Some(Paused));
@@ -158,13 +165,30 @@ mod tests {
         let server = PlaybackFailure::Server;
         let mut attempts = AutomaticAttempts::default();
         for quiet in [Recovering(Recovery::Retry), Paused, Idle] {
-            assert_eq!(next_attempt_ms(&quiet, &mut attempts, server, 0.0), None, "{quiet:?}");
+            assert_eq!(
+                next_attempt_ms(&quiet, &mut attempts, server, 0.0),
+                None,
+                "{quiet:?}"
+            );
         }
-        assert_eq!(next_attempt_ms(&Playing, &mut attempts, PlaybackFailure::Missing, 0.0), None);
-        assert_eq!(next_attempt_ms(&Playing, &mut attempts, server, 0.0), Some(1_000));
+        assert_eq!(
+            next_attempt_ms(&Playing, &mut attempts, PlaybackFailure::Missing, 0.0),
+            None
+        );
+        assert_eq!(
+            next_attempt_ms(&Playing, &mut attempts, server, 0.0),
+            Some(1_000)
+        );
         let trying = Recovering(Recovery::Automatic);
-        assert_eq!(next_attempt_ms(&trying, &mut attempts, server, 0.0), Some(2_000));
-        assert_eq!(next_attempt_ms(&trying, &mut attempts, server, 0.0), None, "then it stops");
+        assert_eq!(
+            next_attempt_ms(&trying, &mut attempts, server, 0.0),
+            Some(2_000)
+        );
+        assert_eq!(
+            next_attempt_ms(&trying, &mut attempts, server, 0.0),
+            None,
+            "then it stops"
+        );
     }
 
     #[test]
@@ -172,7 +196,10 @@ mod tests {
         use PlaybackStatus::*;
         let trying = Recovering(Recovery::Automatic);
         assert!(attempt_is_due(&trying, 7, 7, false));
-        assert!(!attempt_is_due(&trying, 7, 8, false), "another song or sign-out");
+        assert!(
+            !attempt_is_due(&trying, 7, 8, false),
+            "another song or sign-out"
+        );
         assert!(!attempt_is_due(&trying, 7, 7, true), "another device");
         for status in [Paused, Idle, Playing, Recovering(Recovery::Retry)] {
             assert!(!attempt_is_due(&status, 7, 7, false), "{status:?}");

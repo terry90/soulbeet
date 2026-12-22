@@ -24,7 +24,10 @@ pub fn from_request_error(err: &reqwest::Error) -> PlaybackFailure {
     let mut source = err.source();
     while let Some(cause) = source {
         if cause.downcast_ref::<io::Error>().is_some_and(|io| {
-            matches!(io.kind(), ErrorKind::NetworkUnreachable | ErrorKind::NetworkDown)
+            matches!(
+                io.kind(),
+                ErrorKind::NetworkUnreachable | ErrorKind::NetworkDown
+            )
         }) {
             return PlaybackFailure::Offline;
         }
@@ -40,11 +43,35 @@ mod tests {
     #[test]
     fn each_error_of_the_core_has_one_cause() {
         for (err, cause) in [
-            (CoreError::NotConfigured("navidrome"), PlaybackFailure::NoServer),
-            (CoreError::Offline("track 1 not cached".into()), PlaybackFailure::OfflineOnly),
-            (CoreError::Subsonic { code: 70, message: String::new() }, PlaybackFailure::Missing),
-            (CoreError::Subsonic { code: 40, message: String::new() }, PlaybackFailure::NoServer),
-            (CoreError::ServerHttp { status: 503, body: String::new() }, PlaybackFailure::Server),
+            (
+                CoreError::NotConfigured("navidrome"),
+                PlaybackFailure::NoServer,
+            ),
+            (
+                CoreError::Offline("track 1 not cached".into()),
+                PlaybackFailure::OfflineOnly,
+            ),
+            (
+                CoreError::Subsonic {
+                    code: 70,
+                    message: String::new(),
+                },
+                PlaybackFailure::Missing,
+            ),
+            (
+                CoreError::Subsonic {
+                    code: 40,
+                    message: String::new(),
+                },
+                PlaybackFailure::NoServer,
+            ),
+            (
+                CoreError::ServerHttp {
+                    status: 503,
+                    body: String::new(),
+                },
+                PlaybackFailure::Server,
+            ),
             (CoreError::AudioStorageFull, PlaybackFailure::Load),
         ] {
             assert_eq!(from_core_error(&err), cause, "{err}");

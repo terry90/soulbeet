@@ -6,8 +6,9 @@ use dioxus::prelude::*;
 use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
-    button_classes, ButtonShape, ButtonSize, ButtonVariant, FailureAction, IconCloudOff, IconLoader, IconPause,
-    IconPlay, IconRefreshCw, IconSettings, PlaybackFailure, PlaybackNotice, PlaybackStatus,
+    button_classes, ButtonShape, ButtonSize, ButtonVariant, FailureAction, IconCloudOff,
+    IconLoader, IconPause, IconPlay, IconRefreshCw, IconSettings, PlaybackFailure, PlaybackNotice,
+    PlaybackStatus,
 };
 
 /// The few words that fit in place of the artist.
@@ -93,7 +94,10 @@ pub fn PlaybackNoticeLine(
     };
     let label = playback_notice_label(t, notice);
     let (colour, detail) = match notice.failure() {
-        Some(failure) => ("text-beet-crimson-text", playback_failure_detail(t, failure)),
+        Some(failure) => (
+            "text-beet-crimson-text",
+            playback_failure_detail(t, failure),
+        ),
         None => ("text-beet-text-secondary", label),
     };
     rsx! {
@@ -140,7 +144,9 @@ pub fn PlayButton(
     #[props(default)] onmounted: EventHandler<MountedEvent>,
 ) -> Element {
     let t = use_i18n();
-    let action = notice.and_then(PlaybackNotice::failure).and_then(PlaybackFailure::action);
+    let action = notice
+        .and_then(PlaybackNotice::failure)
+        .and_then(PlaybackFailure::action);
     let retrying = notice == Some(PlaybackNotice::Retrying);
     let trying = notice == Some(PlaybackNotice::Trying);
     let stuck = action.is_none() && notice.is_some_and(|notice| notice.failure().is_some());
@@ -151,7 +157,11 @@ pub fn PlayButton(
         None if shows_pause => t.player_pause().to_string(),
         None => t.player_play().to_string(),
     };
-    let title = if action.is_some() || retrying { Some(name.clone()) } else { tooltip.map(String::from) };
+    let title = if action.is_some() || retrying {
+        Some(name.clone())
+    } else {
+        tooltip.map(String::from)
+    };
 
     rsx! {
         button {
@@ -203,7 +213,11 @@ pub fn PlaybackActionPill(
         }
         None => *pressed.peek(),
     };
-    let name = if waiting { t.player_retrying().to_string() } else { action_name(t, action, &song) };
+    let name = if waiting {
+        t.player_retrying().to_string()
+    } else {
+        action_name(t, action, &song)
+    };
     let label = action_label(t, action);
     let icon = || {
         rsx! {
@@ -278,7 +292,9 @@ mod tests {
         let dispatcher = Callback::new(move |command: PlayerCommand| {
             commands.borrow_mut().push(command.clone());
             let (mut position, mut duration) = (61.0, 200.0);
-            state.write().apply_local_command(&command, &mut position, &mut duration);
+            state
+                .write()
+                .apply_local_command(&command, &mut position, &mut duration);
         });
         let player = use_context_provider(|| {
             PlayerContext::new(state, position, duration, offline, dispatcher)
@@ -318,7 +334,11 @@ mod tests {
 
     fn bar(state: PlayerState, sheet: bool) -> (VirtualDom, Probe, String) {
         let probe = Probe::default();
-        let props = BarProps { probe: probe.clone(), state, sheet };
+        let props = BarProps {
+            probe: probe.clone(),
+            state,
+            sheet,
+        };
         let mut dom = VirtualDom::new_with_props(harness, props);
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
@@ -330,7 +350,11 @@ mod tests {
     fn press(state: PlayerState, name: &str) -> (Vec<PlayerCommand>, usize, String) {
         let player = || {
             let probe = Probe::default();
-            let props = BarProps { probe: probe.clone(), state: state.clone(), sheet: true };
+            let props = BarProps {
+                probe: probe.clone(),
+                state: state.clone(),
+                sheet: true,
+            };
             let mut dom = VirtualDom::new_with_props(harness, props);
             let edits = dom.rebuild_to_vec().edits;
             (dom, probe, edits)
@@ -339,11 +363,12 @@ mod tests {
             .2
             .into_iter()
             .filter_map(|edit| match edit {
-                Mutation::SetAttribute { name: "aria-label", value: AttributeValue::Text(label), id, .. }
-                    if label == name =>
-                {
-                    Some(id)
-                }
+                Mutation::SetAttribute {
+                    name: "aria-label",
+                    value: AttributeValue::Text(label),
+                    id,
+                    ..
+                } if label == name => Some(id),
                 _ => None,
             })
             .collect();
@@ -383,7 +408,11 @@ mod tests {
             let (_, _, html) = bar(state(PlaybackStatus::Error(failure)), true);
             assert_eq!(html.matches(line).count(), 3, "{failure:?}: {html}");
             assert!(!html.contains("role=\"alert\""));
-            assert_eq!(html.matches("role=\"status\"").count(), 1, "said once: {html}");
+            assert_eq!(
+                html.matches("role=\"status\"").count(),
+                1,
+                "said once: {html}"
+            );
             match button {
                 Some(name) => {
                     let name = format!("aria-label=\"{name}\"");
@@ -395,19 +424,33 @@ mod tests {
                     assert!(play.contains("disabled"), "{play}");
                 }
             }
-            assert!(!html.contains("Start track radio"), "song tools make room: {html}");
+            assert!(
+                !html.contains("Start track radio"),
+                "song tools make room: {html}"
+            );
         }
     }
 
     #[test]
     fn an_automatic_attempt_says_so_and_can_still_be_paused() {
-        let (_, _, html) = bar(state(PlaybackStatus::Recovering(crate::Recovery::Automatic)), false);
+        let (_, _, html) = bar(
+            state(PlaybackStatus::Recovering(crate::Recovery::Automatic)),
+            false,
+        );
         assert!(html.contains("Trying again…"), "{html}");
         assert!(!html.contains("Retry"), "{html}");
-        assert!(html.contains("font-medium text-beet-text-secondary"), "{html}");
-        assert!(!html.contains("font-medium text-beet-crimson-text"), "{html}");
-        let (commands, _, _) =
-            press(state(PlaybackStatus::Recovering(crate::Recovery::Automatic)), "Pause");
+        assert!(
+            html.contains("font-medium text-beet-text-secondary"),
+            "{html}"
+        );
+        assert!(
+            !html.contains("font-medium text-beet-crimson-text"),
+            "{html}"
+        );
+        let (commands, _, _) = press(
+            state(PlaybackStatus::Recovering(crate::Recovery::Automatic)),
+            "Pause",
+        );
         assert_eq!(commands[0], PlayerCommand::TogglePlayPause);
     }
 
@@ -427,7 +470,10 @@ mod tests {
         let (commands, _, _) = press(failed, "Go online");
         assert_eq!(
             commands,
-            vec![PlayerCommand::SetOfflineOnly(false), PlayerCommand::TogglePlayPause]
+            vec![
+                PlayerCommand::SetOfflineOnly(false),
+                PlayerCommand::TogglePlayPause
+            ]
         );
     }
 

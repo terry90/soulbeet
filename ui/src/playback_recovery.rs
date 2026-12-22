@@ -131,8 +131,8 @@ impl PlayerState {
     /// Marks the automatic attempt. The listener's own Retry keeps its name, and a paused or
     /// finished song is left alone.
     pub fn begin_automatic_attempt(&mut self) -> bool {
-        let waiting = self.status.is_active()
-            && self.status != PlaybackStatus::Recovering(Recovery::Retry);
+        let waiting =
+            self.status.is_active() && self.status != PlaybackStatus::Recovering(Recovery::Retry);
         if waiting {
             self.status = PlaybackStatus::Recovering(Recovery::Automatic);
         }
@@ -201,7 +201,9 @@ mod tests {
         assert_eq!(NoServer.action(), Some(FailureAction::OpenSettings));
         assert_eq!(Missing.action(), None);
         assert_eq!(NotReady.action(), None);
-        assert!([Offline, Server].into_iter().all(PlaybackFailure::is_passing));
+        assert!([Offline, Server]
+            .into_iter()
+            .all(PlaybackFailure::is_passing));
         assert!(![Load, OfflineOnly, NoServer, Missing, NotReady]
             .into_iter()
             .any(PlaybackFailure::is_passing));
@@ -210,13 +212,29 @@ mod tests {
     #[test]
     fn answers_of_the_music_server_become_causes() {
         use PlaybackFailure::*;
-        for (code, failure) in [(40, NoServer), (44, NoServer), (70, Missing), (0, Load), (50, Load)] {
+        for (code, failure) in [
+            (40, NoServer),
+            (44, NoServer),
+            (70, Missing),
+            (0, Load),
+            (50, Load),
+        ] {
             assert_eq!(PlaybackFailure::from_subsonic_code(code), failure, "{code}");
         }
-        for (status, failure) in
-            [(401, NoServer), (403, NoServer), (502, Server), (503, Server), (504, Server), (404, Load), (500, Load)]
-        {
-            assert_eq!(PlaybackFailure::from_http_status(status), failure, "{status}");
+        for (status, failure) in [
+            (401, NoServer),
+            (403, NoServer),
+            (502, Server),
+            (503, Server),
+            (504, Server),
+            (404, Load),
+            (500, Load),
+        ] {
+            assert_eq!(
+                PlaybackFailure::from_http_status(status),
+                failure,
+                "{status}"
+            );
         }
     }
 
@@ -228,8 +246,15 @@ mod tests {
         assert_eq!(attempts.next_delay_ms(server, 4.0), Some(2_000));
         assert_eq!(attempts.next_delay_ms(server, 9.0), None);
         assert_eq!(attempts.next_delay_ms(server, 12.0), None);
-        assert_eq!(attempts.next_delay_ms(server, 60.0), Some(1_000), "a new problem later on");
-        assert_eq!(attempts.next_delay_ms(PlaybackFailure::Missing, 120.0), None);
+        assert_eq!(
+            attempts.next_delay_ms(server, 60.0),
+            Some(1_000),
+            "a new problem later on"
+        );
+        assert_eq!(
+            attempts.next_delay_ms(PlaybackFailure::Missing, 120.0),
+            None
+        );
     }
 
     #[test]
@@ -291,13 +316,20 @@ mod tests {
             if shuffle {
                 run(&mut state, PlayerCommand::ToggleShuffle);
             }
-            let preview = PlayerTrack { is_discovery: true, ..song("a") };
+            let preview = PlayerTrack {
+                is_discovery: true,
+                ..song("a")
+            };
             state.current_track = Some(preview.clone());
             let before = state.clone();
             state.fail_playback(PlaybackFailure::Load);
             run(&mut state, PlayerCommand::TogglePlayPause);
             assert_eq!(state.status, PlaybackStatus::Recovering(Recovery::Retry));
-            assert_eq!(state.current_track, Some(preview), "a preview stays a preview");
+            assert_eq!(
+                state.current_track,
+                Some(preview),
+                "a preview stays a preview"
+            );
             state.status = before.status.clone();
             assert_eq!(state, before, "queue, order and place are untouched");
         }
@@ -308,12 +340,18 @@ mod tests {
         let mut state = playing(&["a"], 0);
         state.fail_playback(PlaybackFailure::Missing);
         run(&mut state, PlayerCommand::TogglePlayPause);
-        assert_eq!(state.status, PlaybackStatus::Error(PlaybackFailure::Missing));
+        assert_eq!(
+            state.status,
+            PlaybackStatus::Error(PlaybackFailure::Missing)
+        );
 
         let mut arriving = playing(&[""], 0);
         arriving.fail_playback(PlaybackFailure::NotReady);
         run(&mut arriving, PlayerCommand::TogglePlayPause);
-        assert_eq!(arriving.status, PlaybackStatus::Error(PlaybackFailure::NotReady));
+        assert_eq!(
+            arriving.status,
+            PlaybackStatus::Error(PlaybackFailure::NotReady)
+        );
         arriving.current_track = Some(song("ready"));
         run(&mut arriving, PlayerCommand::TogglePlayPause);
         assert_eq!(arriving.status, PlaybackStatus::Recovering(Recovery::Retry));
