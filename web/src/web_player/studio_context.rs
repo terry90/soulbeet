@@ -1197,11 +1197,7 @@ impl WebStudioContext {
             .as_ref()
             .filter(|_| !song_id.is_empty())
             .map(|_| web_cover_art_url(&song_id, 256));
-        let reason_label = dt
-            .reason
-            .as_deref()
-            .map(format_candidate_reason)
-            .or_else(|| Some(format!("{} discovery", dt.profile)));
+        let reason_label = dt.reason.as_deref().map(format_candidate_reason);
         let suffix = std::path::Path::new(&dt.path)
             .extension()
             .and_then(|ext| ext.to_str())

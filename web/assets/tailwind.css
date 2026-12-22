@@ -5747,6 +5747,14 @@
       transition-property: none;
     }
   }
+  @media (width < 410px) {
+    .max-\[410px\]\:invisible {
+      visibility: hidden;
+    }
+    .max-\[410px\]\:overflow-visible {
+      overflow: visible;
+    }
+  }
   @media (width < 373px) {
     .max-\[373px\]\:sr-only {
       position: absolute;
@@ -5811,11 +5819,6 @@
   @media (width >= 360px) {
     .min-\[360px\]\:hidden {
       display: none;
-    }
-  }
-  @media (width >= 380px) {
-    .min-\[380px\]\:inline-flex {
-      display: inline-flex;
     }
   }
   @media (width >= 40rem) {
@@ -6990,6 +6993,16 @@
     }
     .\[\@media\(hover\:none\)\]\:opacity-100 {
       opacity: 100%;
+    }
+  }
+  @media (max-height:360px) {
+    @media (orientation: landscape) {
+      .\[\@media\(max-height\:360px\)\]\:landscape\:gap-\[4px\] {
+        gap: 4px;
+      }
+      .\[\@media\(max-height\:360px\)\]\:landscape\:pt-0 {
+        padding-top: 0px;
+      }
     }
   }
   @media (max-height:460px) {

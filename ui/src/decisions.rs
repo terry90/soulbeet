@@ -327,17 +327,15 @@ mod tests {
     use super::*;
     use crate::components::simple::testing;
 
-    /// Runs `check` inside a component that provides the store.
+    /// Runs `check` beside a component that provides the store, as a panic while it is drawn is
+    /// caught.
     fn with_decisions(check: fn(Decisions)) {
-        let mut dom = VirtualDom::new_with_props(
-            |check: fn(Decisions)| {
-                let decisions = use_decisions_provider();
-                use_hook(|| check(decisions));
-                rsx! {}
-            },
-            check,
-        );
+        let mut dom = VirtualDom::new(|| {
+            use_decisions_provider();
+            rsx! {}
+        });
         dom.rebuild_in_place();
+        dom.in_scope(ScopeId::APP, || check(consume_context()));
     }
 
     fn ids(id: &str) -> Vec<String> {

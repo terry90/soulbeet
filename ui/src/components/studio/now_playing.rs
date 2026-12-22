@@ -22,7 +22,7 @@ fn discovery_line(t: Translator, days_remaining: Option<u32>) -> String {
     match days_remaining {
         None => t.player_discovery_badge().to_string(),
         Some(0) => t.player_discovery_badge_urgent(t.player_expires_today()),
-        Some(days) => t.player_discovery_badge_urgent(&t.player_days_left_short(days)),
+        Some(days) => t.player_discovery_badge_urgent(t.player_days_left_short(days)),
     }
 }
 
@@ -147,7 +147,7 @@ pub(super) fn NowPlayingSheet(
             div { class: "flex-1 min-h-0 w-full max-w-md landscape:max-w-none mx-auto px-[20px] pb-[8px] flex flex-col landscape:flex-row landscape:gap-[20px]",
                 div { class: "flex-1 min-h-[88px] landscape:min-h-0 min-w-0 flex flex-col items-center justify-center gap-[12px] py-[8px] [@media(max-height:460px)]:portrait:hidden",
                     if shows_lyrics {
-                        div { class: "flex-1 min-h-0 w-full", {lyrics.clone()} }
+                        div { class: "flex-1 min-h-0 w-full overflow-y-auto overflow-x-clip studio-scrollbar", {lyrics.clone()} }
                     } else {
                         div { class: "flex-initial min-h-0 w-full h-[260px] grid place-items-center", style: "container-type: size;",
                             div { class: "size-[min(100cqw,100cqh)] rounded-[16px] overflow-hidden bg-beet-surface border border-beet-border-default shadow-2xl grid place-items-center",
@@ -181,7 +181,8 @@ pub(super) fn NowPlayingSheet(
                 }
 
                 div { class: "min-h-0 min-w-0 flex flex-col landscape:justify-center landscape:w-[55%]",
-                    div { class: "min-h-0 overflow-y-auto overflow-x-clip studio-scrollbar flex flex-col gap-[12px] pb-[4px]",
+                    // It cuts what stands out at its sides, so it leaves room for the ring of the focus.
+                    div { class: "min-h-0 overflow-y-auto overflow-x-clip studio-scrollbar -mx-[6px] px-[6px] flex flex-col gap-[12px] [@media(max-height:360px)]:landscape:gap-[4px] pb-[4px]",
                         if let Some(track) = current.clone() {
                             Song { track, notice, on_artist_click, on_album_click, on_close }
                         } else {
@@ -221,7 +222,7 @@ pub(super) fn NowPlayingSheet(
                     }
 
                     // Shuffle and repeat end on the margin with what is drawn, not with their target.
-                    div { class: "shrink-0 -mx-[12px] pt-[8px] flex items-center justify-between",
+                    div { class: "shrink-0 -mx-[12px] pt-[8px] [@media(max-height:360px)]:landscape:pt-0 flex items-center justify-between",
                         button {
                             r#type: "button",
                             aria_pressed: if state.shuffle { "true" } else { "false" },
@@ -269,7 +270,7 @@ pub(super) fn NowPlayingSheet(
                         }
                     }
 
-                    div { class: "shrink-0 pt-[8px] flex items-center justify-between gap-[8px]",
+                    div { class: "shrink-0 pt-[8px] [@media(max-height:360px)]:landscape:pt-0 flex items-center justify-between gap-[8px]",
                         button {
                             r#type: "button",
                             aria_label: "{t.player_connect_devices_aria()}",

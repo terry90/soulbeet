@@ -1173,21 +1173,15 @@ pub fn StudioPlayerBar(
                             p { class: "text-[14px] font-semibold text-beet-text-primary truncate leading-tight",
                                 "{track.title}"
                             }
-                            PlaybackNoticeLine { notice, class: "text-[12px] leading-tight",
-                                div { class: "flex items-center gap-1.5 min-w-0 mt-0.5",
-                                    p { class: "text-[12px] text-beet-text-secondary truncate leading-tight min-w-0",
-                                        "{track.artist}"
-                                    }
-                                    if track.is_discovery {
-                                        span {
-                                            class: "hidden min-[380px]:inline-flex items-center gap-0.5 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0",
-                                            role: "img",
-                                            title: "{preview_hint}",
-                                            aria_label: "{preview_hint}",
-                                            IconDiscover { size: 10 }
-                                            "{t.player_preview_badge()}"
-                                        }
-                                    }
+                            PlaybackNoticeLine {
+                                notice,
+                                class: if notice.is_some() {
+                                    "text-[12px] leading-tight max-[410px]:overflow-visible"
+                                } else {
+                                    "text-[12px] leading-tight"
+                                },
+                                p { class: "mt-0.5 text-[12px] text-beet-text-secondary truncate leading-tight",
+                                    "{track.artist}"
                                 }
                             }
                         }
@@ -1216,6 +1210,8 @@ pub fn StudioPlayerBar(
                         } else {
                             "relative size-[40px] rounded-full before:absolute before:content-[''] before:-inset-x-[4px] before:-inset-y-[2px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high active:scale-95 transition-colors cursor-pointer"
                         },
+                        // On a narrow phone the message needs this place too.
+                        class: if notice.is_some() { "max-[410px]:invisible" },
                         onclick: move |_| connect_open.toggle(),
                         if let Some((_, rplatform, _)) = remote_banner_info {
                             DevicePlatformIcon { platform: rplatform, size: 18 }
@@ -2033,7 +2029,7 @@ mod tests {
     }
 
     #[test]
-    fn preview_hint_explains_the_active_play_in_all_player_sizes() {
+    fn preview_hint_explains_the_active_play_in_the_wide_bar_and_the_full_player() {
         let can = "This preview can count in your listening history.";
         let cannot = "This preview won’t count in your listening history.";
         for (can_count, duration_secs, hint) in [
@@ -2050,8 +2046,8 @@ mod tests {
                 ..Default::default()
             };
             let html = render_player_bar(track, true, can_count);
-            assert_eq!(html.matches(&format!(r#"title="{hint}""#)).count(), 3);
-            assert_eq!(html.matches(&format!("{hint}\"")).count(), 6, "{html}");
+            assert_eq!(html.matches(&format!(r#"title="{hint}""#)).count(), 2);
+            assert_eq!(html.matches(&format!("{hint}\"")).count(), 4, "{html}");
         }
     }
 
