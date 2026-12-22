@@ -8,7 +8,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -26,7 +25,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -48,17 +46,12 @@ import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TooltipBox
-import androidx.compose.material3.TooltipDefaults
-import androidx.compose.material3.rememberTooltipState
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -74,6 +67,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -92,6 +86,7 @@ import androidx.compose.ui.semantics.collapse
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.expand
+import androidx.compose.ui.semantics.focused
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -136,9 +131,12 @@ import org.soulbeet.core.FfiTransferState
 /** From this width on, the main button of a row fits beside its text. */
 private val WideList = 560.dp
 
-/** What the end of a row leaves to its text before it gives up its words. */
-private val LeadWidth = 200.dp
+/** What the end of a row, or of a song, leaves to its text before it gives up its words. */
+private val LeadWidth = 160.dp
 private val SongWidth = 128.dp
+
+/** What is seen ends as far from the right edge of a card as it starts from the left one, and so do its lines. */
+private fun cardMargin(isWide: Boolean): Dp = if (isWide) 16.dp else 14.dp
 
 /** What is open, and what the server was asked, beside the downloads themselves. */
 internal class TransferListState(
@@ -179,7 +177,7 @@ private fun TransferListActions.start(
         FfiTransferAction.CHOOSE_MATCH -> kept?.let(findMatches)
         FfiTransferAction.CURRENT_TAGS -> kept?.let { import(it, FfiImportChoice.AsIs) }
         FfiTransferAction.CHECK_LIBRARY -> group.check?.let { checkLibrary(it.items) }
-        FfiTransferAction.STOP_DOWNLOADS -> stop(group.items.filter { it.canCancel })
+        FfiTransferAction.STOP_DOWNLOADS -> stop(song?.let(::listOf) ?: group.items.filter { it.canCancel })
         FfiTransferAction.DETAILS -> showDetails(song?.item ?: group.groupId)
         FfiTransferAction.REMOVE_FROM_LIST -> remove(song?.let { listOf(it.item) } ?: group.removable)
         FfiTransferAction.DISCARD -> kept?.let { reviewDiscard(it, group.title) }
@@ -188,8 +186,10 @@ private fun TransferListActions.start(
     }
 }
 
-/** The row with the focus, while its song misses in the library. */
-private class FocusedMiss(var groupId: String? = null)
+/** The row with the focus, or whose button was tapped last, while its song misses in the library. */
+private class FocusedMiss {
+    var groupId by mutableStateOf<String?>(null)
+}
 
 /** Whether another look at the library for the songs of the group is on its way. */
 private val FfiTransferGroup.isChecking: Boolean
@@ -223,54 +223,66 @@ internal fun TransferList(
             FfiTransferSection.entries.forEach { section ->
                 val rows = groups.withIndex().filter { it.value.section == section }
                 if (rows.isEmpty()) return@forEach
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    SectionHeading(
-                        section = section,
-                        missing = rows.sumOf { it.value.check?.missing?.toInt() ?: 0 },
-                        takesFocus = section == headingNext,
-                        onClearHistory = actions.clearHistory,
-                        modifier = Modifier.passedOver(Spot.Heading(section) in held),
-                    )
-                    // Rows with a button stand by themselves, the others share a card. A shared card is
-                    // told apart by its place among them, so it stays when its first row goes.
-                    var sharedCards = 0
-                    shareCards(rows) { it.value.main == null }.forEach { card ->
-                        val first = card.first().value
-                        key(if (first.main == null) sharedCards++ else first.groupId) {
-                            Surface(
-                                color = LocalSoulbeetColors.current.surface,
-                                shape = SoulbeetShapes.md,
-                                border = BorderStroke(1.dp, LocalSoulbeetColors.current.borderSubtle),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column {
-                                    card.forEachIndexed { nth, (place, group) ->
-                                        if (nth > 0) HorizontalDivider(color = LocalSoulbeetColors.current.borderSubtle)
-                                        key(group.groupId) {
-                                            val focus = remember { FocusRequester() }
-                                            LaunchedEffect(focusNext == place) {
-                                                if (focusNext == place) {
-                                                    focus.requestFocus()
-                                                    onFocused()
-                                                }
-                                            }
-                                            TransferRow(
-                                                group = group,
-                                                state = state,
-                                                listWidth = listWidth,
-                                                held = held,
-                                                actions = actions,
-                                                modifier = Modifier
-                                                    .focusRequester(focus)
-                                                    .onFocusChanged {
-                                                        val isMiss = section == FfiTransferSection.NEEDS_ATTENTION
-                                                        when {
-                                                            it.hasFocus -> focused.groupId = group.groupId.takeIf { isMiss }
-                                                            focused.groupId == group.groupId -> focused.groupId = null
-                                                        }
+                // With what it remembers, also when a section above it comes or goes.
+                key(section) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SectionHeading(
+                            section = section,
+                            missing = rows.sumOf { it.value.check?.missing?.toInt() ?: 0 },
+                            focus = takesFocus(section == headingNext) { focused.groupId = null },
+                            onClearHistory = actions.clearHistory,
+                            modifier = Modifier.passedOver(Spot.Heading(section) in held),
+                        )
+                        // Rows with a button stand by themselves, the others share a card. A shared card is
+                        // told apart by its place among them, so it stays when its first row goes.
+                        var sharedCards = 0
+                        shareCards(rows) { it.value.main == null }.forEach { card ->
+                            val first = card.first().value
+                            key(if (first.main == null) sharedCards++ else first.groupId) {
+                                Surface(
+                                    color = LocalSoulbeetColors.current.surface,
+                                    shape = SoulbeetShapes.md,
+                                    border = BorderStroke(1.dp, LocalSoulbeetColors.current.borderSubtle),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column {
+                                        card.forEachIndexed { nth, (place, group) ->
+                                            if (nth > 0) CardLine(isWide)
+                                            key(group.groupId) {
+                                                val isMiss = section == FfiTransferSection.NEEDS_ATTENTION
+                                                val focus = remember { FocusRequester() }
+                                                LaunchedEffect(focusNext == place) {
+                                                    if (focusNext == place) {
+                                                        focus.requestFocus()
+                                                        onFocused()
                                                     }
-                                                    .focusGroup(),
-                                            )
+                                                }
+                                                TransferRow(
+                                                    group = group,
+                                                    state = state,
+                                                    listWidth = listWidth,
+                                                    held = held,
+                                                    actions = actions,
+                                                    onAction = { action, song ->
+                                                        // A finger gives no focus to what it taps.
+                                                        val staysHere = action == FfiTransferAction.CHECK_LIBRARY ||
+                                                            focused.groupId == group.groupId
+                                                        focused.groupId = group.groupId.takeIf { isMiss && staysHere }
+                                                        actions.start(action, group, song)
+                                                    },
+                                                    modifier = Modifier
+                                                        .focusRequester(focus)
+                                                        .onFocusChanged {
+                                                            when {
+                                                                it.hasFocus ->
+                                                                    focused.groupId = group.groupId.takeIf { isMiss }
+                                                                focused.groupId == group.groupId ->
+                                                                    focused.groupId = null
+                                                            }
+                                                        }
+                                                        .focusGroup(),
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -290,7 +302,36 @@ private fun <T> shareCards(rows: List<T>, shares: (T) -> Boolean): List<List<T>>
         cards
     }
 
+@Composable
+private fun CardLine(isWide: Boolean) = HorizontalDivider(
+    color = LocalSoulbeetColors.current.borderSubtle,
+    modifier = Modifier.padding(horizontal = cardMargin(isWide)),
+)
+
 private enum class FocusTurn { NONE, NEXT, HELD }
+
+/** For what is not pressed: it takes the focus once when it [isNext], and does not scroll to itself. */
+@Composable
+private fun takesFocus(isNext: Boolean, onTaken: () -> Unit): Modifier {
+    val focus = remember { FocusRequester() }
+    // The keyboard passes over it otherwise.
+    var turn by remember { mutableStateOf(FocusTurn.NONE) }
+    if (isNext && turn == FocusTurn.NONE) turn = FocusTurn.NEXT
+    LaunchedEffect(turn) { if (turn == FocusTurn.NEXT) focus.requestFocus() }
+    return Modifier
+        .focusRequester(focus)
+        .onFocusChanged {
+            if (it.isFocused) {
+                turn = FocusTurn.HELD
+                onTaken()
+            } else if (turn == FocusTurn.HELD) {
+                turn = FocusTurn.NONE
+            }
+        }
+        .focusProperties { canFocus = turn != FocusTurn.NONE }
+        .semantics { if (turn != FocusTurn.NONE) focused = turn == FocusTurn.HELD }
+        .focusTarget()
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -298,7 +339,8 @@ private fun SectionHeading(
     section: FfiTransferSection,
     /** Its songs that do not show in the library. */
     missing: Int,
-    takesFocus: Boolean,
+    /** Of its words. */
+    focus: Modifier,
     onClearHistory: () -> Unit,
     modifier: Modifier,
 ) {
@@ -316,15 +358,12 @@ private fun SectionHeading(
         FfiTransferSection.NEEDS_SOURCE -> stringResource(R.string.downloads_needs_source_hint)
         FfiTransferSection.NEEDS_MATCH -> stringResource(R.string.downloads_needs_match_hint)
         FfiTransferSection.NEEDS_ATTENTION ->
-            pluralStringResource(R.plurals.downloads_not_listed_hint, missing, missing)
+            stringResource(
+                if (missing == 1) R.string.downloads_song_not_listed_hint else R.string.downloads_songs_not_listed_hint,
+            )
         FfiTransferSection.COMPLETED -> stringResource(R.string.downloads_clear_history_hint)
         FfiTransferSection.FAILED, FfiTransferSection.IN_PROGRESS -> null
     }
-    val focus = remember { FocusRequester() }
-    // The keyboard passes over it otherwise.
-    var turn by remember { mutableStateOf(FocusTurn.NONE) }
-    if (takesFocus && turn == FocusTurn.NONE) turn = FocusTurn.NEXT
-    LaunchedEffect(turn) { if (turn == FocusTurn.NEXT) focus.requestFocus() }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(7.dp)) {
         // What does not fit beside the heading goes under it.
         FlowRow(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
@@ -356,15 +395,7 @@ private fun SectionHeading(
                     text = stringResource(title),
                     style = type.titleMd,
                     color = colors.textPrimary,
-                    modifier = Modifier
-                        .focusRequester(focus)
-                        .onFocusChanged {
-                            if (it.isFocused) turn = FocusTurn.HELD
-                            else if (turn == FocusTurn.HELD) turn = FocusTurn.NONE
-                        }
-                        .focusProperties { canFocus = turn != FocusTurn.NONE }
-                        .focusable()
-                        .semantics { heading() },
+                    modifier = focus.semantics { heading() },
                 )
             }
             if (section == FfiTransferSection.COMPLETED) {
@@ -460,6 +491,8 @@ private fun TransferRow(
     listWidth: Dp,
     held: Set<Spot>,
     actions: TransferListActions,
+    /** With the song whose own menu asks for it. */
+    onAction: (FfiTransferAction, song: FfiTransferItem?) -> Unit,
     modifier: Modifier,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -469,20 +502,20 @@ private fun TransferRow(
     val choices = matchPicker?.choices
     val songsOpen = group.isAlbum && group.groupId in state.openAlbums
     val isWide = listWidth >= WideList
-    // What is seen ends as far from the right edge of the card as it starts from the left one.
-    val margin = if (isWide) 16.dp else 14.dp
+    val margin = cardMargin(isWide)
     val rowWidth = listWidth - margin * 2
-    // The words go under the artist where they would take the room of the title.
-    val ending = group.ending?.let(::endingText)?.let { stringResource(it) }
-    val isListed = group.ending in Listed
-    val endingFits = ending == null ||
-        fitsInto(rowWidth - LeadWidth - 12.dp, ending, beside = if (isListed) 22.dp else 0.dp)
     // After the words, so that a mark on a line of its own starts at the edge.
     val markGap = if (group.lossyService != null) 4.dp else 0.dp
     // While its matches load or show, the button is about them.
     val main = group.main?.let {
         if (matchPicker != null) FfiTransferAction.CHOOSE_MATCH else it
     }
+    val menu = group.menu.filter { it != main }
+    // The words go under the artist where they would take the room of the title.
+    val ending = group.ending?.let { state -> endingText(state)?.let { stringResource(it) } }
+    val mark = if (group.ending in Listed) EndMark.CHECK else EndMark.NONE
+    val endingFits = ending == null ||
+        fitsInto(rowWidth - LeadWidth - (if (menu.isEmpty()) 0.dp else dotsWidth(margin)), ending, mark)
     val stoppable = group.items.filter { it.canCancel }
     val isStopping = stoppable.isNotEmpty() && stoppable.all { it.item in state.stopping }
     val told = RowTold(group, state.refusals)
@@ -500,7 +533,8 @@ private fun TransferRow(
                 isOpen = choices != null,
                 isImporting = group.importSent,
                 isChecking = group.isChecking,
-                onClick = { if (choices != null) actions.closeMatches() else actions.start(action, group) },
+                sharesWidth = isWide,
+                onClick = { if (choices != null) actions.closeMatches() else onAction(action, null) },
                 modifier = width,
             )
         }
@@ -525,7 +559,7 @@ private fun TransferRow(
                                 }
                                 group.opensDetails -> Modifier
                                     .clip(SoulbeetShapes.sm)
-                                    .clickable(role = Role.Button) { actions.showDetails(group.groupId) }
+                                    .clickable(role = Role.Button) { onAction(FfiTransferAction.DETAILS, null) }
                                 else -> Modifier
                             },
                         ),
@@ -551,7 +585,7 @@ private fun TransferRow(
                         )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (group.artist.isNotBlank()) {
-                                val artist = if (group.isAlbum) "${group.artist} ·" else group.artist
+                                val artist = if (group.isAlbum) "${group.artist}\u00a0·" else group.artist
                                 val gap = if (group.isAlbum) 0.dp else markGap
                                 Text(artist, Modifier.padding(end = gap), style = line, color = colors.textSecondary)
                             }
@@ -583,16 +617,13 @@ private fun TransferRow(
                                 LossyMark(it, Modifier.align(Alignment.CenterVertically))
                             }
                         }
-                        // The check alone says that it is in the library, but not that it was before.
-                        if (ending != null && !endingFits && group.ending != FfiTransferState.IN_LIBRARY) {
-                            Text(ending, style = line, color = if (isListed) colors.textPrimary else colors.textSecondary)
-                        }
+                        if (ending != null && !endingFits) Text(ending, style = line, color = mark.toneBelow())
                         // A part that does not fit goes to the next line as a whole.
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             val parts = group.notes.map { noteText(it) }
                             parts.forEachIndexed { nth, part ->
                                 Text(
-                                    text = if (nth < parts.lastIndex) "$part ·" else part,
+                                    text = if (nth < parts.lastIndex) "$part\u00a0·" else part,
                                     style = line,
                                     color = colors.textPrimary,
                                 )
@@ -600,20 +631,19 @@ private fun TransferRow(
                         }
                     }
                 }
-                if (isWide) button?.invoke(Modifier.widthIn(min = 200.dp))
+                if (isWide) button?.invoke(Modifier)
                 when {
-                    ending != null && isListed -> InLibrary(ending, endingFits)
-                    ending != null && endingFits -> Text(ending, style = type.bodySm, color = colors.textSecondary)
+                    ending != null -> EndWords(ending, mark, endingFits)
                     group.section == FfiTransferSection.IN_PROGRESS ->
-                        RowProgress(group, isStopping) { actions.stop(stoppable) }
+                        RowProgress(group, isStopping) { onAction(FfiTransferAction.STOP_DOWNLOADS, null) }
                 }
                 RowMenu(
                     title = group.title,
-                    menu = group.menu.filter { it != main },
+                    menu = menu,
                     sent = if (isStopping) FfiTransferAction.STOP_DOWNLOADS else null,
                     margin = margin,
                     isHeld = isHeld,
-                ) { actions.start(it, group) }
+                ) { onAction(it, null) }
             }
             if (!isWide && button != null) {
                 Spacer(Modifier.size(14.dp))
@@ -625,7 +655,7 @@ private fun TransferRow(
             if (told.looksHere) looked?.let { TransferReason(it.text, below, isQuiet = it.isQuiet) }
         }
         if (matchPicker != null && choices != null) {
-            HorizontalDivider(color = colors.borderSubtle)
+            CardLine(isWide)
             MatchPickerSection(
                 choices = choices,
                 busy = group.importSent,
@@ -634,8 +664,9 @@ private fun TransferRow(
             )
         }
         if (songsOpen) {
-            HorizontalDivider(color = colors.borderSubtle)
+            CardLine(isWide)
             Column(Modifier.padding(horizontal = margin, vertical = 4.dp)) {
+                val firstTold = group.items.find { it.state == FfiTransferState.NEEDS_ATTENTION && told.isToldOf(it) }
                 group.items.forEach { item ->
                     val isMissing = item.state == FfiTransferState.NEEDS_ATTENTION
                     SongRow(
@@ -649,8 +680,10 @@ private fun TransferRow(
                             isMissing -> looked
                             else -> told.refusalOf(item)?.let { RowNotice(it.reason) }
                         },
-                        onStop = { actions.stop(listOf(item)) },
-                        onPick = { actions.start(it, group, item) },
+                        // One look was for all that miss.
+                        saysNotice = !isMissing || item == firstTold,
+                        onStop = { onAction(FfiTransferAction.STOP_DOWNLOADS, item) },
+                        onPick = { onAction(it, item) },
                     )
                 }
             }
@@ -678,15 +711,20 @@ private fun LossyMark(service: String, modifier: Modifier) {
     )
 }
 
-/** Why the server refused what was asked, or [isQuiet]ly how it went. */
+/** Why the server refused what was asked, or [isQuiet]ly how it went. Read out as it comes, if it [isSaid]. */
 @Composable
-internal fun TransferReason(reason: String, modifier: Modifier = Modifier, isQuiet: Boolean = false) {
+internal fun TransferReason(
+    reason: String,
+    modifier: Modifier = Modifier,
+    isQuiet: Boolean = false,
+    isSaid: Boolean = true,
+) {
     val colors = LocalSoulbeetColors.current
     Text(
         text = reason,
         style = LocalSoulbeetTypography.current.bodySm,
         color = if (isQuiet) colors.textSecondary else colors.crimsonText,
-        modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        modifier = modifier.semantics { if (isSaid) liveRegion = LiveRegionMode.Polite },
     )
 }
 
@@ -695,7 +733,8 @@ private class RowNotice(val text: String, val isQuiet: Boolean = false)
 @Composable
 private fun lookNotice(end: FfiLookEnd): RowNotice = when (end) {
     FfiLookEnd.NOT_THERE -> RowNotice(stringResource(R.string.downloads_still_not_listed), isQuiet = true)
-    FfiLookEnd.NO_ANSWER -> RowNotice(stringResource(R.string.errors_try_again))
+    FfiLookEnd.NO_ANSWER -> RowNotice(stringResource(R.string.downloads_library_no_answer))
+    FfiLookEnd.FAILED -> RowNotice(stringResource(R.string.errors_try_again))
 }
 
 private fun Modifier.opensSongs(open: Boolean, onChange: (Boolean) -> Unit) = this
@@ -709,6 +748,15 @@ private fun Modifier.opensSongs(open: Boolean, onChange: (Boolean) -> Unit) = th
         }
     }
 
+/** What the main buttons of a list say besides what they say while they wait. */
+private val MainActions = listOf(
+    FfiTransferAction.CHOOSE_MATCH,
+    FfiTransferAction.PICK_SOURCE,
+    FfiTransferAction.TRY_AGAIN,
+    FfiTransferAction.CHECK_LIBRARY,
+    FfiTransferAction.REMOVE_FROM_LIST,
+)
+
 @Composable
 private fun MainButton(
     action: FfiTransferAction,
@@ -718,6 +766,8 @@ private fun MainButton(
     isOpen: Boolean,
     isImporting: Boolean,
     isChecking: Boolean,
+    /** As wide as the longest word of all of them, so that those of a wide list start on one line. */
+    sharesWidth: Boolean,
     onClick: () -> Unit,
     modifier: Modifier,
 ) {
@@ -761,13 +811,17 @@ private fun MainButton(
         // Everything it can say lies in one place, so its size never changes.
         Box(contentAlignment = Alignment.Center) {
             fun now(said: String) = if (said == label) said else ""
-            ChangingWords(listOf(word), now(word), style = style)
-            if (looks) {
-                ChangingWords(emptyList(), now(checking), working = checking, style = style)
-            } else if (isKept) {
-                for (wait in listOf(finding, importing)) {
-                    ChangingWords(emptyList(), now(wait), working = wait, style = style)
-                }
+            val opens = isKept && !looks
+            val words = if (sharesWidth) MainActions.map { stringResource(face(it).label) } else listOf(word)
+            ChangingWords(words, now(word), style = style)
+            val waits = when {
+                sharesWidth -> listOf(finding, importing, checking)
+                looks -> listOf(checking)
+                opens -> listOf(finding, importing)
+                else -> emptyList()
+            }
+            for (wait in waits) ChangingWords(emptyList(), now(wait), working = wait, style = style)
+            if (sharesWidth || opens) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -804,50 +858,67 @@ private fun RowProgress(group: FfiTransferGroup, isStopping: Boolean, onStop: ()
     }
 }
 
-/** Whether [label] with [beside] it fits into [room] on one line. */
+/** Whether [label] with its [mark] and the gap before them fits into [room] on one line. */
 @Composable
-private fun fitsInto(room: Dp, label: String, beside: Dp = 0.dp): Boolean {
+private fun fitsInto(room: Dp, label: String, mark: EndMark): Boolean {
     val style = LocalSoulbeetTypography.current.bodySm
     val words = rememberTextMeasurer().measure(label, style, softWrap = false).size.width
-    return with(LocalDensity.current) { words.toDp() } + beside <= room
+    val beside = if (mark == EndMark.NONE) 0.dp else MarkSize + MarkGap
+    return with(LocalDensity.current) { words.toDp() } + beside + 12.dp <= room
+}
+
+private val MarkSize = 16.dp
+private val MarkGap = 6.dp
+
+/** What stands before the words at the end of a row or a song. */
+private enum class EndMark(
+    /** How far it ends inside its icon. */
+    val inset: Dp,
+) {
+    NONE(0.dp),
+
+    /** The library has it. */
+    CHECK(2.dp),
+    ALERT(1.33.dp),
+    ;
+
+    /** Of the words under the title, where the mark stays behind. */
+    @Composable
+    fun toneBelow(): Color = when (this) {
+        NONE -> LocalSoulbeetColors.current.textSecondary
+        CHECK -> LocalSoulbeetColors.current.textPrimary
+        ALERT -> LocalSoulbeetColors.current.crimsonText
+    }
 }
 
 /** What the library shows, now or since before the download. */
 private val Listed = setOf(FfiTransferState.IN_LIBRARY, FfiTransferState.ALREADY_IN_LIBRARY)
 
-/** Only the check stays where the words do not fit. */
-@OptIn(ExperimentalMaterial3Api::class)
+/** Only the mark stays where the words do not fit. They stand under the title then. */
 @Composable
-private fun InLibrary(label: String, wordsFit: Boolean) {
+private fun EndWords(label: String, mark: EndMark, wordsFit: Boolean) {
     val colors = LocalSoulbeetColors.current
-    val style = LocalSoulbeetTypography.current.bodySm
-    if (wordsFit) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    val tone = when (mark) {
+        EndMark.NONE -> colors.textSecondary
+        EndMark.CHECK -> colors.leafText
+        EndMark.ALERT -> colors.crimsonText
+    }
+    if (mark == EndMark.NONE && !wordsFit) return
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(MarkGap),
+    ) {
+        if (mark != EndMark.NONE) {
             Icon(
-                imageVector = Icons.Outlined.Check,
+                imageVector = if (mark == EndMark.CHECK) Icons.Outlined.Check else Icons.Outlined.ErrorOutline,
                 contentDescription = null,
-                tint = colors.leafText,
-                modifier = Modifier.size(16.dp),
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(text = label, style = style, color = colors.leafText, softWrap = false)
-        }
-    } else {
-        TooltipBox(
-            positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-            tooltip = { PlainTooltip { Text(label) } },
-            state = rememberTooltipState(),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Check,
-                contentDescription = label,
-                tint = colors.leafText,
-                // The check ends 2 dp inside its icon.
+                tint = tone,
                 modifier = Modifier
-                    .offset(x = 2.dp)
-                    .size(16.dp),
+                    .offset(x = if (wordsFit) 0.dp else mark.inset)
+                    .size(MarkSize),
             )
         }
+        if (wordsFit) Text(label, style = LocalSoulbeetTypography.current.bodySm, color = tone, softWrap = false)
     }
 }
 
@@ -894,6 +965,10 @@ private fun StopButton(
     }
 }
 
+private class DotsFocus {
+    var isHeld by mutableStateOf(false)
+}
+
 @Composable
 private fun SongRow(
     isHeld: Boolean,
@@ -902,13 +977,24 @@ private fun SongRow(
     margin: Dp,
     isStopping: Boolean,
     notice: RowNotice?,
+    saysNotice: Boolean,
     onStop: () -> Unit,
     onPick: (FfiTransferAction) -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val status = songStatus(item)
-    val hasFailed = item.state == FfiTransferState.FAILED && !item.importSent
+    val mark = when {
+        item.state in Listed -> EndMark.CHECK
+        item.state == FfiTransferState.FAILED && !item.importSent -> EndMark.ALERT
+        else -> EndMark.NONE
+    }
+    val ring = if (item.canCancel) RingSize + 12.dp else 0.dp
+    val dots = if (item.menu.isEmpty()) 0.dp else dotsWidth(margin)
+    val statusFits = fitsInto(width - SongWidth - ring - dots, status, mark)
+    // Its dots leave with the last thing they offered.
+    val dotsFocus = remember { DotsFocus() }
+    val title = takesFocus(isNext = dotsFocus.isHeld && item.menu.isEmpty()) { dotsFocus.isHeld = false }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -923,28 +1009,14 @@ private fun SongRow(
                 text = item.title,
                 style = type.body.copy(fontWeight = FontWeight.Normal, fontSize = 14.sp),
                 color = colors.textPrimary,
+                modifier = title,
             )
             val line = type.bodySm.inLinesOf(19.5.sp)
+            if (!statusFits) Text(status, style = line, color = mark.toneBelow())
             item.problem?.let { Text(stringResource(problemText(it)), style = line, color = colors.textSecondary) }
-            notice?.let { TransferReason(it.text, isQuiet = it.isQuiet) }
+            notice?.let { TransferReason(it.text, isQuiet = it.isQuiet, isSaid = saysNotice) }
         }
-        if (item.state == FfiTransferState.IN_LIBRARY) {
-            InLibrary(status, fitsInto(width - SongWidth - 12.dp, status, beside = 22.dp))
-        } else {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.widthIn(max = width / 2),
-            ) {
-                if (hasFailed) Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(16.dp), colors.crimsonText)
-                Text(
-                    text = status,
-                    style = type.bodySm,
-                    color = if (hasFailed) colors.crimsonText else colors.textSecondary,
-                    textAlign = TextAlign.End,
-                )
-            }
-        }
+        EndWords(status, mark, statusFits)
         if (item.canCancel) {
             StopButton(
                 percent = item.percent(),
@@ -964,6 +1036,7 @@ private fun SongRow(
             },
             margin = margin,
             isHeld = isHeld,
+            onFocused = { dotsFocus.isHeld = it },
             onPick = onPick,
         )
     }
@@ -1059,6 +1132,7 @@ private fun RowMenu(
     sent: FfiTransferAction?,
     margin: Dp,
     isHeld: Boolean,
+    onFocused: (Boolean) -> Unit = {},
     onPick: (FfiTransferAction) -> Unit,
 ) {
     // What it was opened with.
@@ -1073,6 +1147,7 @@ private fun RowMenu(
             contentAlignment = Alignment.CenterEnd,
             modifier = Modifier
                 .size(48.dp)
+                .onFocusChanged { onFocused(it.isFocused) }
                 .clickable(interactionSource = touches, indication = null, role = Role.Button) { opened = menu },
         ) {
             Box(
@@ -1147,6 +1222,9 @@ private class MenuPlace(private val end: Int, private val gap: Int) : PopupPosit
 }
 
 private val DotsCircle = 24.dp
+
+/** What the dots take from their row, with the gap before them. */
+private fun dotsWidth(margin: Dp): Dp = 48.dp - margin
 
 /** Of the dots drawn in the middle of their 20 dp icon. */
 private val DotsHalfWidth = 1.67.dp

@@ -1064,6 +1064,7 @@
     <string name="downloads_label_source">Fuente</string>
     <string name="downloads_label_speed">Velocidad</string>
     <string name="downloads_last_check_today">Hoy, %1$s</string>
+    <string name="downloads_library_no_answer">Tu biblioteca no respondió. Inténtalo más tarde.</string>
     <string name="downloads_match_again">Volver a buscar coincidencia</string>
     <string name="downloads_match_again_hint">Busca otra vez el lanzamiento correcto.</string>
     <plurals name="downloads_need_attention">
@@ -1073,10 +1074,6 @@
     <string name="downloads_needs_match_hint">Elige el lanzamiento correcto para añadir estas canciones a tu biblioteca.</string>
     <string name="downloads_needs_source">Necesita fuente</string>
     <string name="downloads_needs_source_hint">Elige de dónde descargar esta canción.</string>
-    <plurals name="downloads_not_listed_hint">
-        <item quantity="one">Esta canción se importó, pero no aparece en tu biblioteca.</item>
-        <item quantity="other">Estas canciones se importaron, pero no aparecen en tu biblioteca.</item>
-    </plurals>
     <string name="downloads_percent">%1$s %%</string>
     <string name="downloads_pick_source">Elegir fuente</string>
     <string name="downloads_problem_added_with_problem">Añadido a tu biblioteca, pero no todo salió bien</string>
@@ -1099,6 +1096,8 @@
     <string name="downloads_refused_moved_on">Puede que esta descarga ya haya terminado o se haya gestionado en otro dispositivo.</string>
     <string name="downloads_refused_source_gone">Esta fuente ya no está disponible. Vuelve a buscar.</string>
     <string name="downloads_result_waiting_scan">Descarga completa · Esperando el escaneo de la biblioteca</string>
+    <string name="downloads_song_not_listed_hint">Esta canción se importó, pero no aparece en tu biblioteca.</string>
+    <string name="downloads_songs_not_listed_hint">Estas canciones se importaron, pero no aparecen en tu biblioteca.</string>
     <string name="downloads_state_already_in_library">Ya en la biblioteca</string>
     <string name="downloads_state_cancelled">Cancelado</string>
     <string name="downloads_state_completed">Completado</string>
@@ -1110,7 +1109,7 @@
     <string name="downloads_state_organizing">Organizando</string>
     <string name="downloads_state_queued">En cola</string>
     <string name="downloads_state_waiting">Esperando</string>
-    <string name="downloads_state_waiting_ahead">Esperando a la biblioteca (%1$s delante)</string>
+    <string name="downloads_state_waiting_ahead">Esperando a la biblioteca (%1$s delante)</string>
     <string name="downloads_still_downloading">%1$d aún en descarga</string>
     <string name="downloads_still_not_listed">Comprobado de nuevo. Aún no está.</string>
     <string name="downloads_try_again">Reintentar</string>
@@ -1126,6 +1125,11 @@
     <string name="errors_code_index_no_scan_possible">El escaneo automático de la biblioteca de Navidrome no está disponible.</string>
     <string name="errors_code_index_not_found_after_scan">Las canciones importadas no aparecieron en Navidrome tras el escaneo.</string>
     <string name="errors_code_invalid_input">Entrada no válida.</string>
+    <string name="errors_code_navidrome_auth_failed">Navidrome rechazó las credenciales guardadas.</string>
+    <string name="errors_code_navidrome_circuit_open">Navidrome está en pausa temporal tras varios fallos de conexión.</string>
+    <string name="errors_code_navidrome_not_linked">Conecta primero tu cuenta de Navidrome.</string>
+    <string name="errors_code_navidrome_refused">Navidrome rechazó la solicitud.</string>
+    <string name="errors_code_navidrome_unreachable">No se pudo conectar con Navidrome.</string>
     <string name="errors_code_permission_not_granted">No se ha concedido permiso para esta acción.</string>
     <string name="errors_code_rate_limited">Demasiadas solicitudes. Espera un momento e inténtalo de nuevo.</string>
     <string name="errors_code_scan_failed">Falló el escaneo de la biblioteca de Navidrome.</string>

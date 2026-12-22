@@ -12,6 +12,7 @@ use shared::download::{
     dismiss_rows, note_checks, undo_check, undo_import, AcquireAndPlayEvent, AutoDownloadEvent,
     DiscardOutcome, DiscardReply, DownloadEvent, DownloadProgress, DownloadState, ImportChoice,
     IndexState, JobDiagnostics, KeptImport, LibraryLook, LibraryLookAnswer, MatchChoices, SkipKind,
+    MAX_LIBRARY_LOOKS,
 };
 use shared::events::{CurationPatch, DomainRevisions, StateDomain};
 use shared::navidrome::DiscoveryProgress;
@@ -163,6 +164,8 @@ pub enum TransferEvent {
 
 #[derive(Default)]
 struct TransfersInner {
+    /// Whose downloads these are.
+    account: Option<SoulbeetAuth>,
     connected: bool,
     raw_rows: HashMap<String, DownloadProgress>,
     reported_imported: HashSet<String>,
@@ -174,7 +177,8 @@ impl TransfersInner {
         let cards = transfer_cards(self.raw_rows.values());
         let looks = (cards.iter())
             .filter_map(|card| {
-                let end = (self.looks).see(&card.key, card.check(), card.last_check())?;
+                let (check, last) = (card.check(), card.last_check());
+                let end = (self.looks).see(&card.key, check, last, card.cut_short())?;
                 Some((card.key.clone(), end))
             })
             .collect();
@@ -265,7 +269,18 @@ impl TransfersClient {
 
         let gen = {
             let _op_guard = self.connect_op_lock.lock().await;
-            self.disconnect_locked().await;
+            self.abort_sync();
+            let account = self.soulbeet_auth.read().await.clone();
+            let mut st = self.inner.write().await;
+            // The server sends only what is not over, so the rest stays for the same account.
+            if st.account != account {
+                *st = TransfersInner {
+                    account,
+                    ..TransfersInner::default()
+                };
+            }
+            st.connected = false;
+            let _ = self.snapshot_tx.send(st.snapshot());
             self.conn_gen.fetch_add(1, Ordering::SeqCst) + 1
         };
 
@@ -424,9 +439,13 @@ impl TransfersClient {
         Ok(())
     }
 
+    /// Ends the connection and forgets the downloads.
     pub async fn disconnect(&self) {
         let _op_guard = self.connect_op_lock.lock().await;
-        self.disconnect_locked().await;
+        self.abort_sync();
+        let mut st = self.inner.write().await;
+        *st = TransfersInner::default();
+        let _ = self.snapshot_tx.send(st.snapshot());
     }
 
     /// Synchronously cancels the reconnect supervisor and aborts active socket tasks without
@@ -461,44 +480,9 @@ impl TransfersClient {
         if self.conn_gen.load(Ordering::SeqCst) != aborted_gen {
             return;
         }
-        let snap = {
-            let mut st = self.inner.write().await;
-            st.connected = false;
-            st.raw_rows.clear();
-            st.reported_imported.clear();
-            st.snapshot()
-        };
-        let _ = self.snapshot_tx.send(snap);
-    }
-
-    async fn disconnect_locked(&self) {
-        self.conn_gen.fetch_add(1, Ordering::SeqCst);
-        {
-            let mut guard = self
-                .cancel_tx
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(tx) = guard.take() {
-                let _ = tx.send(true);
-            }
-        }
-        {
-            let mut tasks = self
-                .tasks
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            for handle in tasks.drain(..) {
-                handle.abort();
-            }
-        }
-        let snap = {
-            let mut st = self.inner.write().await;
-            st.connected = false;
-            st.raw_rows.clear();
-            st.reported_imported.clear();
-            st.snapshot()
-        };
-        let _ = self.snapshot_tx.send(snap);
+        self.inner.write().await.connected = false;
+        // The rows are back with the next connection of their account.
+        let _ = self.snapshot_tx.send(TransferSnapshot::default());
     }
 
     /// Stops the downloads of `items`, one after the other. Tells why the server refused one, if
@@ -513,8 +497,8 @@ impl TransfersClient {
         };
         let mut stopped = Ok(());
         for row in asked {
-            // It can end while the songs before it are stopped. A new connection empties the list
-            // until the server sends it again, so a missing song has not ended.
+            // It can end while the songs before it are stopped. The list can also be emptied by
+            // then, so a missing song has not ended.
             let row = match self.inner.read().await.raw_rows.get(&row.item) {
                 Some(now) if !can_stop(now) => continue,
                 Some(now) => now.clone(),
@@ -674,17 +658,21 @@ impl TransfersClient {
     /// None from a server that is too old to look again.
     async fn look_again(&self, looks: &[LibraryLook]) -> CoreResult<Option<LibraryLookAnswer>> {
         let url = self.endpoint_url("/api/downloads/check-library")?;
-        let body = json!({ "looks": looks });
-        let resp = self.authorized_post(&url).await.json(&body).send().await?;
-        let status = resp.status();
-        if matches!(status.as_u16(), 404 | 405) {
-            return Ok(None);
+        let mut answer = LibraryLookAnswer::default();
+        for looks in looks.chunks(MAX_LIBRARY_LOOKS) {
+            let body = json!({ "looks": looks });
+            let resp = self.authorized_post(&url).await.json(&body).send().await?;
+            let status = resp.status();
+            if matches!(status.as_u16(), 404 | 405) {
+                return Ok(None);
+            }
+            if !status.is_success() {
+                let body = resp.text().await.unwrap_or_default();
+                return Err(transfer_refused(status.as_u16(), &body));
+            }
+            answer.join(resp.json().await?);
         }
-        if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            return Err(transfer_refused(status.as_u16(), &body));
-        }
-        Ok(Some(resp.json().await?))
+        Ok(Some(answer))
     }
 
     /// Takes those of `items` that are finished history off the list, and returns how many. The
@@ -768,7 +756,11 @@ impl TransfersClient {
         let changed = change(&mut st.raw_rows);
         let rows = &st.raw_rows;
         st.reported_imported.retain(|item| rows.contains_key(item));
+        let imported = collect_newly_imported(st);
         let _ = self.snapshot_tx.send(st.snapshot());
+        for event in imported {
+            let _ = self.events_tx.send(event);
+        }
         changed
     }
 
@@ -816,8 +808,10 @@ impl TransfersClient {
             // `POST /api/users/password` bumps `credentials_version`, revoking prior
             // Bearer JWTs as well as old session cookies. Always adopt the renewed
             // session token so subsequent HTTP and WebSocket calls stay authenticated.
+            let renewed = Some(SoulbeetAuth::SessionCookie(token.clone()));
             let mut auth_guard = self.soulbeet_auth.write().await;
-            *auth_guard = Some(SoulbeetAuth::SessionCookie(token.clone()));
+            self.inner.write().await.account = renewed.clone();
+            *auth_guard = renewed;
         }
         Ok(renewed_token)
     }
@@ -1618,11 +1612,13 @@ mod tests {
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
+        let account = Some(SoulbeetAuth::Bearer("jwt".into()));
         let client = TransfersClient::new(
             crate::test_http_client(),
             Some(format!("http://{addr}")),
-            Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer("jwt".into())))),
+            Arc::new(RwLock::new(account.clone())),
         );
+        client.inner.write().await.account = account;
         client.inner.write().await.raw_rows = rows
             .into_iter()
             .map(|row| (row.item.clone(), row))
@@ -1988,6 +1984,107 @@ mod tests {
         );
         client.check_library(&items).await.unwrap();
         assert_eq!(requests.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_song_that_was_found_meanwhile_is_announced_with_the_answer() {
+        let (rows, items) = missed_album();
+        let found = |row: &DownloadProgress| DownloadProgress {
+            index: Some(IndexState::Listed),
+            library_check: None,
+            ..row.clone()
+        };
+        let answer = LibraryLookAnswer {
+            rows: rows.iter().map(found).collect(),
+            gone: vec![],
+        };
+        let answer = serde_json::to_value(answer).unwrap();
+        let (client, _) = client_with(rows, StatusCode::OK, answer).await;
+        let mut events = client.subscribe_events();
+        client.check_library(&items).await.unwrap();
+        let mut announced = vec![];
+        while let Ok(TransferEvent::Imported { item, .. }) = events.try_recv() {
+            announced.push(item);
+        }
+        announced.sort();
+        assert_eq!(announced, items);
+    }
+
+    #[tokio::test]
+    async fn more_songs_than_one_request_holds_are_asked_for_in_several() {
+        let items: Vec<String> = (0..=MAX_LIBRARY_LOOKS)
+            .map(|n| format!("{n}.flac"))
+            .collect();
+        let missed = |item: &String| missed_row(item, LibraryCheck::Missed { at: None });
+        let nothing = json!({ "rows": [], "gone": [] });
+        let rows = items.iter().map(missed).collect();
+        let (client, requests) = client_with(rows, StatusCode::OK, nothing).await;
+        client.check_library(&items).await.unwrap();
+        assert_eq!(requests.lock().unwrap().len(), 2);
+    }
+
+    /// Waits until the list holds `items` and nothing else.
+    async fn comes_to_hold(client: &TransfersClient, wanted: &[&str]) {
+        let come = async {
+            while items(&client.snapshot().await) != wanted {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(5), come)
+            .await
+            .is_err()
+        {
+            panic!("{:?}, not {wanted:?}", items(&client.snapshot().await));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missed_song_stays_until_another_account_or_the_end_of_its_session() {
+        async fn updates(ws: WebSocketUpgrade) -> impl IntoResponse {
+            ws.on_upgrade(|mut socket: WebSocket| async move {
+                let list = serde_json::to_string(&DownloadEvent::Snapshot(vec![])).unwrap();
+                let _ = socket.send(AxumWsMsg::Text(list.into())).await;
+                while socket.recv().await.is_some() {}
+            })
+        }
+        let app = Router::new().route("/api/downloads/updates", get(updates));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let account = |name: &str| Some(SoulbeetAuth::Bearer(name.into()));
+        let auth = Arc::new(RwLock::new(account("alice")));
+        let client = TransfersClient::new(crate::test_http_client(), Some(server), auth.clone());
+        let hold = || {
+            client.update_rows(|rows| {
+                let missed = missed_row("missed.flac", LibraryCheck::Missed { at: Some(3) });
+                for row in [missed, finished_row("ended.flac", DownloadState::Queued)] {
+                    rows.insert(row.item.clone(), row);
+                }
+            })
+        };
+        client.connect().await.unwrap();
+        hold().await;
+
+        // The app is in front again before the connection came back by itself.
+        client.connect().await.unwrap();
+        comes_to_hold(&client, &["missed.flac"]).await;
+
+        let shown = client.subscribe_snapshot();
+        let gen = client.abort_sync();
+        client.finish_offline_disconnect(gen).await;
+        assert!(shown.borrow().cards.is_empty());
+        client.connect().await.unwrap();
+        comes_to_hold(&client, &["missed.flac"]).await;
+
+        *auth.write().await = account("bob");
+        client.connect().await.unwrap();
+        comes_to_hold(&client, &[]).await;
+        hold().await;
+        client.disconnect().await;
+        client.connect().await.unwrap();
+        comes_to_hold(&client, &[]).await;
     }
 
     #[tokio::test]

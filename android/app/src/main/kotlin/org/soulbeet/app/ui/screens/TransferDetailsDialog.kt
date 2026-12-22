@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui.screens
 
+import android.text.format.DateFormat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -17,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -28,7 +30,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
-import java.util.Locale
+import java.util.Date
 import org.soulbeet.app.R
 import org.soulbeet.app.data.FormattingUtils.formatBytes
 import org.soulbeet.app.theme.LocalSoulbeetColors
@@ -134,7 +136,7 @@ internal fun TransferDetailsDialog(title: String, details: FfiTransferDetails, o
 @Composable
 private fun clockTime(seconds: Long): String {
     val at = Instant.ofEpochSecond(seconds).atZone(ZoneId.systemDefault())
-    val time = at.format(DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT))
+    val time = DateFormat.getTimeFormat(LocalContext.current).format(Date(seconds * 1000))
     if (at.toLocalDate() == LocalDate.now(at.zone)) return stringResource(R.string.downloads_last_check_today, time)
     val calendar = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
         .withLocale(LocalConfiguration.current.locales[0])
@@ -152,6 +154,11 @@ private fun resultLines(of: FfiTransferResult, alone: Boolean): List<String> {
                 FfiNotListed.NOT_THERE -> R.string.errors_code_index_not_found_after_scan
                 FfiNotListed.NO_SCAN -> R.string.errors_code_index_no_scan_possible
                 FfiNotListed.SCAN_FAILED -> R.string.errors_code_scan_failed
+                FfiNotListed.UNREACHABLE -> R.string.errors_code_navidrome_unreachable
+                FfiNotListed.PAUSED -> R.string.errors_code_navidrome_circuit_open
+                FfiNotListed.SIGN_IN -> R.string.errors_code_navidrome_auth_failed
+                FfiNotListed.NOT_LINKED -> R.string.errors_code_navidrome_not_linked
+                FfiNotListed.REFUSED -> R.string.errors_code_navidrome_refused
             }
             FfiSongResult.WaitingForScan -> R.string.downloads_result_waiting_scan
             FfiSongResult.InLibrary -> R.string.downloads_state_in_library

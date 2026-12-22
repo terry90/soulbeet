@@ -4896,10 +4896,9 @@ impl DesktopStudio {
             self.pending_acquire_events.write().clear();
             self.downloading_albums.write().clear();
             if let Some(core) = core_opt {
-                spawn(async move {
-                    core.connect_client().disconnect().await;
-                    core.disconnect_transfers_ws().await;
-                });
+                // The core ends the connection of the transfers itself, and keeps what it cannot
+                // ask for again.
+                spawn(async move { core.connect_client().disconnect().await });
             }
         } else {
             self.drain_outbox_bg();
@@ -5247,9 +5246,6 @@ impl DesktopStudio {
 
             loop {
                 if gen_arc.load(Ordering::SeqCst) != my_gen || core.is_offline_only() {
-                    if core.is_offline_only() {
-                        core.disconnect_transfers_ws().await;
-                    }
                     break;
                 }
 

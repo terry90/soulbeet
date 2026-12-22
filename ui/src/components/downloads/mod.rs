@@ -6,8 +6,9 @@ use std::rc::Rc;
 use api::CancelDownloadRequest;
 use dioxus::prelude::*;
 use shared::download::{
-    apply_check, apply_discard, begin_check, begin_import, clear_history, dismiss_rows, undo_check,
-    undo_import, DownloadProgress, DownloadState, ImportChoice, KeptImport, MatchChoices,
+    apply_check, apply_discard, begin_check, begin_import, clear_history, dismiss_rows,
+    note_checks, undo_check, undo_import, DownloadProgress, DownloadState, ImportChoice,
+    KeptImport, LibraryLookAnswer, MatchChoices, MAX_LIBRARY_LOOKS,
 };
 use shared::transfers::{
     can_stop, find_card, history_items, transfer_cards, TransferCard, TransferRefusal,
@@ -197,7 +198,17 @@ fn use_page_requests(mut downloads: Panel) -> TransferRequests {
                 if looks.is_empty() {
                     return Ok(());
                 }
-                let answer = call_with_auth(auth, api::check_library(looks.clone())).await;
+                let mut answer = Ok(LibraryLookAnswer::default());
+                for part in looks.chunks(MAX_LIBRARY_LOOKS) {
+                    let part = call_with_auth(auth, api::check_library(part.to_vec())).await;
+                    answer = answer.and_then(|mut all: LibraryLookAnswer| {
+                        all.join(part?);
+                        Ok(all)
+                    });
+                    if answer.is_err() {
+                        break;
+                    }
+                }
                 let Ok(mut rows) = downloads.try_write() else {
                     return answer
                         .map(|_| ())
@@ -206,6 +217,13 @@ fn use_page_requests(mut downloads: Panel) -> TransferRequests {
                 match answer {
                     Ok(answer) => {
                         apply_check(&mut rows, answer);
+                        Ok(())
+                    }
+                    // An open page can meet an older server. The rows say so in place of their button.
+                    Err(ServerFnError::ServerError {
+                        code: 404 | 405, ..
+                    }) => {
+                        note_checks(&mut rows, false);
                         Ok(())
                     }
                     Err(error) => {

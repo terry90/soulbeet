@@ -22,8 +22,8 @@ pub use list_message::ListMessage;
 pub use row_action::{RowAction, RowActionVariant};
 #[cfg(test)]
 pub(crate) use testing::{
-    change, click, click_and_find, listeners, opening_tag, press, press_escape, resize, resize_to,
-    settle, settle_and_find, submit_form,
+    change, click, click_and_find, focus_in, listeners, opening_tag, press, press_escape, resize,
+    resize_to, settle, settle_and_find, submit_form,
 };
 pub use text_input::{submitted_text, Autofill, FieldKind, FieldLook, TextInput, FIELD_CLASS};
 

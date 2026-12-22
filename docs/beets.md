@@ -95,7 +95,7 @@ If Navidrome does not list a song after its scan, the download stands under **Ne
 
 Imports from an earlier Soulbeet version do not say which song each file belongs to. Their songs are still **In library** or missing together, as they were in that version.
 
-Like a failed download, a song that misses stays on the list of the pages and apps that were open when that happened. When the server no longer remembers the import, the row says that it cannot be checked any more.
+Like a failed download, a song that misses is kept by the pages and apps that were open when that happened. A page forgets it when it is loaded again. The desktop app and the Android app keep it when their connection drops or they go offline, until they are closed, you sign out, or they use another server. When the server no longer remembers the import, the row says that it cannot be checked any more.
 
 ## Existing library import
 

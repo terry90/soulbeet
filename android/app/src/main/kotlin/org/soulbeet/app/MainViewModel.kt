@@ -2495,10 +2495,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             if (next) {
                 runCatching { cancelShareNotificationWorkAction() }
-                withContext(ioDispatcher) {
-                    runCatching { core?.disconnectWs() }
-                    runCatching { core?.disconnectTransfersWs() }
-                }
+                // The core ends the connection of the transfers itself and keeps what it cannot ask for again.
+                withContext(ioDispatcher) { runCatching { core?.disconnectWs() } }
             } else {
                 val notificationsEnabled = withContext(ioDispatcher) {
                     runCatching { shareNotificationStateStore.isNotificationsEnabled() }.getOrDefault(false)

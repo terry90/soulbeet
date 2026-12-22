@@ -1120,6 +1120,7 @@
     <string name="downloads_label_source">Источник</string>
     <string name="downloads_label_speed">Скорость</string>
     <string name="downloads_last_check_today">Сегодня, %1$s</string>
+    <string name="downloads_library_no_answer">Медиатека не ответила. Попробуйте позже.</string>
     <string name="downloads_match_again">Подобрать еще раз</string>
     <string name="downloads_match_again_hint">Снова ищет правильный релиз.</string>
     <plurals name="downloads_need_attention">
@@ -1131,12 +1132,6 @@
     <string name="downloads_needs_match_hint">Выберите правильный релиз, чтобы добавить эти треки в медиатеку.</string>
     <string name="downloads_needs_source">Нужен источник</string>
     <string name="downloads_needs_source_hint">Выберите, откуда скачать этот трек.</string>
-    <plurals name="downloads_not_listed_hint">
-        <item quantity="one">Этот трек импортирован, но не появился в медиатеке.</item>
-        <item quantity="few">Эти треки импортированы, но не появились в медиатеке.</item>
-        <item quantity="many">Эти треки импортированы, но не появились в медиатеке.</item>
-        <item quantity="other">Эти треки импортированы, но не появились в медиатеке.</item>
-    </plurals>
     <string name="downloads_percent">%1$s%%</string>
     <string name="downloads_pick_source">Выбрать источник</string>
     <string name="downloads_problem_added_with_problem">Добавлено в медиатеку, но не все получилось</string>
@@ -1159,6 +1154,8 @@
     <string name="downloads_refused_moved_on">Возможно, загрузка уже завершена или обработана на другом устройстве.</string>
     <string name="downloads_refused_source_gone">Этот источник больше недоступен. Повторите поиск.</string>
     <string name="downloads_result_waiting_scan">Загрузка завершена · Ждем сканирования медиатеки</string>
+    <string name="downloads_song_not_listed_hint">Этот трек импортирован, но не появился в медиатеке.</string>
+    <string name="downloads_songs_not_listed_hint">Эти треки импортированы, но не появились в медиатеке.</string>
     <string name="downloads_state_already_in_library">Уже в медиатеке</string>
     <string name="downloads_state_cancelled">Отменено</string>
     <string name="downloads_state_completed">Завершено</string>
@@ -1170,7 +1167,7 @@
     <string name="downloads_state_organizing">Сортировка</string>
     <string name="downloads_state_queued">В очереди</string>
     <string name="downloads_state_waiting">Ожидание</string>
-    <string name="downloads_state_waiting_ahead">Ожидание медиатеки (%1$s впереди)</string>
+    <string name="downloads_state_waiting_ahead">Ожидание медиатеки (%1$s впереди)</string>
     <string name="downloads_still_downloading">Еще загружается: %1$d</string>
     <string name="downloads_still_not_listed">Проверили снова. Пока нет.</string>
     <string name="downloads_try_again">Повторить</string>
@@ -1186,6 +1183,11 @@
     <string name="errors_code_index_no_scan_possible">Автоматическое сканирование медиатеки Navidrome недоступно.</string>
     <string name="errors_code_index_not_found_after_scan">Импортированные треки не появились в Navidrome после сканирования.</string>
     <string name="errors_code_invalid_input">Некорректные данные.</string>
+    <string name="errors_code_navidrome_auth_failed">Navidrome отклонил сохранённые учётные данные.</string>
+    <string name="errors_code_navidrome_circuit_open">Подключение к Navidrome временно приостановлено после повторных ошибок.</string>
+    <string name="errors_code_navidrome_not_linked">Сначала подключите аккаунт Navidrome.</string>
+    <string name="errors_code_navidrome_refused">Navidrome отклонил запрос.</string>
+    <string name="errors_code_navidrome_unreachable">Не удалось подключиться к Navidrome.</string>
     <string name="errors_code_permission_not_granted">Разрешение на это действие не предоставлено.</string>
     <string name="errors_code_rate_limited">Слишком много запросов. Подождите немного и повторите попытку.</string>
     <string name="errors_code_scan_failed">Ошибка сканирования медиатеки Navidrome.</string>

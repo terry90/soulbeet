@@ -255,6 +255,8 @@ pub enum LookEnd {
     NotThere,
     /// The library did not answer.
     NoAnswer,
+    /// It answered, but could not be looked through. The details say why.
+    Failed,
 }
 
 /// What a list saw of the looks at the library since it was opened, by the key of the card.
@@ -268,6 +270,7 @@ struct LookSeen {
     /// Whether the server took it on.
     ran: bool,
     is_over: bool,
+    told: Option<LookEnd>,
 }
 
 impl LooksSeen {
@@ -277,32 +280,40 @@ impl LooksSeen {
         key: &str,
         check: Option<CheckOffer>,
         last_check: Option<i64>,
+        cut_short: Option<LookEnd>,
     ) -> Option<LookEnd> {
-        let check = check?;
+        // Without a song that misses there is nothing to tell, nor of the next one that does.
+        let Some(check) =
+            check.filter(|check| *check == CheckOffer::Ready || check.is_on_its_way())
+        else {
+            self.0.remove(key);
+            return None;
+        };
         if check.is_on_its_way() {
             let new = LookSeen {
                 before: last_check,
                 ran: false,
                 is_over: false,
+                told: None,
             };
             let seen = self.0.entry(key.to_string()).or_insert_with(|| new.clone());
             if seen.is_over {
-                *seen = new;
+                let told = seen.told;
+                *seen = LookSeen { told, ..new };
             }
             seen.ran |= check == CheckOffer::Running;
             return None;
         }
-        if check != CheckOffer::Ready {
-            self.0.remove(key);
-            return None;
-        }
         let seen = self.0.get_mut(key)?;
         seen.is_over = true;
-        match last_check > seen.before {
-            true => Some(LookEnd::NotThere),
-            // Why the server did not take it on is told where it was asked.
-            false => seen.ran.then_some(LookEnd::NoAnswer),
+        if last_check > seen.before {
+            seen.told = Some(LookEnd::NotThere);
+        } else if seen.ran {
+            // Nobody knows how one ended that was lost with the connection.
+            seen.told = cut_short.or(seen.told);
         }
+        // Where the server did not look, what was told before is still so.
+        seen.told
     }
 }
 
@@ -584,6 +595,20 @@ impl TransferCard {
                 LibraryCheck::NotNeeded | LibraryCheck::Gone => None,
             })
             .max()
+    }
+
+    /// How a look ended that did not get through the library for the songs that miss.
+    pub fn cut_short(&self) -> Option<LookEnd> {
+        (self.rows.iter().filter(|row| row.is_missed())).find_map(|row| match &row.index {
+            Some(IndexState::Failed(failure)) => match failure.code {
+                FailureCode::IndexNotFoundAfterScan | FailureCode::IndexNoScanPossible => None,
+                FailureCode::NavidromeUnreachable | FailureCode::NavidromeCircuitOpen => {
+                    Some(LookEnd::NoAnswer)
+                }
+                _ => Some(LookEnd::Failed),
+            },
+            _ => None,
+        })
     }
 
     /// Whether pressing the row itself opens its details. An album shows its songs instead.
@@ -1880,7 +1905,7 @@ mod tests {
     fn a_list_tells_how_the_looks_it_saw_ended_until_the_next_one() {
         use CheckOffer::*;
         let mut seen = LooksSeen::default();
-        let mut see = |check, last| seen.see("a", Some(check), last);
+        let mut see = |check, last| seen.see("a", Some(check), last, None);
         // It ended before the list was opened.
         assert_eq!(see(Ready, Some(3)), None);
         assert_eq!(see(Asked, Some(3)), None);
@@ -1889,19 +1914,49 @@ mod tests {
         assert_eq!(see(Running, Some(8)), None);
         assert_eq!(see(Ready, Some(8)), Some(LookEnd::NotThere));
         assert_eq!(see(Ready, Some(8)), Some(LookEnd::NotThere));
-        // The request did not get through: that has a reason of its own.
+        // The server did not look so soon again, or the request did not get through, which has a
+        // reason of its own.
         assert_eq!(see(Asked, Some(8)), None);
-        assert_eq!(see(Ready, Some(8)), None);
-        // Another device asked, and the library did not answer.
-        assert_eq!(see(Running, Some(8)), None);
-        assert_eq!(see(Ready, Some(8)), Some(LookEnd::NoAnswer));
-        assert_eq!(see(Running, Some(8)), None);
-        assert_eq!(see(Ready, Some(9)), Some(LookEnd::NotThere));
+        assert_eq!(see(Ready, Some(8)), Some(LookEnd::NotThere));
         // It ended before the list was drawn again.
-        assert_eq!(see(Asked, Some(9)), None);
+        assert_eq!(see(Asked, Some(8)), None);
         assert_eq!(see(Ready, Some(10)), Some(LookEnd::NotThere));
-        assert_eq!(seen.see("b", Some(Ready), Some(9)), None);
-        assert_eq!(seen.see("a", None, None), None);
+
+        // Another device asked, and the library did not answer.
+        let no_answer = Some(LookEnd::NoAnswer);
+        assert_eq!(seen.see("a", Some(Running), Some(10), None), None);
+        let ended = seen.see("a", Some(Ready), Some(10), no_answer);
+        assert_eq!(ended, no_answer);
+        assert_eq!(seen.see("a", Some(Running), Some(10), no_answer), None);
+        let ended = seen.see("a", Some(Ready), Some(11), None);
+        assert_eq!(ended, Some(LookEnd::NotThere));
+        assert_eq!(seen.see("b", Some(Ready), Some(9), no_answer), None);
+
+        // It was found, and missed for the first time after another download.
+        assert_eq!(seen.see("a", None, None, None), None);
+        assert_eq!(seen.see("a", Some(Ready), Some(20), None), None);
+        // How this one ended was lost with the connection.
+        assert_eq!(seen.see("a", Some(Running), Some(20), None), None);
+        assert_eq!(seen.see("a", Some(Ready), Some(20), None), None);
+    }
+
+    #[test]
+    fn a_look_that_did_not_get_through_the_library_says_whether_it_answered() {
+        for (code, end) in [
+            (FailureCode::IndexNotFoundAfterScan, None),
+            (FailureCode::IndexNoScanPossible, None),
+            (FailureCode::NavidromeUnreachable, Some(LookEnd::NoAnswer)),
+            (FailureCode::NavidromeCircuitOpen, Some(LookEnd::NoAnswer)),
+            (FailureCode::NavidromeAuthFailed, Some(LookEnd::Failed)),
+            (FailureCode::ScanFailed, Some(LookEnd::Failed)),
+        ] {
+            let why = Failure::new(code, Stage::Index, RetryAdvice::SameSourceLater, "");
+            let missed = DownloadProgress {
+                index: Some(IndexState::Failed(why)),
+                ..track("1.flac", State::Imported)
+            };
+            assert_eq!(card(&[missed]).cut_short(), end, "{code:?}");
+        }
     }
 
     #[test]

@@ -2,23 +2,34 @@ package org.soulbeet.app.ui
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.provider.Settings
 import android.view.WindowManager
 import android.view.inspector.WindowInspector
+import androidx.activity.ComponentActivity
 import androidx.activity.ComponentDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.StateRestorationTester
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
@@ -59,6 +70,8 @@ import org.soulbeet.app.data.DiscardStep
 import org.soulbeet.app.data.TransferImportController
 import org.soulbeet.app.data.TransferRefusal
 import org.soulbeet.app.data.TransferRequest
+import org.soulbeet.app.theme.BeetBorderSubtle
+import org.soulbeet.app.theme.BeetSurface
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.TransfersSheet
 import org.soulbeet.core.FfiCheckOffer
@@ -88,6 +101,8 @@ import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.abs
 
 internal val noTransferDetails = FfiTransferDetails(
     results = emptyList(), service = null, sources = emptyList(), sizeBytes = 0uL, speedBps = 0.0,
@@ -99,7 +114,7 @@ internal val noTransferDetails = FfiTransferDetails(
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi")
 class TransfersSheetTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val state = mutableStateOf(AppUiState())
     private val asked = mutableListOf<String>()
@@ -288,9 +303,9 @@ class TransfersSheetTest {
         }
     }
 
-    private fun show(vararg groups: FfiTransferGroup) {
+    private fun show(vararg groups: FfiTransferGroup, byTouch: Boolean = false) {
         // Buttons take focus for a keyboard or a remote only.
-        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(byTouch)
         state.value = listing(*groups)
         compose.setContent {
             Sheet()
@@ -403,6 +418,12 @@ class TransfersSheetTest {
         this.state.value = this.state.value.copy(matchPickerState = state)
     }
 
+    private fun bounds(text: String) =
+        compose.onNodeWithText(text, useUnmergedTree = true).performScrollTo().getUnclippedBoundsInRoot()
+
+    private fun layoutOf(shown: SemanticsNode): TextLayoutResult = mutableListOf<TextLayoutResult>()
+        .also { shown.config[SemanticsActions.GetTextLayoutResult].action?.invoke(it) }.single()
+
     private fun tops(vararg texts: String) =
         texts.map { compose.onNodeWithText(it).fetchSemanticsNode().positionInRoot.y }
 
@@ -490,7 +511,8 @@ class TransfersSheetTest {
 
         for ((ended, words) in listOf(
             FfiLookEnd.NOT_THERE to "Checked again. Not there yet.",
-            FfiLookEnd.NO_ANSWER to "Something went wrong. Try again.",
+            FfiLookEnd.NO_ANSWER to "Your library didn’t answer. Try again later.",
+            FfiLookEnd.FAILED to "Something went wrong. Try again.",
         )) {
             compose.runOnIdle {
                 state.value = listing(
@@ -543,16 +565,88 @@ class TransfersSheetTest {
             over("Hollow Coast", "Mira Vale", FfiTransferState.ALREADY_IN_LIBRARY),
             over("Tin Roof", "Fen", FfiTransferState.IMPORTED),
             nightSwim,
+            byTouch = true,
         )
         save("library-endings")
         for ((title, words) in listOf(
             "Paper Lanterns" to "In library", "Hollow Coast" to "Already in library",
             "Tin Roof" to "Imported", "Night Swim" to "Cancelled",
         )) {
-            compose.onNodeWithText(words).assertIsDisplayed()
-            assertTrue(title, tops(title).single() < tops(words).single() + 40f)
+            // Beside the name, and as far from the edge of the card as the tile.
+            val (name, word) = bounds(title) to bounds(words)
+            assertTrue("$title $words", word.left > name.right && word.top < name.bottom)
+            assertEquals(words, 390f - 20f - 14f, word.right.value, 0.5f)
         }
     }
+
+    @Test
+    fun aLineInACardIsAsWideAsWhatStandsAboveIt() {
+        /** Where the lines across the cards start and end, in dp. */
+        fun lines(): Set<Pair<Float, Float>> {
+            val sheet = drawn()
+            val line = BeetBorderSubtle.compositeOver(BeetSurface).toArgb()
+            fun isLine(pixel: Int) = listOf(0, 8, 16).all { abs((pixel shr it and 255) - (line shr it and 255)) <= 1 }
+            return (0 until sheet.height).mapNotNull { y ->
+                var longest = 0 to 0
+                var start = 0
+                for (x in 0..sheet.width) {
+                    if (x < sheet.width && isLine(sheet.getPixel(x, y))) continue
+                    if (x - start > longest.second - longest.first) longest = start to x
+                    start = x + 1
+                }
+                longest.takeIf { (from, to) -> to - from > 300 }?.let { (from, to) -> from / 2f to to / 2f }
+            }.toSet()
+        }
+        val album = group(
+            "Copper Season", FfiTransferSection.COMPLETED,
+            item("Kiln Weather", "Marrow Choir", FfiTransferState.IN_LIBRARY),
+            item("Low Furnace", "Marrow Choir", FfiTransferState.IN_LIBRARY),
+        )
+        show(album, paperLanterns)
+        compose.onNodeWithText("Copper Season").performClick()
+        val inner = 34f to 390f - 34f
+        assertTrue("${lines()}", inner in lines())
+        // Beside it only the round ends of the borders of the card.
+        assertTrue("${lines()}", lines().all { it == inner || it.first > 20f })
+    }
+
+    @Test
+    fun aSongInAnAlbumSaysThatItWasThereAsARowOfItsOwnDoes() {
+        fun tone() = layoutOf(compose.onNodeWithText("Already in library", useUnmergedTree = true).fetchSemanticsNode())
+            .layoutInput.style.color
+        show(over("Hollow Coast", "Mira Vale", FfiTransferState.ALREADY_IN_LIBRARY))
+        val ofRow = tone()
+        compose.runOnIdle { state.value = listing(mixedAlbum()) }
+        holdEnds()
+        compose.onNodeWithText("Copper Season").performClick()
+        assertEquals(ofRow, tone())
+    }
+
+    private val hasWords = SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult)
+
+    /** Large letters bring the words of a song under its title before they break inside one. */
+    private fun assertNoWordIsBroken(scale: Float) {
+        RuntimeEnvironment.setFontScale(scale)
+        show(mixedAlbum(), byTouch = true)
+        compose.onNodeWithText("Copper Season").performScrollTo().performClick()
+        val shown = compose.onAllNodes(hasWords, useUnmergedTree = true).fetchSemanticsNodes()
+        assertTrue("${shown.size}", shown.size > 20)
+        for (layout in shown.map(::layoutOf)) {
+            val text = layout.layoutInput.text.text
+            for (line in 0 until layout.lineCount - 1) {
+                val end = layout.getLineEnd(line)
+                assertTrue("$text breaks at $end", text[end - 1].isWhitespace() || text[end - 1] == '-')
+            }
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun largeGermanWordsStayWhole() = assertNoWordIsBroken(1.5f)
+
+    @Test
+    @Config(qualifiers = "ru-w320dp-h640dp-xhdpi")
+    fun largeRussianWordsStayWhole() = assertNoWordIsBroken(2f)
 
     @Test
     fun whatIsOnItsWayIntoTheLibrarySaysWhichStepItIsAt() {
@@ -563,9 +657,10 @@ class TransfersSheetTest {
             step("Salt Lamp", FfiTransferState.ORGANIZING, FfiTransferNote.Organizing),
             step("Kiln Weather", FfiTransferState.ADDING, FfiTransferNote.Adding),
             step("Tin Roof", FfiTransferState.IMPORTED, FfiTransferNote.Imported),
+            byTouch = true,
         )
         save("library-steps")
-        for (words in listOf("Waiting for library (2 ahead)", "Organizing", "Adding to library", "Imported")) {
+        for (words in listOf("Waiting for library (2\u00a0ahead)", "Organizing", "Adding to library", "Imported")) {
             compose.onNodeWithText(words).assertIsDisplayed()
         }
         compose.onNodeWithText("In library").assertDoesNotExist()
@@ -573,11 +668,11 @@ class TransfersSheetTest {
 
     @Test
     fun anAlbumWithAMissedSongCountsTheRestAndNamesEachSong() {
-        show(mixedAlbum())
+        show(mixedAlbum(), byTouch = true)
         save("library-album")
         for (part in listOf(
-            "1 needs attention ·", "2 already in your library ·", "1 still downloading ·", "1 adding ·",
-            "1 cancelled ·", "1 failed",
+            "1 needs attention\u00a0·", "2 already in your library\u00a0·", "1 still downloading\u00a0·",
+            "1 adding\u00a0·", "1 cancelled\u00a0·", "1 failed",
         )) {
             compose.onNodeWithText(part).assertIsDisplayed()
         }
@@ -649,11 +744,80 @@ class TransfersSheetTest {
         compose.runOnIdle { state.value = listing(pale, found) }
         compose.onNodeWithText("Needs attention").assertIsFocused()
 
+        // It is handed on once.
         compose.onNodeWithText("Check library again").requestFocus()
+        compose.onNodeWithText("Check library again").assertIsFocused()
         compose.runOnIdle {
             state.value = listing(found, over("Pale Signal", "Senders", FfiTransferState.ALREADY_IN_LIBRARY))
         }
         compose.onNodeWithText("Completed").assertIsFocused()
+    }
+
+    @Test
+    fun aSongFoundAfterATapHandsTheFocusToTheHeadingWithoutScrolling() {
+        val harbor = missing("Harbor Light", "Static Harbor")
+        val loading = (1..12).map { nth ->
+            val title = "Quiet Antenna $nth"
+            group(title, FfiTransferSection.IN_PROGRESS, item(title, "Senders", FfiTransferState.DOWNLOADING))
+        }.toTypedArray()
+        val found = over("Harbor Light", "Static Harbor", FfiTransferState.IN_LIBRARY)
+        show(harbor, *loading, byTouch = true)
+        val button = compose.onNodeWithText("Check library again")
+        button.performClick()
+        button.assertIsNotFocused()
+        compose.runOnIdle {
+            assertEquals(listOf("look [Harbor Light.flac]"), asked)
+            state.value = listing(*loading, found)
+        }
+        compose.onNodeWithText("Completed").assertIsFocused().assertIsNotDisplayed()
+        compose.onNodeWithText("Quiet Antenna 1").assertIsDisplayed()
+
+        // Whoever went on to something else is left there.
+        compose.runOnIdle { state.value = listing(harbor, *loading) }
+        holdEnds()
+        button.performClick()
+        compose.onNodeWithContentDescription("Cancel download: Quiet Antenna 1").performClick()
+        compose.runOnIdle { state.value = listing(*loading, found) }
+        compose.onNodeWithText("Completed").assert(!isFocused())
+    }
+
+    @Test
+    fun aSongTakesTheFocusOfItsDotsWhenTheyLeave() {
+        fun album(state: FfiTransferState, vararg menu: FfiTransferAction) = group(
+            "Copper Season", FfiTransferSection.NEEDS_ATTENTION,
+            item("Brass Orchard", "Marrow Choir", FfiTransferState.NEEDS_ATTENTION),
+            item("Ash Window", "Marrow Choir", state).copy(menu = menu.toList()),
+            check = FfiLibraryCheck(1u, listOf("Brass Orchard.flac"), FfiCheckOffer.READY, ended = null),
+        )
+        show(album(FfiTransferState.FAILED, FfiTransferAction.TRY_AGAIN))
+        compose.onNodeWithText("Copper Season").performClick()
+        val dots = compose.onNodeWithContentDescription("More options for Ash Window")
+        dots.requestFocus()
+        dots.assertIsFocused()
+        compose.runOnIdle { state.value = listing(album(FfiTransferState.IN_LIBRARY)) }
+        compose.onNodeWithText("Ash Window").assertIsFocused()
+    }
+
+    @Test
+    fun oneLookForTheSongsOfAnAlbumIsReadOutOnce() {
+        val menu = listOf(FfiTransferAction.CHECK_LIBRARY, FfiTransferAction.DETAILS)
+        val missed = listOf("Kiln Weather", "Low Furnace")
+            .map { item(it, "Marrow Choir", FfiTransferState.NEEDS_ATTENTION).copy(menu = menu) }
+        show(
+            group(
+                "Copper Season", FfiTransferSection.NEEDS_MATCH,
+                item("Brass Orchard", "Marrow Choir", FfiTransferState.NEEDS_MATCH),
+                *missed.toTypedArray(),
+                check = FfiLibraryCheck(
+                    missing = 2u, items = missed.map { it.item }, offer = FfiCheckOffer.READY,
+                    ended = FfiLookEnd.NOT_THERE,
+                ),
+            ),
+        )
+        compose.onNodeWithText("Copper Season").performClick()
+        val said = compose.onAllNodesWithText("Checked again. Not there yet.").fetchSemanticsNodes()
+        assertEquals(2, said.size)
+        assertEquals(1, said.count { SemanticsProperties.LiveRegion in it.config })
     }
 
     @Test
@@ -753,6 +917,10 @@ class TransfersSheetTest {
 
     @Test
     fun theDetailsSayWhenTheLibraryWasLastLookedThrough() {
+        fun setClock(hours: Int) = Settings.System.putString(
+            RuntimeEnvironment.getApplication().contentResolver, Settings.System.TIME_12_24, "$hours",
+        )
+        setClock(24)
         val now = Instant.now()
         fun details(at: Instant) = noTransferDetails.copy(
             results = listOf(FfiTransferResult(FfiSongResult.NotListed(FfiNotListed.NOT_THERE), listOf("Harbor Light"))),
@@ -773,6 +941,44 @@ class TransfersSheetTest {
             state.value = listing(missing("Harbor Light", "Static Harbor").copy(details = details(earlier)))
         }
         compose.onNodeWithText("Mar 5, 2025, ${clock.format(earlier)}").assertIsDisplayed()
+
+        setClock(12)
+        val later = Instant.parse("2025-03-05T18:32:00Z")
+        compose.runOnIdle {
+            state.value = listing(missing("Harbor Light", "Static Harbor").copy(details = details(later)))
+        }
+        val twelve = DateTimeFormatter.ofPattern("h:mm a", Locale.US).withZone(ZoneId.systemDefault())
+        val said = compose.onNodeWithText("Mar 5, 2025, ", substring = true).fetchSemanticsNode()
+            .config[SemanticsProperties.Text].single().text
+        // The space before the half of the day is one of several, by the version of Android.
+        assertEquals("Mar 5, 2025, ${twelve.format(later)}", said.replace('\u202f', ' '))
+    }
+
+    @Test
+    fun theDetailsSayInTheirOwnWordsWhyTheLibraryCouldNotBeLookedThrough() {
+        val reasons = mapOf(
+            FfiNotListed.UNREACHABLE to "Could not reach Navidrome.",
+            FfiNotListed.PAUSED to "Navidrome is temporarily paused after repeated connection failures.",
+            FfiNotListed.SIGN_IN to "Navidrome rejected the saved credentials.",
+            FfiNotListed.NOT_LINKED to "Connect your Navidrome account first.",
+            FfiNotListed.REFUSED to "Navidrome refused the request.",
+            FfiNotListed.SCAN_FAILED to "Navidrome library scan failed.",
+        )
+        fun because(why: FfiNotListed) = missing("Harbor Light", "Static Harbor").copy(
+            menu = listOf(FfiTransferAction.DETAILS),
+            details = noTransferDetails.copy(
+                results = listOf(FfiTransferResult(FfiSongResult.NotListed(why), listOf("Harbor Light"))),
+            ),
+        )
+        show(because(FfiNotListed.UNREACHABLE))
+        compose.onNodeWithContentDescription("More options for Harbor Light").performClick()
+        compose.focusSheet()
+        compose.onNodeWithText("Details").performClick()
+        compose.focusSheet()
+        for ((why, words) in reasons) {
+            compose.runOnIdle { state.value = listing(because(why)) }
+            compose.onNodeWithText(words).assertIsDisplayed()
+        }
     }
 
     @Test
@@ -782,17 +988,19 @@ class TransfersSheetTest {
             missing("Harbor Light", "Static Harbor", ended = FfiLookEnd.NOT_THERE),
             over("Hollow Coast", "Mira Vale", FfiTransferState.ALREADY_IN_LIBRARY),
             over("Tin Roof", "Fen", FfiTransferState.IMPORTED),
+            byTouch = true,
         )
         save("library-de-320")
         compose.onNodeWithText("Mediathek erneut prüfen").assertHeightIsEqualTo(48.dp)
-        // The words are on the line under the artist, and the check that stands for them says them too.
-        for ((artist, words) in listOf("Mira Vale" to "Bereits in Mediathek", "Fen" to "Importiert")) {
-            val word = compose.onNodeWithText(words, useUnmergedTree = true).performScrollTo().getUnclippedBoundsInRoot()
-            val above = compose.onNodeWithText(artist, useUnmergedTree = true).getUnclippedBoundsInRoot()
-            assertEquals(above.left.value, word.left.value, 0.5f)
-            assertEquals(19.5f, (word.top - above.top).value, 0.5f)
-        }
+        fun boundsOf(text: String) =
+            compose.onNodeWithText(text, useUnmergedTree = true).performScrollTo().getUnclippedBoundsInRoot()
+        assertEquals(320f - 20f - 14f, boundsOf("Importiert").right.value, 0.5f)
+        // These words are on the line under the artist.
+        val (artist, words) = boundsOf("Mira Vale") to boundsOf("Bereits in Mediathek")
+        assertEquals(artist.left.value, words.left.value, 0.5f)
+        assertEquals(19.5f, (words.top - artist.top).value, 0.5f)
         compose.runOnIdle { state.value = listing(mixedAlbum()) }
+        holdEnds()
         compose.onNodeWithText("Copper Season").performScrollTo().performClick()
         save("library-album-de-320")
     }
@@ -849,7 +1057,7 @@ class TransfersSheetTest {
         )
         show(album, paperLanterns)
         save("transfers-failed-loading")
-        compose.onNodeWithText("The source went offline ·").assertIsDisplayed()
+        compose.onNodeWithText("The source went offline\u00a0·").assertIsDisplayed()
         compose.onNodeWithText("3 still downloading").assertIsDisplayed()
         compose.onNodeWithContentDescription("More options for Copper Season").performClick()
         compose.focusSheet()
@@ -1271,6 +1479,19 @@ class TransfersSheetTest {
     }
 
     @Test
+    fun aRowKeepsTheFocusWhenASectionComesAboveIt() {
+        val loading = group(
+            "Quiet Antenna", FfiTransferSection.IN_PROGRESS,
+            item("Quiet Antenna", "Senders", FfiTransferState.DOWNLOADING),
+        )
+        show(loading)
+        val stop = compose.onNodeWithContentDescription("Cancel download: Quiet Antenna")
+        stop.requestFocus()
+        compose.runOnIdle { state.value = listing(missing("Harbor Light", "Static Harbor"), loading) }
+        stop.assertIsFocused()
+    }
+
+    @Test
     fun anOpenAlbumIsStillOpenAfterThePhoneIsTurned() {
         InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
         state.value = listing(copperSeason)
@@ -1376,13 +1597,22 @@ class TransfersSheetTest {
     }
 
     @Test
+    @Config(qualifiers = "de-w800dp-h1280dp-xhdpi")
+    fun onATabletAllButtonsStartOnOneLine() {
+        show(nightGarden, missing("Harbor Light", "Static Harbor"), lowWater, glasshouse, byTouch = true)
+        save("library-tablet-de")
+        val places = listOf(
+            "Treffer wählen", "Mediathek erneut prüfen", "Erneut versuchen", "Aus der Liste entfernen",
+        ).map { word -> compose.onNodeWithText(word).getUnclippedBoundsInRoot().let { it.left to it.right } }
+        assertEquals("$places", 1, places.toSet().size)
+    }
+
+    @Test
     @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
     fun theConsequencesStayAboveTheActionsOnANarrowGermanPhone() {
         show(nightGarden, paperLanterns)
         save("transfers-de-320")
-        // No room for the words, so the check stands for them.
-        compose.onNodeWithText("In Mediathek").assertDoesNotExist()
-        compose.onNodeWithContentDescription("In Mediathek").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("In Mediathek").performScrollTo().assertIsDisplayed()
         review(DiscardStep.Review("s1", files))
         save("review-de-320")
         val (keep, delete) = tops("Dateien behalten", "4 Dateien löschen")

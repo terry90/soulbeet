@@ -1064,6 +1064,7 @@
     <string name="downloads_label_source">Source</string>
     <string name="downloads_label_speed">Vitesse</string>
     <string name="downloads_last_check_today">Aujourd\'hui, %1$s</string>
+    <string name="downloads_library_no_answer">Votre bibliothèque n\'a pas répondu. Réessayez plus tard.</string>
     <string name="downloads_match_again">Relancer l\'association</string>
     <string name="downloads_match_again_hint">Cherche à nouveau la bonne édition.</string>
     <plurals name="downloads_need_attention">
@@ -1073,10 +1074,6 @@
     <string name="downloads_needs_match_hint">Choisissez la bonne édition pour ajouter ces titres à votre bibliothèque.</string>
     <string name="downloads_needs_source">Source à choisir</string>
     <string name="downloads_needs_source_hint">Choisissez d\'où télécharger ce titre.</string>
-    <plurals name="downloads_not_listed_hint">
-        <item quantity="one">Ce titre a été importé, mais il n\'apparaît pas dans votre bibliothèque.</item>
-        <item quantity="other">Ces titres ont été importés, mais ils n\'apparaissent pas dans votre bibliothèque.</item>
-    </plurals>
     <string name="downloads_percent">%1$s %%</string>
     <string name="downloads_pick_source">Choisir source</string>
     <string name="downloads_problem_added_with_problem">Ajouté à votre bibliothèque, mais tout n\'a pas fonctionné</string>
@@ -1099,6 +1096,8 @@
     <string name="downloads_refused_moved_on">Ce téléchargement est peut-être déjà terminé, ou géré sur un autre appareil.</string>
     <string name="downloads_refused_source_gone">Cette source n\'est plus disponible. Relancez la recherche.</string>
     <string name="downloads_result_waiting_scan">Téléchargement terminé · En attente de l\'analyse de la bibliothèque</string>
+    <string name="downloads_song_not_listed_hint">Ce titre a été importé, mais il n\'apparaît pas dans votre bibliothèque.</string>
+    <string name="downloads_songs_not_listed_hint">Ces titres ont été importés, mais ils n\'apparaissent pas dans votre bibliothèque.</string>
     <string name="downloads_state_already_in_library">Déjà dans la bibliothèque</string>
     <string name="downloads_state_cancelled">Annulé</string>
     <string name="downloads_state_completed">Terminé</string>
@@ -1110,7 +1109,7 @@
     <string name="downloads_state_organizing">Organisation</string>
     <string name="downloads_state_queued">En file</string>
     <string name="downloads_state_waiting">En attente</string>
-    <string name="downloads_state_waiting_ahead">En attente de la bibliothèque (%1$s avant)</string>
+    <string name="downloads_state_waiting_ahead">En attente de la bibliothèque (%1$s avant)</string>
     <string name="downloads_still_downloading">%1$d encore en téléchargement</string>
     <string name="downloads_still_not_listed">Vérifié à nouveau. Toujours absent.</string>
     <string name="downloads_try_again">Réessayer</string>
@@ -1126,6 +1125,11 @@
     <string name="errors_code_index_no_scan_possible">L\'analyse automatique de la bibliothèque Navidrome n\'est pas disponible.</string>
     <string name="errors_code_index_not_found_after_scan">Les titres importés ne sont pas apparus dans Navidrome après l\'analyse.</string>
     <string name="errors_code_invalid_input">Saisie invalide.</string>
+    <string name="errors_code_navidrome_auth_failed">Navidrome a refusé les identifiants enregistrés.</string>
+    <string name="errors_code_navidrome_circuit_open">Navidrome est temporairement en pause après plusieurs échecs de connexion.</string>
+    <string name="errors_code_navidrome_not_linked">Connectez d\'abord votre compte Navidrome.</string>
+    <string name="errors_code_navidrome_refused">Navidrome a refusé la requête.</string>
+    <string name="errors_code_navidrome_unreachable">Impossible de joindre Navidrome.</string>
     <string name="errors_code_permission_not_granted">L\'autorisation n\'a pas été accordée pour cette action.</string>
     <string name="errors_code_rate_limited">Trop de requêtes. Patientez un instant puis réessayez.</string>
     <string name="errors_code_scan_failed">L\'analyse de la bibliothèque Navidrome a échoué.</string>

@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
@@ -14,7 +14,6 @@ use shared::transfers::{
 };
 use soulbeet_i18n::{use_i18n, Translator};
 
-use super::focus;
 use super::picker::{use_picker_draft, ChoicesLoader, PickerBody, PickerNotice};
 use super::presses::{use_held, Held, Spot, HELD};
 use super::rows::{ImportTarget, ListRow, RowEnd, SongRow};
@@ -196,15 +195,42 @@ fn heading_after(left: &Place, rows: &[ListRow]) -> Option<TransferSection> {
         .filter(|_| *section == TransferSection::NeedsAttention)
 }
 
+static NEXT_LIST_ID: AtomicUsize = AtomicUsize::new(0);
+
+/// Where the keyboard focus goes when what had it leaves the list.
+enum FocusOn<'a> {
+    List,
+    Heading(TransferSection),
+    Song(&'a str),
+}
+
+impl FocusOn<'_> {
+    fn id(&self, list: usize) -> String {
+        match self {
+            Self::List => format!("transfers-{list}"),
+            Self::Heading(section) => format!("transfers-{list}-{}", section_id(*section)),
+            Self::Song(item) => format!("transfers-{list}-song-{item}"),
+        }
+    }
+
+    /// Once it is drawn, and without scrolling to it: the listener may be reading elsewhere.
+    fn take(&self, list: usize) {
+        let id = serde_json::Value::from(self.id(list));
+        document::eval(&format!(
+            "requestAnimationFrame(() => document.getElementById({id})?.focus({{ preventScroll: true }}))"
+        ));
+    }
+}
+
 /// What the rows of one list share.
 #[derive(Clone, Copy, PartialEq)]
 struct Shared {
+    /// Tells it from another list on the page.
+    list: usize,
     /// The rows whose songs are shown, by key.
     open: Signal<HashSet<String>>,
     /// The row with the keyboard focus.
     focused: CopyValue<Option<Place>>,
-    /// The section whose heading takes it next.
-    heading: CopyValue<Option<TransferSection>>,
     /// Asks something of the server for the row with this key.
     ask: Callback<(String, Asked, Request)>,
 }
@@ -233,8 +259,8 @@ fn use_shared(is_shown: Option<Signal<bool>>) -> Shared {
     });
     Shared {
         open,
+        list: use_hook(|| NEXT_LIST_ID.fetch_add(1, Ordering::Relaxed)),
         focused: use_hook(|| CopyValue::new(None)),
-        heading: use_hook(|| CopyValue::new(None)),
         ask,
     }
 }
@@ -259,36 +285,37 @@ pub fn TransferList(
     let t = use_i18n();
     // The width of the list itself decides: the drawer is narrow on a wide screen.
     let mut wide = use_signal(|| None::<bool>);
+    let shared = use_shared(is_shown);
     // The buttons that take rows off the list go with them.
-    let mut list = use_signal(|| None::<Rc<MountedData>>);
     let asked = handlers.on_action;
     let on_action = use_callback(move |(key, action): (String, TransferAction)| {
         asked.call((key, action));
         if action == TransferAction::RemoveFromList {
-            focus(list.peek().clone());
+            FocusOn::List.take(shared.list);
         }
     });
     let handlers = ListHandlers {
         on_action,
         ..handlers
     };
-    let shared = use_shared(is_shown);
-    let (mut focused, mut heading) = (shared.focused, shared.heading);
+    let mut focused = shared.focused;
     let gone = (focused.peek().clone()).filter(|had| !rows.iter().any(|r| place(r) == *had));
     if let Some(left) = gone {
         focused.set(None);
-        match heading_after(&left, &rows) {
-            Some(section) => heading.set(Some(section)),
-            None => focus(list.peek().clone()),
-        }
+        let next = heading_after(&left, &rows).map_or(FocusOn::List, FocusOn::Heading);
+        next.take(shared.list);
     }
     let mut looks = use_hook(|| CopyValue::new(LooksSeen::default()));
     let mut rows = rows;
     if is_shown.is_none_or(|shown| shown()) {
-        for (key, check) in
-            (rows.iter_mut()).filter_map(|row| Some((&row.key, row.check.as_mut()?)))
-        {
-            check.ended = (looks.write()).see(key, Some(check.offer), check.last);
+        for row in &mut rows {
+            match &mut row.check {
+                Some(check) => {
+                    let (offer, last, cut_short) = (Some(check.offer), check.last, check.cut_short);
+                    check.ended = looks.write().see(&row.key, offer, last, cut_short);
+                }
+                None => _ = looks.write().see(&row.key, None, None, None),
+            }
         }
     } else {
         looks.set(LooksSeen::default());
@@ -325,9 +352,9 @@ pub fn TransferList(
         div {
             // Not seen before it is known how wide it is.
             class: if wide().is_some() { "{gap} outline-none" } else { "{gap} outline-none invisible" },
+            id: FocusOn::List.id(shared.list),
             tabindex: "-1",
             "data-focus-list": "",
-            onmounted: move |e| list.set(Some(e.data())),
             onresize: move |e: Event<ResizeData>| {
                 let is_wide = e.get_border_box_size().is_ok_and(|size| size.width >= WIDE_LIST_PX);
                 if *wide.peek() != Some(is_wide) {
@@ -348,7 +375,7 @@ pub fn TransferList(
                     held: held.clone(),
                     on_clear: move |()| {
                         on_clear.call(());
-                        focus(list.peek().clone());
+                        FocusOn::List.take(shared.list);
                     },
                     clearing,
                 }
@@ -378,22 +405,15 @@ fn Section(
         TransferSection::NeedsMatch => Some(t.downloads_needs_match_hint().to_string()),
         TransferSection::NeedsAttention => {
             let missing = (rows.iter().filter_map(|row| row.check.as_ref())).map(|c| c.missing);
-            Some(t.downloads_not_listed_hint(missing.sum::<usize>() as u64))
+            let hint = match missing.sum::<usize>() {
+                1 => t.downloads_song_not_listed_hint(),
+                _ => t.downloads_songs_not_listed_hint(),
+            };
+            Some(hint.to_string())
         }
         TransferSection::Completed => Some(t.downloads_clear_history_hint().to_string()),
         TransferSection::Failed | TransferSection::InProgress => None,
     };
-    let (mut heading, mut wanted) = (
-        use_hook(|| CopyValue::new(None::<Rc<MountedData>>)),
-        shared.heading,
-    );
-    let mut take_focus = move || {
-        if *wanted.peek() == Some(section) && heading.peek().is_some() {
-            wanted.set(None);
-            focus(heading.peek().clone());
-        }
-    };
-    take_focus();
     // Rows with a button stand by themselves, the others share a card. A shared card is told apart
     // by its place among them, so it stays when its first row goes.
     let mut shared_cards = 0;
@@ -438,11 +458,8 @@ fn Section(
                             } else {
                                 "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary outline-none"
                             },
+                            id: FocusOn::Heading(section).id(shared.list),
                             tabindex: "-1",
-                            onmounted: move |e| {
-                                heading.set(Some(e.data()));
-                                take_focus();
-                            },
                             "{title}"
                         }
                     }
@@ -678,14 +695,10 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
     let is_stopping = |item: &String| STOPPING.read().contains(item);
     let stops_all = !row.stoppable.is_empty() && row.stoppable.iter().all(is_stopping);
     let mut words_fit = use_signal(|| true);
-    // The end of a row that has no room for its words says them on a line of the row.
-    let end_words = match row.end {
-        _ if words_fit() => None,
-        RowEnd::AlreadyInLibrary => Some((
-            t.downloads_state_already_in_library(),
-            "text-beet-text-primary",
-        )),
-        RowEnd::Imported => Some((t.downloads_state_imported(), "text-beet-text-secondary")),
+    let end = match row.end {
+        RowEnd::InLibrary => Some((t.downloads_state_in_library(), EndMark::Check)),
+        RowEnd::AlreadyInLibrary => Some((t.downloads_state_already_in_library(), EndMark::Check)),
+        RowEnd::Imported => Some((t.downloads_state_imported(), EndMark::None)),
         _ => None,
     };
     let lead = rsx! {
@@ -707,7 +720,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
                             "{row.artist}"
                             if has_songs {
                                 if !row.artist.is_empty() {
-                                    " · "
+                                    "\u{a0}· "
                                 }
                                 span { class: "inline-flex items-center gap-[4px] whitespace-nowrap",
                                     "{t.player_track_count(row.songs.len() as u64)}"
@@ -736,14 +749,14 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
                         span { class: "inline-block max-w-full",
                             "{part}"
                             if nth + 1 < row.note.len() {
-                                " ·"
+                                "\u{a0}·"
                             }
                         }
                     }
                 }
             }
-            if let Some((words, tone)) = end_words {
-                span { class: "block text-[13px] leading-[1.5] {tone}", "{words}" }
+            if let Some((words, mark)) = end.filter(|_| !words_fit()) {
+                span { class: "block text-[13px] leading-[1.5] {mark.tone_below()}", "{words}" }
             }
         }
     };
@@ -755,14 +768,12 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
         ),
         None => (
             "",
-            "grow shrink basis-[200px] min-w-0 flex items-center gap-[12px] text-left",
+            "grow shrink basis-[160px] min-w-0 flex items-center gap-[12px] text-left",
         ),
     };
-    // What is seen ends as far from the right edge of the card as it starts from the left one.
-    let (margins, songs_margins) = match wide {
-        true => ("px-[16px]", "-mx-[16px] px-[16px]"),
-        false => ("px-[14px]", "-mx-[14px] px-[14px]"),
-    };
+    // What is seen ends as far from the right edge of the card as it starts from the left one, and
+    // so do the lines between the rows.
+    let margins = if wide { "mx-[16px]" } else { "mx-[14px]" };
     let (mut focused, stands) = (shared.focused, place(&row));
     let is_held = held.has(Spot::Row(row.key.clone()));
     rsx! {
@@ -813,27 +824,13 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
                             Ring { percent: 25, class: "stroke-beet-accent-text", turning: true }
                         }
                     },
-                    RowEnd::InLibrary => rsx! {
-                        EndWords { label: t.downloads_state_in_library(), check: true }
-                    },
-                    RowEnd::AlreadyInLibrary => rsx! {
-                        EndWords {
-                            label: t.downloads_state_already_in_library(),
-                            check: true,
-                            fit: words_fit(),
-                            on_fit: move |fit| words_fit.set(fit),
-                        }
-                    },
-                    RowEnd::Imported => rsx! {
-                        EndWords {
-                            label: t.downloads_state_imported(),
-                            fit: words_fit(),
-                            on_fit: move |fit| words_fit.set(fit),
-                        }
-                    },
                     RowEnd::Over(label) => rsx! {
                         span { class: "shrink-0 text-[13px] text-beet-text-secondary", "{label}" }
                     },
+                    RowEnd::InLibrary | RowEnd::AlreadyInLibrary | RowEnd::Imported => rsx! {},
+                }
+                if let Some((label, mark)) = end {
+                    EndWords { label, mark, fit: words_fit(), on_fit: move |fit| words_fit.set(fit) }
                 }
                 RowMenu {
                     title: row.title.clone(),
@@ -849,6 +846,11 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
                         quiet: told.under_button().is_some_and(|told| told.quiet),
                         text: told.under_button().map(|told| told.text.clone()),
                     }
+                } else if row.check.is_some() {
+                    // Each song that misses shows it, and one look was for all of them.
+                    span { class: "sr-only", role: "status", aria_live: "polite",
+                        if let Some(looked) = &told.looked { "{looked.text}" }
+                    }
                 }
             }
             if let Some(choices) = choices {
@@ -862,13 +864,14 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
                 {show.call(row.key.clone())}
             }
             if songs_open {
-                ul { class: "mt-[14px] -mb-[14px] {songs_margins} py-[4px] border-t border-beet-border-subtle",
+                ul { class: "mt-[14px] -mb-[14px] py-[4px] border-t border-beet-border-subtle",
                     for song in row.songs.iter().cloned() {
                         Song {
                             key: "{song.item}",
                             stopping: is_stopping(&song.item),
                             told: told.of_song(&song, &REFUSED.read()),
                             is_held: held.has(Spot::Song(song.item.clone())),
+                            list: shared.list,
                             song,
                             on_stop: move |item| stop.call(vec![item]),
                             on_action: act_on_song,
@@ -878,6 +881,27 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
             }
         }
     }
+}
+
+/// What the main buttons of a list say, alone and beside an icon. In a wide list each is as wide
+/// as the longest of it, so that they all start on one line.
+fn main_words(t: Translator) -> (Vec<String>, [&'static str; 6]) {
+    use TransferAction as Action;
+    let alone = [
+        Action::ChooseMatch,
+        Action::CheckLibrary,
+        Action::RemoveFromList,
+    ];
+    let beside_icon = [
+        action_label(t, Action::TryAgain),
+        action_label(t, Action::PickSource),
+        t.downloads_finding_matches(),
+        t.downloads_importing(),
+        t.downloads_checking_library(),
+        t.downloads_hide_matches(),
+    ];
+    let alone = alone.map(|action| action_label(t, action).to_string());
+    (alone.to_vec(), beside_icon)
 }
 
 #[component]
@@ -894,21 +918,24 @@ fn MainButton(
     expanded: Option<bool>,
     onclick: EventHandler,
 ) -> Element {
-    let variant = match gold {
-        true => ButtonVariant::Gold,
-        false => ButtonVariant::Secondary,
+    // Both have a border, so that they are of one size.
+    let (variant, border) = match gold {
+        true => (ButtonVariant::Gold, "border border-transparent"),
+        false => (ButtonVariant::Secondary, ""),
     };
     let busy = waiting.is_some();
     let says_open = !busy && expanded == Some(true);
     let now = |word: &'static str, is_said: bool| if is_said { word } else { "" };
+    let t = use_i18n();
+    let of_list = wide.then(|| main_words(t));
     const CELL: &str = "col-start-1 row-start-1 place-items-center";
     rsx! {
         button {
             r#type: "button",
             class: format!(
-                "{} font-semibold {} {}",
+                "{} {border} font-semibold {} {}",
                 button_classes(variant, ButtonSize::Lg, ButtonShape::Pill),
-                if wide { "shrink-0 min-w-[192px]" } else { "order-last basis-full mt-[14px]" },
+                if wide { "shrink-0" } else { "order-last basis-full mt-[14px]" },
                 if busy { "cursor-wait" } else { "" },
             ),
             aria_expanded: expanded,
@@ -922,6 +949,12 @@ fn MainButton(
             },
             // Everything it can say lies in one cell, so its size never changes.
             span { class: "grid",
+                if let Some((alone, beside_icon)) = of_list {
+                    ChangingWords { words: alone, showing: "", align: CELL }
+                    for word in beside_icon {
+                        ChangingWords { words: vec![], working: word, showing: "", align: CELL }
+                    }
+                }
                 ChangingWords { words: vec![word.to_string()], showing: now(word, !busy && !says_open), align: CELL }
                 for wait in waits {
                     ChangingWords { words: vec![], working: wait, showing: now(wait, waiting == Some(wait)), align: CELL }
@@ -997,43 +1030,69 @@ fn StopButton(
 /// The height of one line of `EndWords`.
 const END_LINE_PX: f64 = 20.0;
 
-/// How a row ended. The words give way before the text of the row does: they wrap into a line that
-/// is not shown, and only the check stays.
+/// What stands before the words at the end of a row or a song.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum EndMark {
+    None,
+    /// The library has it.
+    Check,
+    Alert,
+}
+
+impl EndMark {
+    /// The tone of the words under the title, where the mark stays behind.
+    fn tone_below(self) -> &'static str {
+        match self {
+            Self::None => "text-beet-text-secondary",
+            Self::Check => "text-beet-text-primary",
+            Self::Alert => "text-beet-crimson-text",
+        }
+    }
+}
+
+/// How a row or a song stands. The words give way before the text beside them does: they wrap into
+/// a line that is not shown, only the mark stays, and the words go under the title.
 #[component]
 fn EndWords(
-    label: &'static str,
-    #[props(default)] check: bool,
+    #[props(into)] label: String,
+    mark: EndMark,
     /// Whether they are seen here. Said elsewhere, they are not read out twice.
-    #[props(default = true)]
     fit: bool,
-    on_fit: Option<EventHandler<bool>>,
+    on_fit: EventHandler<bool>,
 ) -> Element {
-    let (tone, gap) = match check {
-        true => ("min-w-[14px] text-beet-leaf-text", "gap-x-[8px]"),
-        false => ("min-w-0 text-beet-text-secondary", ""),
+    let (tone, gap) = match mark {
+        EndMark::None => ("min-w-0 text-beet-text-secondary", ""),
+        EndMark::Check => ("min-w-[14px] text-beet-leaf-text", "gap-x-[8px]"),
+        EndMark::Alert => ("min-w-[16px] text-beet-crimson-text", "gap-x-[6px]"),
     };
     rsx! {
         span {
-            title: label,
+            title: "{label}",
             class: "shrink-[999] h-[20px] overflow-hidden text-[13px] leading-[20px] {tone}",
             span {
                 class: "flex flex-wrap justify-end {gap}",
                 onresize: move |e: Event<ResizeData>| {
                     // The desktop app hands it on, and the list would take it for its own width.
                     e.stop_propagation();
-                    if let Some((on_fit, size)) = on_fit.zip(e.get_border_box_size().ok()) {
+                    if let Ok(size) = e.get_border_box_size() {
                         let is_one_line = size.height <= END_LINE_PX;
                         if is_one_line != fit {
                             on_fit.call(is_one_line);
                         }
                     }
                 },
-                if check {
+                match mark {
                     // The check ends 2 px inside its icon.
-                    span { class: "-mr-[2px] h-[20px] inline-flex items-center", IconCheck { size: 16 } }
-                } else {
+                    EndMark::Check => rsx! {
+                        span { class: "-mr-[2px] h-[20px] inline-flex items-center", IconCheck { size: 16 } }
+                    },
+                    EndMark::Alert => rsx! {
+                        span { class: "h-[20px] inline-flex items-center", IconAlertCircle { size: 16 } }
+                    },
                     // What the words wrap behind.
-                    span { class: "h-[20px]" }
+                    EndMark::None => rsx! {
+                        span { class: "h-[20px]" }
+                    },
                 }
                 span { class: "whitespace-nowrap", aria_hidden: (!fit).then_some("true"), "{label}" }
             }
@@ -1060,7 +1119,8 @@ impl Told {
                 text: t.downloads_still_not_listed().to_string(),
                 quiet: true,
             },
-            LookEnd::NoAnswer => Self::reason(t.errors_try_again().to_string()),
+            LookEnd::NoAnswer => Self::reason(t.downloads_library_no_answer().to_string()),
+            LookEnd::Failed => Self::reason(t.errors_try_again().to_string()),
         }
     }
 }
@@ -1112,6 +1172,7 @@ impl RowTold {
 #[component]
 fn Song(
     song: SongRow,
+    list: usize,
     stopping: bool,
     is_held: bool,
     told: Option<Told>,
@@ -1141,36 +1202,40 @@ fn Song(
         (_, true) => vec![Action::CheckLibrary],
         _ => vec![],
     };
+    let mark = match song.status {
+        SongStatus::InLibrary | SongStatus::AlreadyInLibrary => EndMark::Check,
+        SongStatus::Failed if !song.busy => EndMark::Alert,
+        _ => EndMark::None,
+    };
+    let mut words_fit = use_signal(|| true);
+    let is_missed = song.status == SongStatus::NeedsAttention;
     let (own, menu) = (song.clone(), song.menu);
     let SongRow { item, title, .. } = song;
+    let own_id = FocusOn::Song(&item).id(list);
+    let on_gone = {
+        let item = item.clone();
+        move |()| FocusOn::Song(&item).take(list)
+    };
     rsx! {
         li {
-            class: "flex items-center justify-between gap-[12px] min-h-[52px] py-[4px]",
+            id: own_id,
+            tabindex: "-1",
+            class: "flex items-center justify-between gap-[12px] min-h-[52px] py-[4px] outline-none",
             class: if is_held { "{HELD}" },
             onmousedown: move |e| keep_focus(is_held, e),
             span { class: "grow shrink basis-[128px] min-w-0 [overflow-wrap:anywhere]",
                 span { class: "block text-[14px] leading-snug text-beet-text-primary", "{title}" }
+                if !words_fit() {
+                    span { class: "block text-[13px] leading-[1.5] {mark.tone_below()}", "{label}" }
+                }
                 if let Some(reason) = song.reason {
                     span { class: "block text-[13px] leading-[1.5] text-beet-text-secondary", "{reason}" }
                 }
                 if !menu.is_empty() {
-                    SongNotice { told }
+                    SongNotice { told, said_by_card: is_missed }
                 }
             }
-            match song.status {
-                SongStatus::InLibrary => rsx! {
-                    EndWords { label: t.downloads_state_in_library(), check: true }
-                },
-                SongStatus::Failed if !song.busy => rsx! {
-                    span { class: "inline-flex items-center gap-[6px] text-[13px] text-right text-beet-crimson-text",
-                        span { class: "shrink-0", IconAlertCircle { size: 16 } }
-                        "{label}"
-                    }
-                },
-                _ => rsx! {
-                    span { class: "text-[13px] text-right text-beet-text-secondary", "{label}" }
-                },
-            }
+            EndWords { label, mark, fit: words_fit(), on_fit: move |fit| words_fit.set(fit) }
             if let Some(percent) = percent {
                 StopButton {
                     percent,
@@ -1184,21 +1249,25 @@ fn Song(
                 actions: menu,
                 held,
                 on_action: move |action| on_action.call((own.clone(), action)),
+                on_gone,
             }
         }
     }
 }
 
-/// It is there before it has text, so it is read out.
+/// It is there before it has text, so it is read out, unless its card says it for all its songs.
 #[component]
-fn SongNotice(told: Option<Told>) -> Element {
+fn SongNotice(told: Option<Told>, said_by_card: bool) -> Element {
     let class = match &told {
         Some(told) if told.quiet => "block text-[13px] leading-[1.5] text-beet-text-secondary",
         Some(_) => "block text-[13px] leading-[1.5] text-beet-crimson-text",
         None => "sr-only",
     };
     rsx! {
-        span { class, role: "status", aria_live: "polite",
+        span {
+            class,
+            role: (!said_by_card).then_some("status"),
+            aria_live: (!said_by_card).then_some("polite"),
             if let Some(told) = told { "{told.text}" }
         }
     }
@@ -1212,10 +1281,13 @@ fn RowMenu(
     /// What the server was asked for already.
     held: Vec<TransferAction>,
     on_action: Callback<TransferAction>,
+    /// It left with the keyboard focus.
+    on_gone: Option<EventHandler>,
 ) -> Element {
     let t = use_i18n();
     // The actions it was opened with.
     let mut opened = use_signal(|| None::<Vec<TransferAction>>);
+    let mut focused = use_hook(|| CopyValue::new(false));
     let mut trigger = use_signal(|| None::<MenuTriggerRef>);
     let name = t.track_row_actions_for(&title);
     let on_pick = use_callback(move |action| {
@@ -1225,12 +1297,20 @@ fn RowMenu(
     });
     let entries = opened.read().as_ref().map(|had| open_menu(had, &actions));
     if entries.is_none() && actions.is_empty() {
+        if focused.replace(false) {
+            if let Some(on_gone) = on_gone {
+                on_gone.call(());
+            }
+        }
         return rsx! {};
     }
     let is_open = entries.is_some();
     rsx! {
-        // It ends on the margin of the card, and so does its menu.
-        div { class: "relative shrink-0 -ml-[12px]",
+        div {
+            // It ends on the margin of the card, and so does its menu.
+            class: "relative shrink-0 -ml-[12px]",
+            onfocusin: move |_| focused.set(true),
+            onfocusout: move |_| focused.set(false),
             button {
                 r#type: "button",
                 aria_haspopup: "menu",
@@ -1330,6 +1410,32 @@ mod tests {
             const { RefCell::new(None) };
         /// Whether the list is there, and whether its drawer is open.
         static PAGE: RefCell<Option<[Signal<bool>; 2]>> = const { RefCell::new(None) };
+        static SCRIPTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// A page that writes down what it is asked to run.
+    struct Page;
+
+    impl document::Document for Page {
+        fn eval(&self, script: String) -> document::Eval {
+            SCRIPTS.with(|scripts| scripts.borrow_mut().push(script));
+            document::NoOpDocument.eval(String::new())
+        }
+    }
+
+    /// What was asked to take the keyboard focus, all of it without scrolling.
+    fn focused(page: &str) -> Vec<String> {
+        SCRIPTS.with(|scripts| {
+            (scripts.borrow_mut().drain(..))
+                .filter(|script| script.contains("focus("))
+                .map(|script| {
+                    assert!(script.contains("preventScroll: true"), "{script}");
+                    let id = script.split('"').nth(1).unwrap();
+                    let its = after(page, &format!("id=\"{id}\""));
+                    texts(&format!("<{its}"))[0].to_string()
+                })
+                .collect()
+        })
     }
 
     fn ask(what: String) {
@@ -1400,7 +1506,8 @@ mod tests {
     fn list(rows: Vec<DownloadProgress>) -> VirtualDom {
         asked();
         ANSWERS.set(0);
-        VirtualDom::new_with_props(
+        SCRIPTS.take();
+        let dom = VirtualDom::new_with_props(
             |rows: Vec<DownloadProgress>| {
                 let handlers = ListHandlers {
                     on_action: use_callback(|(key, action): (String, TransferAction)| {
@@ -1478,7 +1585,9 @@ mod tests {
                 }
             },
             rows,
-        )
+        );
+        dom.provide_root_context(std::rc::Rc::new(Page) as std::rc::Rc<dyn document::Document>);
+        dom
     }
 
     fn song(item: &str, state: State) -> DownloadProgress {
@@ -1802,7 +1911,7 @@ mod tests {
         dom.rebuild_in_place();
         let page = html(&dom);
         let row = texts(after(&page, ">Night Garden<"));
-        let line = ["Hollow Pines ·", "2 tracks", "LOSSY · YOUTUBE MUSIC"];
+        let line = ["Hollow Pines\u{a0}·", "2 tracks", "LOSSY · YOUTUBE MUSIC"];
         assert_eq!(row[..3], line, "{page}");
         assert_eq!(page.matches("LOSSY").count(), 1, "{page}");
     }
@@ -1888,7 +1997,7 @@ mod tests {
         ]);
         let page = html(&dom);
         assert!(
-            page.contains(">The download did not finish ·</span> <span class=\"inline-block max-w-full\">2 still downloading ·</span> <span class=\"inline-block max-w-full\">1 failed<"),
+            page.contains(">The download did not finish\u{a0}·</span> <span class=\"inline-block max-w-full\">2 still downloading\u{a0}·</span> <span class=\"inline-block max-w-full\">1 failed<"),
             "{page}"
         );
         crate::click(&mut dom, clicks[1]);
@@ -1986,17 +2095,32 @@ mod tests {
 
         crate::click(&mut dom, clicks[0]);
         assert!(!html(&dom).contains(UNREACHABLE));
-        // The library did not answer: the time of the last look is the old one.
-        let again = |last| missed(lost(), Some(LibraryCheck::Again { last: Some(last) }));
-        change(&mut dom, vec![again(5)]);
-        change(&mut dom, vec![lost()]);
-        let page = html(&dom);
-        let told = after(&page, "text-beet-crimson-text break-words");
-        assert_eq!(
-            first_text(told),
-            "Something went wrong. Try again.",
-            "{page}"
-        );
+        for (code, words) in [
+            (
+                FailureCode::NavidromeUnreachable,
+                "Your library didn’t answer. Try again later.",
+            ),
+            (FailureCode::ScanFailed, "Something went wrong. Try again."),
+        ] {
+            let again = LibraryCheck::Again { last: Some(5) };
+            change(&mut dom, vec![missed(lost(), Some(again))]);
+            let why = Failure::new(
+                code,
+                Stage::Index,
+                RetryAdvice::SameSourceLater,
+                "raw words",
+            );
+            change(
+                &mut dom,
+                vec![DownloadProgress {
+                    index: Some(IndexState::Failed(why)),
+                    ..lost()
+                }],
+            );
+            let page = html(&dom);
+            let told = after(&page, "text-beet-crimson-text break-words");
+            assert_eq!(first_text(told), words, "{page}");
+        }
     }
 
     #[test]
@@ -2071,9 +2195,9 @@ mod tests {
         let hint = "These songs were imported, but they haven’t appeared in your library.";
         assert_eq!(page.matches(hint).count(), 1, "{page}");
         for part in [
-            ">2 need attention ·<",
-            ">2 already in your library ·<",
-            ">1 adding ·<",
+            ">2 need attention\u{a0}·<",
+            ">2 already in your library\u{a0}·<",
+            ">1 adding\u{a0}·<",
             ">1 failed<",
         ] {
             assert!(page.contains(part), "{part} in {page}");
@@ -2260,6 +2384,97 @@ mod tests {
     }
 
     #[test]
+    fn a_song_in_an_album_ends_as_a_row_of_its_own_does() {
+        let owned = |row: DownloadProgress| DownloadProgress {
+            skip: Some(SkipKind::AlreadyInLibrary),
+            ..row.with_state(State::ImportSkipped)
+        };
+        let mut dom = list(vec![owned(song("Wisteria.flac", State::Queued))]);
+        dom.rebuild_in_place();
+        let page = html(&dom);
+        let of_row = crate::opening_tag(&page, "title=\"Already in library\"").to_string();
+        let (mut dom, clicks) = waiting(vec![
+            owned(track("Night Garden/01 Wisteria.flac", State::Queued)),
+            missed_at(track("Night Garden/02 Moth Lantern.flac", State::Queued), 5),
+        ]);
+        let ends = crate::click_and_find(&mut dom, clicks[2], "resize");
+        let page = html(&dom);
+        let songs = after(&page, "<ul");
+        assert_eq!(
+            crate::opening_tag(songs, "title=\"Already in library\""),
+            of_row
+        );
+        // Without the room the words go under the title and never break inside one of them.
+        assert_eq!(ends.len(), 2, "{page}");
+        crate::resize_to(&mut dom, ends[1], 60.0, 40.0);
+        let page = html(&dom);
+        let song = after(&page, ">Moth Lantern<");
+        let below = "<span class=\"block text-[13px] leading-[1.5] text-beet-text-secondary\">Needs attention<";
+        assert!(song.contains(below), "{song}");
+        assert_eq!(page.matches(below).count(), 1, "{page}");
+    }
+
+    #[test]
+    fn one_look_for_the_songs_of_an_album_is_read_out_once() {
+        let album = |check: LibraryCheck| {
+            let missing = ["02 Moth Lantern", "03 Wisteria"].map(|name| {
+                let item = format!("Night Garden/{name}.flac");
+                missed(track(&item, State::Queued), Some(check))
+            });
+            let unsure = track("Night Garden/01 Cold Frame.flac", State::ImportSkipped);
+            [&[kept(unsure)], &missing[..]].concat()
+        };
+        let (mut dom, clicks) = waiting(album(LibraryCheck::Missed { at: Some(5) }));
+        crate::click(&mut dom, clicks[2]);
+        change(&mut dom, album(LibraryCheck::Again { last: Some(5) }));
+        change(&mut dom, album(LibraryCheck::Missed { at: Some(9) }));
+        let page = html(&dom);
+        assert_eq!(page.matches(NOT_THERE).count(), 3, "{page}");
+        let spoken = (page.match_indices("role=\"status\""))
+            .filter(|(at, _)| first_text(&page[*at..]) == NOT_THERE);
+        assert_eq!(spoken.count(), 1, "{page}");
+    }
+
+    #[test]
+    fn what_takes_the_focus_after_a_row_or_its_dots_left_does_not_scroll() {
+        // The dots of a song leave with what they were for.
+        let album = |second: DownloadProgress| {
+            vec![
+                missed_at(track("Night Garden/01 Cold Frame.flac", State::Queued), 5),
+                second,
+            ]
+        };
+        let failed = || {
+            let row = track("Night Garden/02 Moth Lantern.flac", State::Queued);
+            kept(row.with_state(State::Failed("offline".into())))
+        };
+        let found = || listed(track("Night Garden/02 Moth Lantern.flac", State::Queued));
+        for has_focus in [false, true] {
+            let (mut dom, clicks) = waiting(album(failed()));
+            let dots = crate::click_and_find(&mut dom, clicks[2], "focusin")[0];
+            focused(&html(&dom));
+            if has_focus {
+                crate::focus_in(&mut dom, dots);
+            }
+            change(&mut dom, album(found()));
+            let song = if has_focus {
+                &["Moth Lantern"][..]
+            } else {
+                &[]
+            };
+            assert_eq!(focused(&html(&dom)), song);
+        }
+
+        // The row leaves with its button.
+        let lost = || song("Glass Meadow.flac", State::Queued);
+        let mut dom = list(vec![missed_at(lost(), 5)]);
+        let button = crate::listeners(&mut dom, "focusin")[0];
+        crate::focus_in(&mut dom, button);
+        change(&mut dom, vec![listed(lost())]);
+        assert_eq!(focused(&html(&dom)), ["Completed"]);
+    }
+
+    #[test]
     fn the_focus_goes_to_a_heading_once_a_missed_song_is_found() {
         let rows = |downloads: &[DownloadProgress]| -> Vec<ListRow> {
             (transfer_cards(downloads).iter())
@@ -2399,8 +2614,17 @@ mod tests {
             crate::resize(&mut dom, observed, width);
             let page = html(&dom);
             assert!(is_seen(&page), "{page}");
-            assert_eq!(page.contains("min-w-[192px]"), beside, "{page}");
             assert_eq!(page.contains("order-last basis-full"), !beside, "{page}");
+            // Beside the text it is as wide as every other button of the list.
+            for word in [
+                "Pick source",
+                "Try again",
+                "Check library again",
+                "Remove from list",
+            ] {
+                assert_eq!(page.contains(word), beside, "{word} in {page}");
+                assert!(!says(&page, word), "{word} in {page}");
+            }
         }
         // It is the same button all along, so it keeps the keyboard focus.
         crate::click(&mut dom, button);
@@ -2414,11 +2638,11 @@ mod tests {
             panic!("{}", html(&dom))
         };
         crate::resize(&mut dom, observed, WIDE_LIST_PX);
-        assert!(html(&dom).contains("py-[14px] px-[16px]"));
+        assert!(html(&dom).contains("py-[14px] mx-[16px]"));
         // The desktop app hands every event on to what is around it.
         crate::resize_to(&mut dom, words, 90.0, END_LINE_PX);
         let page = html(&dom);
-        assert!(page.contains("py-[14px] px-[16px]"), "{page}");
+        assert!(page.contains("py-[14px] mx-[16px]"), "{page}");
     }
 
     #[test]

@@ -39,6 +39,8 @@ pub struct RowCheck {
     pub items: Vec<String>,
     pub offer: CheckOffer,
     pub last: Option<i64>,
+    /// How a look ended that did not get through the library.
+    pub cut_short: Option<LookEnd>,
     /// How the last look ended, as far as the list saw it.
     pub ended: Option<LookEnd>,
 }
@@ -144,6 +146,7 @@ pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
             items: card.checkable(),
             offer,
             last: card.last_check(),
+            cut_short: card.cut_short(),
             ended: None,
         }),
         stoppable,

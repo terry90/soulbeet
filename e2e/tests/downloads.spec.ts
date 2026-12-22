@@ -5,7 +5,7 @@
 import { expect, test } from '@playwright/test';
 import {
   downloadTrackRow,
-  expectInLibrary,
+  expectImported,
   freshSession,
   openDownloadsPanel,
   performSearch,
@@ -32,7 +32,7 @@ test('downloads and imports a single track', async ({ context, page }) => {
 
   await openDownloadsPanel(page);
   // The row goes through the pipeline and ends in the library.
-  await expectInLibrary(
+  await expectImported(
     page,
     'Music\\FLAC\\Static Harbor\\Glass Atlas\\01 - Northern Line.flac',
     180_000,

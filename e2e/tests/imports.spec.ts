@@ -11,12 +11,11 @@ import type { BrowserContext, Locator, Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 import { basename, dirname, relative } from 'node:path';
 import {
-  addedWords,
   detail,
   disableBackgroundDownloads,
   downloadsPanel,
   downloadTrackRow,
-  expectInLibrary,
+  expectImported,
   freshSession,
   loginViaApi,
   openDownloadsPanel,
@@ -90,7 +89,7 @@ function trackRow(page: Page, title: string) {
 
 async function expectAllInLibrary(page: Page, release: FixtureRelease, folderName: string) {
   for (const share of sharesOf(release)) {
-    await expectInLibrary(page, share.remotePath, 180_000);
+    await expectImported(page, share.remotePath, 180_000);
   }
   for (const track of release.tracks) {
     await expectFileAppears(
@@ -143,7 +142,7 @@ function downloadedCopies(release: FixtureRelease): string[] {
 }
 
 const moreActions = (row: Locator) => row.getByRole('button', { name: /^Actions for / });
-const inLibrary = (row: Locator) => row.getByText(addedWords);
+const saysImported = (row: Locator) => row.getByText('Imported', { exact: true });
 const suggestions = (row: Locator) => row.getByRole('radiogroup', { name: 'Suggested matches' });
 
 async function expectImportActions(row: Locator, offered: boolean) {
@@ -267,7 +266,7 @@ test('a skipped row shows the reason, the kept folder and the beets output', asy
 
   await setMbMode('normal');
   await pickRowAction(row, 'Try matching again');
-  await expect(inLibrary(row)).toBeVisible({ timeout: 120_000 });
+  await expect(saysImported(row)).toBeVisible({ timeout: 120_000 });
   const imported = importedTrackPath(
     folder.name,
     vesperBells.artist,
@@ -327,7 +326,9 @@ test('a skipped row imports with the match picked from what beets found', async 
   // The picker fits a phone without scrolling sideways, and so do the
   // drawer's list and the page.
   await page.setViewportSize({ width: 412, height: 839 });
-  await expect.poll(() => row.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  // The touch area of the dots reaches into the margin of the card, the picker does not.
+  const card = row.locator('..');
+  await expect.poll(() => card.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
   const list = downloadsPanel(page).locator(':scope > div.overflow-y-auto');
   await expect.poll(() => list.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
   await expect
@@ -335,12 +336,17 @@ test('a skipped row imports with the match picked from what beets found', async 
     .toBeLessThanOrEqual(0);
   const box = await row.boundingBox();
   expect(box!.x + box!.width).toBeLessThanOrEqual(412);
+  for (const part of [suggestions(row), row.getByRole('button', { name: 'Import with this match' })]) {
+    const at = await part.boundingBox();
+    expect(at!.x).toBeGreaterThanOrEqual(box!.x);
+    expect(at!.x + at!.width).toBeLessThanOrEqual(box!.x + box!.width);
+  }
   await shot(downloadsPanel(page), '03-picker-phone');
   await page.setViewportSize({ width: 1280, height: 720 });
 
   const asked = (await mbRequests()).length;
   await row.getByRole('button', { name: 'Import with this match' }).click();
-  await expect(inLibrary(row)).toBeVisible({ timeout: 120_000 });
+  await expect(saysImported(row)).toBeVisible({ timeout: 120_000 });
   await expectImportActions(row, false);
   await shot(row, '04-picked-row');
 
@@ -363,7 +369,7 @@ test('a skipped row imports with its current tags, without asking MusicBrainz', 
 
   const asked = (await mbRequests()).length;
   await pickRowAction(row, 'Import with current tags');
-  await expect(inLibrary(row)).toBeVisible({ timeout: 120_000 });
+  await expect(saysImported(row)).toBeVisible({ timeout: 120_000 });
   await expectImportActions(row, false);
   await shot(row, '05-as-is-row');
 
@@ -405,7 +411,7 @@ test('a typed MusicBrainz recording link imports with it, and a release link is 
   // The refusal leaves the picker as it was, to correct the link.
   await field.fill(`https://musicbrainz.org/recording/${linked.mbid}`);
   await importButton.click();
-  await expect(inLibrary(row)).toBeVisible({ timeout: 120_000 });
+  await expect(saysImported(row)).toBeVisible({ timeout: 120_000 });
   await expectFileAppears(
     importedTrackPath(folder.name, thimbleHymn.artist, thimbleHymn.title, linkedTitle, 'flac'),
     30_000,
@@ -529,7 +535,7 @@ test('playlist decisions use the kept download even without the Transfers socket
   await pick.getByRole('button', { name: 'Choose match' }).click();
   await expect(suggestions(pick).getByRole('radio', { name: title })).toBeChecked();
   await pick.getByRole('button', { name: 'Import with this match' }).click();
-  await expect(inLibrary(pick)).toBeVisible({ timeout: 90_000 });
+  await expect(pick.getByText('In library', { exact: true })).toBeVisible({ timeout: 90_000 });
   await expect(importRow(left!.title).getByRole('button', { name: 'Choose match' })).toBeVisible();
   expect(decisions).toEqual([picked!.job_id]);
   expect(new Set(choices)).toEqual(new Set([picked!.job_id]));

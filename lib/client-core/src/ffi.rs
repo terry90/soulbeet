@@ -2596,6 +2596,8 @@ pub enum FfiLookEnd {
     NotThere,
     /// The library did not answer.
     NoAnswer,
+    /// It answered, but could not be looked through. The details say why.
+    Failed,
 }
 
 impl From<LookEnd> for FfiLookEnd {
@@ -2603,6 +2605,7 @@ impl From<LookEnd> for FfiLookEnd {
         match v {
             LookEnd::NotThere => Self::NotThere,
             LookEnd::NoAnswer => Self::NoAnswer,
+            LookEnd::Failed => Self::Failed,
         }
     }
 }
@@ -2650,6 +2653,13 @@ pub enum FfiNotListed {
     /// Nothing can make the library look for it.
     NoScan,
     ScanFailed,
+    Unreachable,
+    /// The library failed too often to be asked for now.
+    Paused,
+    /// The library does not take the saved sign-in.
+    SignIn,
+    NotLinked,
+    Refused,
 }
 
 /// How songs of a download ended.
@@ -2707,6 +2717,11 @@ impl From<&TransferCard> for FfiTransferDetails {
                     why: match failure.code {
                         FailureCode::IndexNoScanPossible => FfiNotListed::NoScan,
                         FailureCode::ScanFailed => FfiNotListed::ScanFailed,
+                        FailureCode::NavidromeUnreachable => FfiNotListed::Unreachable,
+                        FailureCode::NavidromeCircuitOpen => FfiNotListed::Paused,
+                        FailureCode::NavidromeAuthFailed => FfiNotListed::SignIn,
+                        FailureCode::NavidromeNotLinked => FfiNotListed::NotLinked,
+                        FailureCode::NavidromeRefused => FfiNotListed::Refused,
                         _ => FfiNotListed::NotThere,
                     },
                 },

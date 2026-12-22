@@ -256,8 +256,12 @@
     "context": "Under the heading of music that waits for its listener to pick a release",
     "android": "app"
   },
-  "downloads.not_listed_hint": {
-    "context": "Under the heading Needs attention. The number is how many songs do not show in the library, and is not said",
+  "downloads.song_not_listed_hint": {
+    "context": "Under the heading Needs attention, about one song",
+    "android": "app"
+  },
+  "downloads.songs_not_listed_hint": {
+    "context": "Under the heading Needs attention, about several songs",
     "android": "app"
   },
   "downloads.choose_match": {
@@ -380,6 +384,10 @@
   },
   "downloads.still_not_listed": {
     "context": "Under the button, once the song was not found again",
+    "android": "app"
+  },
+  "downloads.library_no_answer": {
+    "context": "Under the button, once the look for the song ended without an answer of the library",
     "android": "app"
   },
   "downloads.check_needs_update": {

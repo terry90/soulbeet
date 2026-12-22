@@ -110,7 +110,50 @@ for (const locale of ['en', 'de', 'es', 'fr', 'ru']) {
       }
     });
 
+    test('the buttons of a wide list start and end on one line', async ({ context, page }) => {
+      const send = await openTransfers(context, page);
+      send([
+        row('Moth Lantern.flac', 'ImportSkipped', undecided),
+        row('Harbor Light.flac', 'Imported', missed()),
+        row('Low Water.flac', { Failed: 'timed out' }, { retryable: true }),
+        row('Undertow.flac', { Failed: 'timed out' }),
+      ]);
+      const words = ['choose_match', 'check_library', 'try_again', 'dismiss'].map(
+        (word) => texts(locale)[`downloads.${word}`]!,
+      );
+      const buttons = words.map((name) => page.getByRole('main').getByRole('button', { name, exact: true }));
+      for (const button of buttons) await expect(button).toBeVisible();
+      const places = await Promise.all(buttons.map(async (button) => {
+        const { x, width } = (await button.boundingBox())!;
+        return `${x} ${width}`;
+      }));
+      expect(new Set(places).size, places.join(', ')).toBe(1);
+    });
+
     if (locale === 'en' || locale === 'de') {
+      test('a song that was there before says so beside its name on a phone', async ({ context, page }) => {
+        const send = await openTransfers(context, page);
+        const owned = { skip: 'already_in_library' };
+        send([
+          row('Hollow Coast.flac', 'ImportSkipped', owned),
+          ...album('Night Garden', [['01 Cold Frame', 'ImportSkipped', owned], ['02 Wisteria', 'InProgress']]),
+        ]);
+        const words = texts(locale)['downloads.state_already_in_library']!;
+        await section(page, 'in-progress').getByRole('button', { expanded: false }).click();
+        for (const [list, name] of [['completed', 'Hollow Coast'], ['in-progress', 'Cold Frame']] as const) {
+          for (const width of [390, 320]) {
+            await page.setViewportSize({ width, height: 844 });
+            const title = section(page, list).getByText(name, { exact: true });
+            const said = section(page, list).getByText(words, { exact: true }).first();
+            const isBeside = async () => {
+              const [from, at] = [(await title.boundingBox())!, (await said.boundingBox())!];
+              return at.x > from.x + from.width - 1 && at.y < from.y + from.height;
+            };
+            await expect.poll(isBeside, `${name} at ${width}`).toBe(width === 390);
+          }
+        }
+      });
+
       test('a phone 360 px wide has room for every name', async ({ context, page }) => {
         await page.setViewportSize({ width: 360, height: 700 });
         await page.route('**/api/playlists/import/jobs', (route) =>
@@ -172,15 +215,19 @@ async function lines(
         targets.push(width, height);
       }
     }
+    // The lines between rows, and the one above the songs, are as wide as these.
+    for (const lined of Array.from(card.querySelectorAll('[data-testid="transfer-row"], ul'))) {
+      const { left: from, right: to } = lined.getBoundingClientRect();
+      left.push(from - box.left);
+      right.push(box.right - to);
+    }
     for (const song of Array.from(card.querySelectorAll('ul li'))) {
       left.push(text(song.firstElementChild!).left - box.left);
       if (!song.querySelector('button')) {
         right.push(box.right - text(song.lastElementChild!).right);
       }
     }
-    const hidden = Math.max(
-      ...Array.from(card.querySelectorAll('[role="group"]')).map((row) => row.scrollWidth - row.clientWidth),
-    );
+    const hidden = card.scrollWidth - card.clientWidth;
     return { left, right, targets, tile: tile.width, hidden };
   });
 }
@@ -208,7 +255,7 @@ for (const width of [320, 390, 1280]) {
       await expect(card.locator('ul li').first()).toBeVisible();
       const seen = await lines(card);
       expect(seen.tile).toBe(44);
-      // Nothing of a row, not even a target, is wider than its card.
+      // Nothing in it, not even a target, is wider than the card.
       expect(seen.hidden).toBe(0);
       for (const edge of [...seen.left, ...seen.right]) {
         expect(Math.abs(edge - line), `${name}: ${JSON.stringify(seen)}`).toBeLessThanOrEqual(0.5);
@@ -339,6 +386,72 @@ test('a song that the library does not show is looked for once and changes nothi
   const [path] = [{ looks: [{ job_id: 'j1', item: 'Harbor Light.flac' }] }];
   expect(looks.map((look) => look.body)).toEqual([path, path]);
   expect(changes).toEqual(['/api/downloads/check-library', '/api/downloads/check-library']);
+});
+
+test('the page stays where it is when the focus goes to a song or a heading', async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 600 });
+  const send = await openTransfers(context, page);
+  // Without this the browser itself moves the page when a card gets another line.
+  await page.addStyleTag({ content: '* { overflow-anchor: none !important; }' });
+  const rest = Array.from({ length: 14 }, (_, i) => row(`Quiet Antenna ${i}.flac`, 'InProgress'));
+  const songs = (second: Record<string, unknown>, state: unknown) =>
+    album('Night Garden', [['01 Cold Frame', 'Imported', missed()], ['02 Moth Lantern', state, second]]);
+  const rowTop = async () => (await page.getByRole('main').getByTestId('transfer-row').first().boundingBox())!.y;
+  send([...songs({ retryable: true }, { Failed: 'timed out' }), ...rest]);
+  const needs = section(page, 'needs-attention');
+  await needs.getByRole('button', { expanded: false, name: /Hollow Pines/ }).click();
+  await needs.getByRole('button', { name: /Moth Lantern/ }).focus();
+  const top = await rowTop();
+  send(songs(listed, 'Imported'));
+  await expect(needs.getByRole('listitem').filter({ hasText: 'Moth Lantern' })).toBeFocused();
+  expect(await rowTop()).toBe(top);
+
+  // The heading it goes to stands below what is seen.
+  await needs.getByRole('button', { name: 'Check library again' }).focus();
+  send(songs(listed, 'Imported').map((song) => ({ ...song, state: 'Imported', ...listed })));
+  const completed = section(page, 'completed').getByRole('heading', { name: 'Completed' });
+  await expect(completed).toBeFocused();
+  await expect(completed).not.toBeInViewport();
+});
+
+test('what moves up under the pointer cannot be pressed for half a second', async ({ context, page }) => {
+  const stops = await holdStops(page);
+  const send = await openTransfers(context, page);
+  send([row('Harbor Light.flac', 'Imported', missed()), row('Low Water.flac', 'InProgress')]);
+  const ring = section(page, 'in-progress').getByRole('button', { name: 'Cancel download' });
+  await expect(ring).toBeVisible();
+  await page.waitForTimeout(700);
+
+  const watched = await ring.evaluateHandle((button) => {
+    const top = button.getBoundingClientRect().top;
+    const seen: { reached?: boolean } = {};
+    const look = () => {
+      const now = button.getBoundingClientRect();
+      if (button.isConnected && now.top === top) {
+        requestAnimationFrame(look);
+        return;
+      }
+      const under = document.elementFromPoint(now.x + now.width / 2, now.y + now.height / 2);
+      seen.reached = !button.isConnected || button.contains(under);
+    };
+    look();
+    return seen;
+  });
+  send([row('Harbor Light.flac', 'Imported', listed)]);
+  await expect.poll(() => watched.evaluate((seen) => seen.reached)).toBe(false);
+
+  await ring.click();
+  await expect.poll(() => stops.asked.length).toBe(1);
+});
+
+test('a server that is older than the open page is named once it was asked', async ({ context, page }) => {
+  await page.route('**/api/downloads/check-library', (route) => route.fulfill({ status: 404, body: 'Not Found' }));
+  const send = await openTransfers(context, page);
+  send([row('Harbor Light.flac', 'Imported', missed())]);
+  const needs = section(page, 'needs-attention');
+  await needs.getByRole('button', { name: 'Check library again' }).click();
+  await expect(needs.getByText(texts('en')['downloads.check_needs_update']!)).toBeVisible();
+  await expect(needs.getByRole('button', { name: 'Check library again' })).toHaveCount(0);
 });
 
 test('a server that cannot look again is named, without a button that does nothing', async ({ context, page }) => {

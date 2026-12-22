@@ -1064,6 +1064,7 @@
     <string name="downloads_label_source">Quelle</string>
     <string name="downloads_label_speed">Geschwindigkeit</string>
     <string name="downloads_last_check_today">Heute, %1$s</string>
+    <string name="downloads_library_no_answer">Deine Mediathek hat nicht geantwortet. Versuch es später erneut.</string>
     <string name="downloads_match_again">Abgleich wiederholen</string>
     <string name="downloads_match_again_hint">Sucht noch einmal nach der richtigen Veröffentlichung.</string>
     <plurals name="downloads_need_attention">
@@ -1073,10 +1074,6 @@
     <string name="downloads_needs_match_hint">Wähle die richtige Veröffentlichung, um diese Titel zu deiner Mediathek hinzuzufügen.</string>
     <string name="downloads_needs_source">Quelle nötig</string>
     <string name="downloads_needs_source_hint">Wähle, woher dieser Titel geladen werden soll.</string>
-    <plurals name="downloads_not_listed_hint">
-        <item quantity="one">Dieser Titel wurde importiert, erscheint aber noch nicht in deiner Mediathek.</item>
-        <item quantity="other">Diese Titel wurden importiert, erscheinen aber noch nicht in deiner Mediathek.</item>
-    </plurals>
     <string name="downloads_percent">%1$s %%</string>
     <string name="downloads_pick_source">Quelle wählen</string>
     <string name="downloads_problem_added_with_problem">Zur Mediathek hinzugefügt, aber nicht alles hat geklappt</string>
@@ -1099,6 +1096,8 @@
     <string name="downloads_refused_moved_on">Dieser Download ist vielleicht schon fertig oder wurde auf einem anderen Gerät erledigt.</string>
     <string name="downloads_refused_source_gone">Diese Quelle ist nicht mehr verfügbar. Suche erneut.</string>
     <string name="downloads_result_waiting_scan">Download fertig · Wartet auf den Mediathek-Scan</string>
+    <string name="downloads_song_not_listed_hint">Dieser Titel wurde importiert, erscheint aber noch nicht in deiner Mediathek.</string>
+    <string name="downloads_songs_not_listed_hint">Diese Titel wurden importiert, erscheinen aber noch nicht in deiner Mediathek.</string>
     <string name="downloads_state_already_in_library">Bereits in Mediathek</string>
     <string name="downloads_state_cancelled">Abgebrochen</string>
     <string name="downloads_state_completed">Abgeschlossen</string>
@@ -1110,7 +1109,7 @@
     <string name="downloads_state_organizing">Wird organisiert</string>
     <string name="downloads_state_queued">Eingereiht</string>
     <string name="downloads_state_waiting">Wartend</string>
-    <string name="downloads_state_waiting_ahead">Wartet auf Mediathek (%1$s davor)</string>
+    <string name="downloads_state_waiting_ahead">Wartet auf Mediathek (%1$s davor)</string>
     <string name="downloads_still_downloading">Noch %1$d im Download</string>
     <string name="downloads_still_not_listed">Erneut geprüft. Noch nicht da.</string>
     <string name="downloads_try_again">Erneut versuchen</string>
@@ -1126,6 +1125,11 @@
     <string name="errors_code_index_no_scan_possible">Automatisches Scannen der Navidrome-Bibliothek ist nicht verfügbar.</string>
     <string name="errors_code_index_not_found_after_scan">Die importierten Titel erschienen nach dem Scan nicht in Navidrome.</string>
     <string name="errors_code_invalid_input">Ungültige Eingabe.</string>
+    <string name="errors_code_navidrome_auth_failed">Navidrome hat die gespeicherten Zugangsdaten abgelehnt.</string>
+    <string name="errors_code_navidrome_circuit_open">Navidrome ist nach wiederholten Verbindungsfehlern kurzzeitig pausiert.</string>
+    <string name="errors_code_navidrome_not_linked">Verbinde zuerst dein Navidrome-Konto.</string>
+    <string name="errors_code_navidrome_refused">Navidrome hat die Anfrage abgelehnt.</string>
+    <string name="errors_code_navidrome_unreachable">Navidrome ist nicht erreichbar.</string>
     <string name="errors_code_permission_not_granted">Für diese Aktion wurde keine Berechtigung erteilt.</string>
     <string name="errors_code_rate_limited">Zu viele Anfragen. Bitte warte kurz und versuch es erneut.</string>
     <string name="errors_code_scan_failed">Der Navidrome-Bibliotheksscan ist fehlgeschlagen.</string>

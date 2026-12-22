@@ -413,17 +413,17 @@ export async function revealTransferRow(
   return line;
 }
 
-/** How a song ends that was added. An account without Navidrome has no library that could show it. */
-export const addedWords = /^(In library|Imported)$/;
-
-/** Waits until the downloads panel says the song was added, opening the album it is in. */
-export async function expectInLibrary(
+/**
+ * Waits until the downloads panel says the song was imported, opening the album it is in. An account
+ * without Navidrome has no library that could show it.
+ */
+export async function expectImported(
   page: Page,
   remotePath: string,
   timeout = 120_000,
 ): Promise<void> {
   const line = songLine(page, remotePath);
-  await revealed(page, line.getByText(addedWords), timeout);
+  await revealed(page, line.getByText('Imported', { exact: true }), timeout);
 }
 
 /** Picks an action of a row from its menu. */
