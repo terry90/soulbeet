@@ -6,7 +6,8 @@ use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
     tab_after_key, use_player, use_queue_undo, IconChevronDown, IconListMusic, IconListPlus,
-    IconRefreshCw, IconShuffle, QueueDisplayEntry, RepeatMode, Toggle, UndoNotices, UndoPlace,
+    IconLoader, IconRefreshCw, IconShuffle, ListMessage, QueueDisplayEntry, RepeatMode, Toggle,
+    UndoNotices, UndoPlace,
 };
 
 use super::queue_move::{
@@ -103,24 +104,20 @@ pub(super) fn QueuePanel(
     };
 
     if count == 0 {
+        let (title, line) = match device {
+            Some(ref device) => (
+                t.player_queue_empty_remote_title(device),
+                t.player_queue_empty_remote_hint(device),
+            ),
+            None => (
+                t.player_queue_empty_title().to_string(),
+                t.player_queue_empty_hint().to_string(),
+            ),
+        };
         return rsx! {
             div { class: "relative flex-1 min-h-0 flex flex-col",
-                div { class: "flex-1 flex flex-col items-center justify-center text-center gap-[8px] px-[28px] pb-[88px]",
-                    IconListMusic { size: 28, class: "text-beet-text-tertiary" }
-                    p { class: "text-[15px] leading-[20px] font-semibold text-beet-text-primary",
-                        if let Some(ref device) = device {
-                            "{t.player_queue_empty_remote_title(device)}"
-                        } else {
-                            "{t.player_queue_empty_title()}"
-                        }
-                    }
-                    p { class: "text-[13px] leading-[18px] text-beet-text-secondary",
-                        if let Some(ref device) = device {
-                            "{t.player_queue_empty_remote_hint(device)}"
-                        } else {
-                            "{t.player_queue_empty_hint()}"
-                        }
-                    }
+                div { class: "flex-1 flex flex-col justify-center",
+                    ListMessage { icon: rsx! { IconListMusic { size: 28 } }, title, line }
                 }
                 UndoNotices { place: UndoPlace::Drawer, class: "absolute z-20 inset-x-[16px] bottom-[16px]" }
             }
@@ -450,6 +447,7 @@ fn EndlessRow(
     let t = use_i18n();
     let mut open = use_signal(|| false);
     let open_here = open() && !remote;
+    let refreshing = enabled && finding && !paused;
     let (status, whole) = if paused {
         (t.player_endless_paused_short(), Some(t.player_endless_paused_repeat()))
     } else if finding {
@@ -533,10 +531,20 @@ fn EndlessRow(
                     }
                     button {
                         r#type: "button",
-                        disabled: !enabled || finding || paused,
+                        disabled: !enabled || paused,
+                        aria_busy: refreshing.then_some("true"),
+                        aria_disabled: refreshing.then_some("true"),
                         class: "mt-[8px] mx-auto min-h-[44px] md:pointer-fine:min-h-[36px] px-[12px] rounded-[8px] flex items-center gap-[8px] text-[13px] leading-[18px] font-medium text-beet-text-secondary enabled:hover:text-beet-text-primary enabled:hover:bg-beet-surface-high disabled:opacity-40 transition-colors duration-150 cursor-pointer disabled:cursor-default",
-                        onclick: move |_| on_refresh.call(()),
-                        IconRefreshCw { size: 16 }
+                        onclick: move |_| {
+                            if !refreshing {
+                                on_refresh.call(());
+                            }
+                        },
+                        if refreshing {
+                            IconLoader { size: 16 }
+                        } else {
+                            IconRefreshCw { size: 16 }
+                        }
                         "{t.player_refresh_songs()}"
                     }
                 }
@@ -779,6 +787,22 @@ mod tests {
             assert!(style.ends_with(word) && style.contains(&format!("aria-checked=\"{chosen}\"")), "{style}");
         }
         assert!(html.contains("Refresh songs"), "{html}");
+    }
+
+    #[test]
+    fn refresh_keeps_its_place_and_the_focus_while_songs_are_found() {
+        let refresh = |state: PlayerState| {
+            let html = after_click(state, ("aria-expanded", "false"));
+            let word = html.find("Refresh songs").unwrap();
+            html[html[..word].rfind("<button").unwrap()..word].to_string()
+        };
+        let mut finding = state();
+        finding.endless_loading = true;
+        let busy = refresh(finding.clone());
+        assert!(busy.contains("aria-busy=\"true\"") && !busy.contains(" disabled=true"), "{busy}");
+        finding.repeat = RepeatMode::All;
+        let paused = refresh(finding);
+        assert!(paused.contains(" disabled=true"), "{paused}");
     }
 
     #[test]

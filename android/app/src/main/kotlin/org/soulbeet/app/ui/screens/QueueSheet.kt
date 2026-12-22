@@ -4,7 +4,6 @@ import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -22,7 +21,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -57,7 +55,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -71,6 +68,7 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.FloatingNotice
+import org.soulbeet.app.ui.components.ListMessage
 import org.soulbeet.app.ui.components.UndoNoticeBar
 
 /** An index is the place in the queue itself. [onMove] alone counts in the order the songs play. */
@@ -239,34 +237,21 @@ private class QueueFocus {
 
 @Composable
 private fun EmptyQueue(device: String?, isLoading: Boolean, modifier: Modifier) {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    Column(
-        modifier = modifier.padding(start = 28.dp, end = 28.dp, top = 40.dp, bottom = ListEnd),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        if (isLoading) {
-            CircularProgressIndicator(Modifier.size(28.dp), color = colors.leafSolid, strokeWidth = 2.dp)
-            Text(stringResource(R.string.android_queue_loading), style = type.bodySm, color = colors.textSecondary)
-        } else {
-            Icon(Icons.AutoMirrored.Filled.QueueMusic, null, Modifier.size(28.dp), tint = colors.textMuted)
-            Text(
-                text = device?.let { stringResource(R.string.player_queue_empty_remote_title, it) }
-                    ?: stringResource(R.string.player_queue_empty_title),
-                style = type.body.copy(lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
-                color = colors.textPrimary,
-                textAlign = TextAlign.Center,
-            )
-            Text(
-                text = device?.let { stringResource(R.string.player_queue_empty_remote_hint, it) }
-                    ?: stringResource(R.string.player_queue_empty_hint),
-                style = type.bodySm,
-                color = colors.textSecondary,
-                textAlign = TextAlign.Center,
-            )
-        }
-    }
+    ListMessage(
+        icon = Icons.AutoMirrored.Filled.QueueMusic,
+        title = when {
+            isLoading -> stringResource(R.string.android_queue_loading)
+            device != null -> stringResource(R.string.player_queue_empty_remote_title, device)
+            else -> stringResource(R.string.player_queue_empty_title)
+        },
+        line = when {
+            isLoading -> null
+            device != null -> stringResource(R.string.player_queue_empty_remote_hint, device)
+            else -> stringResource(R.string.player_queue_empty_hint)
+        },
+        busy = isLoading,
+        modifier = modifier,
+    )
 }
 
 private const val PLAYING = "playing"

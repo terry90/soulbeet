@@ -248,7 +248,8 @@ class QueueSheetTest {
         compose.onNodeWithText(text(R.string.player_refresh_songs)).performClick()
         assertEquals(listOf("adventurous", "refresh"), asked)
         compose.runOnIdle { state = state.copy(playback = state.playback.copy(endlessLoading = true)) }
-        compose.onNodeWithText(text(R.string.player_refresh_songs)).assertIsNotEnabled()
+        compose.onNodeWithText(text(R.string.player_refresh_songs)).performClick()
+        assertEquals("one search at a time", listOf("adventurous", "refresh"), asked)
         assertEquals("the line of the style says it", row, titleTop(text(R.string.player_endless_label)))
     }
 
@@ -268,7 +269,9 @@ class QueueSheetTest {
         compose.onNodeWithText(text(R.string.settings_save)).performClick()
         assertEquals(listOf("save as Evening"), asked)
         compose.runOnIdle { state = state.copy(saveQueue = state.saveQueue?.copy(saving = true)) }
-        compose.onNodeWithText(text(R.string.modal_saving)).assertIsNotEnabled()
+        // The button stays as it is and sends nothing twice.
+        compose.onNodeWithText(text(R.string.modal_saving)).assertIsEnabled().performClick()
+        assertEquals(listOf("save as Evening"), asked)
         compose.runOnIdle { state = state.copy(saveQueue = SaveQueueUi(listOf("a", "b"), error = "Soulbeet did not answer")) }
         compose.onNodeWithText("Soulbeet did not answer").assertIsDisplayed()
         save("queue-save")

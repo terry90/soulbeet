@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -60,6 +61,7 @@ import org.soulbeet.app.SaveQueueUi
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.ChangingWords
 
 /** Moves a song one place at a time, for the keyboard, a screen reader and an unsteady hand. */
 @Composable
@@ -167,10 +169,12 @@ internal fun SaveQueueDialog(dialog: SaveQueueUi, onSave: (name: String) -> Unit
     val proposed = stringResource(R.string.playlists_queue_playlist_default)
     var name by rememberSaveable { mutableStateOf(proposed) }
     val field = remember { FocusRequester() }
-    val ready = !dialog.saving && dialog.blocked == null && name.isNotBlank()
+    val ready = dialog.blocked == null && name.isNotBlank()
+    val save = { if (ready && !dialog.saving) onSave(name) }
+    val close = { if (!dialog.saving) onClose() }
 
     AlertDialog(
-        onDismissRequest = onClose,
+        onDismissRequest = close,
         // With the platform's width Android measures a dialog twice, and a text field then asks for
         // another layout in every frame.
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -197,7 +201,7 @@ internal fun SaveQueueDialog(dialog: SaveQueueUi, onSave: (name: String) -> Unit
                         capitalization = KeyboardCapitalization.Sentences,
                         imeAction = ImeAction.Done,
                     ),
-                    keyboardActions = KeyboardActions(onDone = { if (ready) onSave(name) }),
+                    keyboardActions = KeyboardActions(onDone = { save() }),
                     modifier = Modifier
                         .fillMaxWidth()
                         .focusRequester(field)
@@ -216,21 +220,25 @@ internal fun SaveQueueDialog(dialog: SaveQueueUi, onSave: (name: String) -> Unit
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(name) }, enabled = ready) {
-                Text(
-                    text = stringResource(
-                        when {
-                            dialog.saving -> R.string.modal_saving
-                            dialog.error != null -> R.string.modal_retry
-                            else -> R.string.settings_save
-                        },
-                    ),
-                    color = if (ready) colors.leafText else colors.textDisabled,
+            TextButton(
+                onClick = save,
+                enabled = ready || dialog.saving,
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = colors.leafText,
+                    disabledContentColor = colors.textDisabled,
+                ),
+            ) {
+                val saving = stringResource(R.string.modal_saving)
+                val words = listOf(stringResource(R.string.settings_save), stringResource(R.string.modal_retry))
+                ChangingWords(
+                    words = words,
+                    showing = if (dialog.saving) saving else words[if (dialog.error == null) 0 else 1],
+                    working = saving,
                 )
             }
         },
         dismissButton = {
-            TextButton(onClick = onClose, enabled = !dialog.saving) {
+            TextButton(onClick = close) {
                 Text(stringResource(R.string.modal_cancel), color = colors.textSecondary)
             }
         },

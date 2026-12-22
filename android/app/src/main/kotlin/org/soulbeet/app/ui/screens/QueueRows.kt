@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -405,20 +406,25 @@ internal fun EndlessPart(
         }
         if (open) {
             EndlessFeelSelector(feel = feel, onSelectFeel = actions.onSetEndlessFeel)
-            val canRefresh = enabled && !isFinding && !isPaused
+            val canRefresh = enabled && !isPaused
+            val isRefreshing = canRefresh && isFinding
             Row(
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
                     .padding(vertical = 8.dp)
                     .clip(SoulbeetShapes.sm)
-                    .clickable(enabled = canRefresh, role = Role.Button, onClick = actions.onRefreshEndless)
+                    .clickable(enabled = canRefresh, role = Role.Button) { if (!isRefreshing) actions.onRefreshEndless() }
                     .alpha(if (canRefresh) 1f else 0.4f)
                     .heightIn(min = 48.dp)
                     .padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Filled.Refresh, null, Modifier.size(16.dp), tint = colors.textSecondary)
+                if (isRefreshing) {
+                    CircularProgressIndicator(Modifier.size(16.dp), colors.textSecondary, strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Filled.Refresh, null, Modifier.size(16.dp), tint = colors.textSecondary)
+                }
                 Text(
                     text = stringResource(R.string.player_refresh_songs),
                     style = type.bodySm.copy(fontWeight = FontWeight.Medium),
