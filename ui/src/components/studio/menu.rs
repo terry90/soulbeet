@@ -44,6 +44,33 @@ pub fn focus_studio_menu_item(menu_id: &str, action: &str) {
     document::eval(&script);
 }
 
+/// Opens the menu upwards when its end would be cut off or covered and there is room above, and
+/// otherwise scrolls it into view.
+fn menu_placement_script(menu_id: &str) -> String {
+    format!(
+        r#"(() => {{
+            const box = document.getElementById("{menu_id}")?.closest("[data-menu-surface]");
+            if (!box) return;
+            const shows = (edge) => {{
+                const {{ left, width, top, bottom }} = box.getBoundingClientRect();
+                const y = edge === "top" ? top + 2 : bottom - 2;
+                return box.contains(document.elementFromPoint(left + width / 2, y));
+            }};
+            if (shows("bottom")) return;
+            const {{ top, bottom, marginTop, marginBottom }} = box.style;
+            Object.assign(box.style, {{ top: "auto", bottom: "100%", marginTop: "0", marginBottom: "0.25rem" }});
+            if (shows("top")) return;
+            Object.assign(box.style, {{ top, bottom, marginTop, marginBottom }});
+            box.scrollIntoView({{ block: "nearest" }});
+        }})()"#
+    )
+}
+
+fn open_studio_menu(menu_id: &str) {
+    document::eval(&menu_placement_script(menu_id));
+    focus_studio_menu_item(menu_id, "first");
+}
+
 /// Restores keyboard focus to a previously mounted menu trigger element.
 pub fn restore_focus_to_trigger(trigger_el: Option<MenuTriggerRef>) {
     if let Some(MenuTriggerRef(el)) = trigger_el {
@@ -132,6 +159,7 @@ pub fn StudioMenu(
         if let Some(header_el) = header {
             div {
                 class: "{surface_class}",
+                "data-menu-surface": "",
                 onclick: move |evt: MouseEvent| evt.stop_propagation(),
                 onkeydown: move |evt: KeyboardEvent| {
                     if evt.key() == Key::Escape {
@@ -147,7 +175,7 @@ pub fn StudioMenu(
                     role: "menu",
                     aria_label: "{aria_label}",
                     class: "space-y-0.5",
-                    onmounted: move |_| focus_studio_menu_item(&menu_id_mount, "first"),
+                    onmounted: move |_| open_studio_menu(&menu_id_mount),
                     onkeydown: handle_menu_keydown,
                     {children}
                 }
@@ -158,8 +186,9 @@ pub fn StudioMenu(
                 role: "menu",
                 aria_label: "{aria_label}",
                 class: "{surface_class} space-y-0.5",
+                "data-menu-surface": "",
                 onclick: move |evt: MouseEvent| evt.stop_propagation(),
-                onmounted: move |_| focus_studio_menu_item(&menu_id_mount, "first"),
+                onmounted: move |_| open_studio_menu(&menu_id_mount),
                 onkeydown: handle_menu_keydown,
                 {children}
             }
@@ -227,6 +256,35 @@ mod tests {
         press_escape(&mut dom, menu);
         assert!(!dioxus_ssr::render(&dom).contains("Play Next"));
         assert!(focused.get());
+    }
+
+    #[test]
+    fn a_menu_without_room_below_is_placed_by_its_whole_surface() {
+        let html = |header: Option<Element>| {
+            let mut dom = VirtualDom::new_with_props(
+                |header: Option<Element>| {
+                    rsx! {
+                        StudioMenu { aria_label: "Actions", header, on_close: |_| {},
+                            button { role: "menuitem", "Play Next" }
+                        }
+                    }
+                },
+                header,
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+        for html in [html(None), html(Some(rsx! { p { "Rating" } }))] {
+            let surface = crate::opening_tag(&html, "data-menu-surface");
+            assert!(surface.contains("absolute right-0 top-full"), "{surface}");
+        }
+        let script = menu_placement_script("studio-menu-7");
+        let flips = script.find(r#"bottom: "100%""#).unwrap();
+        assert!(
+            script.find(r#"shows("bottom")"#).unwrap() < flips,
+            "{script}"
+        );
+        assert!(flips < script.find("scrollIntoView").unwrap(), "{script}");
     }
 
     #[test]

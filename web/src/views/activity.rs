@@ -10,7 +10,7 @@ use api::models::track_share::{LinkMode, ShareDirection, ShareHistoryEntry, Shar
 use api::PlaylistImportDecision;
 use dioxus::prelude::*;
 use shared::download::{
-    ArchivalUpgradeJob, ArchivalUpgradeStatus, DiscardReply, ImportChoice, MatchChoices, MatchKind,
+    ArchivalUpgradeJob, ArchivalUpgradeStatus, ImportChoice, MatchChoices, MatchKind,
     TriggerArchivalUpgradeRequest,
 };
 use shared::library_import::{
@@ -20,16 +20,15 @@ use shared::library_import::{
 use shared::playlist_import::ImportJobSummary;
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
-    dashboard::DeletionHistoryTab, downloads_needs_attention_count, friendly_error, read_discard,
-    read_preview, use_player, Chevron, ChoicesLoader, DiscardAnswer, DiscardRequests,
-    DiscardReview, DiscardTarget, IconChevronRight, IconClock, IconDisc3, IconDownload,
-    IconLibrary, IconLoader, IconMusic, IconPause, IconPlay, IconRefreshCw, IconX, ImportActions,
-    ImportHandler, InlineTransfers, JobDiagnosticsPanel, LibraryImportModal, MatchPicker,
-    MatchPickerFailure,
+    dashboard::DeletionHistoryTab, friendly_error, use_player, Chevron, ChoicesLoader,
+    DetailsDialog, IconChevronRight, IconClock, IconDisc3, IconDownload, IconLibrary, IconLoader,
+    IconMusic, IconPause, IconPlay, IconRefreshCw, IconX, ImportHandler, ImportTarget,
+    InlineTransfers, JobDiagnosticsPanel, LibraryImportModal, ListHandlers, ListRow, ListSection,
+    MatchPicker, RowDetails, RowEnd, TransferAction, TransferList,
 };
 
 use crate::auth::use_auth;
-use crate::views::studio_shell::build_acquire_transfer_rows;
+use crate::views::studio_shell::acquire_transfer_rows;
 use crate::web_player::use_studio;
 use crate::Route;
 
@@ -440,7 +439,7 @@ fn LibraryImportItemRow(
                 missing_tags: !is_album_dir,
             });
         Box::pin(async move { Ok(choices) })
-            as Pin<Box<dyn Future<Output = Result<MatchChoices, MatchPickerFailure>>>>
+            as Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>>
     });
 
     let item_id_for_choose = item.id.clone();
@@ -566,48 +565,79 @@ fn LibraryImportItemRow(
     }
 }
 
-fn import_job_badge(state: &str, t: Translator) -> (&'static str, &'static str) {
-    match state {
-        "queued" => (
-            "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
-            t.downloads_state_queued(),
-        ),
-        "searching" => (
-            "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text",
-            t.activity_job_searching(),
-        ),
-        "importing" | "indexing" => (
-            "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text",
-            t.downloads_adding_to_library(),
-        ),
-        "downloading" => (
-            "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text",
-            t.downloads_state_downloading(),
-        ),
+/// A song of a playlist import on the shared list. Its download is a row of Transfers too, and
+/// only there its files can be discarded.
+fn import_job_row(t: Translator, job: &ImportJobSummary) -> ListRow {
+    use ListSection as Section;
+    use TransferAction as Action;
+    let (section, note, main, menu, end) = match job.state.as_str() {
         "needs_source_choice" => (
-            "bg-beet-gold-surface border-beet-gold/35 text-beet-gold",
-            t.activity_job_needs_choice(),
+            Section::NeedsSource,
+            None,
+            Some(Action::PickSource),
+            vec![Action::Details],
+            RowEnd::None,
         ),
         "needs_decision" => (
-            "bg-beet-gold-surface border-beet-gold/35 text-beet-gold",
-            t.activity_job_needs_decision(),
-        ),
-        "done" => (
-            "bg-beet-leaf-surface border-beet-leaf-solid/35 text-beet-leaf-text",
-            t.activity_job_imported(),
+            Section::NeedsMatch,
+            None,
+            Some(Action::ChooseMatch),
+            vec![Action::MatchAgain, Action::CurrentTags, Action::Details],
+            RowEnd::None,
         ),
         "failed" => (
-            "bg-beet-crimson-surface border-beet-crimson-text/30 text-beet-crimson-text",
-            t.downloads_state_failed(),
+            Section::Failed,
+            job.error.clone(),
+            Some(Action::TryAgain),
+            vec![Action::Details, Action::RemoveFromList],
+            RowEnd::None,
         ),
+        "done" => (Section::Completed, None, None, vec![], RowEnd::InLibrary),
         "cancelled" => (
-            "bg-beet-surface-high border-beet-border-subtle text-beet-text-tertiary",
-            t.care_status_skipped(),
+            Section::Completed,
+            None,
+            None,
+            vec![Action::TryAgain, Action::Details],
+            RowEnd::Over(t.care_status_skipped()),
         ),
-        _ => (
-            "bg-beet-surface-high border-beet-border-subtle text-beet-text-tertiary",
-            t.activity_job_dismissed(),
+        "dismissed" => (
+            Section::Completed,
+            None,
+            None,
+            vec![],
+            RowEnd::Over(t.activity_job_dismissed()),
         ),
+        state => (
+            Section::InProgress,
+            Some(
+                match state {
+                    "searching" => t.activity_job_searching(),
+                    "downloading" => t.downloads_state_downloading(),
+                    "importing" | "indexing" => t.downloads_adding_to_library(),
+                    _ => t.downloads_state_queued(),
+                }
+                .to_string(),
+            ),
+            None,
+            vec![],
+            RowEnd::Working,
+        ),
+    };
+    ListRow {
+        key: job.job_id.clone(),
+        section,
+        title: job.title.clone(),
+        artist: job.artist.clone(),
+        note,
+        end,
+        main,
+        menu,
+        songs: vec![],
+        import: (section == Section::NeedsMatch).then(|| ImportTarget {
+            item: job.job_id.clone(),
+            batch_label: None,
+        }),
+        opens_details: matches!(section, Section::InProgress | Section::Completed),
     }
 }
 
@@ -1076,8 +1106,8 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
         Box::pin(async move {
             auth.call(api::playlist_import_choices(job_id))
                 .await
-                .map_err(|e| MatchPickerFailure::InPicker(friendly_error(&e)))
-        }) as Pin<Box<dyn Future<Output = Result<MatchChoices, MatchPickerFailure>>>>
+                .map_err(|e| friendly_error(&e))
+        }) as Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>>
     });
 
     let mut set_import_state = move |job_id: &str, state: &str| {
@@ -1100,35 +1130,9 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                 set_import_state(&job_id, "importing");
             }
             load_import_jobs.restart();
-            result
-                .map(|_| ())
-                .map_err(|e| MatchPickerFailure::InPicker(friendly_error(&e)))
-        }) as Pin<Box<dyn Future<Output = Result<(), MatchPickerFailure>>>>
+            result.map(|_| ()).map_err(|e| friendly_error(&e))
+        }) as Pin<Box<dyn Future<Output = Result<(), String>>>>
     });
-    let mut reviewing_discard = use_signal(|| None::<DiscardTarget>);
-    let discard_requests = DiscardRequests {
-        preview: use_callback(move |job_id: String| -> DiscardAnswer {
-            Box::pin(async move {
-                let reply = read_preview(auth.call(api::preview_playlist_discard(job_id)).await);
-                if reply == Ok(DiscardReply::Gone) {
-                    load_import_jobs.restart();
-                }
-                reply
-            })
-        }),
-        discard: use_callback(move |(job_id, scope): (String, String)| -> DiscardAnswer {
-            Box::pin(async move {
-                let request = api::discard_playlist_download(job_id.clone(), scope);
-                let reply = read_discard(auth.call(request).await);
-                if matches!(reply, Ok(DiscardReply::Discarded(_))) {
-                    set_import_state(&job_id, "dismissed");
-                }
-                load_import_jobs.restart();
-                reply
-            })
-        }),
-    };
-
     let resolve_import_job =
         use_callback(move |(job_id, candidate_index): (String, Option<usize>)| {
             if resolving_job.peek().is_some() {
@@ -1151,21 +1155,110 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
             });
         });
 
+    let mut import_details = use_signal(|| None::<String>);
+    let on_import_action =
+        use_callback(
+            move |(job_id, action): (String, TransferAction)| match action {
+                TransferAction::Details => import_details.set(Some(job_id)),
+                TransferAction::TryAgain => {
+                    if resolving_job.peek().is_some() {
+                        return;
+                    }
+                    resolving_job.set(Some(job_id.clone()));
+                    spawn(async move {
+                        match auth.call(api::retry_import_job(job_id)).await {
+                            Ok(()) => {
+                                load_import_jobs.restart();
+                                studio.show_toast(t.activity_job_retry_queued());
+                            }
+                            Err(e) => {
+                                studio.show_toast(t.activity_retry_failed(friendly_error(&e)));
+                            }
+                        }
+                        resolving_job.set(None);
+                    });
+                }
+                TransferAction::RemoveFromList => {
+                    spawn(async move {
+                        if let Err(e) = auth.call(api::dismiss_import_job(job_id)).await {
+                            studio.show_toast(t.activity_err_update_job(friendly_error(&e)));
+                        }
+                        load_import_jobs.restart();
+                    });
+                }
+                _ => {}
+            },
+        );
+    let import_sources = use_callback(move |job_id: String| {
+        let jobs = import_jobs.read();
+        let Some(job) = jobs.iter().find(|job| job.job_id == job_id) else {
+            return rsx! {};
+        };
+        let busy = resolving_job.read().is_some();
+        rsx! {
+            div { class: "mt-3.5 pt-3.5 border-t border-beet-border-subtle flex flex-wrap items-center gap-2",
+                for cand in job.candidates.iter() {
+                    button {
+                        key: "{cand.candidate_index}",
+                        r#type: "button",
+                        disabled: busy,
+                        title: "{cand.label}",
+                        class: "inline-flex flex-wrap items-center gap-x-2 min-h-11 px-4 py-1.5 rounded-[22px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest hover:border-beet-border-strong text-[13px] text-left text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+                        onclick: {
+                            let choice = (job_id.clone(), Some(cand.candidate_index));
+                            move |_| resolve_import_job.call(choice.clone())
+                        },
+                        span { class: "font-medium [overflow-wrap:anywhere]", "{cand.source}" }
+                        span { class: "tabular-nums-mono text-[12px] text-beet-text-secondary", "{cand.quality}" }
+                        if cand.is_lossy {
+                            span { class: "px-2 py-0.5 rounded-full bg-beet-gold-surface text-beet-gold tabular-nums-mono text-[11px] font-semibold",
+                                "{t.activity_lossy_badge()}"
+                            }
+                        }
+                    }
+                }
+                button {
+                    r#type: "button",
+                    disabled: busy,
+                    class: "inline-flex items-center min-h-11 px-4 rounded-full text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+                    onclick: {
+                        let job_id = job_id.clone();
+                        move |_| resolve_import_job.call((job_id.clone(), None))
+                    },
+                    "{t.activity_skip()}"
+                }
+            }
+        }
+    });
+    let clear_import_history = move |()| {
+        if clearing_imports() {
+            return;
+        }
+        clearing_imports.set(true);
+        spawn(async move {
+            match auth.call(api::clear_finished_import_jobs()).await {
+                Ok(removed) => {
+                    load_import_jobs.restart();
+                    if removed > 0 {
+                        studio.show_toast(t.activity_cleared_finished(removed));
+                    }
+                }
+                Err(e) => {
+                    studio.show_toast(t.activity_clear_failed(friendly_error(&e)));
+                }
+            }
+            clearing_imports.set(false);
+        });
+    };
+
     // Snapshots and live badge computations
     let downloads_snapshot = studio.downloads.read().clone();
-    let transfers_attention = downloads_needs_attention_count(&downloads_snapshot);
+    let transfers_attention = shared::transfers::attention_count(downloads_snapshot.values());
     let transfers_processing = downloads_snapshot.values().filter(|d| d.in_flight()).count();
 
-    let acquire_items: Vec<(String, _)> = studio
-        .acquire_states
-        .read()
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
     let acquire_needs_attention = studio.acquire_needs_attention_count();
-    let active_acquires = acquire_items
-        .iter()
-        .filter(|(_, item)| item.badge.is_in_flight())
+    let active_acquires = (studio.acquire_states.read().values())
+        .filter(|item| item.badge.is_in_flight())
         .count();
 
     let all_batches = library_batches.read().clone();
@@ -1182,7 +1275,6 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
     let active_mutating_batch = mutating_batch();
 
     let import_job_list = import_jobs.read().clone();
-    let import_history = import_job_list.iter().filter(|j| j.is_history()).count();
     let upgrades = studio.archival_upgrades.read().clone();
 
     let transfers_badge = transfers_tab_badge(
@@ -1294,47 +1386,22 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                 aria_labelledby: "activity-tab-{current_tab.id()}",
                 class: "space-y-6 md:space-y-8",
                 match current_tab {
-                    ActivityTab::Transfers => {
-                        let unified_acquire_rows =
-                            build_acquire_transfer_rows(&studio.acquire_states.read());
-                        let failed_acquire_jobs: Vec<(String, String)> = acquire_items
-                            .iter()
-                            .filter_map(|(k, item)| {
-                                item.job_id.as_ref().map(|jid| (k.clone(), jid.clone()))
-                            })
-                            .collect();
-                        rsx! {
-                            // Unified Live Transfers & Instant Play items
-                            section { class: "space-y-3",
-                                h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary",
-                                    "{t.activity_live_transfers()}"
-                                }
-                                InlineTransfers {
-                                    downloads: studio.downloads,
-                                    acquire_items: unified_acquire_rows,
-                                    on_pick_acquire_source: Some(EventHandler::new(move |key: String| {
-                                        studio.open_acquire_picker(&key);
-                                    })),
-                                    on_retry_acquire: Some(EventHandler::new(move |key: String| {
-                                        studio.retry_acquire(auth, player, &key);
-                                    })),
-                                    on_dismiss_acquire: Some(EventHandler::new(move |key: String| {
-                                        studio.dismiss_acquire_state(&key);
-                                    })),
-                                    loaded: (studio.downloads_loaded)(),
-                                }
-                                if !failed_acquire_jobs.is_empty() {
-                                    div { class: "space-y-2 pt-1",
-                                        for (key, job_id) in failed_acquire_jobs {
-                                            div { key: "diag-{key}",
-                                                JobDiagnosticsPanel {
-                                                    job_id,
-                                                    failed: true,
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                    ActivityTab::Transfers => rsx! {
+                        section {
+                            h2 { class: "sr-only", "{t.activity_tab_transfers()}" }
+                            InlineTransfers {
+                                downloads: studio.downloads,
+                                acquire_items: acquire_transfer_rows(&studio.acquire_states.read(), t),
+                                on_pick_acquire_source: Some(EventHandler::new(move |key: String| {
+                                    studio.open_acquire_picker(&key);
+                                })),
+                                on_retry_acquire: Some(EventHandler::new(move |key: String| {
+                                    studio.retry_acquire(auth, player, &key);
+                                })),
+                                on_dismiss_acquire: Some(EventHandler::new(move |key: String| {
+                                    studio.dismiss_acquire_state(&key);
+                                })),
+                                loaded: (studio.downloads_loaded)(),
                             }
                         }
                     },
@@ -1731,47 +1798,16 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                         }
                                     }
                                 }
-                                div { class: "flex flex-wrap items-center gap-2",
-                                    if import_history > 0 {
-                                        button {
-                                            r#type: "button",
-                                            disabled: clearing_imports(),
-                                            title: "{t.downloads_clear_history_hint()}",
-                                            class: "inline-flex items-center gap-2 h-11 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors",
-                                            onclick: move |_| {
-                                                if clearing_imports() {
-                                                    return;
-                                                }
-                                                clearing_imports.set(true);
-                                                spawn(async move {
-                                                    match auth.call(api::clear_finished_import_jobs()).await {
-                                                        Ok(removed) => {
-                                                            load_import_jobs.restart();
-                                                            if removed > 0 {
-                                                                studio.show_toast(t.activity_cleared_finished(removed));
-                                                            }
-                                                        }
-                                                        Err(e) => {
-                                                            studio.show_toast(t.activity_clear_failed(friendly_error(&e)));
-                                                        }
-                                                    }
-                                                    clearing_imports.set(false);
-                                                });
-                                            },
-                                            "{t.downloads_clear_history_n(import_history)}"
-                                        }
+                                button {
+                                    r#type: "button",
+                                    disabled: refreshing_imports,
+                                    class: "inline-flex items-center gap-2 h-11 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors",
+                                    onclick: move |_| load_import_jobs.restart(),
+                                    IconRefreshCw {
+                                        size: 14,
+                                        class: if refreshing_imports { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
                                     }
-                                    button {
-                                        r#type: "button",
-                                        disabled: refreshing_imports,
-                                        class: "inline-flex items-center gap-2 h-11 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors",
-                                        onclick: move |_| load_import_jobs.restart(),
-                                        IconRefreshCw {
-                                            size: 14,
-                                            class: if refreshing_imports { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
-                                        }
-                                        span { "{t.modal_refresh()}" }
-                                    }
+                                    span { "{t.modal_refresh()}" }
                                 }
                             }
 
@@ -1788,176 +1824,19 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                     "{t.activity_no_playlist_imports()}"
                                 }
                             } else {
-                                div {
-                                    class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle divide-y divide-beet-border-subtle outline-none",
-                                    tabindex: "-1",
-                                    "data-focus-list": "",
-                                    for job in import_job_list.iter() {
-                                        div {
-                                            key: "imp-job-{job.job_id}-{job.state}",
-                                            role: "group",
-                                            aria_label: "{job.title}",
-                                            class: "px-4 py-3 space-y-3 hover:bg-beet-surface/50 transition-colors",
-                                            {
-                                                let (badge_cls, status_text) = import_job_badge(&job.state, t);
-                                                let is_resolving = resolving_job().is_some();
-                                                let jid_skip = job.job_id.clone();
-                                                let jid_retry = job.job_id.clone();
-                                                let jid_dismiss = job.job_id.clone();
-                                                let kept = DiscardTarget {
-                                                    item: job.job_id.clone(),
-                                                    title: job.title.clone(),
-                                                };
-                                                let can_retry = matches!(job.state.as_str(), "failed" | "cancelled");
-                                                let summary = rsx! {
-                                                    div { class: if job.state == "needs_decision" {
-                                                        "flex flex-wrap items-start sm:items-center gap-2"
-                                                    } else {
-                                                        "flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
-                                                    },
-                                                        div { class: if job.state == "needs_decision" {
-                                                            "min-w-0 flex-1 basis-40 space-y-1"
-                                                        } else {
-                                                            "min-w-0 flex-1 space-y-1"
-                                                        },
-                                                            p { class: "text-[15px] font-medium leading-[1.45] text-beet-text-primary truncate",
-                                                                "{job.title}"
-                                                            }
-                                                            if !job.artist.is_empty() {
-                                                                p { class: "text-[13px] leading-[1.4] text-beet-text-secondary truncate",
-                                                                    "{job.artist}"
-                                                                }
-                                                            }
-                                                            if let Some(ref err) = job.error {
-                                                                p { class: if job.state == "needs_decision" {
-                                                                    "text-[13px] leading-[1.4] text-beet-gold break-words"
-                                                                } else {
-                                                                    "text-[13px] leading-[1.4] text-beet-crimson-text break-words"
-                                                                },
-                                                                    "{err}"
-                                                                }
-                                                            }
-                                                        }
-                                                        div { class: "flex items-center gap-2 shrink-0",
-                                                            if can_retry {
-                                                                button {
-                                                                    r#type: "button",
-                                                                    disabled: is_resolving,
-                                                                    class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high hover:bg-beet-leaf-surface border border-beet-border-default hover:border-beet-leaf-solid/35 text-[13px] font-medium text-beet-text-primary hover:text-beet-leaf-text cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors",
-                                                                    onclick: move |_| {
-                                                                        if resolving_job.peek().is_some() {
-                                                                            return;
-                                                                        }
-                                                                        let jid = jid_retry.clone();
-                                                                        resolving_job.set(Some(jid.clone()));
-                                                                        spawn(async move {
-                                                                            match auth.call(api::retry_import_job(jid)).await {
-                                                                                Ok(()) => {
-                                                                                    load_import_jobs.restart();
-                                                                                    studio.show_toast(t.activity_job_retry_queued());
-                                                                                }
-                                                                                Err(e) => {
-                                                                                    studio.show_toast(t.activity_retry_failed(friendly_error(&e)));
-                                                                                }
-                                                                            }
-                                                                            resolving_job.set(None);
-                                                                        });
-                                                                    },
-                                                                    IconRefreshCw { size: 14 }
-                                                                    span { "{t.modal_retry()}" }
-                                                                }
-                                                            }
-                                                            if job.state == "failed" {
-                                                                button {
-                                                                    r#type: "button",
-                                                                    disabled: is_resolving,
-                                                                    class: "inline-flex items-center justify-center w-11 h-11 rounded-[8px] text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors",
-                                                                    title: "{t.downloads_dismiss()}",
-                                                                    aria_label: "{t.downloads_dismiss()}",
-                                                                    onclick: move |_| {
-                                                                        let job_id = jid_dismiss.clone();
-                                                                        spawn(async move {
-                                                                            if let Err(e) = auth.call(api::dismiss_import_job(job_id)).await {
-                                                                                studio.show_toast(t.activity_err_update_job(friendly_error(&e)));
-                                                                            }
-                                                                            load_import_jobs.restart();
-                                                                        });
-                                                                    },
-                                                                    IconX { size: 16 }
-                                                                }
-                                                            }
-                                                            span { class: "px-2.5 py-1 rounded-full border tabular-nums-mono text-[11px] font-semibold tracking-[0.02em] leading-[1.2] shrink-0 {badge_cls}",
-                                                                "{status_text}"
-                                                            }
-                                                        }
-                                                    }
-                                                };
-                                                let details = rsx! {
-                                                    JobDiagnosticsPanel {
-                                                        job_id: job.job_id.clone(),
-                                                        failed: job.state == "failed",
-                                                    }
-                                                };
-                                                rsx! {
-                                                    if job.state == "needs_decision" {
-                                                        ImportActions {
-                                                            item: job.job_id.clone(),
-                                                            summary: Some(summary.clone()),
-                                                            details: Some(details.clone()),
-                                                            on_load_choices: load_matches,
-                                                            on_import: import_track,
-                                                            on_discard: move |()| reviewing_discard.set(Some(kept.clone())),
-                                                        }
-                                                    } else {
-                                                        {summary}
-                                                    }
-                                                    if job.state == "needs_source_choice" {
-                                                        div { class: "pt-3 border-t border-beet-border-subtle space-y-2",
-                                                            p { class: "text-[13px] text-beet-text-secondary",
-                                                                "{t.activity_select_source_or_skip()}"
-                                                            }
-                                                            div { class: "flex flex-wrap items-center gap-2",
-                                                                for cand in job.candidates.iter() {
-                                                                    {
-                                                                        let jid = job.job_id.clone();
-                                                                        let idx = cand.candidate_index;
-                                                                        rsx! {
-                                                                            button {
-                                                                                key: "imp-cand-{job.job_id}-{idx}",
-                                                                                r#type: "button",
-                                                                                disabled: is_resolving,
-                                                                                title: "{cand.label}",
-                                                                                class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high hover:bg-beet-accent-surface border border-beet-border-default hover:border-beet-accent/40 text-[13px] text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
-                                                                                onclick: move |_| resolve_import_job.call((jid.clone(), Some(idx))),
-                                                                                span { class: "font-medium truncate max-w-[160px]", "{cand.source}" }
-                                                                                span { class: "tabular-nums-mono text-[12px] text-beet-text-secondary", "{cand.quality}" }
-                                                                                if cand.is_lossy {
-                                                                                    span { class: "px-2 py-0.5 rounded-full bg-beet-gold-surface text-beet-gold tabular-nums-mono text-[11px] font-semibold",
-                                                                                        "{t.activity_lossy_badge()}"
-                                                                                    }
-                                                                                }
-                                                                            }
-                                                                        }
-                                                                    }
-                                                                }
-                                                                button {
-                                                                    r#type: "button",
-                                                                    disabled: is_resolving,
-                                                                    class: "inline-flex items-center h-9 px-3 rounded-[8px] bg-beet-surface hover:bg-beet-crimson-surface border border-beet-border-subtle hover:border-beet-crimson-text/30 text-[13px] font-medium text-beet-text-secondary hover:text-beet-crimson-text transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
-                                                                    onclick: move |_| resolve_import_job.call((jid_skip.clone(), None)),
-                                                                    "{t.activity_skip()}"
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-
-                                                    if job.state != "needs_decision" {
-                                                        {details}
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
+                                TransferList {
+                                    rows: import_job_list.iter().map(|job| import_job_row(t, job)).collect::<Vec<_>>(),
+                                    handlers: ListHandlers {
+                                        on_action: on_import_action,
+                                        stop: None,
+                                        load_choices: load_matches,
+                                        import: import_track,
+                                        matches: None,
+                                        sources: Some(import_sources),
+                                    },
+                                    on_clear: clear_import_history,
+                                    clearing: clearing_imports(),
+                                    nested: true,
                                 }
                             }
                         }
@@ -2420,11 +2299,17 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                     upsert_library_batch(&mut library_batches.write(), batch);
                 },
             }
-            if let Some(target) = reviewing_discard() {
-                DiscardReview {
-                    target,
-                    requests: discard_requests,
-                    on_close: move |_| reviewing_discard.set(None),
+            if let Some(job) = import_details()
+                .and_then(|id| import_job_list.iter().find(|job| job.job_id == id))
+            {
+                DetailsDialog {
+                    details: RowDetails {
+                        title: job.title.clone(),
+                        results: job.error.clone().into_iter().collect(),
+                        job_id: Some(job.job_id.clone()),
+                        ..RowDetails::default()
+                    },
+                    on_close: move |_| import_details.set(None),
                 }
             }
         }
@@ -2595,6 +2480,74 @@ mod tests {
                 count: 9,
                 tone: TabBadgeTone::Attention,
             })
+        );
+    }
+
+    #[test]
+    fn a_playlist_import_is_one_row_of_the_shared_list() {
+        use shared::playlist_import::HISTORY_STATES;
+        use ListSection as Section;
+        use TransferAction::*;
+
+        let t = Translator(soulbeet_i18n::Locale::En);
+        let row = |state: &str| {
+            let mut job = sample_import_job("j1", state);
+            job.error = Some("Nobody shares this song.".into());
+            import_job_row(t, &job)
+        };
+        for (state, section, main, menu) in [
+            (
+                "needs_source_choice",
+                Section::NeedsSource,
+                Some(PickSource),
+                vec![Details],
+            ),
+            (
+                "needs_decision",
+                Section::NeedsMatch,
+                Some(ChooseMatch),
+                vec![MatchAgain, CurrentTags, Details],
+            ),
+            (
+                "failed",
+                Section::Failed,
+                Some(TryAgain),
+                vec![Details, RemoveFromList],
+            ),
+            (
+                "cancelled",
+                Section::Completed,
+                None,
+                vec![TryAgain, Details],
+            ),
+            ("done", Section::Completed, None, vec![]),
+        ] {
+            let row = row(state);
+            assert_eq!(
+                (row.section, row.main, row.menu),
+                (section, main, menu),
+                "{state}"
+            );
+        }
+        // "Clear history" takes exactly what is listed as over.
+        for state in HISTORY_STATES {
+            assert_eq!(row(state).section, Section::Completed, "{state}");
+        }
+        for (state, note) in [
+            ("queued", "Queued"),
+            ("searching", "Searching"),
+            ("downloading", "Downloading"),
+            ("importing", "Adding to library"),
+            ("indexing", "Adding to library"),
+        ] {
+            let row = row(state);
+            assert_eq!(row.section, Section::InProgress, "{state}");
+            assert_eq!(row.note.as_deref(), Some(note));
+            assert_eq!(row.end, RowEnd::Working);
+        }
+        assert_eq!(
+            row("failed").note.as_deref(),
+            Some("Nobody shares this song.")
         );
     }
 

@@ -203,7 +203,7 @@ test('cancelling a Direct Connect download removes its bundle and keeps the fini
 
   const item = await revealTransferRow(page, stalledPath, 30_000);
   await item.hover();
-  await item.getByTitle('Cancel download').click();
+  await item.getByRole('button', { name: /^Cancel download/ }).click();
   await expect(item.getByText('Cancelled', { exact: true })).toBeVisible({ timeout: 30_000 });
 
   await expect

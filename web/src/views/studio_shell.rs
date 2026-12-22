@@ -8,9 +8,9 @@ use shared::recommendation::ContextualMixKind;
 use shared::system::NavidromeStatus;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 use ui::{
-    format_mix_title, friendly_error, use_is_overlay_viewport, use_player, AcquireStageBadge,
-    AcquireTransferRow, AddToPlaylistModal, AlbumDeleteGuardModal, CommandPalette,
-    CreateEditPlaylistModal, Downloads, DrawerTab, IconDownload, IconLoader, Modal,
+    format_mix_title, friendly_error, use_is_overlay_viewport, use_player, AcquireStage,
+    AcquireStageBadge, AcquireTransferRow, AddToPlaylistModal, AlbumDeleteGuardModal,
+    CommandPalette, CreateEditPlaylistModal, Downloads, DrawerTab, IconDownload, IconLoader, Modal,
     MultiListenerGuardModal, PaletteCategory, PaletteCommand, SearchPrefill, SearchReset,
     ShareModal, ShortcutsModal, SidebarPlaylistItem, StatusAction, StatusBanner, StudioMobileNav,
     StudioNavSection, StudioPlayerBar, StudioRightDrawer, StudioSidebar, StudioTopBar,
@@ -37,73 +37,37 @@ fn active_translator() -> Translator {
         .unwrap_or(Translator(Locale::En))
 }
 
-/// Converts tracked `AcquireTrackState` entries into localized unified `AcquireTransferRow` cards
-/// shared between the Top-Bar Transfers Drawer and `Activity > Transfers`.
-pub(crate) fn build_acquire_transfer_rows_localized(
+/// The Instant Play requests as rows of the Transfers list, for the drawer and Activity alike.
+pub(crate) fn acquire_transfer_rows(
     states: &std::collections::HashMap<String, AcquireTrackState>,
     t: Translator,
 ) -> Vec<AcquireTransferRow> {
-    states
-        .iter()
-        .map(|(key, item)| {
-            let (stage_label, needs_attention, is_failed, status_detail) = match &item.badge {
-                AcquireStageBadge::Acquiring { label } => (
-                    t.downloads_state_downloading().to_string(),
-                    false,
-                    false,
-                    label
-                        .clone()
-                        .filter(|l| !l.trim().is_empty())
-                        .or_else(|| Some(t.library_acquire_downloading_body().to_string())),
-                ),
-                AcquireStageBadge::Importing => (
-                    t.downloads_state_organizing().to_string(),
-                    false,
-                    false,
-                    Some(t.library_acquire_organizing_body().to_string()),
-                ),
-                AcquireStageBadge::Indexing => (
-                    t.downloads_adding_to_library().to_string(),
-                    false,
-                    false,
-                    Some(t.library_acquire_indexing_body().to_string()),
-                ),
-                AcquireStageBadge::NeedsManualChoice { .. } => (
-                    t.share_capture_choose_version().to_string(),
-                    true,
-                    false,
-                    Some(t.library_acquire_choose_body().to_string()),
-                ),
-                AcquireStageBadge::Failed { message } => (
-                    t.downloads_state_failed().to_string(),
-                    false,
-                    true,
-                    message
-                        .clone()
-                        .filter(|m| !m.trim().is_empty())
-                        .or_else(|| Some(t.library_acquire_failed_body().to_string())),
-                ),
-            };
-            AcquireTransferRow {
-                key: key.clone(),
-                title: item.request.title.clone(),
-                artist: item.request.artist.clone(),
-                stage_label,
-                needs_attention,
-                is_failed,
-                can_pick_source: item.manual_choice.is_some(),
-                status_detail,
-            }
+    let spoken = |text: &Option<String>| text.clone().filter(|text| !text.trim().is_empty());
+    let mut rows: Vec<AcquireTransferRow> = (states.iter())
+        .map(|(key, item)| AcquireTransferRow {
+            key: key.clone(),
+            title: item.request.title.clone(),
+            artist: item.request.artist.clone(),
+            stage: match &item.badge {
+                AcquireStageBadge::Acquiring { .. } => AcquireStage::Downloading,
+                AcquireStageBadge::Importing | AcquireStageBadge::Indexing => AcquireStage::Adding,
+                AcquireStageBadge::NeedsManualChoice { .. } => AcquireStage::NeedsSource,
+                AcquireStageBadge::Failed { message } => AcquireStage::Failed {
+                    reason: spoken(message)
+                        .unwrap_or_else(|| t.library_acquire_failed_body().to_string()),
+                    can_pick_source: item.manual_choice.is_some(),
+                },
+            },
+            service: match &item.badge {
+                AcquireStageBadge::Acquiring { label } => spoken(label),
+                _ => None,
+            },
+            job_id: item.job_id.clone(),
         })
-        .collect()
-}
-
-/// Converts tracked `AcquireTrackState` entries into unified `AcquireTransferRow` cards
-/// shared between the Top-Bar Transfers Drawer and `Activity > Transfers`.
-pub(crate) fn build_acquire_transfer_rows(
-    states: &std::collections::HashMap<String, AcquireTrackState>,
-) -> Vec<AcquireTransferRow> {
-    build_acquire_transfer_rows_localized(states, active_translator())
+        .collect();
+    // The map has no order, and rows must not trade places while they are read.
+    rows.sort_by(|a, b| (&a.title, &a.key).cmp(&(&b.title, &b.key)));
+    rows
 }
 
 /// In-app navigation stack provided by `StudioShellContent` so detail views can use
@@ -367,8 +331,7 @@ fn StudioShellContent() -> Element {
     let offline_only = player.offline_only();
     let active_transfers = studio.active_transfers_count();
     let needs_attention = studio.needs_attention_count();
-    let acquire_transfer_rows =
-        build_acquire_transfer_rows_localized(&studio.acquire_states.read(), t);
+    let acquire_items = acquire_transfer_rows(&studio.acquire_states.read(), t);
     let acquiring_in_flight = studio.has_active_acquisitions();
 
     let overlaid_mixes = {
@@ -1015,7 +978,7 @@ fn StudioShellContent() -> Element {
                 is_open: studio.downloads_drawer_open,
                 downloads: studio.downloads,
                 return_focus_to: studio.downloads_toggle_ref,
-                acquire_items: acquire_transfer_rows,
+                acquire_items,
                 on_pick_acquire_source: Some(EventHandler::new(move |key: String| {
                     studio.open_acquire_picker(&key);
                 })),
@@ -2075,7 +2038,6 @@ mod tests {
             job_id: None,
             request: None,
             index: None,
-            cleared: false,
         }
     }
 
@@ -2130,7 +2092,7 @@ mod tests {
         })
         .collect();
 
-        let dl_count = ui::downloads_needs_attention_count(&downloads);
+        let dl_count = shared::transfers::attention_count(downloads.values());
         let extra_count = crate::web_player::count_acquire_needs_attention(acquires.values());
         let shell_count = count_needs_attention(&downloads, &acquires);
 

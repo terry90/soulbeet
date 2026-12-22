@@ -5,10 +5,10 @@
 import { expect, test } from '@playwright/test';
 import {
   downloadTrackRow,
+  expectInLibrary,
   freshSession,
   openDownloadsPanel,
   performSearch,
-  transferRow,
 } from '../helpers/app.js';
 import {
   expectFileAppears,
@@ -31,14 +31,12 @@ test('downloads and imports a single track', async ({ context, page }) => {
   await downloadTrackRow(row);
 
   await openDownloadsPanel(page);
-  const item = transferRow(
+  // The row goes through the pipeline and ends in the library.
+  await expectInLibrary(
     page,
     'Music\\FLAC\\Static Harbor\\Glass Atlas\\01 - Northern Line.flac',
+    180_000,
   );
-  await expect(item).toBeVisible({ timeout: 60_000 });
-
-  // Badge walks the pipeline and ends at In Library (imported into the library).
-  await expect(item.getByText('In Library', { exact: true })).toBeVisible({ timeout: 120_000 });
 
   const imported = importedTrackPath(
     folder.name,

@@ -231,18 +231,134 @@
       "Navidrome"
     ]
   },
-  "downloads.clear_history_n": {
+  "downloads.clear_history": {
     "slot": "android_button",
-    "max_chars": 32,
+    "max_chars": 28,
     "context": "Takes finished songs off the transfers list. Music stays in the library",
+    "android": "app"
+  },
+  "downloads.needs_match_hint": {
+    "context": "Under the heading of music that waits for its listener to pick a release",
+    "android": "app"
+  },
+  "downloads.choose_match": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Opens the releases to choose from",
+    "android": "app"
+  },
+  "downloads.finding_matches": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "In place of Choose match while the releases load",
+    "android": "app"
+  },
+  "downloads.hide_matches": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Closes the releases to choose from",
+    "android": "app"
+  },
+  "downloads.current_tags": {
+    "slot": "android_menu_item",
+    "max_chars": 40,
+    "context": "Adds the files to the library with the tags they have",
+    "android": "app"
+  },
+  "downloads.current_tags_hint": {
+    "context": "Under Import with current tags",
+    "android": "app"
+  },
+  "downloads.discard_files_hint": {
+    "context": "Under Discard downloaded files",
+    "android": "app"
+  },
+  "downloads.already_in": {
+    "context": "Songs of an album",
+    "android": "app"
+  },
+  "downloads.downloading_pct": {
+    "android": "app"
+  },
+  "downloads.percent": {
+    "context": "How much of a song is downloaded",
+    "android": "app"
+  },
+  "downloads.problem_source_offline": {
+    "android": "app"
+  },
+  "downloads.problem_source_refused": {
+    "android": "app"
+  },
+  "downloads.problem_too_long": {
+    "android": "app"
+  },
+  "downloads.problem_bad_file": {
+    "android": "app"
+  },
+  "downloads.problem_disk_full": {
+    "android": "app"
+  },
+  "downloads.problem_download_failed": {
+    "android": "app"
+  },
+  "downloads.problem_not_added": {
+    "android": "app"
+  },
+  "downloads.problem_not_listed": {
+    "android": "app"
+  },
+  "downloads.problem_added_with_problem": {
+    "android": "app"
+  },
+  "downloads.problem_already_owned": {
+    "android": "app"
+  },
+  "downloads.state_needs_match": {
+    "context": "Downloaded music that waits for its listener to pick a release",
+    "android": "app"
+  },
+  "downloads.state_in_progress": {
+    "context": "Heading over the songs on their way",
+    "android": "app"
+  },
+  "downloads.state_in_library": {
+    "context": "The library lists the song",
+    "android": "app"
+  },
+  "downloads.state_queued": {
+    "android": "app"
+  },
+  "downloads.queued_pos": {
+    "android": "app"
+  },
+  "downloads.queued_pos_source": {
+    "android": "app"
+  },
+  "downloads.queued_at_source": {
+    "android": "app"
+  },
+  "downloads.state_waiting": {
+    "android": "app"
+  },
+  "downloads.state_waiting_ahead": {
+    "android": "app"
+  },
+  "downloads.adding_to_library": {
+    "android": "app"
+  },
+  "downloads.batch_cancelled": {
+    "context": "Songs of an album",
+    "android": "app"
+  },
+  "downloads.cancel_download": {
+    "android": "app"
+  },
+  "downloads.cancel_album": {
     "android": "app"
   },
   "downloads.clear_history_hint": {
     "context": "Beside Clear history",
-    "android": "app"
-  },
-  "downloads.songs_done_of": {
-    "context": "Finished songs of an album that still has others to finish",
     "android": "app"
   },
   "downloads.dismiss": {
@@ -259,10 +375,6 @@
     "android": "app"
   },
   "downloads.state_cancelled": {
-    "android": "app"
-  },
-  "downloads.in_library_lower": {
-    "context": "The library lists the song",
     "android": "app"
   },
   "downloads.discard_files": {

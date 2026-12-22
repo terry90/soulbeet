@@ -714,7 +714,7 @@ impl WebStudioContext {
     /// action (`ImportSkipped` excluding `AlreadyInLibrary`, `Failed`, `NeedsManualChoice`,
     /// or failed Acquire & Play requests).
     pub fn needs_attention_count(&self) -> usize {
-        let dl_count = ui::downloads_needs_attention_count(&self.downloads.read());
+        let dl_count = shared::transfers::attention_count(self.downloads.read().values());
         dl_count + self.acquire_needs_attention_count()
     }
 

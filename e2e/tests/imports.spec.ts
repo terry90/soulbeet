@@ -11,13 +11,17 @@ import type { BrowserContext, Locator, Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 import { basename } from 'node:path';
 import {
+  detail,
   disableBackgroundDownloads,
+  downloadsPanel,
   downloadTrackRow,
-  expectTransferState,
+  expectInLibrary,
   freshSession,
   loginViaApi,
   openDownloadsPanel,
+  openRowDetails,
   performSearch,
+  pickRowAction,
   transferRow,
   uniqueUser,
 } from '../helpers/app.js';
@@ -83,13 +87,9 @@ function trackRow(page: Page, title: string) {
     .first();
 }
 
-function drawer(page: Page) {
-  return page.getByTestId('downloads-drawer-panel');
-}
-
 async function expectAllInLibrary(page: Page, release: FixtureRelease, folderName: string) {
   for (const share of sharesOf(release)) {
-    await expectTransferState(page, share.remotePath, 'In Library', 180_000);
+    await expectInLibrary(page, share.remotePath, 180_000);
   }
   for (const track of release.tracks) {
     await expectFileAppears(
@@ -108,7 +108,7 @@ async function expectAllInLibrary(page: Page, release: FixtureRelease, folderNam
 
 /**
  * Downloads the single's track with MusicBrainz weak for beets and waits for
- * its row to end Needs Match with "No close match". MusicBrainz stays weak, so a
+ * its row to need a match, with "No close match" as the reason. MusicBrainz stays weak, so a
  * later import can only go through by the choice the test makes.
  */
 async function skippedRow(
@@ -125,22 +125,40 @@ async function skippedRow(
   await openDownloadsPanel(page);
 
   const [share] = sharesOf(release);
-  const row = transferRow(page, share!.remotePath);
-  await expect(row.getByText('Needs Match', { exact: true })).toBeVisible({ timeout: 120_000 });
-  await expect(row.getByText(/^No close match/)).toBeVisible();
-  return { folder, row };
+  const waiting = transferRow(page, share!.remotePath, 'needs-match');
+  await expect(waiting).toBeVisible({ timeout: 120_000 });
+  const details = await openRowDetails(waiting);
+  await expect(detail(details, /^No close match/)).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(details).toHaveCount(0);
+  return { folder, row: transferRow(page, share!.remotePath) };
 }
 
-const moreActions = (row: Locator) => row.getByRole('button', { name: 'More actions', exact: true });
+/** The copies of the release's first song in the downloads, which every account shares. */
+function downloadedCopies(release: FixtureRelease): string[] {
+  return listFilesRecursive(downloadsDirOnHost)
+    .filter((path) => basename(path).includes(release.tracks[0]!.title))
+    .sort();
+}
+
+const moreActions = (row: Locator) => row.getByRole('button', { name: /^Actions for / });
+const inLibrary = (row: Locator) => row.getByText('In library', { exact: true });
 const suggestions = (row: Locator) => row.getByRole('radiogroup', { name: 'Suggested matches' });
 
 async function expectImportActions(row: Locator, offered: boolean) {
   const count = offered ? 1 : 0;
-  await expect(row.getByRole('button', { name: /^(Show|Hide) matches/ })).toHaveCount(count);
+  await expect(row.getByRole('button', { name: /^(Choose match|Hide matches)$/ })).toHaveCount(count);
   await expect(moreActions(row)).toHaveCount(count);
-  for (const name of ['Retry import', 'Import as-is', 'Discard downloaded files…']) {
-    await expect(row.getByRole('button', { name, exact: true })).toHaveCount(0);
-  }
+  if (!offered) return;
+  await moreActions(row).click();
+  await expect(row.getByRole('menuitem')).toHaveText([
+    /^Try matching again/,
+    /^Import with current tags/,
+    'Details',
+    /^Discard downloaded files…/,
+  ]);
+  await row.page().keyboard.press('Escape');
+  await expect(row.getByRole('menuitem')).toHaveCount(0);
 }
 
 /** The paths beets asked MusicBrainz for after the first `from`. */
@@ -148,7 +166,7 @@ async function mbPathsSince(from: number): Promise<string[]> {
   return (await mbRequests()).slice(from);
 }
 
-test('every row of an album batch ends at In Library', async ({ context, page }) => {
+test('every song of an album ends in the library', async ({ context, page }) => {
   const { folder } = await freshSession(context, page, 'imports-album');
 
   await performSearch(page, copperSeason.title, 'ALBUM');
@@ -158,7 +176,7 @@ test('every row of an album batch ends at In Library', async ({ context, page })
   await expectAllInLibrary(page, copperSeason, folder.name);
 });
 
-test('two albums to one library show Waiting then In Library', async ({ context, page }) => {
+test('two albums to one library wait for each other and end in it', async ({ context, page }) => {
   // Every beets lookup takes 6 s (under beets' 10 s HTTP timeout, so each 2-call
   // album import holds the library for ~12 s). Searching the shared artist lets
   // us start both album downloads back-to-back so the second queues behind the
@@ -171,10 +189,10 @@ test('two albums to one library show Waiting then In Library', async ({ context,
   await downloadButton(page, saltRoads.title).click();
   await openDownloadsPanel(page);
 
-  const waiting = drawer(page)
-    .locator('[data-testid="download-album-card"], div.group')
-    .filter({ hasText: 'Waiting for library (1 ahead)' })
-    .filter({ has: page.getByText('Waiting', { exact: true }) });
+  const waiting = downloadsPanel(page)
+    .getByTestId('transfers-in-progress')
+    .getByTestId('transfer-row')
+    .filter({ hasText: 'Waiting for library (1 ahead)' });
   await expect(waiting.first()).toBeVisible({ timeout: 120_000 });
 
   await expectAllInLibrary(page, ferryLights, folder.name);
@@ -224,21 +242,21 @@ test('a skipped row shows the reason, the kept folder and the beets output', asy
   page,
 }) => {
   const { folder, row } = await skippedRow(context, page, vesperBells, 'imports-skip');
-  // Kept folder path and raw importer output live behind the Technical details disclosure.
   await moreActions(row).focus();
   await page.keyboard.press('Enter');
   await expect(moreActions(row)).toHaveAttribute('aria-expanded', 'true');
   await page.keyboard.press('Escape');
   await expect(moreActions(row)).toHaveAttribute('aria-expanded', 'false');
   await expect(moreActions(row)).toBeFocused();
-  await moreActions(row).click();
-  await row.locator('summary', { hasText: 'Technical details' }).click();
+  const details = await openRowDetails(row);
   // A track search names its batch folder after the track.
-  await expect(row.getByText(/^Kept in .*Vesper Bells \[[0-9a-z]{8}\]/)).toBeVisible();
-  await expect(row.locator('pre')).not.toBeEmpty();
+  await expect(detail(details, /Vesper Bells \[[0-9a-z]{8}\]/)).toBeVisible();
+  await expect(details.locator('pre')).not.toBeEmpty();
+  await details.getByRole('button', { name: 'Close' }).last().click();
+  await expect(moreActions(row)).toBeFocused();
 
   // It is no history, and an older app that clears it all the same leaves it to be retried.
-  const clearHistory = drawer(page).getByRole('button', { name: /^Clear history/ });
+  const clearHistory = downloadsPanel(page).getByRole('button', { name: 'Clear history' });
   await expect(clearHistory).toHaveCount(0);
   const [share] = sharesOf(vesperBells);
   const forget = await context.request.post('/api/downloads/forget-retries', {
@@ -247,8 +265,8 @@ test('a skipped row shows the reason, the kept folder and the beets output', asy
   expect(forget.ok()).toBeTruthy();
 
   await setMbMode('normal');
-  await row.getByRole('button', { name: 'Retry import' }).click();
-  await expect(row.getByText('In Library', { exact: true })).toBeVisible({ timeout: 120_000 });
+  await pickRowAction(row, 'Try matching again');
+  await expect(inLibrary(row)).toBeVisible({ timeout: 120_000 });
   const imported = importedTrackPath(
     folder.name,
     vesperBells.artist,
@@ -269,12 +287,11 @@ test('a skipped row imports with the match picked from what beets found', async 
   page,
 }) => {
   const { folder, row } = await skippedRow(context, page, cinderPsalm, 'imports-pick');
-  await expect(row.getByText('No close match (2 candidates)', { exact: true })).toBeVisible();
   await expectImportActions(row, true);
   await shot(row, '01-skipped-row');
 
-  await row.getByRole('button', { name: 'Show matches' }).click();
-  await expect(row.getByRole('button', { name: 'Hide matches (2)' })).toBeVisible();
+  await row.getByRole('button', { name: 'Choose match' }).click();
+  await expect(row.getByRole('button', { name: 'Hide matches' })).toBeVisible();
   await expect(suggestions(row).getByRole('radio')).toHaveCount(2);
   await expect(row.getByRole('textbox')).toHaveCount(0);
   const submit = row.getByRole('button', { name: 'Import with this match' });
@@ -310,19 +327,19 @@ test('a skipped row imports with the match picked from what beets found', async 
   // drawer's list and the page.
   await page.setViewportSize({ width: 412, height: 839 });
   await expect.poll(() => row.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
-  const list = drawer(page).locator(':scope > div.overflow-y-auto');
+  const list = downloadsPanel(page).locator(':scope > div.overflow-y-auto');
   await expect.poll(() => list.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth))
     .toBeLessThanOrEqual(0);
   const box = await row.boundingBox();
   expect(box!.x + box!.width).toBeLessThanOrEqual(412);
-  await shot(drawer(page), '03-picker-phone');
+  await shot(downloadsPanel(page), '03-picker-phone');
   await page.setViewportSize({ width: 1280, height: 720 });
 
   const asked = (await mbRequests()).length;
   await row.getByRole('button', { name: 'Import with this match' }).click();
-  await expect(row.getByText('In Library', { exact: true })).toBeVisible({ timeout: 120_000 });
+  await expect(inLibrary(row)).toBeVisible({ timeout: 120_000 });
   await expectImportActions(row, false);
   await shot(row, '04-picked-row');
 
@@ -335,18 +352,17 @@ test('a skipped row imports with the match picked from what beets found', async 
   expect(await mbPathsSince(asked)).toEqual([`/ws/2/recording/${picked.mbid}`]);
 });
 
-test('a skipped row imports as-is with its own tags, without asking MusicBrainz', async ({
+test('a skipped row imports with its current tags, without asking MusicBrainz', async ({
   context,
   page,
 }) => {
+  const others = downloadedCopies(ashLullaby);
   const { folder, row } = await skippedRow(context, page, ashLullaby, 'imports-asis');
   const track = ashLullaby.tracks[0]!;
 
   const asked = (await mbRequests()).length;
-  await moreActions(row).click();
-  await row.getByRole('button', { name: 'Import as-is' }).click();
-  await expect(row.getByText('In Library', { exact: true })).toBeVisible({ timeout: 120_000 });
-  await expect(row.getByText('Imported as-is (untagged)', { exact: true })).toBeVisible();
+  await pickRowAction(row, 'Import with current tags');
+  await expect(inLibrary(row)).toBeVisible({ timeout: 120_000 });
   await expectImportActions(row, false);
   await shot(row, '05-as-is-row');
 
@@ -357,10 +373,7 @@ test('a skipped row imports as-is with its own tags, without asking MusicBrainz'
   expect(libraryItems(folder.name)).toEqual([{ title: track.title, mbTrackId: '' }]);
   expect(await mbPathsSince(asked)).toEqual([]);
   // beets moved the file in, so nothing of it is left in the downloads.
-  const left = listFilesRecursive(downloadsDirOnHost).filter((path) =>
-    basename(path).includes(track.title),
-  );
-  expect(left).toEqual([]);
+  expect(downloadedCopies(ashLullaby)).toEqual(others);
 });
 
 test('a typed MusicBrainz recording link imports with it, and a release link is refused', async ({
@@ -368,7 +381,7 @@ test('a typed MusicBrainz recording link imports with it, and a release link is 
   page,
 }) => {
   const { folder, row } = await skippedRow(context, page, thimbleHymn, 'imports-link');
-  await row.getByRole('button', { name: 'Show matches' }).click();
+  await row.getByRole('button', { name: 'Choose match' }).click();
   // beets did not find the recording the link names.
   const linked = bellwether.tracks[0]!;
   const linkedTitle = weakTitle(linked.title);
@@ -381,23 +394,49 @@ test('a typed MusicBrainz recording link imports with it, and a release link is 
   const asked = (await mbRequests()).length;
   await field.fill(`https://musicbrainz.org/release/${thimbleHymn.releaseMbid}`);
   await importButton.click();
-  // The refusal shows in the picker, and the skip reason stays.
+  // The refusal shows on the row, which still needs a match.
   await expect(row.getByRole('status')).toHaveText(
     'Track imports need a MusicBrainz recording, not a release',
   );
-  await expect(row.getByText(/^No close match/)).toBeVisible();
-  await expect(row.getByText('Needs Match', { exact: true })).toBeVisible();
+  await expect(row.getByRole('button', { name: 'Hide matches' })).toBeVisible();
   expect(await mbPathsSince(asked)).toEqual([]);
 
   // The refusal leaves the picker as it was, to correct the link.
   await field.fill(`https://musicbrainz.org/recording/${linked.mbid}`);
   await importButton.click();
-  await expect(row.getByText('In Library', { exact: true })).toBeVisible({ timeout: 120_000 });
+  await expect(inLibrary(row)).toBeVisible({ timeout: 120_000 });
   await expectFileAppears(
     importedTrackPath(folder.name, thimbleHymn.artist, thimbleHymn.title, linkedTitle, 'flac'),
     30_000,
   );
   expect(libraryItems(folder.name)).toEqual([{ title: linkedTitle, mbTrackId: linked.mbid }]);
+});
+
+test('discarding a skipped download deletes the files it lists, once confirmed', async ({
+  context,
+  page,
+}) => {
+  const others = downloadedCopies(ashLullaby);
+  const { row } = await skippedRow(context, page, ashLullaby, 'imports-discard');
+  const withKept = downloadedCopies(ashLullaby);
+  const kept = withKept.filter((path) => !others.includes(path)).map((path) => basename(path));
+  expect(kept).toHaveLength(1);
+
+  await pickRowAction(row, 'Discard downloaded files…');
+  const review = page.getByRole('dialog', { name: 'Delete' });
+  await expect(review.getByRole('listitem')).toHaveText(kept);
+  await expect(review.getByRole('button', { name: 'Keep files' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(review).toHaveCount(0);
+  await expect(moreActions(row)).toBeFocused();
+  expect(downloadedCopies(ashLullaby)).toEqual(withKept);
+
+  await pickRowAction(row, 'Discard downloaded files…');
+  await review.getByRole('button', { name: 'Delete 1 file' }).click();
+  await expect(review).toHaveCount(0);
+  await expect(row).toHaveCount(0);
+  // The copies kept for other accounts stay.
+  expect(downloadedCopies(ashLullaby)).toEqual(others);
 });
 
 test('playlist decisions use the kept download even without the Transfers socket', async ({
@@ -436,67 +475,45 @@ test('playlist decisions use the kept download even without the Transfers socket
   // Earlier transfer failures can require a source choice across accounts, even after resetStubs.
   for (const { title } of tracks) {
     const row = importRow(title);
-    const source = row.getByRole('button', { name: 'collector_01 FLAC', exact: true });
-    const decision = row.getByText('Needs decision', { exact: true });
-    await expect(source.or(decision)).toBeVisible({ timeout: 120_000 });
-    if (await source.isVisible()) await source.click();
+    const pickSource = row.getByRole('button', { name: 'Pick source' });
+    const chooseMatch = row.getByRole('button', { name: 'Choose match' });
+    await expect(pickSource.or(chooseMatch)).toBeVisible({ timeout: 120_000 });
+    if (await pickSource.isVisible()) {
+      await pickSource.click();
+      await row.getByRole('button', { name: 'collector_01 FLAC', exact: true }).click();
+    }
   }
-  await expect(imports.getByText('Needs decision', { exact: true })).toHaveCount(2, { timeout: 120_000 });
-  await expect(imports.getByRole('button', { name: 'Show matches', exact: true })).toHaveCount(2);
-  await expect(imports.getByRole('button', { name: 'Import as-is', exact: true })).toHaveCount(0);
+  const undecided = imports.getByTestId('transfers-needs-match').getByTestId('transfer-row');
+  await expect(undecided).toHaveCount(2, { timeout: 120_000 });
+  await expect(imports.getByRole('button', { name: 'Choose match' })).toHaveCount(2);
   expect(choices).toEqual([]);
   const jobs: { title: string; job_id: string }[] =
     await (await context.request.get('/api/playlists/import/jobs')).json();
-  // Dismissing the first row moves the open picker to the top of the list.
   expect(jobs).toHaveLength(2);
-  const first = jobs[0]!;
-  const second = jobs[1]!;
-  const pick = importRow(second.title);
-  const skip = importRow(first.title);
-  const release = second.title === cinderPsalm.title ? cinderPsalm : ashLullaby;
+  const [left, picked] = jobs;
+  const pick = importRow(picked!.title);
+  const release = picked!.title === cinderPsalm.title ? cinderPsalm : ashLullaby;
   const title = weakTitle(release.tracks[0]!.title);
-  await expect(pick.getByText('No close match', { exact: false })).toBeVisible();
-  await pick.getByRole('button', { name: 'Show matches' }).click();
+  await pick.getByRole('button', { name: 'Choose match' }).click();
   await suggestions(pick).getByText(title, { exact: true }).click();
   await expect(suggestions(pick).getByRole('radio', { name: title })).toBeChecked();
-  await moreActions(pick).click();
+  await pick.getByRole('button', { name: 'Hide matches' }).click();
   await expect(suggestions(pick)).toHaveCount(0);
+  // The files of a kept download are discarded from Transfers.
   await moreActions(pick).click();
-  await expect(suggestions(pick).getByRole('radio', { name: title })).toBeChecked();
-  expect(choices).toEqual([second.job_id]);
-  await moreActions(skip).click();
-  const discard = skip.getByRole('button', { name: 'Discard downloaded files…' });
-  await discard.focus();
+  await expect(pick.getByRole('menuitem')).toHaveText([
+    /^Try matching again/,
+    /^Import with current tags/,
+    'Details',
+  ]);
   await page.keyboard.press('Escape');
-  await expect(moreActions(skip)).toBeFocused();
-  await expect(discard).toHaveCount(0);
-  const discarded = first.title === cinderPsalm.title ? cinderPsalm : ashLullaby;
-  const keptFiles = () =>
-    listFilesRecursive(downloadsDirOnHost)
-      .map((path) => basename(path))
-      .filter((name) => name.includes(discarded.tracks[0]!.title));
-  const kept = keptFiles();
-  expect(kept).toHaveLength(1);
-  await moreActions(skip).click();
-  await discard.click();
-  const review = page.getByRole('dialog');
-  await expect(review.getByRole('listitem')).toHaveText(kept);
-  await expect(review.getByRole('button', { name: 'Keep files' })).toBeFocused();
-  await page.keyboard.press('Escape');
-  await expect(review).toHaveCount(0);
-  await expect(discard).toBeFocused();
-  expect(keptFiles()).toEqual(kept);
-  await discard.click();
-  await review.getByRole('button', { name: 'Delete 1 file' }).click();
-  await expect(skip.getByText('Dismissed')).toBeVisible();
-  await expect(discard).toHaveCount(0);
-  expect(keptFiles()).toEqual([]);
-  await expect(imports.getByRole('group').first()).toHaveAccessibleName(second.title);
+  await pick.getByRole('button', { name: 'Choose match' }).click();
   await expect(suggestions(pick).getByRole('radio', { name: title })).toBeChecked();
   await pick.getByRole('button', { name: 'Import with this match' }).click();
-  await expect(pick.getByText('Imported', { exact: true })).toBeVisible({ timeout: 90_000 });
-  expect(decisions).toEqual([second.job_id]);
-  expect(choices).toHaveLength(1);
+  await expect(inLibrary(pick)).toBeVisible({ timeout: 90_000 });
+  await expect(importRow(left!.title).getByRole('button', { name: 'Choose match' })).toBeVisible();
+  expect(decisions).toEqual([picked!.job_id]);
+  expect(new Set(choices)).toEqual(new Set([picked!.job_id]));
   await expect.poll(async () => {
     const response = await subsonicAs(user, 'getPlaylist', { id: result.playlist_id });
     const playlist = response.playlist as { entry?: { title: string }[] };
@@ -520,7 +537,9 @@ test('a lookup outage is reported as a failure, not a skip', async ({ context, p
   await openDownloadsPanel(page);
 
   const [share] = sharesOf(quietRelay);
-  const row = transferRow(page, share!.remotePath);
-  await expect(row.getByText('Failed', { exact: true })).toBeVisible({ timeout: 150_000 });
-  await expect(row.getByText(/^Lookup failed in MusicBrainz/)).toBeVisible();
+  const row = transferRow(page, share!.remotePath, 'failed');
+  await expect(row).toBeVisible({ timeout: 150_000 });
+  await expect(row.getByText('Could not be added to your library')).toBeVisible();
+  const details = await openRowDetails(row);
+  await expect(detail(details, /^Lookup failed in MusicBrainz/)).toBeVisible();
 });

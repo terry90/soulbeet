@@ -127,23 +127,24 @@ fn compact_event_detail(t: Translator, ev: &DiagnosticEvent) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
-#[component]
-pub fn JobDiagnosticsPanel(
-    job_id: String,
-    #[props(default)] failed: bool,
-    #[props(default)] class: String,
-) -> Element {
-    let t = use_i18n();
-    let mut current_job_id = use_signal(|| job_id.clone());
-    let mut open = use_signal(|| false);
+/// What the server recorded about a job, asked for only on `fetch`.
+#[derive(Clone, Copy, PartialEq)]
+struct Diagnostics {
+    loading: Signal<bool>,
+    data: Signal<Option<JobDiagnostics>>,
+    error: Signal<Option<String>>,
+    fetch: Callback<()>,
+}
+
+fn use_diagnostics(job_id: &str) -> Diagnostics {
+    let mut current_job_id = use_signal(|| job_id.to_string());
     let mut loading = use_signal(|| false);
     let mut data = use_signal(|| None::<JobDiagnostics>);
     let mut error = use_signal(|| None::<String>);
 
-    use_effect(use_reactive(&job_id, move |next_job_id| {
+    use_effect(use_reactive(&job_id.to_string(), move |next_job_id| {
         if *current_job_id.peek() != next_job_id {
             current_job_id.set(next_job_id);
-            open.set(false);
             loading.set(false);
             data.set(None);
             error.set(None);
@@ -151,7 +152,7 @@ pub fn JobDiagnosticsPanel(
     }));
 
     let auth_ctx = try_use_context::<Auth>();
-    let trigger_fetch = use_callback(move |()| {
+    let fetch = use_callback(move |()| {
         if *loading.peek() {
             return;
         }
@@ -173,19 +174,82 @@ pub fn JobDiagnosticsPanel(
             loading.set(false);
         });
     });
+    Diagnostics {
+        loading,
+        data,
+        error,
+        fetch,
+    }
+}
+
+#[component]
+fn DiagnosticsContent(
+    diagnostics: Diagnostics,
+    /// Reasons that stand above it already.
+    #[props(default)]
+    said: Vec<String>,
+) -> Element {
+    let t = use_i18n();
+    let Diagnostics {
+        loading,
+        data,
+        error,
+        ..
+    } = diagnostics;
+    rsx! {
+        if loading() && data.read().is_none() {
+            div { class: "flex items-center gap-2 text-[12px] text-beet-text-secondary tabular-nums-mono",
+                IconLoader { size: 14 }
+                span { "{t.downloads_diag_loading()}" }
+            }
+        } else if let Some(err_msg) = error() {
+            div { class: "text-[12px] text-beet-crimson-text leading-relaxed break-words",
+                "{err_msg}"
+            }
+        } else if let Some(diag) = data() {
+            DiagnosticsBody { diag, said }
+        }
+    }
+}
+
+/// The diagnostics of a job, asked for as soon as they are shown.
+#[component]
+pub(super) fn JobDiagnosticsSection(job_id: String, said: Vec<String>) -> Element {
+    let diagnostics = use_diagnostics(&job_id);
+    use_effect(move || diagnostics.fetch.call(()));
+    rsx! { DiagnosticsContent { diagnostics, said } }
+}
+
+#[component]
+pub fn JobDiagnosticsPanel(
+    job_id: String,
+    #[props(default)] failed: bool,
+    #[props(default)] class: String,
+) -> Element {
+    let t = use_i18n();
+    let mut open = use_signal(|| false);
+    let diagnostics = use_diagnostics(&job_id);
+    let Diagnostics {
+        loading,
+        data,
+        fetch,
+        ..
+    } = diagnostics;
+
+    use_effect(use_reactive(&job_id, move |_| open.set(false)));
 
     let toggle = move |evt: Event<MouseData>| {
         evt.stop_propagation();
         let next = !*open.peek();
         open.set(next);
         if next && data.read().is_none() && !*loading.peek() {
-            trigger_fetch.call(());
+            fetch.call(());
         }
     };
 
     let refresh = move |evt: Event<MouseData>| {
         evt.stop_propagation();
-        trigger_fetch.call(());
+        fetch.call(());
     };
 
     let toggle_label = if open() {
@@ -224,18 +288,7 @@ pub fn JobDiagnosticsPanel(
 
             if open() {
                 div { class: "mt-2.5 bg-beet-canvas/60 border border-beet-border-default rounded-[10px] p-3 space-y-3 text-[12px]",
-                    if loading() && data.read().is_none() {
-                        div { class: "flex items-center gap-2 text-[12px] text-beet-text-secondary tabular-nums-mono",
-                            IconLoader { size: 14 }
-                            span { "{t.downloads_diag_loading()}" }
-                        }
-                    } else if let Some(err_msg) = error() {
-                        div { class: "text-[12px] text-beet-crimson-text leading-relaxed break-words",
-                            "{err_msg}"
-                        }
-                    } else if let Some(diag) = data() {
-                        DiagnosticsBody { diag }
-                    }
+                    DiagnosticsContent { diagnostics }
                 }
             }
         }
@@ -243,13 +296,16 @@ pub fn JobDiagnosticsPanel(
 }
 
 #[component]
-fn DiagnosticsBody(diag: JobDiagnostics) -> Element {
+fn DiagnosticsBody(diag: JobDiagnostics, said: Vec<String>) -> Element {
     let t = use_i18n();
     rsx! {
         div { class: "space-y-3",
             // 1. Plain-language failure summary
             if let Some(ref failure) = diag.failure {
-                FailureSummary { failure: failure.clone() }
+                FailureSummary {
+                    failure: failure.clone(),
+                    is_said: said.contains(&failure.message),
+                }
             }
 
             // 2. Tried sources / attempts
@@ -281,7 +337,7 @@ fn DiagnosticsBody(diag: JobDiagnostics) -> Element {
 }
 
 #[component]
-fn FailureSummary(failure: Failure) -> Element {
+fn FailureSummary(failure: Failure, is_said: bool) -> Element {
     let t = use_i18n();
     let stage = stage_label(t, failure.stage);
     let advice = retry_advice_label(t, failure.retry);
@@ -298,8 +354,10 @@ fn FailureSummary(failure: Failure) -> Element {
                     "· {advice}"
                 }
             }
-            p { class: "text-[12px] text-beet-crimson-text leading-relaxed break-words",
-                "{failure.message}"
+            if !is_said {
+                p { class: "text-[12px] text-beet-crimson-text leading-relaxed break-words",
+                    "{failure.message}"
+                }
             }
             if let Some(ref action) = failure.user_action {
                 p { class: "text-[12px] text-beet-gold leading-relaxed",
@@ -529,7 +587,7 @@ mod tests {
             timeline: vec![],
         };
         let mut empty_dom = VirtualDom::new_with_props(
-            |diag: JobDiagnostics| rsx! { DiagnosticsBody { diag } },
+            |diag: JobDiagnostics| rsx! { DiagnosticsBody { diag, said: vec![] } },
             empty,
         );
         empty_dom.rebuild_in_place();
@@ -562,18 +620,25 @@ mod tests {
             search_stats: None,
             timeline: vec![],
         };
-        let mut failed_dom = VirtualDom::new_with_props(
-            |diag: JobDiagnostics| rsx! { DiagnosticsBody { diag } },
-            failed,
-        );
-        failed_dom.rebuild_in_place();
-        let failed_html = dioxus_ssr::render(&failed_dom);
-        assert!(failed_html.contains("Tried sources (1)"), "{failed_html}");
-        assert!(failed_html.contains("peer_alpha"), "{failed_html}");
-        assert!(failed_html.contains("25s"), "{failed_html}");
-        assert!(
-            failed_html.contains("Peer stopped responding before transfer completed."),
-            "{failed_html}"
-        );
+        let message = "Peer stopped responding before transfer completed.";
+        let body = |said: Vec<String>| {
+            let mut dom = VirtualDom::new_with_props(
+                |(diag, said): (JobDiagnostics, Vec<String>)| {
+                    rsx! { DiagnosticsBody { diag, said } }
+                },
+                (failed.clone(), said),
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+        let html = body(vec![]);
+        assert!(html.contains("Tried sources (1)"), "{html}");
+        assert!(html.contains("peer_alpha"), "{html}");
+        assert!(html.contains("25s"), "{html}");
+        assert!(html.contains(message), "{html}");
+        // The details dialog says it above.
+        let html = body(vec![message.to_string()]);
+        assert!(!html.contains(message), "{html}");
+        assert!(html.contains("Try another source"), "{html}");
     }
 }

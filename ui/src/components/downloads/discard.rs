@@ -199,12 +199,12 @@ pub fn DiscardReview(
                 }
             },
             footer: rsx! {
-                div { class: "flex flex-wrap justify-end gap-2.5 max-sm:[&>button]:flex-1",
+                div { class: "flex flex-wrap justify-end gap-2.5 max-sm:[&>button]:grow [&>button]:whitespace-nowrap",
                     button {
                         r#type: "button",
                         class: format!(
                             "{} {}",
-                            button_classes(ButtonVariant::Secondary, ButtonSize::Lg, ButtonShape::Rounded),
+                            button_classes(ButtonVariant::Secondary, ButtonSize::Lg, ButtonShape::Pill),
                             if deleting { "opacity-50" } else { "" },
                         ),
                         autofocus: true,
@@ -221,7 +221,7 @@ pub fn DiscardReview(
                         Step::Review { preview, .. } | Step::Deleting(preview) => rsx! {
                             button {
                                 r#type: "button",
-                                class: button_classes(ButtonVariant::DangerSolid, ButtonSize::Lg, ButtonShape::Rounded),
+                                class: button_classes(ButtonVariant::DangerSolid, ButtonSize::Lg, ButtonShape::Pill),
                                 disabled: deleting,
                                 aria_busy: deleting,
                                 onclick: move |_| discard.call(()),
@@ -238,7 +238,7 @@ pub fn DiscardReview(
                         Step::Unconfirmed | Step::Refused(_) => rsx! {
                             button {
                                 r#type: "button",
-                                class: button_classes(ButtonVariant::Accent, ButtonSize::Lg, ButtonShape::Rounded),
+                                class: button_classes(ButtonVariant::Accent, ButtonSize::Lg, ButtonShape::Pill),
                                 onclick: move |_| check.call(()),
                                 "{t.downloads_discard_check_again()}"
                             }

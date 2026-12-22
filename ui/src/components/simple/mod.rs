@@ -18,7 +18,7 @@ pub use disclosure::{use_open_handler, Disclosure, DisclosureLook};
 pub use row_action::{RowAction, RowActionVariant};
 #[cfg(test)]
 pub(crate) use testing::{
-    change, click, click_and_find, listeners, opening_tag, press_escape, settle_and_find,
+    change, click, click_and_find, listeners, opening_tag, press_escape, resize, settle_and_find,
     submit_form,
 };
 pub use text_input::{submitted_text, Autofill, FieldKind, FieldLook, TextInput, FIELD_CLASS};

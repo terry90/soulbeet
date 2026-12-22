@@ -42,11 +42,6 @@ export const semaphoreGardensAlbum = album(semaphoreGardens, 'MPREb_e2eSemaphore
 /** YouTube Music answers the search for this release with a rate limit. */
 export const rateLimitedRelease = atticSignals;
 
-/** The name a track of `album` lands under, which its download row shows. */
-export function landedName(album: YtAlbumFixture, track: YtTrackFixture): string {
-  return `${album.artist} - ${track.title} [${track.videoId}].opus`;
-}
-
 export function ytmusicCatalogue(): {
   albums: YtAlbumFixture[];
   rate_limited_queries: string[];

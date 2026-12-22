@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use shared::backends::{delivery, Delivery};
-use shared::download::{DiscardOutcome, DiscardPreview, ImportRefusal, KeptImport, MatchChoices};
+use shared::download::MatchChoices;
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::playlist_import::{
     CommitPlaylistImportRequest, CommitPlaylistImportResponse, ExternalPlaylist,
@@ -697,51 +697,6 @@ pub(crate) async fn decide_playlist_import(
     result.map_err(|e| e.failure)
 }
 
-/// `waiting_track`, for a discard: a track that waits no more has nothing kept.
-async fn kept_track<'a>(
-    acquire: &Acquire,
-    ctx: &UserCtx,
-    job_id: &'a str,
-) -> Result<RetryKey<'a>, ImportRefusal> {
-    let kept = |failure: Failure| ImportRefusal {
-        kept: match failure.code {
-            FailureCode::UnknownHandle => KeptImport::Gone,
-            _ => KeptImport::Kept,
-        },
-        failure,
-    };
-    waiting_track(acquire, ctx, job_id).await.map_err(kept)
-}
-
-/// What discarding the download kept for a track would delete.
-pub(crate) async fn preview_playlist_discard(
-    acquire: &Acquire,
-    ctx: &UserCtx,
-    job_id: &str,
-) -> Result<DiscardPreview, ImportRefusal> {
-    let key = kept_track(acquire, ctx, job_id).await?;
-    acquire.queue.preview_discard(&ctx.id(), key).await
-}
-
-/// Discards the download kept for a track while `scope` still stands for it.
-pub(crate) async fn discard_playlist_download(
-    acquire: &Acquire,
-    ctx: &UserCtx,
-    job_id: &str,
-    scope: &str,
-) -> Result<DiscardOutcome, ImportRefusal> {
-    let key = kept_track(acquire, ctx, job_id).await?;
-    let outcome = acquire
-        .queue
-        .discard_reviewed(&ctx.id(), key, scope)
-        .await?;
-    // The files are gone by now, whatever the ledger says.
-    if let Err(e) = acquire.ledger.applied().await {
-        warn!("Could not confirm the discarded playlist import {job_id}: {e}");
-    }
-    Ok(outcome)
-}
-
 /// Takes every import that is history off the list.
 pub(crate) async fn clear_finished_import_jobs(
     acquire: &Acquire,
@@ -1360,41 +1315,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_playlist_download_is_discarded_only_as_its_owner_reviewed_it() {
-        use crate::core::jobs::test_support::{kept_track_job_with, no_match_with_files, view_of};
+    async fn discarding_a_playlist_download_from_transfers_ends_its_import() {
+        use crate::core::jobs::test_support::{
+            in_progress, kept_track_job_with, no_match_with_files,
+        };
         use shared::download::DiscardOutcome;
 
         let (acq, effects) = Acquire::for_alice().await;
-        let (alice, bob) = (test_ctx("alice"), test_ctx("bob"));
+        let alice = test_ctx("alice");
         let job = kept_track_job_with(&acq, &effects, no_match_with_files(2)).await;
-        let kept = view_of(&acq, &job).await.slots[0].kept.clone().unwrap();
-        // Not a playlist's track yet.
-        let refused = preview_playlist_discard(&acq, &alice, &job)
-            .await
-            .unwrap_err();
-        assert_eq!(refused.kept, KeptImport::Gone);
         sqlx::query("UPDATE batches SET origin = 'import'")
             .execute(&acq.db)
             .await
             .unwrap();
-        assert!(preview_playlist_discard(&acq, &bob, &job).await.is_err());
-        let shown = preview_playlist_discard(&acq, &alice, &job).await.unwrap();
-        assert_eq!(shown.files, ["01 - Song Number 1.flac"]);
-
-        let discard = |ctx, scope| discard_playlist_download(&acq, ctx, &job, scope);
-        assert!(discard(&bob, &shown.scope).await.is_err());
-        let stale = discard(&alice, "another review").await;
-        assert_eq!(stale, Ok(DiscardOutcome::Changed(shown.clone())));
-        assert!(kept.files[0].exists());
-        let done = discard(&alice, &shown.scope).await;
+        let item = in_progress(&job, "Song Number 1").item;
+        let kept = || RetryKey::Item(&item);
+        let shown = (acq.queue.preview_discard(&alice.id(), kept()).await).unwrap();
+        let done = (acq.queue)
+            .discard_reviewed(&alice.id(), kept(), &shown.scope)
+            .await;
         assert!(matches!(done, Ok(DiscardOutcome::Discarded(r)) if r.deleted == 1));
-        assert!(!kept.files[0].exists());
-        assert_eq!(
-            store::job_state(&acq.db, &job).await,
-            Some(JobState::Dismissed)
-        );
-        let again = discard(&alice, &shown.scope).await.unwrap_err();
-        assert_eq!(again.kept, KeptImport::Gone);
+        acq.ledger.applied().await.unwrap();
+
+        let listed = list_import_jobs(&acq, &alice).await.unwrap();
+        assert_eq!(listed[0].state, "dismissed");
+        assert!(playlist_import_choices(&acq, &alice, &job).await.is_err());
     }
 
     #[tokio::test]

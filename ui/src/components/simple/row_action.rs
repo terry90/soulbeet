@@ -6,7 +6,6 @@ pub enum RowActionVariant {
     Secondary,
     Primary,
     Accent,
-    Danger,
 }
 
 #[derive(Props, Clone, PartialEq)]
@@ -40,9 +39,6 @@ pub fn RowAction(props: RowActionProps) -> Element {
         }
         RowActionVariant::Accent => {
             "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text font-semibold enabled:hover:brightness-110"
-        }
-        RowActionVariant::Danger => {
-            "bg-beet-crimson-surface border-beet-crimson-text/30 text-beet-crimson-text font-medium enabled:hover:bg-beet-crimson-solid enabled:hover:text-beet-text-primary enabled:hover:border-beet-crimson-solid"
         }
     };
     rsx! {

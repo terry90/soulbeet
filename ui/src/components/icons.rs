@@ -1402,6 +1402,30 @@ pub fn IconKeyRound(#[props(default = 18)] size: u32, #[props(default)] class: S
 }
 
 #[component]
+pub fn IconAlertCircle(
+    #[props(default = 18)] size: u32,
+    #[props(default)] class: String,
+) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            circle { cx: "12", cy: "12", r: "10" }
+            path { d: "M12 8v4" }
+            path { d: "M12 16h.01" }
+        }
+    }
+}
+
+#[component]
 pub fn IconAlertTriangle(
     #[props(default = 18)] size: u32,
     #[props(default)] class: String,

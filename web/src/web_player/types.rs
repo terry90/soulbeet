@@ -34,7 +34,7 @@ pub(crate) fn count_total_needs_attention(
     downloads: &HashMap<String, DownloadProgress>,
     acquire_states: &HashMap<String, AcquireTrackState>,
 ) -> usize {
-    ui::downloads_needs_attention_count(downloads)
+    shared::transfers::attention_count(downloads.values())
         + count_acquire_needs_attention(acquire_states.values())
 }
 

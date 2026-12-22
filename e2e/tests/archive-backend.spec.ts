@@ -6,9 +6,11 @@
 
 import { expect, test } from '@playwright/test';
 import {
+  detail,
   downloadTrackRow,
   freshSession,
   openDownloadsPanel,
+  openRowDetails,
   openServiceStatus,
   performSearch,
   revealTransferRow,
@@ -126,9 +128,10 @@ test('a file archive.org refuses fails with its words', async ({ context, page }
 
   await openDownloadsPanel(page);
   const file = pylonSongItem.files[0]!;
-  const item = transferRow(page, `${pylonSongItem.identifier}/${file.name}`);
-  await expect(item.getByText('Failed', { exact: true })).toBeVisible({ timeout: 90_000 });
-  await expect(item.getByText('archive.org refused this file (restricted)')).toBeVisible();
+  const item = transferRow(page, `${pylonSongItem.identifier}/${file.name}`, 'failed');
+  await expect(item).toBeVisible({ timeout: 90_000 });
+  const details = await openRowDetails(item);
+  await expect(detail(details, 'archive.org refused this file (restricted)')).toBeVisible();
 });
 
 test('turning the archive off takes it off the status line', async ({

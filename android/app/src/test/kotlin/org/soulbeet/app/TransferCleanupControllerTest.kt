@@ -15,6 +15,8 @@ import org.soulbeet.app.data.DiscardStep
 import org.soulbeet.app.data.TransferCleanupController
 import org.soulbeet.core.FfiDiscardReply
 import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiTransferItem
+import org.soulbeet.core.FfiTransferState
 import org.soulbeet.corebindings.CoreClient
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -26,9 +28,16 @@ class TransferCleanupControllerTest {
         val asked = mutableListOf<String>()
         val replies = ArrayDeque<suspend () -> FfiDiscardReply>()
         val discarded = mutableListOf<Pair<String, Int>>()
-        val picker = MatchPickerUiState(groupId = "batch:other", itemKey = "other.flac")
+        val picker = MatchPickerUiState(itemKey = "other.flac")
         val state = MutableStateFlow(AppUiState(matchPickerState = picker))
+        val stopFailures = mutableListOf<Throwable>()
+        val stops = ArrayDeque<suspend () -> Unit>()
         val core = object : CoreClient by ConnectRemoteControlTest.StubCoreClient(emptyMap()) {
+            override suspend fun cancelDownload(id: String, source: String, backend: String?) {
+                asked += "stop $id $source $backend"
+                stops.removeFirst()()
+            }
+
             override suspend fun clearTransferHistory(items: List<String>): UInt {
                 asked += "clear $items"
                 return items.size.toUInt()
@@ -55,12 +64,20 @@ class TransferCleanupControllerTest {
             updateState = { transform -> state.update(transform) },
             coreProvider = { core },
             onDiscarded = { title, deleted -> discarded += title to deleted },
+            onStopFailed = { stopFailures += it },
             ioDispatcher = StandardTestDispatcher(scope.testScheduler),
         )
         val step get() = state.value.discardReview?.step
 
         fun reply(vararg next: FfiDiscardReply) = next.forEach { replies += suspend { it } }
     }
+
+    private fun song(id: String) = FfiTransferItem(
+        id = id, item = "$id.flac", source = "peer", backend = "slskd", batchId = null, batchLabel = null,
+        title = id, artist = "", state = FfiTransferState.DOWNLOADING, progress = 1.0, speedBps = 0.0,
+        sizeBytes = 1uL, transferredBytes = 0uL, error = null, skipReason = null, candidateCount = null,
+        canCancel = true, needsAttention = false, isActive = true, isWaiting = false,
+    )
 
     private fun review(scope: String) = FfiDiscardReply.Review(scope = scope, items = listOf(kept), files = files)
 
@@ -73,6 +90,25 @@ class TransferCleanupControllerTest {
         assertEquals(listOf("clear [finished.flac]", "dismiss [failed.flac]"), h.asked)
         assertEquals(h.picker, h.state.value.matchPickerState)
         assertNull(h.state.value.discardReview)
+    }
+
+    @Test
+    fun aSongIsStoppedOnceAndTheReasonOfARefusalIsToldOnce() = runTest {
+        val h = Harness(this)
+        val refusal = FfiException.ServerHttp(409u, "Already finished")
+        repeat(2) { h.stops += suspend { throw refusal } }
+        val songs = listOf("a", "b").map { song(it) }
+        h.controller.stop(songs)
+        h.controller.stop(songs.take(1))
+        advanceUntilIdle()
+        assertEquals(listOf("stop a peer slskd", "stop b peer slskd"), h.asked)
+        assertEquals(listOf<Throwable>(refusal), h.stopFailures)
+
+        h.stops += suspend { }
+        h.controller.stop(songs.take(1))
+        advanceUntilIdle()
+        assertEquals(3, h.asked.size)
+        assertEquals(1, h.stopFailures.size)
     }
 
     @Test

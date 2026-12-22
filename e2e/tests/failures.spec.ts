@@ -4,9 +4,12 @@
 
 import { expect, test } from '@playwright/test';
 import {
+  detail,
+  downloadsPanel,
   downloadTrackRow,
   freshSession,
   openDownloadsPanel,
+  openRowDetails,
   openServiceStatus,
   performSearch,
   setLossyFallback,
@@ -58,7 +61,6 @@ test('fails tracks whose transfer never shows up in slskd', async ({ context, pa
   await downloadTrackRow(row);
 
   await openDownloadsPanel(page);
-  const drawer = page.getByTestId('downloads-drawer-panel');
 
   // A row is keyed by remote path, and failover rebinds it to the peer it
   // retries from (DownloadEvent::Replaced) instead of adding a new one, so
@@ -67,19 +69,19 @@ test('fails tracks whose transfer never shows up in slskd', async ({ context, pa
   // mp3_hoarder's mp3 path, before giving up with nowhere left to fail over
   // to, so mp3_hoarder's path is the row's final binding, not an arbitrary
   // choice.
-  const item = transferRow(
-    page,
-    'Music\\mp3\\Static Harbor\\Glass Atlas\\02 - Paper Lanterns.mp3',
-  );
+  const fallback = 'Music\\mp3\\Static Harbor\\Glass Atlas\\02 - Paper Lanterns.mp3';
 
   // The monitor gives up after its empty-poll grace period and fails the row
   // instead of leaving it queued forever.
-  await expect(item.getByText('Failed', { exact: true })).toBeVisible({ timeout: 90_000 });
-  await expect(item.getByText('Download never appeared in slskd')).toBeVisible();
+  const item = transferRow(page, fallback, 'failed');
+  await expect(item).toBeVisible({ timeout: 90_000 });
 
   // Exactly one row for the track: failover replaces the row in place
   // rather than leaving a dead row behind per attempted peer.
-  await expect(drawer.locator('div.group')).toHaveCount(1);
+  await expect(downloadsPanel(page).getByTestId('transfer-row')).toHaveCount(1);
+  const details = await openRowDetails(item);
+  await expect(detail(details, 'Download never appeared in slskd')).toBeVisible();
+  await expect(detail(details, fallback)).toBeVisible();
 });
 
 test('surfaces a mid-transfer error and recovers on retry', async ({ context, page }) => {
@@ -95,8 +97,9 @@ test('surfaces a mid-transfer error and recovers on retry', async ({ context, pa
   const item = transferRow(
     page,
     'Music\\FLAC\\Static Harbor\\Glass Atlas\\01 - Northern Line.flac',
+    'failed',
   );
-  await expect(item.getByText('Failed', { exact: true })).toBeVisible({ timeout: 90_000 });
+  await expect(item).toBeVisible({ timeout: 90_000 });
 
   // Source recovers; a second attempt goes through end to end. The drawer
   // overlays the results, so close it before reaching for the row again.
@@ -167,8 +170,7 @@ test('falls over to the next peer when the best source errors', async ({ context
   // Failover rebinds one download rather than starting a second, so the dead
   // peer's row is replaced by the retry's instead of sitting beside it.
   await openDownloadsPanel(page);
-  const drawer = page.getByTestId('downloads-drawer-panel');
-  await expect(drawer.locator('div.group')).toHaveCount(1);
+  await expect(downloadsPanel(page).getByTestId('transfer-row')).toHaveCount(1);
 });
 
 test('fails fast when the peer goes offline before enqueue', async ({ context, page }) => {
@@ -189,9 +191,10 @@ test('fails fast when the peer goes offline before enqueue', async ({ context, p
   const item = transferRow(
     page,
     'Music\\FLAC\\Static Harbor\\Glass Atlas\\02 - Paper Lanterns.flac',
+    'failed',
   );
-  await expect(item.getByText('Failed', { exact: true })).toBeVisible({ timeout: 10_000 });
-  await expect(item.getByText(/is offline/)).toBeVisible();
+  await expect(item).toBeVisible({ timeout: 10_000 });
+  await expect(detail(await openRowDetails(item), /is offline/)).toBeVisible();
 });
 
 test('surfaces a per-file enqueue rejection with its real reason', async ({ context, page }) => {
@@ -210,9 +213,11 @@ test('surfaces a per-file enqueue rejection with its real reason', async ({ cont
   const item = transferRow(
     page,
     'Music\\FLAC\\Static Harbor\\Glass Atlas\\02 - Paper Lanterns.flac',
+    'failed',
   );
-  await expect(item.getByText('Failed', { exact: true })).toBeVisible({ timeout: 30_000 });
-  await expect(item.getByText('Error: Enqueue rejected by peer')).toBeVisible();
+  await expect(item).toBeVisible({ timeout: 30_000 });
+  const details = await openRowDetails(item);
+  await expect(detail(details, 'Error: Enqueue rejected by peer')).toBeVisible();
 });
 
 test('reports a failed search when slskd is unreachable', async ({ context, page }) => {
@@ -248,8 +253,7 @@ test('cancels a transfer stuck in the remote queue', async ({ context, page }) =
   const item = transferRow(page, 'Music\\FLAC\\Static Harbor\\Glass Atlas\\03 - Undertow.flac');
   await expect(item).toBeVisible({ timeout: 60_000 });
 
-  await item.hover();
-  await item.getByTitle('Cancel download').click();
+  await item.getByRole('button', { name: 'Cancel download' }).click();
 
   await expect(item.getByText('Cancelled', { exact: true })).toBeVisible({ timeout: 30_000 });
 });

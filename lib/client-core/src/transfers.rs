@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -8,13 +8,16 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use shared::download::{
-    apply_discard, apply_snapshot, batch_album, clear_history, dismiss_rows, AcquireAndPlayEvent,
+    apply_discard, apply_snapshot, clear_history, dismiss_rows, AcquireAndPlayEvent,
     AutoDownloadEvent, DiscardOutcome, DiscardReply, DownloadEvent, DownloadProgress,
     DownloadState, ImportChoice, ImportRefusal, IndexState, KeptImport, MatchChoices, SkipKind,
 };
 use shared::events::{CurationPatch, DomainRevisions, StateDomain};
 use shared::navidrome::DiscoveryProgress;
 use shared::notifications::UserNotificationDto;
+use shared::transfers::{
+    attention_count, can_stop, song_name, song_status, transfer_cards, SongStatus, TransferCard,
+};
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, watch, Mutex as TokioMutex, RwLock};
 use tokio::task::JoinHandle;
@@ -66,7 +69,6 @@ pub struct TransferItem {
     pub title: String,
     pub artist: String,
     pub state: TransferState,
-    pub status_label: String,
     /// Progress percentage in `0.0..=100.0`.
     pub progress: f64,
     pub speed_bps: f64,
@@ -75,44 +77,11 @@ pub struct TransferItem {
     pub error: Option<String>,
     pub skip_reason: Option<String>,
     pub candidate_count: Option<u32>,
-    pub can_retry: bool,
     pub can_cancel: bool,
-    /// The server keeps its downloaded files, which only a confirmed discard deletes.
-    pub can_discard: bool,
-    /// "Clear history" takes it off the list (`DownloadProgress::is_history`).
-    pub can_clear: bool,
-    /// No history, but its listener may take it off the list (`DownloadProgress::can_dismiss`).
-    pub can_dismiss: bool,
     pub needs_attention: bool,
     pub is_active: bool,
-}
-
-/// Album/batch-grouped transfer card built from server `DownloadProgress` rows.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TransferGroup {
-    pub group_id: String,
-    pub batch_id: Option<String>,
-    pub label: String,
-    /// The album, or the song of a single one.
-    pub title: String,
-    pub artist: String,
-    /// The rows on the list. The counts below also cover those cleared from an unfinished album.
-    pub items: Vec<TransferItem>,
-    pub progress: f64,
-    pub active_count: u32,
-    pub needs_attention_count: u32,
-    pub completed_count: u32,
-    pub total_count: u32,
-    pub can_pick_match: bool,
-    /// Representative `item` key in this group for loading/submitting Match Picker choices.
-    pub match_item_key: Option<String>,
-    /// The `item` whose kept download a discard of this group is about.
-    pub discard_item_key: Option<String>,
-    /// Every row on the list is finished history.
-    pub is_history: bool,
-    /// Nothing of the group moves or is kept, and some of it is no history.
-    pub can_dismiss: bool,
-    pub status_label: String,
+    /// Whether it is downloaded and other imports go first.
+    pub is_waiting: bool,
 }
 
 /// Live snapshot of all server transfers tracked over `WS /api/downloads/updates`.
@@ -120,8 +89,11 @@ pub struct TransferGroup {
 pub struct TransferSnapshot {
     pub connected: bool,
     pub items: Vec<TransferItem>,
-    pub groups: Vec<TransferGroup>,
+    /// The same downloads as the list shows them, in its order.
+    pub cards: Vec<TransferCard>,
+    /// The songs still on their way.
     pub active_count: u32,
+    /// The cards that wait for their listener.
     pub needs_attention_count: u32,
 }
 
@@ -504,13 +476,8 @@ impl TransfersClient {
             .json(&json!({ "item": item }))
             .send()
             .await?;
-        let status = resp.status();
-        if !status.is_success() {
-            let body = extract_server_error(resp.text().await.unwrap_or_default());
-            return Err(CoreError::ServerHttp {
-                status: status.as_u16(),
-                body,
-            });
+        if !resp.status().is_success() {
+            return Err(self.import_refused(item, resp).await);
         }
         Ok(resp.json::<MatchChoices>().await?)
     }
@@ -531,7 +498,25 @@ impl TransfersClient {
             "item": item,
             "choice": choice,
         });
-        self.post_unit(&url, &body).await
+        let resp = self.authorized_post(&url).await.json(&body).send().await?;
+        if !resp.status().is_success() {
+            return Err(self.import_refused(item, resp).await);
+        }
+        Ok(())
+    }
+
+    /// Nothing more is offered on a row whose download the server no longer keeps.
+    async fn import_refused(&self, item: &str, resp: reqwest::Response) -> CoreError {
+        let status = resp.status().as_u16();
+        let body = resp.text().await.unwrap_or_default();
+        if refusal_kept(&body) == Some(KeptImport::Gone) {
+            self.update_rows(|rows| apply_discard(rows, item, &DiscardReply::Gone))
+                .await;
+        }
+        CoreError::ServerHttp {
+            status,
+            body: extract_server_error(body),
+        }
     }
 
     /// Takes those of `items` that are finished history off the list, and returns how many. The
@@ -984,7 +969,11 @@ fn collect_newly_imported(st: &mut TransfersInner) -> Vec<TransferEvent> {
         let ready_in_library = row.state == DownloadState::Imported
             && !matches!(row.index, Some(IndexState::Waiting) | Some(IndexState::Failed(_)));
         if ready_in_library && st.reported_imported.insert(key.clone()) {
-            let (artist, title) = parse_item_display(&row.item, row.batch_label.as_deref());
+            let same_batch = |other: &&DownloadProgress| {
+                row.batch_id.is_some() && other.batch_id == row.batch_id
+            };
+            let in_album = st.raw_rows.values().filter(same_batch).nth(1).is_some();
+            let (artist, title) = song_name(row, in_album);
             let display_title = if artist.is_empty() {
                 title
             } else {
@@ -1004,246 +993,34 @@ pub(crate) fn build_snapshot(
     connected: bool,
     raw_rows: &HashMap<String, DownloadProgress>,
 ) -> TransferSnapshot {
-    let mut items: Vec<TransferItem> = (raw_rows.values())
-        .filter(|row| !row.cleared)
-        .map(map_transfer_item)
-        .collect();
-    let mut cleared: HashMap<&str, Vec<TransferItem>> = HashMap::new();
-    for row in raw_rows.values().filter(|row| row.cleared) {
-        if let Some(batch) = row.batch_id.as_deref() {
-            cleared
-                .entry(batch)
-                .or_default()
-                .push(map_transfer_item(row));
-        }
-    }
-    items.sort_by(|a, b| {
-        transfer_sort_rank(a)
-            .cmp(&transfer_sort_rank(b))
-            .then_with(|| a.batch_label.cmp(&b.batch_label))
-            .then_with(|| a.title.cmp(&b.title))
-            .then_with(|| a.item.cmp(&b.item))
-    });
-
-    let mut grouped: BTreeMap<String, Vec<TransferItem>> = BTreeMap::new();
-    for item in &items {
-        let key = item
-            .batch_id
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .map(|id| format!("batch:{id}"))
-            .unwrap_or_else(|| format!("item:{}", item.item));
-        grouped.entry(key).or_default().push(item.clone());
-    }
-
-    let mut groups: Vec<TransferGroup> = grouped
-        .into_iter()
-        .map(|(group_id, group_items)| {
-            let batch_id = group_items.first().and_then(|i| i.batch_id.clone());
-            let label = group_items
-                .first()
-                .and_then(|i| i.batch_label.clone())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| {
-                    group_items
-                        .first()
-                        .map(|i| {
-                            if i.artist.is_empty() {
-                                i.title.clone()
-                            } else {
-                                format!("{} - {}", i.artist, i.title)
-                            }
-                        })
-                        .unwrap_or_else(|| "Transfer".to_string())
-                });
-            let artist = group_items
-                .first()
-                .map(|i| i.artist.clone())
-                .unwrap_or_default();
-            let title = match group_items.as_slice() {
-                [only] if only.batch_label.is_none() => only.title.clone(),
-                _ => batch_album(&label).to_string(),
-            };
-            let taken_off = batch_id.as_deref().and_then(|batch| cleared.get(batch));
-            let all_items: Vec<&TransferItem> = group_items
+    let cards = transfer_cards(raw_rows.values());
+    let items: Vec<TransferItem> = (cards.iter())
+        .flat_map(|card| {
+            card.rows
                 .iter()
-                .chain(taken_off.into_iter().flatten())
-                .collect();
-            let total_count = u32::try_from(all_items.len()).unwrap_or(u32::MAX);
-            let active_count = u32::try_from(group_items.iter().filter(|i| i.is_active).count())
-                .unwrap_or(u32::MAX);
-            let needs_attention_count =
-                u32::try_from(group_items.iter().filter(|i| i.needs_attention).count())
-                    .unwrap_or(u32::MAX);
-            let completed_count = u32::try_from(
-                all_items
-                    .iter()
-                    .filter(|i| i.state == TransferState::InLibrary)
-                    .count(),
-            )
-            .unwrap_or(u32::MAX);
-            let progress = if all_items.is_empty() {
-                0.0
-            } else {
-                let sum: f64 = all_items
-                    .iter()
-                    .map(|i| match i.state {
-                        TransferState::InLibrary => 100.0,
-                        TransferState::Organizing => i.progress.clamp(95.0, 100.0),
-                        _ => i.progress.clamp(0.0, 100.0),
-                    })
-                    .sum();
-                (sum / all_items.len() as f64).clamp(0.0, 100.0)
-            };
-            let match_item_key = group_items
-                .iter()
-                .find(|i| i.can_retry)
-                .map(|i| i.item.clone());
-            let can_pick_match = match_item_key.is_some();
-            let discard_item_key = match_item_key.clone().or_else(|| {
-                let kept = group_items.iter().find(|i| i.can_discard)?;
-                Some(kept.item.clone())
-            });
-            let status_label = if needs_attention_count > 0 {
-                if group_items
-                    .iter()
-                    .any(|i| i.state == TransferState::NeedsMatch)
-                {
-                    "Needs Match".to_string()
-                } else {
-                    "Needs Attention".to_string()
-                }
-            } else if active_count > 0 {
-                if group_items
-                    .iter()
-                    .any(|i| i.state == TransferState::Downloading)
-                {
-                    "Downloading".to_string()
-                } else if group_items
-                    .iter()
-                    .any(|i| i.state == TransferState::Organizing)
-                {
-                    "Organizing".to_string()
-                } else {
-                    "Queued".to_string()
-                }
-            } else if completed_count == total_count && total_count > 0 {
-                "In Library".to_string()
-            } else if group_items
-                .iter()
-                .all(|i| i.state == TransferState::Cancelled)
-            {
-                "Cancelled".to_string()
-            } else {
-                "Finished".to_string()
-            };
-
-            let is_history = group_items.iter().all(|i| i.can_clear);
-            let can_dismiss =
-                !is_history && group_items.iter().all(|i| i.can_clear || i.can_dismiss);
-
-            TransferGroup {
-                group_id,
-                batch_id,
-                label,
-                title,
-                artist,
-                items: group_items,
-                progress,
-                active_count,
-                needs_attention_count,
-                completed_count,
-                total_count,
-                can_pick_match,
-                match_item_key,
-                discard_item_key,
-                is_history,
-                can_dismiss,
-                status_label,
-            }
+                .map(|row| map_transfer_item(row, card.is_album))
         })
         .collect();
-
-    groups.sort_by(|a, b| {
-        group_sort_rank(a)
-            .cmp(&group_sort_rank(b))
-            .then_with(|| a.label.cmp(&b.label))
-    });
-
-    let active_count = u32::try_from(items.iter().filter(|i| i.is_active).count()).unwrap_or(0);
-    let needs_attention_count =
-        u32::try_from(items.iter().filter(|i| i.needs_attention).count()).unwrap_or(0);
-
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     TransferSnapshot {
         connected,
+        active_count: count(items.iter().filter(|item| item.is_active).count()),
+        needs_attention_count: count(attention_count(raw_rows.values())),
         items,
-        groups,
-        active_count,
-        needs_attention_count,
+        cards,
     }
 }
 
-fn transfer_sort_rank(item: &TransferItem) -> u8 {
-    if item.needs_attention {
-        0
-    } else if item.is_active {
-        1
-    } else if item.state == TransferState::InLibrary {
-        2
-    } else {
-        3
-    }
-}
-
-fn group_sort_rank(group: &TransferGroup) -> u8 {
-    if group.needs_attention_count > 0 {
-        0
-    } else if group.active_count > 0 {
-        1
-    } else if group.completed_count == group.total_count && group.total_count > 0 {
-        2
-    } else {
-        3
-    }
-}
-
-fn map_transfer_item(row: &DownloadProgress) -> TransferItem {
-    let (artist, title) = parse_item_display(&row.item, row.batch_label.as_deref());
-    let (state, status_label, needs_attention) = match &row.state {
-        DownloadState::Queued => {
-            let label = match (row.queued_at_source, row.queue_position) {
-                (true, Some(pos)) if pos > 0 => format!("Queued (#{pos})"),
-                (true, _) => "Waiting in queue".to_string(),
-                _ => "Queued".to_string(),
-            };
-            (TransferState::Queued, label, false)
-        }
-        DownloadState::InProgress => (TransferState::Downloading, "Downloading".to_string(), false),
-        DownloadState::Completed => (TransferState::Organizing, "Organizing".to_string(), false),
-        DownloadState::ImportQueued(_) | DownloadState::Importing => {
-            (TransferState::Organizing, "Organizing".to_string(), false)
-        }
-        DownloadState::Imported => match &row.index {
-            Some(IndexState::Waiting) => {
-                (TransferState::Organizing, "Adding to Library".to_string(), false)
-            }
-            Some(IndexState::Failed(_)) => (
-                TransferState::Failed,
-                "Library Scan Needed".to_string(),
-                true,
-            ),
-            _ => (TransferState::InLibrary, "In Library".to_string(), false),
-        },
-        DownloadState::ImportSkipped => match row.skip {
-            Some(SkipKind::AlreadyInLibrary) => (
-                TransferState::InLibrary,
-                "Already in Library".to_string(),
-                false,
-            ),
-            _ => (TransferState::NeedsMatch, "Needs Match".to_string(), true),
-        },
-        DownloadState::Failed(_) => (TransferState::Failed, "Failed".to_string(), true),
-        DownloadState::Cancelled => (TransferState::Cancelled, "Cancelled".to_string(), false),
+pub(crate) fn map_transfer_item(row: &DownloadProgress, in_album: bool) -> TransferItem {
+    let (artist, title) = song_name(row, in_album);
+    let state = match song_status(row) {
+        SongStatus::NeedsMatch => TransferState::NeedsMatch,
+        SongStatus::Failed => TransferState::Failed,
+        SongStatus::Queued => TransferState::Queued,
+        SongStatus::Downloading(_) => TransferState::Downloading,
+        SongStatus::Waiting | SongStatus::Adding => TransferState::Organizing,
+        SongStatus::InLibrary => TransferState::InLibrary,
+        SongStatus::Cancelled => TransferState::Cancelled,
     };
 
     let (skip_reason, candidate_count) = match row.skip {
@@ -1266,10 +1043,6 @@ fn map_transfer_item(row: &DownloadProgress) -> TransferItem {
         })
         .map(|msg| clean_user_facing_error(&msg));
 
-    let is_active = row.in_flight();
-    let can_cancel = matches!(row.state, DownloadState::Queued | DownloadState::InProgress);
-    let can_retry = row.retryable && matches!(state, TransferState::NeedsMatch | TransferState::Failed);
-
     TransferItem {
         id: row.id.clone(),
         item: row.item.clone(),
@@ -1280,7 +1053,6 @@ fn map_transfer_item(row: &DownloadProgress) -> TransferItem {
         title,
         artist,
         state,
-        status_label,
         progress: row.percent.clamp(0.0, 100.0),
         speed_bps: row.speed.max(0.0),
         size_bytes: row.size,
@@ -1288,84 +1060,11 @@ fn map_transfer_item(row: &DownloadProgress) -> TransferItem {
         error,
         skip_reason,
         candidate_count,
-        can_retry,
-        can_cancel,
-        can_discard: row.keeps_download(),
-        can_clear: row.is_history(),
-        can_dismiss: row.can_dismiss(),
-        needs_attention,
-        is_active,
+        can_cancel: can_stop(row),
+        needs_attention: matches!(state, TransferState::NeedsMatch | TransferState::Failed),
+        is_active: row.in_flight(),
+        is_waiting: song_status(row) == SongStatus::Waiting,
     }
-}
-
-fn parse_item_display(item: &str, batch_label: Option<&str>) -> (String, String) {
-    let normalized = item.replace('\\', "/");
-    let segments: Vec<&str> = normalized
-        .split('/')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-    let file_name = segments.last().copied().unwrap_or(item).trim();
-    let stem = strip_audio_extension(file_name);
-    let clean_title = strip_leading_track_number(stem);
-
-    let artist_from_batch = batch_label
-        .and_then(|label| label.split_once(" - "))
-        .map(|(artist, _)| artist.trim().to_string())
-        .filter(|s| !s.is_empty());
-
-    let artist = artist_from_batch.unwrap_or_else(|| {
-        if segments.len() >= 3 {
-            segments[segments.len() - 3].to_string()
-        } else if segments.len() == 2 {
-            segments[0].to_string()
-        } else {
-            String::new()
-        }
-    });
-
-    let title = if clean_title.is_empty() {
-        file_name.to_string()
-    } else {
-        clean_title.to_string()
-    };
-    (artist, title)
-}
-
-fn strip_audio_extension(name: &str) -> &str {
-    const EXTS: &[&str] = &[
-        ".flac", ".mp3", ".m4a", ".opus", ".ogg", ".oga", ".wav", ".aiff", ".aif", ".alac",
-        ".aac", ".wma", ".wv", ".ape",
-    ];
-    let lower = name.to_ascii_lowercase();
-    for ext in EXTS {
-        if lower.ends_with(ext) && name.len() > ext.len() {
-            return &name[..name.len() - ext.len()];
-        }
-    }
-    name
-}
-
-fn strip_leading_track_number(stem: &str) -> &str {
-    let trimmed = stem.trim();
-    let bytes = trimmed.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() && bytes[i].is_ascii_digit() {
-        i += 1;
-    }
-    if i == 0 || i > 3 || i >= bytes.len() {
-        return trimmed;
-    }
-    let rest = &trimmed[i..];
-    for sep in [" - ", ". ", " _ ", "-", ".", " "] {
-        if let Some(after) = rest.strip_prefix(sep) {
-            let candidate = after.trim();
-            if !candidate.is_empty() {
-                return candidate;
-            }
-        }
-    }
-    trimmed
 }
 
 fn clean_user_facing_error(raw: &str) -> String {
@@ -1373,7 +1072,7 @@ fn clean_user_facing_error(raw: &str) -> String {
     if trimmed.eq_ignore_ascii_case("beets found no matches.")
         || trimmed.eq_ignore_ascii_case("beets found no matches")
     {
-        return "Could not match this release automatically. Pick a match or import as-is."
+        return "Could not match this release automatically. Choose a match or import it with its current tags."
             .to_string();
     }
     trimmed.to_string()
@@ -1436,9 +1135,10 @@ mod tests {
     use axum::routing::{get, post};
     use axum::{Json, Router};
     use shared::download::MatchKind;
+    use shared::transfers::{history_items, TransferSection};
 
     #[test]
-    fn groups_batch_rows_and_counts_attention() {
+    fn an_album_is_one_card_and_counts_once() {
         let mut raw = HashMap::new();
         let row1 = DownloadProgress::queued(
             "t-1".into(),
@@ -1473,17 +1173,28 @@ mod tests {
         let snap = build_snapshot(true, &raw);
         assert!(snap.connected);
         assert_eq!(snap.items.len(), 2);
-        assert_eq!(snap.groups.len(), 1);
         assert_eq!(snap.active_count, 1);
         assert_eq!(snap.needs_attention_count, 1);
 
-        let group = &snap.groups[0];
-        assert_eq!(group.label, "Boards of Canada - Geogaddi");
-        assert_eq!(group.status_label, "Needs Match");
-        assert!(group.can_pick_match);
+        let [card] = &snap.cards[..] else {
+            panic!("{:?}", snap.cards)
+        };
+        assert_eq!(card.key, "batch:batch-geo");
         assert_eq!(
-            group.match_item_key.as_deref(),
-            Some("Boards of Canada/Geogaddi/01 - Ready Lets Go.flac")
+            (card.artist.as_str(), card.title.as_str()),
+            ("Boards of Canada", "Geogaddi")
+        );
+        // It waits for its listener although a song of it still downloads.
+        assert_eq!(card.section(), TransferSection::NeedsMatch);
+        let songs: Vec<(&str, TransferState)> = (snap.items.iter())
+            .map(|i| (i.title.as_str(), i.state))
+            .collect();
+        assert_eq!(
+            songs,
+            [
+                ("Ready Lets Go", TransferState::NeedsMatch),
+                ("Music Is Math", TransferState::Downloading),
+            ]
         );
     }
 
@@ -1746,59 +1457,52 @@ mod tests {
         (client, requests)
     }
 
+    /// An album that is over, one more song that is not, and a cancelled one.
+    fn finished_and_open() -> Vec<DownloadProgress> {
+        let alone = |item: &str, state| DownloadProgress {
+            batch_id: None,
+            batch_label: None,
+            ..finished_row(item, state)
+        };
+        vec![
+            DownloadProgress {
+                index: Some(IndexState::Listed),
+                ..finished_row("listed.flac", DownloadState::Imported)
+            },
+            DownloadProgress {
+                skip: Some(SkipKind::AlreadyInLibrary),
+                ..finished_row("owned.flac", DownloadState::ImportSkipped)
+            },
+            alone("cancelled.flac", DownloadState::Cancelled),
+            alone("offline.flac", DownloadState::Failed("peer offline".into())),
+        ]
+    }
+
     #[tokio::test]
     async fn clearing_history_asks_the_server_for_nothing_and_keeps_unfinished_work() {
         for status in [StatusCode::OK, StatusCode::NOT_FOUND] {
-            let (client, requests) = client_with(mixed_album(), status, json!([])).await;
-            let snapshot = client.snapshot().await;
-            let listed = |may: fn(&TransferItem) -> bool| -> Vec<String> {
-                let items = snapshot.items.iter().filter(|i| may(i));
-                items.map(|i| i.item.clone()).collect()
-            };
-            assert_eq!(listed(|i| i.can_clear), ["listed.flac", "owned.flac"]);
+            let (client, requests) = client_with(finished_and_open(), status, json!([])).await;
+            let history = history_items(&client.snapshot().await.cards);
+            assert_eq!(history, ["cancelled.flac", "listed.flac", "owned.flac"]);
             // Even asked for every row there is.
-            assert_eq!(client.clear_history(&listed(|_| true)).await, 2);
-
+            let every: Vec<String> = finished_and_open().into_iter().map(|r| r.item).collect();
+            assert_eq!(client.clear_history(&every).await, 3);
+            assert_eq!(items(&client.snapshot().await), ["offline.flac"]);
             assert_eq!(*requests.lock().unwrap(), Vec::<String>::new());
-            let mut left: Vec<String> = (client.snapshot().await.items.into_iter())
-                .map(|i| i.item)
-                .collect();
-            left.sort();
-            assert_eq!(
-                left,
-                [
-                    "adding.flac",
-                    "failed-download.flac",
-                    "failed-import.flac",
-                    "needs-match.flac",
-                    "owned-copy-kept.flac",
-                    "queued.flac",
-                ]
-            );
         }
     }
 
     #[tokio::test]
-    async fn an_album_keeps_its_total_once_its_finished_songs_are_cleared() {
-        let (client, _) = client_with(mixed_album(), StatusCode::OK, json!(null)).await;
-        let before = client.snapshot().await.groups.remove(0);
-        assert_eq!(
-            (before.title.as_str(), before.artist.as_str()),
-            ("Night Garden", "Hollow Pines")
-        );
-        assert_eq!((before.completed_count, before.total_count), (3, 8));
-        assert_eq!(
-            before.discard_item_key.as_deref(),
-            Some("failed-import.flac")
-        );
-
-        client
-            .clear_history(&["listed.flac".into(), "owned.flac".into()])
-            .await;
-        let after = client.snapshot().await.groups.remove(0);
-        assert_eq!(after.items.len(), 6);
-        assert_eq!((after.completed_count, after.total_count), (3, 8));
-        assert_eq!(after.progress, before.progress);
+    async fn an_album_with_work_left_is_no_history() {
+        let (client, requests) = client_with(mixed_album(), StatusCode::OK, json!(null)).await;
+        let snapshot = client.snapshot().await;
+        assert_eq!(snapshot.cards[0].section(), TransferSection::NeedsMatch);
+        assert_eq!(snapshot.needs_attention_count, 1);
+        assert_eq!(history_items(&snapshot.cards), Vec::<String>::new());
+        let every: Vec<String> = mixed_album().into_iter().map(|row| row.item).collect();
+        assert_eq!(client.clear_history(&every).await, 0);
+        assert_eq!(client.snapshot().await.items.len(), 8);
+        assert!(requests.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1812,8 +1516,24 @@ mod tests {
             .items
             .iter()
             .all(|i| i.item != "failed-download.flac"));
-        assert!(!snapshot.groups[0].can_dismiss && !snapshot.groups[0].is_history);
         assert!(requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_song_taken_off_a_finished_album_needs_nobody_any_more() {
+        let rows = vec![
+            finished_row("listed.flac", DownloadState::Imported),
+            finished_row(
+                "failed-download.flac",
+                DownloadState::Failed("peer offline".into()),
+            ),
+        ];
+        let (client, _) = client_with(rows, StatusCode::OK, json!(null)).await;
+        assert_eq!(client.snapshot().await.needs_attention_count, 1);
+        assert_eq!(client.dismiss(&["failed-download.flac".into()]).await, 1);
+        let snapshot = client.snapshot().await;
+        assert_eq!(snapshot.needs_attention_count, 0);
+        assert_eq!(history_items(&snapshot.cards), ["listed.flac"]);
     }
 
     fn items(snapshot: &TransferSnapshot) -> Vec<&str> {
@@ -1896,7 +1616,7 @@ mod tests {
             );
             let snapshot = client.snapshot().await;
             assert_eq!(snapshot.items.len(), 8);
-            assert!(snapshot.items.iter().any(|i| i.item == kept && i.can_retry));
+            assert_eq!(snapshot.cards[0].kept().unwrap().item, kept);
         }
     }
 
@@ -1930,13 +1650,17 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reply, DiscardReply::Gone);
+        let kept = |snapshot: &TransferSnapshot| -> Vec<String> {
+            let rows = snapshot.cards[0].rows.iter();
+            let kept = rows.filter(|row| row.keeps_download());
+            kept.map(|row| row.item.clone()).collect()
+        };
         let snapshot = client.snapshot().await;
-        let row = snapshot
-            .items
-            .iter()
-            .find(|i| i.item == "needs-match.flac")
-            .unwrap();
-        assert!(!row.can_retry && !row.can_discard);
+        assert!(snapshot.items.iter().any(|i| i.item == "needs-match.flac"));
+        assert_eq!(
+            kept(&snapshot),
+            ["failed-import.flac", "owned-copy-kept.flac"]
+        );
 
         let (client, _) = client_with(mixed_album(), conflict, refusal("Kept")).await;
         assert!(client
@@ -1944,10 +1668,39 @@ mod tests {
             .await
             .is_err());
         let snapshot = client.snapshot().await;
-        assert!(snapshot
-            .items
-            .iter()
-            .any(|i| i.item == "needs-match.flac" && i.can_discard));
+        assert_eq!(
+            kept(&snapshot),
+            [
+                "failed-import.flac",
+                "needs-match.flac",
+                "owned-copy-kept.flac"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_import_refused_because_its_files_are_gone_is_not_offered_again() {
+        for (kept, still_offered) in [("Gone", false), ("Kept", true)] {
+            let conflict = StatusCode::CONFLICT;
+            for picks in [true, false] {
+                let (client, _) = client_with(mixed_album(), conflict, refusal(kept)).await;
+                if picks {
+                    assert!(client
+                        .fetch_import_choices("needs-match.flac")
+                        .await
+                        .is_err());
+                } else {
+                    let choice = ImportChoice::Auto;
+                    let answer = client
+                        .resolve_import_choice("needs-match.flac", choice)
+                        .await;
+                    assert!(answer.is_err());
+                }
+                let rows = client.inner.read().await.raw_rows.clone();
+                assert_eq!(rows["needs-match.flac"].keeps_download(), still_offered);
+                assert!(rows["failed-import.flac"].keeps_download());
+            }
+        }
     }
 
     #[tokio::test]

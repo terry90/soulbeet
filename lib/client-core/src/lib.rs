@@ -33,7 +33,7 @@ pub use crate::share::{
     ShareTargetCheck, ShareTrackEntry, ShareTracksRequest, ShareTracksResponse,
 };
 pub use crate::transfers::{
-    TransferEvent, TransferGroup, TransferItem, TransferSnapshot, TransferState, TransfersClient,
+    TransferEvent, TransferItem, TransferSnapshot, TransferState, TransfersClient,
 };
 pub use shared::endless::{EndlessFeel, EndlessRequest, EndlessResponse, EndlessTrack};
 

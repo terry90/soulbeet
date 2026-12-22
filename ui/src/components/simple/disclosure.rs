@@ -37,8 +37,7 @@ pub struct DisclosureProps {
     pub look: DisclosureLook,
     #[props(default, into)]
     pub class: String,
-    /// Optional item summary and secondary actions share the toggle's row.
-    pub summary: Option<Element>,
+    /// Optional secondary actions share the toggle's row.
     pub more: Option<Element>,
     #[props(default)]
     pub busy: bool,
@@ -101,9 +100,6 @@ pub fn Disclosure(props: DisclosureProps) -> Element {
                 }
             },
             div { class: "flex flex-wrap items-center gap-x-3 gap-y-2",
-                if let Some(summary) = props.summary {
-                    div { class: "flex-1 basis-64 min-w-0", {summary} }
-                }
                 div { class: "flex items-center gap-1 min-w-0 max-w-full",
                     button {
                         r#type: "button",

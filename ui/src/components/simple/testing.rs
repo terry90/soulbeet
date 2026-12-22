@@ -4,8 +4,8 @@ use std::{any::Any, rc::Rc};
 
 use dioxus::core::{ElementId, Mutation};
 use dioxus::html::{
-    Code, Location, PlatformEventData, SerializedFormData, SerializedFormObject,
-    SerializedKeyboardData, SerializedMouseData,
+    geometry::PixelsSize, Code, Location, PlatformEventData, SerializedFormData,
+    SerializedFormObject, SerializedKeyboardData, SerializedMouseData, SerializedResizeData,
 };
 use dioxus::prelude::*;
 use futures::FutureExt;
@@ -127,4 +127,11 @@ pub(crate) fn opening_tag<'a>(html: &'a str, marker: &str) -> &'a str {
         .unwrap_or_else(|| panic!("{marker} in {html}"));
     let start = html[..at].rfind('<').unwrap();
     &html[start..at + html[at..].find('>').unwrap()]
+}
+
+/// Gives `target` the size `width` by 100 and runs what that starts.
+pub(crate) fn resize(dom: &mut VirtualDom, target: ElementId, width: f64) {
+    let size = PixelsSize::new(width, 100.0);
+    let data = PlatformEventData::new(Box::new(SerializedResizeData::new(size, size)));
+    fire(dom, "resize", data, target);
 }

@@ -432,7 +432,7 @@ impl Import {
 /// asks `navidrome` for a client and reads the scan status once.
 ///
 /// - A slot whose row, wait or result cannot be read ends failed (Unreadable), logged once.
-/// - NotLinked/NoServer: the slots are Done, rows unchanged (D9).
+/// - NotLinked/NoServer: the slots are Done, rows with no index (D9).
 /// - Another lookup or status error: Wait, and Fail with e.failure(Stage::Index, e.to_string())
 ///   once INDEX_GIVE_UP_SECS have passed since the import's `since`, counted from no earlier
 ///   than when the runner first held it.
@@ -783,12 +783,11 @@ enum Ending {
     Listed(Vec<SongFacts>),
     /// Failed, rows with index Failed.
     Failed(Failure),
-    /// A user without Navidrome: Done, rows unchanged (D9).
+    /// A user without Navidrome: Done, rows with no index (D9).
     Unlinked,
 }
 
-/// Ends the import's slots as `ending` says; rows with an index set go to the user, others stay
-/// as stored.
+/// Ends the import's slots as `ending` says and sends the user their rows.
 async fn end(
     db: &SqlitePool,
     ledger: &Ledger,
@@ -805,26 +804,27 @@ async fn end(
             },
         );
     }
-    let indexed = |index: IndexState| -> Vec<DownloadProgress> {
+    let indexed = |index: Option<IndexState>| -> Vec<DownloadProgress> {
         import
             .rows
             .iter()
             .map(|row| DownloadProgress {
-                index: Some(index.clone()),
+                index: index.clone(),
                 ..row.clone()
             })
             .collect()
     };
     let rows = match ending {
         Ending::Unlinked => {
+            let rows = indexed(None);
             ledger.record(JobEvent::Slots {
                 state: JobState::Done,
-                rows: import.rows,
+                rows: rows.clone(),
             });
-            return;
+            rows
         }
         Ending::Failed(failure) => {
-            let rows = indexed(IndexState::Failed(failure));
+            let rows = indexed(Some(IndexState::Failed(failure)));
             ledger.record(JobEvent::Slots {
                 state: JobState::Failed,
                 rows: rows.clone(),
@@ -853,7 +853,7 @@ async fn end(
                 .map(|it| untagged_paths.contains(it.path.as_path()))
                 .collect();
             let job_ids: Vec<String> = import.slots().into_iter().map(|s| s.job).collect();
-            let rows = indexed(IndexState::Listed);
+            let rows = indexed(Some(IndexState::Listed));
             // Record fast_acquisitions and any AllLossy auto-upgrade BEFORE marking the ledger
             // job Settled/Done so acquire_play::finalize_ready never races against this write.
             crate::core::archival::record_indexed_import_in(
@@ -1411,6 +1411,10 @@ mod tests {
     /// Records the import of `row`'s slot ending as the import queue's finish() records an
     /// import of `wait`'s items: waiting for Navidrome, with what beets applied as its result.
     fn imported_as(ledger: &Ledger, row: DownloadProgress, wait: IndexWait) {
+        let row = DownloadProgress {
+            index: Some(IndexState::Waiting),
+            ..row
+        };
         let slot = row.job.clone().unwrap();
         ledger.record(JobEvent::ImportDone(Box::new(ImportDone {
             import: StoredImport {
@@ -1941,7 +1945,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_user_without_navidrome_has_the_import_done_without_a_note() {
+    async fn a_user_without_navidrome_is_told_the_import_waits_for_nothing() {
         let library = tempfile::tempdir().unwrap();
         let (ledger, db, mut rx, _) = indexing(imported_in(library.path())).await;
         index_round(
@@ -1954,7 +1958,7 @@ mod tests {
         .await;
         ledger.settled().await;
         assert_eq!(store::job_state(&db, "j1").await, Some(JobState::Done));
-        assert!(indexes(&mut rx).is_empty());
+        assert_eq!(indexes(&mut rx), [None]);
         assert!(matches!(
             result_of(&db).await,
             SlotResult::Imported { listed: None, .. }

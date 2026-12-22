@@ -58,10 +58,10 @@ Important notes for custom configs:
 Soulbeet runs every import through a small driver, `lib/soulbeet/src/beets/import.py`, with the Python that runs beets. The driver runs beets' own `beet` command line with the flags below and notes the matches beets weighed, so a skipped import can be finished with one of them (see [Skipped imports](#skipped-imports)). It also leaves out of the files the tags beets has no value for (see [Tags with no value](beets-plugins.md#tags-with-no-value)). It supports beets 2.8 to 2.11; with a beets it cannot hook into, Soulbeet marks beets as broken.
 
 Default `beet import` flags used:
--   `-v`: Verbose output. The last lines of it (20 lines, 2 KiB) are shown under "beets output" on rows that carry a note: skipped, failed, or imported with a warning
+-   `-v`: Verbose output. The last lines of it (20 lines, 2 KiB) are shown under "Importer output" in the details of a download that was skipped, failed, or imported with a warning
 -   `-c [config]`: The config file
 -   `-q`: Quiet mode (no user interaction)
--   `--noincremental`: Import a folder again even if beets saw it before, so "Retry import" always runs
+-   `--noincremental`: Import a folder again even if beets saw it before, so "Try matching again" always runs
 -   `--noresume`: Ignore beets' saved progress from an interrupted run
 -   `-s`: Singleton mode, passed for single-track downloads (omitted for album downloads unless `BEETS_ALBUM_MODE=false`)
 -   `-l [library_path]`: The music folder's library database (see [Library databases](#library-databases))
@@ -70,17 +70,17 @@ Default `beet import` flags used:
 
 ## Skipped imports
 
-In quiet mode, beets skips files it cannot match confidently. Soulbeet keeps the download. For a playlist, open **Activity > Imports** and find the track marked **Needs decision** under **Playlist Imports**. You can finish the import there even if Transfers is disconnected. For other downloads, open **Transfers**.
+In quiet mode, beets skips files it cannot match confidently. Soulbeet keeps the download. For a playlist, open **Activity > Imports** and find the track under **Needs a match** in **Playlist Imports**. You can finish the import there even if Transfers is disconnected. Every other download is under **Needs a match** in **Transfers**.
 
-Open **Show matches** to compare recordings or albums. Check the version, artist, duration and any differences, then select a row and choose **Import with this match**. You can also use the arrow keys to move between suggestions. Soulbeet applies the selected match (`-S <id>`) even when beets would have skipped it.
+Press **Choose match** to compare recordings or albums. Check the version, artist, duration and any differences, then select a row and choose **Import with this match**. You can also use the arrow keys to move between suggestions. Soulbeet applies the selected match (`-S <id>`) even when beets would have skipped it.
 
 If none of the suggestions fits, choose **MusicBrainz** to paste a recording link or ID for a track, or a release link or ID for an album. Choose **Edit tags** to enter the details yourself. You can switch between methods without losing your edits. Only the visible method is used when you import.
 
-Open **More actions** (the three dots beside **Show matches**) for diagnostics and other ways to finish a download.
+Open the three dots of the download for other ways to finish it. Its kept folder and the output of beets are under **Details**.
 
--   **Retry import** runs beets again on the same download, for example after a configuration change.
--   **Import as-is** keeps the file’s own tags and skips lookup (`-A`). Each track needs an artist and title, plus an album name in album mode. If tags are missing, open **Show matches** and **Edit tags** to enter them before importing. This check prevents beets from filing unrelated songs under the same empty name and replacing one when `duplicate_action: remove` is enabled.
--   **Discard downloaded files…** lists the files it would delete. Nothing is deleted until you confirm that list. If the files change while you look at it, Soulbeet shows the new list and asks again. Songs already in your library stay. For a playlist track, this skips the track without adding it to the playlist.
+-   **Try matching again** runs beets again on the same download, for example after a configuration change.
+-   **Import with current tags** keeps the file’s own tags and skips lookup (`-A`). Each track needs an artist and title, plus an album name in album mode. If tags are missing, open **Choose match** and **Edit tags** to enter them before importing. This check prevents beets from filing unrelated songs under the same empty name and replacing one when `duplicate_action: remove` is enabled.
+-   **Discard downloaded files…**, in **Transfers**, lists the files it would delete. Nothing is deleted until you confirm that list. If the files change while you look at it, Soulbeet shows the new list and asks again. Songs already in your library stay. For a playlist track, this skips the track without adding it to the playlist.
 
 **Clear history** under **Completed** only takes finished and cancelled songs off the list. It never deletes music, and imports that still need a match stay where they are.
 
@@ -135,7 +135,7 @@ Each Discovery profile folder (`Discovery/Balanced` and the others) has a librar
 
 ### When the library database is locked
 
-A lock can also come from another program that has the database open, such as a `beet` command you started or a backup tool. When an import finds the database locked, its row says "The beets library database is locked" and when Soulbeet tries again: it imports the files again by itself after 1, 5 and 15 minutes. **Retry import** works during that time too. When the last try still finds it locked, close the other program or move the data folder to a local disk, then open **More actions** and choose **Retry import**. A restart starts the tries over, from the 1 minute wait.
+A lock can also come from another program that has the database open, such as a `beet` command you started or a backup tool. When an import finds the database locked, it is under **Failed**, and its **Details** say "The beets library database is locked" and when Soulbeet tries again: it imports the files again by itself after 1, 5 and 15 minutes. **Try again** works during that time too. When the last try still finds it locked, close the other program or move the data folder to a local disk, then press **Try again**. A restart starts the tries over, from the 1 minute wait.
 
 ### Interacting with your library
 

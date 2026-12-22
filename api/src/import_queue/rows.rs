@@ -2,9 +2,10 @@
 
 use super::retry::keeps_retry;
 use super::{ImportJob, JobOutcome};
-use shared::download::{DownloadProgress, DownloadState, SkipKind};
+use shared::download::{DownloadProgress, DownloadState, IndexState, SkipKind};
 use shared::failure::{Failure, FailureCode, RetryAdvice, Service, Stage};
 use soulbeet::{FailKind, ImportMode, ImportOutcome, ImportResult, SkipReason, TimeoutKind};
+use std::path::PathBuf;
 use std::time::Duration;
 
 pub fn row_state(outcome: &ImportOutcome) -> DownloadState {
@@ -96,11 +97,19 @@ pub fn rows_with_state(rows: &[DownloadProgress], state: DownloadState) -> Vec<D
         .collect()
 }
 
+/// Whether an import of `sources` that ended with `outcome` waits for Navidrome to list its songs.
+/// Not when beets left no report of what it imported (D14).
+pub(super) fn waits_for_index(outcome: &ImportOutcome, sources: &[PathBuf]) -> bool {
+    matches!(outcome, ImportOutcome::Imported { items, .. } if !items.is_empty())
+        && !sources.is_empty()
+}
+
 /// The rows of a finished job: the outcome's failure and text (an imported
 /// row's note, and the failure of a step after the import that it reports,
 /// such as a new copy not moved into place), the folder the files were kept in
-/// when a retry is kept for them, whether that retry can pick a match, and the
-/// output tail on the first row only.
+/// when a retry is kept for them, whether that retry can pick a match, the
+/// output tail on the first row only, and that an imported row still waits for
+/// Navidrome when it does.
 pub fn rows_for_done(
     rows: &[DownloadProgress],
     job: &ImportJob,
@@ -141,6 +150,7 @@ pub fn rows_for_done(
     let retryable = keeps_retry(&result.outcome, &job.duplicates);
     let local_path = retryable.then(|| kept_in(job)).flatten();
     let output = (!result.output_tail.is_empty()).then(|| result.output_tail.clone());
+    let waits = waits_for_index(&result.outcome, &job.sources);
     let skip = match &result.outcome {
         ImportOutcome::Skipped(reason) => Some(SkipKind::from(reason)),
         _ => None,
@@ -158,6 +168,7 @@ pub fn rows_for_done(
                 failure: after.clone(),
                 skip,
                 retryable,
+                index: (waits && row.job.is_some()).then_some(IndexState::Waiting),
                 ..row.clone()
             }
             .with_import_details(local_path.clone(), output.clone().filter(|_| i == 0));
@@ -197,9 +208,9 @@ mod tests {
     use super::*;
     use crate::import_queue::test_support::{imported, row};
     use crate::import_queue::{ImportJob, JobOutcome};
+    use shared::download::JobSlot;
     use shared::failure::{UserAction, UserActionCode};
     use soulbeet::{DriverChoice, TaskCount};
-    use std::path::PathBuf;
     use std::time::Duration;
 
     #[test]
@@ -383,6 +394,38 @@ mod tests {
             Some("Imported as-is (untagged); 1 file(s) were not imported")
         );
         assert_eq!(ok[0].failure, None);
+    }
+
+    #[test]
+    fn an_imported_row_says_at_once_that_it_waits_for_the_library() {
+        let tracked = row("a").with_job(JobSlot {
+            job: "j1".into(),
+            slot: 0,
+        });
+        let index_of = |row: &DownloadProgress, result: ImportResult| {
+            let job = job("/dl/a.flac", ImportMode::Singleton);
+            rows_for_done(std::slice::from_ref(row), &job, &done(result))[0]
+                .index
+                .clone()
+        };
+        assert_eq!(index_of(&tracked, imported()), Some(IndexState::Waiting));
+        // Nothing waits for these, so no later row would end it.
+        assert_eq!(index_of(&row("a"), imported()), None);
+        let unreported = ImportResult {
+            outcome: ImportOutcome::Imported {
+                untagged: false,
+                warnings: vec![],
+                items: vec![],
+                failure: None,
+            },
+            ..imported()
+        };
+        assert_eq!(index_of(&tracked, unreported), None);
+        let skipped = ImportResult {
+            outcome: ImportOutcome::Skipped(SkipReason::NoMatch { candidates: None }),
+            ..imported()
+        };
+        assert_eq!(index_of(&tracked, skipped), None);
     }
 
     #[test]

@@ -169,12 +169,6 @@ pub struct ImportJobSummary {
 /// for its song is still missing, until it is retried or taken off by itself.
 pub const HISTORY_STATES: [&str; 3] = ["done", "cancelled", "dismissed"];
 
-impl ImportJobSummary {
-    pub fn is_history(&self) -> bool {
-        HISTORY_STATES.contains(&self.state.as_str())
-    }
-}
-
 /// Kind of multi-track collection resolved from a shared music URL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

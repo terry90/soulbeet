@@ -35,8 +35,8 @@ use shared::client::{
 };
 use shared::download::{
     AcquireAndPlayEvent, AcquireAndPlayInitialStatus, AcquireAndPlayRequest,
-    AcquireAndPlayResponse, AcquireAndPlayStage, CurationPatch, DiscardReply, ImportChoice,
-    MatchChoices, StateDomain,
+    AcquireAndPlayResponse, AcquireAndPlayStage, CurationPatch, DiscardReply, DownloadProgress,
+    ImportChoice, MatchChoices, StateDomain,
 };
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessTrack, QueueItemOrigin};
 use shared::navidrome::{DiscoveryProgress, GenerationStatus, ProfilePhase};
@@ -5524,44 +5524,41 @@ impl DesktopStudio {
         });
     }
 
-    pub fn cancel_server_transfer(
-        &mut self,
-        id: String,
-        source: String,
-        backend: Option<String>,
-    ) {
-        let Some(core) = self.core.peek().clone() else {
-            return;
-        };
-        let studio = *self;
-        spawn(async move {
-            match core.cancel_download(&id, &source, backend.as_deref()).await {
-                Ok(()) => studio.notices.show("Transfer cancelled.".into()),
-                Err(err) => studio.notices.show(format!("Could not cancel transfer: {err}")),
+    /// Stops these downloads. The error says why the server refused one of them.
+    pub async fn cancel_server_transfers(self, rows: Vec<DownloadProgress>) -> Result<(), String> {
+        let core = self.transfers_core()?;
+        let mut stopped = Ok(());
+        for row in rows {
+            let answer = core.cancel_download(&row.id, &row.source, row.backend.as_deref());
+            if let Err(e) = answer.await {
+                stopped = Err(self.transfer_refusal(&e));
             }
-        });
+        }
+        stopped
     }
 
-    pub async fn fetch_transfer_match_choices(&self, item: String) -> Result<MatchChoices, String> {
-        let Some(core) = self.core.peek().clone() else {
-            return Err("Connect a Soulbeet server first.".into());
-        };
-        core.fetch_import_choices(&item)
-            .await
-            .map_err(|e| e.to_string())
+    pub async fn fetch_transfer_match_choices(self, item: String) -> Result<MatchChoices, String> {
+        let core = self.transfers_core()?;
+        let choices = core.fetch_import_choices(&item).await;
+        choices.map_err(|e| self.transfer_refusal(&e))
     }
 
-    pub fn resolve_transfer_match(&mut self, item: String, choice: ImportChoice) {
-        let Some(core) = self.core.peek().clone() else {
-            return;
-        };
-        let studio = *self;
-        spawn(async move {
-            match core.resolve_import_choice(&item, choice).await {
-                Ok(()) => studio.notices.show("Re-running import with your selection...".into()),
-                Err(err) => studio.notices.show(format!("Could not apply match choice: {err}")),
-            }
-        });
+    pub async fn resolve_transfer_match(
+        self,
+        item: String,
+        choice: ImportChoice,
+    ) -> Result<(), String> {
+        let core = self.transfers_core()?;
+        let accepted = core.resolve_import_choice(&item, choice).await;
+        accepted.map_err(|e| self.transfer_refusal(&e))
+    }
+
+    /// The server words its refusals for the listener.
+    fn transfer_refusal(&self, error: &CoreError) -> String {
+        match error {
+            CoreError::ServerHttp { status, body } if *status < 500 => body.clone(),
+            _ => self.discard_error(error),
+        }
     }
 
     /// Takes finished songs off the list of transfers. The server is not asked.
@@ -5583,7 +5580,7 @@ impl DesktopStudio {
     }
 
     pub async fn preview_discard(self, item: String) -> Result<DiscardReply, String> {
-        let core = self.discarding_core()?;
+        let core = self.transfers_core()?;
         let reply = core.preview_discard(&item).await;
         reply.map_err(|e| self.discard_error(&e))
     }
@@ -5593,12 +5590,12 @@ impl DesktopStudio {
         item: String,
         scope: String,
     ) -> Result<DiscardReply, String> {
-        let core = self.discarding_core()?;
+        let core = self.transfers_core()?;
         let reply = core.discard_downloads(&item, &scope).await;
         reply.map_err(|e| self.discard_error(&e))
     }
 
-    fn discarding_core(&self) -> Result<Arc<SoulbeetCore>, String> {
+    fn transfers_core(&self) -> Result<Arc<SoulbeetCore>, String> {
         let unreachable = || {
             self.settings_translator()
                 .errors_server_unreachable()

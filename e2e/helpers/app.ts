@@ -307,25 +307,51 @@ export async function openServiceStatus(page: Page): Promise<void> {
     .click();
 }
 
+export function downloadsPanel(page: Page): Locator {
+  return page.getByTestId('downloads-drawer-panel');
+}
+
 export async function openDownloadsPanel(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Active transfers drawer' }).click();
-  await expect(page.getByRole('heading', { name: 'Active Transfers' })).toBeVisible();
+  await expect(
+    downloadsPanel(page).getByRole('heading', { name: 'Transfers', exact: true }),
+  ).toBeVisible();
 }
 
-/** The transfer row in the downloads panel, located by its remote path. */
-export function transferRow(page: Page, remotePath: string): Locator {
-  return page.locator('div.group').filter({ has: page.getByTitle(remotePath, { exact: true }) });
+export type TransferSection =
+  | 'needs-source'
+  | 'needs-match'
+  | 'failed'
+  | 'in-progress'
+  | 'completed';
+
+/** The title the list gives a file: its name without the track number and the extension. */
+function songTitle(remotePath: string): string {
+  const name = remotePath.split(/[\\/]/).pop()!;
+  return name.replace(/\.[a-z0-9]+$/i, '').replace(/^\d{1,3}( - |\. | _ |-|\.| )/, '');
 }
 
-/**
- * Expands every currently collapsed multi-track album card (`Show N tracks`)
- * inside the Active Transfers drawer so per-track rows become visible.
- */
+/** The row of a song downloaded by itself, in the downloads panel or only one section of it. */
+export function transferRow(page: Page, remotePath: string, section?: TransferSection): Locator {
+  const panel = downloadsPanel(page);
+  const within = section ? panel.getByTestId(`transfers-${section}`) : panel;
+  return within.getByRole('group', { name: songTitle(remotePath), exact: true });
+}
+
+/** The line of a song in the downloads panel: a row by itself, or one of an opened album. */
+function songLine(page: Page, remotePath: string): Locator {
+  const inAlbum = downloadsPanel(page)
+    .getByTestId('transfer-row')
+    .getByRole('listitem')
+    .filter({ has: page.getByText(songTitle(remotePath), { exact: true }) });
+  return transferRow(page, remotePath).or(inAlbum);
+}
+
+/** Opens every album in the downloads panel, so the lines of its songs show. */
 export async function expandCollapsedAlbumCards(page: Page): Promise<void> {
-  const drawer = page.getByTestId('downloads-drawer-panel');
-  const collapsed = drawer.locator(
-    '[data-testid="download-album-card"] button[data-testid="album-tracks-toggle"][aria-expanded="false"]',
-  );
+  const collapsed = downloadsPanel(page)
+    .getByTestId('transfer-row')
+    .getByRole('button', { name: /\d+ tracks?/, expanded: false });
   const initial = await collapsed.count();
   for (let i = 0; i < initial; i++) {
     const first = collapsed.first();
@@ -336,57 +362,59 @@ export async function expandCollapsedAlbumCards(page: Page): Promise<void> {
   }
 }
 
-/**
- * Waits until the transfer row for `remotePath` is visible in the Active
- * Transfers drawer, expanding any grouped album cards as they appear.
- */
+async function revealed(page: Page, target: Locator, timeout: number): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        if (await target.isVisible()) {
+          return true;
+        }
+        await expandCollapsedAlbumCards(page);
+        return await target.isVisible();
+      },
+      { timeout, intervals: [250, 500, 1000] },
+    )
+    .toBe(true);
+}
+
+/** Waits until the song is on the downloads panel, opening the album it is in. */
 export async function revealTransferRow(
   page: Page,
   remotePath: string,
   timeout = 60_000,
 ): Promise<Locator> {
-  const row = transferRow(page, remotePath);
-  await expect
-    .poll(
-      async () => {
-        if (await row.isVisible()) {
-          return true;
-        }
-        await expandCollapsedAlbumCards(page);
-        return await row.isVisible();
-      },
-      { timeout, intervals: [250, 500, 1000] },
-    )
-    .toBe(true);
-  return row;
+  const line = songLine(page, remotePath);
+  await revealed(page, line, timeout);
+  return line;
 }
 
-/**
- * Waits until the transfer row for `remotePath` shows the exact plain-language
- * status badge `stateText` (e.g. `In Library`, `Failed`), expanding any
- * grouped album cards as they appear.
- */
-export async function expectTransferState(
+/** Waits until the downloads panel says the song is in the library, opening the album it is in. */
+export async function expectInLibrary(
   page: Page,
   remotePath: string,
-  stateText: string,
   timeout = 120_000,
-): Promise<Locator> {
-  const row = transferRow(page, remotePath);
-  const badge = row.getByText(stateText, { exact: true });
-  await expect
-    .poll(
-      async () => {
-        if (await badge.isVisible()) {
-          return true;
-        }
-        await expandCollapsedAlbumCards(page);
-        return await badge.isVisible();
-      },
-      { timeout, intervals: [250, 500, 1000] },
-    )
-    .toBe(true);
-  return row;
+): Promise<void> {
+  const line = songLine(page, remotePath);
+  await revealed(page, line.getByText('In library', { exact: true }), timeout);
+}
+
+/** Picks an action of a row from its menu. */
+export async function pickRowAction(row: Locator, name: string): Promise<void> {
+  await row.getByRole('button', { name: /^Actions for / }).click();
+  await row.getByRole('menuitem', { name }).click();
+}
+
+/** Opens the details dialog of a row. */
+export async function openRowDetails(row: Locator): Promise<Locator> {
+  await pickRowAction(row, 'Details');
+  const dialog = row.page().getByRole('dialog', { name: /^Details for / });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+/** A value of the details dialog, such as the result of the download. */
+export function detail(dialog: Locator, value: string | RegExp): Locator {
+  return dialog.getByRole('definition').filter({ hasText: value });
 }
 
 export async function updateSettings(

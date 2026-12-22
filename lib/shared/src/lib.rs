@@ -24,5 +24,6 @@ pub mod resume;
 pub mod search_norm;
 pub mod slskd;
 pub mod system;
+pub mod transfers;
 pub mod vibe;
 pub mod ytdlp;

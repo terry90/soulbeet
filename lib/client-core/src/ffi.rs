@@ -30,7 +30,7 @@ use crate::share::{
     ShareTracksRequest, ShareTracksResponse,
 };
 use crate::transfers::{
-    TransferEvent, TransferGroup, TransferItem, TransferSnapshot, TransferState,
+    map_transfer_item, TransferEvent, TransferItem, TransferSnapshot, TransferState,
 };
 use crate::{ActiveDiscoveryPlay, SoulbeetCore};
 use shared::download::{
@@ -39,6 +39,9 @@ use shared::download::{
     TrackFit,
 };
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessResponse, EndlessTrack};
+use shared::transfers::{
+    history_items, TransferCard, TransferNote, TransferProblem, TransferSection,
+};
 
 // ============================================================================
 // Errors
@@ -2296,7 +2299,6 @@ pub struct FfiTransferItem {
     pub title: String,
     pub artist: String,
     pub state: FfiTransferState,
-    pub status_label: String,
     pub progress: f64,
     pub speed_bps: f64,
     pub size_bytes: u64,
@@ -2304,16 +2306,11 @@ pub struct FfiTransferItem {
     pub error: Option<String>,
     pub skip_reason: Option<String>,
     pub candidate_count: Option<u32>,
-    pub can_retry: bool,
     pub can_cancel: bool,
-    /// The server keeps its downloaded files, which only a confirmed discard deletes.
-    pub can_discard: bool,
-    /// "Clear history" takes it off the list.
-    pub can_clear: bool,
-    /// No history, but its listener may take it off the list.
-    pub can_dismiss: bool,
     pub needs_attention: bool,
     pub is_active: bool,
+    /// Whether it is downloaded and other imports go first.
+    pub is_waiting: bool,
 }
 
 impl From<TransferItem> for FfiTransferItem {
@@ -2328,7 +2325,6 @@ impl From<TransferItem> for FfiTransferItem {
             title: v.title,
             artist: v.artist,
             state: v.state.into(),
-            status_label: v.status_label,
             progress: v.progress,
             speed_bps: v.speed_bps,
             size_bytes: v.size_bytes,
@@ -2336,62 +2332,169 @@ impl From<TransferItem> for FfiTransferItem {
             error: v.error,
             skip_reason: v.skip_reason,
             candidate_count: v.candidate_count,
-            can_retry: v.can_retry,
             can_cancel: v.can_cancel,
-            can_discard: v.can_discard,
-            can_clear: v.can_clear,
-            can_dismiss: v.can_dismiss,
             needs_attention: v.needs_attention,
             is_active: v.is_active,
+            is_waiting: v.is_waiting,
         }
     }
 }
 
+/// The sections of the list, in its order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiTransferSection {
+    NeedsMatch,
+    Failed,
+    InProgress,
+    Completed,
+}
+
+impl From<TransferSection> for FfiTransferSection {
+    fn from(v: TransferSection) -> Self {
+        match v {
+            TransferSection::NeedsMatch => Self::NeedsMatch,
+            TransferSection::Failed => Self::Failed,
+            TransferSection::InProgress => Self::InProgress,
+            TransferSection::Completed => Self::Completed,
+        }
+    }
+}
+
+/// Why a download is under Failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiTransferProblem {
+    SourceOffline,
+    SourceRefused,
+    TookTooLong,
+    BadFile,
+    DiskFull,
+    DownloadFailed,
+    NotAdded,
+    /// Imported, but the library does not list it.
+    NotListed,
+    /// Imported, but a step after it failed.
+    AddedWithProblem,
+    /// The library has it, and the server still keeps the new copy.
+    AlreadyOwned,
+}
+
+impl From<TransferProblem> for FfiTransferProblem {
+    fn from(v: TransferProblem) -> Self {
+        match v {
+            TransferProblem::SourceOffline => Self::SourceOffline,
+            TransferProblem::SourceRefused => Self::SourceRefused,
+            TransferProblem::TookTooLong => Self::TookTooLong,
+            TransferProblem::BadFile => Self::BadFile,
+            TransferProblem::DiskFull => Self::DiskFull,
+            TransferProblem::DownloadFailed => Self::DownloadFailed,
+            TransferProblem::NotAdded => Self::NotAdded,
+            TransferProblem::NotListed => Self::NotListed,
+            TransferProblem::AddedWithProblem => Self::AddedWithProblem,
+            TransferProblem::AlreadyOwned => Self::AlreadyOwned,
+        }
+    }
+}
+
+/// The line under a download's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiTransferNote {
+    AlreadyIn {
+        songs: u32,
+    },
+    Problem {
+        problem: FfiTransferProblem,
+    },
+    Downloading {
+        percent: u8,
+    },
+    Queued {
+        at_source: bool,
+        position: Option<u32>,
+    },
+    Waiting {
+        ahead: u32,
+    },
+    Adding,
+    Cancelled {
+        songs: u32,
+    },
+}
+
+impl From<TransferNote> for FfiTransferNote {
+    fn from(v: TransferNote) -> Self {
+        let count = |songs: usize| u32::try_from(songs).unwrap_or(u32::MAX);
+        match v {
+            TransferNote::AlreadyIn(songs) => Self::AlreadyIn {
+                songs: count(songs),
+            },
+            TransferNote::Problem(problem) => Self::Problem {
+                problem: problem.into(),
+            },
+            TransferNote::Downloading(percent) => Self::Downloading { percent },
+            TransferNote::Queued {
+                at_source,
+                position,
+            } => Self::Queued {
+                at_source,
+                position,
+            },
+            TransferNote::Waiting { ahead } => Self::Waiting { ahead },
+            TransferNote::Adding => Self::Adding,
+            TransferNote::Cancelled(songs) => Self::Cancelled {
+                songs: count(songs),
+            },
+        }
+    }
+}
+
+/// One download on the list: an album, or a song by itself.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FfiTransferGroup {
     pub group_id: String,
     pub batch_id: Option<String>,
-    pub label: String,
+    pub is_album: bool,
     pub title: String,
     pub artist: String,
-    /// The rows on the list. The counts below also cover those cleared from an unfinished album.
+    pub section: FfiTransferSection,
+    pub note: Option<FfiTransferNote>,
+    /// How much of it is downloaded, in percent.
+    pub percent: u8,
     pub items: Vec<FfiTransferItem>,
-    pub progress: f64,
     pub active_count: u32,
     pub needs_attention_count: u32,
     pub completed_count: u32,
-    pub total_count: u32,
-    pub can_pick_match: bool,
-    pub match_item_key: Option<String>,
-    /// The `item` whose kept download a discard of this group is about.
-    pub discard_item_key: Option<String>,
-    /// Every row on the list is finished history.
-    pub is_history: bool,
-    /// Nothing of the group moves or is kept, and some of it is no history.
-    pub can_dismiss: bool,
-    pub status_label: String,
+    /// The `item` whose kept download another import, or a discard, is asked for.
+    pub kept_item: Option<String>,
+    /// Whether another import can still add it.
+    pub can_import: bool,
+    /// The items "Remove from list" takes off.
+    pub removable: Vec<String>,
 }
 
-impl From<TransferGroup> for FfiTransferGroup {
-    fn from(v: TransferGroup) -> Self {
+impl From<TransferCard> for FfiTransferGroup {
+    fn from(v: TransferCard) -> Self {
+        let items: Vec<TransferItem> = (v.rows.iter())
+            .map(|row| map_transfer_item(row, v.is_album))
+            .collect();
+        let count = |which: fn(&TransferItem) -> bool| {
+            u32::try_from(items.iter().filter(|item| which(item)).count()).unwrap_or(u32::MAX)
+        };
         Self {
-            group_id: v.group_id,
-            batch_id: v.batch_id,
-            label: v.label,
+            batch_id: v.rows.first().and_then(|row| row.batch_id.clone()),
+            section: v.section().into(),
+            note: v.note().map(Into::into),
+            percent: v.percent(),
+            active_count: count(|item| item.is_active),
+            needs_attention_count: count(|item| item.needs_attention),
+            completed_count: count(|item| item.state == TransferState::InLibrary),
+            kept_item: v.kept().map(|row| row.item.clone()),
+            can_import: v.importable().is_some(),
+            removable: v.removable(),
+            group_id: v.key,
+            is_album: v.is_album,
             title: v.title,
             artist: v.artist,
-            items: v.items.into_iter().map(Into::into).collect(),
-            progress: v.progress,
-            active_count: v.active_count,
-            needs_attention_count: v.needs_attention_count,
-            completed_count: v.completed_count,
-            total_count: v.total_count,
-            can_pick_match: v.can_pick_match,
-            match_item_key: v.match_item_key,
-            discard_item_key: v.discard_item_key,
-            is_history: v.is_history,
-            can_dismiss: v.can_dismiss,
-            status_label: v.status_label,
+            items: items.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -2401,6 +2504,8 @@ pub struct FfiTransferSnapshot {
     pub connected: bool,
     pub items: Vec<FfiTransferItem>,
     pub groups: Vec<FfiTransferGroup>,
+    /// The items "Clear history" takes off.
+    pub history: Vec<String>,
     pub active_count: u32,
     pub needs_attention_count: u32,
 }
@@ -2410,7 +2515,8 @@ impl From<TransferSnapshot> for FfiTransferSnapshot {
         Self {
             connected: v.connected,
             items: v.items.into_iter().map(Into::into).collect(),
-            groups: v.groups.into_iter().map(Into::into).collect(),
+            history: history_items(&v.cards),
+            groups: v.cards.into_iter().map(Into::into).collect(),
             active_count: v.active_count,
             needs_attention_count: v.needs_attention_count,
         }

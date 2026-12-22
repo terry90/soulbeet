@@ -30,7 +30,7 @@ export interface TransferBatchInput {
 /**
  * Intercepts the page's updates socket instead of the live server. Call before
  * navigating; `push` sends a standalone track plus an album batch into the
- * Active Transfers drawer, and `clear` resets the drawer to empty afterward.
+ * Transfers drawer, and `clear` resets the drawer to empty afterward.
  */
 export async function holdTransfers(page: Page): Promise<{
   push: (input: TransferBatchInput) => void;

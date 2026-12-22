@@ -80,6 +80,7 @@ import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.app.data.TrackLyricsData
 import org.soulbeet.app.data.TrackSoundSeedUi
 import org.soulbeet.app.data.TransferCleanupController
+import org.soulbeet.app.data.TransferImportController
 import org.soulbeet.app.data.UserCultureProfileUi
 import org.soulbeet.app.data.VibeFilterUi
 import org.soulbeet.app.data.VibePresetUi
@@ -91,6 +92,7 @@ import org.soulbeet.app.data.parseAudioQualityProfile
 import org.soulbeet.app.data.parseNotificationEpochSec
 import org.soulbeet.app.data.sameDisplayMixes
 import org.soulbeet.app.data.toCachedSharePayload
+import org.soulbeet.app.data.transferRefusal
 import org.soulbeet.app.tv.TvHandoff
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.app.ui.components.isActiveMixSlug
@@ -142,6 +144,7 @@ import org.soulbeet.core.FfiShareRecipient
 import org.soulbeet.core.FfiShareTracksResponse
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiTrackSort
+import org.soulbeet.core.FfiTransferItem
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiTransferState
 import org.soulbeet.core.FfiUserNotification
@@ -437,13 +440,15 @@ data class ShareHistoryUiState(
 )
 
 data class MatchPickerUiState(
-    val groupId: String,
     val itemKey: String,
     val loading: Boolean = false,
+    /** Its matches, once they are open. */
     val choices: FfiMatchChoices? = null,
     val error: String? = null,
     val submitting: Boolean = false,
-)
+) {
+    val isBusy: Boolean get() = loading || submitting
+}
 
 /**
  * Tracks the authoritative origin of the currently loaded playback queue so sleeve animations
@@ -1291,7 +1296,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 },
             )
         },
+        onStopFailed = { showNotice(transferRefusal(it, ::savedLanguageString), isError = true) },
     )
+
+    private val transferImportController = TransferImportController(
+        scope = viewModelScope,
+        readState = { _uiState.value },
+        updateState = { transform -> _uiState.update(transform) },
+        coreProvider = { SoulbeetCoreProvider.getOrNull() },
+        text = ::savedLanguageString,
+        onRefused = { reason -> showNotice(reason, isError = true) },
+    )
+
+    private fun savedLanguageString(id: Int): String = LocalizedContext.wrapSaved(appContext).getString(id)
 
     private val devicePairingController = DevicePairingController(apiClient = apiClient)
     val pairingState: StateFlow<DevicePairingUiState> = devicePairingController.state
@@ -2967,107 +2984,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         launchTransfersWsDial(core, force = true, notifyOnFailure = true)
     }
 
-    fun loadMatchChoices(groupId: String, itemKey: String) {
-        _uiState.update {
-            it.copy(
-                matchPickerState = MatchPickerUiState(
-                    groupId = groupId,
-                    itemKey = itemKey,
-                    loading = true,
-                ),
-            )
-        }
-        viewModelScope.launch {
-            val core = SoulbeetCoreProvider.getOrNull()
-            if (core == null) {
-                _uiState.update {
-                    it.copy(
-                        matchPickerState = it.matchPickerState?.copy(
-                            loading = false,
-                            error = "Server connection is not ready.",
-                        ),
-                    )
-                }
-                return@launch
-            }
-            val result = withContext(Dispatchers.IO) {
-                runCatching { core.fetchImportChoices(itemKey) }
-            }
-            result.fold(
-                onSuccess = { choices ->
-                    _uiState.update { st ->
-                        if (st.matchPickerState?.itemKey != itemKey) st
-                        else st.copy(
-                            matchPickerState = st.matchPickerState.copy(
-                                loading = false,
-                                choices = choices,
-                                error = null,
-                            ),
-                        )
-                    }
-                },
-                onFailure = { err ->
-                    _uiState.update { st ->
-                        if (st.matchPickerState?.itemKey != itemKey) st
-                        else st.copy(
-                            matchPickerState = st.matchPickerState.copy(
-                                loading = false,
-                                error = err.localizedMessage ?: "Failed to load matches",
-                            ),
-                        )
-                    }
-                },
-            )
-        }
-    }
+    fun findTransferMatches(item: String) = transferImportController.findMatches(item)
 
-    fun closeMatchPicker() {
-        _uiState.update { it.copy(matchPickerState = null) }
-    }
+    fun closeMatchPicker() = transferImportController.close()
 
-    fun resolveImportChoice(itemKey: String, choice: FfiImportChoice) {
-        val core = SoulbeetCoreProvider.getOrNull() ?: return
-        _uiState.update {
-            it.copy(matchPickerState = it.matchPickerState?.copy(submitting = true))
-        }
-        viewModelScope.launch {
-            val res = withContext(Dispatchers.IO) {
-                runCatching { core.resolveImportChoice(itemKey, choice) }
-            }
-            res.fold(
-                onSuccess = {
-                    _uiState.update { it.copy(matchPickerState = null) }
-                    showNotice("Applying match and importing...")
-                },
-                onFailure = { err ->
-                    _uiState.update {
-                        it.copy(
-                            matchPickerState = it.matchPickerState?.copy(
-                                submitting = false,
-                                error = err.localizedMessage ?: "Could not apply match",
-                            ),
-                        )
-                    }
-                    showNotice(err.localizedMessage ?: "Could not apply match", isError = true)
-                },
-            )
-        }
-    }
+    fun resolveImportChoice(item: String, choice: FfiImportChoice) = transferImportController.import(item, choice)
 
-    fun cancelTransfer(id: String, source: String, backend: String?) {
-        val core = SoulbeetCoreProvider.getOrNull() ?: return
-        viewModelScope.launch {
-            val res = withContext(Dispatchers.IO) {
-                runCatching { core.cancelDownload(id = id, source = source, backend = backend) }
-            }
-            res.fold(
-                onSuccess = { showNotice("Transfer cancelled") },
-                onFailure = { err ->
-                    showNotice(err.localizedMessage ?: "Could not cancel transfer", isError = true)
-                },
-            )
-        }
-    }
+    fun stopTransfers(items: List<FfiTransferItem>) = transferCleanupController.stop(items)
 
     fun clearTransferHistory(items: List<String>) = transferCleanupController.clearHistory(items)
 
@@ -8260,7 +8183,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     albumsChanged = true
                 }
                 anyActive -> {
-                    val rawProgress = group?.progress
+                    val rawProgress = group?.percent?.toDouble()
                         ?: matchedItems.map { it.progress }.average().takeIf { !it.isNaN() }
                         ?: 0.0
                     val pct = rawProgress.roundToInt().coerceIn(0, 100)

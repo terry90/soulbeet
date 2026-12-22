@@ -20,12 +20,12 @@ use client_core::db::{
 use client_core::ffi::{
     default_cache_policy, CoreEventListener, FfiAcquireAndPlayEvent, FfiAcquireAndPlayStage,
     FfiAudioQualityProfile, FfiAutoBrowseGroupKind, FfiAutoDownloadEvent, FfiAutoNodeKind,
-    FfiCachePolicy, FfiCacheStats,
-    FfiClientConfig, FfiConnectCommand, FfiConnectEvent, FfiConnectRepeatMode, FfiConnectState,
-    FfiCurationPatch, FfiDevicePlatform, FfiDomainRevisions, FfiDrainReport, FfiError,
-    FfiManualReason, FfiNavidromeCredentials, FfiOutboxMutation, FfiPersistedPlaybackSession,
-    FfiPinTarget, FfiPlaybackSnapshot, FfiPlaybackSource, FfiShareDirection,
-    FfiShareTracksRequest, FfiSoulbeetAuth, FfiSyncReport, FfiTrackSort, FfiTransferSnapshot,
+    FfiCachePolicy, FfiCacheStats, FfiClientConfig, FfiConnectCommand, FfiConnectEvent,
+    FfiConnectRepeatMode, FfiConnectState, FfiCurationPatch, FfiDevicePlatform, FfiDomainRevisions,
+    FfiDrainReport, FfiError, FfiManualReason, FfiNavidromeCredentials, FfiOutboxMutation,
+    FfiPersistedPlaybackSession, FfiPinTarget, FfiPlaybackSnapshot, FfiPlaybackSource,
+    FfiShareDirection, FfiShareTracksRequest, FfiSoulbeetAuth, FfiSyncReport, FfiTrackSort,
+    FfiTransferGroup, FfiTransferNote, FfiTransferProblem, FfiTransferSection, FfiTransferSnapshot,
     FfiUserNotification, FfiVoiceMatchKind, SoulbeetCoreHandle, TransferEventListener,
 };
 use client_core::models::{
@@ -2177,4 +2177,55 @@ async fn ffi_transfer_listener_forwards_acquire_and_play_auto_download_and_sync_
 
     handle.shutdown().await.unwrap();
     server.abort();
+}
+
+#[test]
+fn a_native_app_gets_the_sections_and_actions_of_the_list() {
+    use client_core::transfers::TransferSnapshot;
+    use shared::download::{DownloadProgress, DownloadState};
+    use shared::transfers::transfer_cards;
+
+    let song = |item: &str, state| {
+        DownloadProgress::queued(item.into(), "peer".into(), item.into(), 1).with_state(state)
+    };
+    let kept = DownloadProgress {
+        retryable: true,
+        ..song("Artist/Album/kept.flac", DownloadState::ImportSkipped)
+    };
+    let failed = DownloadState::Failed("peer offline".into());
+    let rows = [
+        song("Artist/Album/done.flac", DownloadState::Imported),
+        song("Artist/Album/failed.flac", failed),
+        song("Artist/Album/queued.flac", DownloadState::Queued),
+        kept,
+    ];
+    let snapshot = FfiTransferSnapshot::from(TransferSnapshot {
+        connected: true,
+        cards: transfer_cards(&rows),
+        ..TransferSnapshot::default()
+    });
+    assert_eq!(snapshot.history, ["Artist/Album/done.flac"]);
+    let [matching, failed, queued, done]: [FfiTransferGroup; 4] =
+        snapshot.groups.try_into().unwrap();
+    assert_eq!(matching.section, FfiTransferSection::NeedsMatch);
+    assert_eq!(
+        matching.kept_item.as_deref(),
+        Some("Artist/Album/kept.flac")
+    );
+    assert!(matching.can_import);
+    assert_eq!(matching.removable, Vec::<String>::new());
+    assert_eq!(failed.section, FfiTransferSection::Failed);
+    assert_eq!(
+        failed.note,
+        Some(FfiTransferNote::Problem {
+            problem: FfiTransferProblem::DownloadFailed
+        })
+    );
+    assert_eq!(
+        (failed.kept_item, failed.can_import, failed.removable),
+        (None, false, vec!["Artist/Album/failed.flac".to_string()])
+    );
+    assert_eq!(queued.section, FfiTransferSection::InProgress);
+    assert!(queued.items[0].can_cancel);
+    assert_eq!(done.section, FfiTransferSection::Completed);
 }

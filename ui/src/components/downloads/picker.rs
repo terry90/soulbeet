@@ -8,16 +8,14 @@ use shared::download::{AsIsTagOverrides, ImportChoice, MatchCandidate, MatchChoi
 use soulbeet_i18n::Locale;
 use soulbeet_i18n::{use_i18n, Translator};
 
-use super::MatchPickerFailure;
 use crate::{
     use_open_handler, Choice, ChoiceList, Disclosure, DisclosureLook, RowAction, RowActionVariant,
     TextInput,
 };
 
-/// Resolves to the matches of the row's item, or to where the failure to
-/// load them shows.
+/// Resolves to the matches of the row's item, or to why they did not load.
 pub type ChoicesLoader =
-    Callback<String, Pin<Box<dyn Future<Output = Result<MatchChoices, MatchPickerFailure>>>>>;
+    Callback<String, Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>>>;
 
 /// How a candidate reads in the list. The source is named only when the
 /// list mixes sources.
@@ -183,7 +181,6 @@ pub struct MatchPickerProps {
     /// Optional human-readable batch label (album name) used to pre-fill album tags.
     #[props(default)]
     pub batch_label: Option<String>,
-    pub summary: Option<Element>,
     pub more: Option<Element>,
     pub details: Option<Element>,
 }
@@ -273,18 +270,82 @@ fn TagFields(
     }
 }
 
-/// Each method keeps its own draft. Only the visible one can submit.
+/// The matches of a row and what its listener has entered so far. Each method keeps its own draft.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct PickerDraft {
+    found: Signal<Option<MatchChoices>>,
+    method: Signal<Method>,
+    picked: Signal<Option<(String, String)>>,
+    typed: Signal<String>,
+    tags: Signal<AsIsTagOverrides>,
+}
+
+pub(super) fn use_picker_draft() -> PickerDraft {
+    PickerDraft {
+        found: use_signal(|| None),
+        method: use_signal(|| Method::Suggestions),
+        picked: use_signal(|| None),
+        typed: use_signal(String::new),
+        tags: use_signal(AsIsTagOverrides::default),
+    }
+}
+
+impl PickerDraft {
+    pub(super) fn choices(self) -> Option<MatchChoices> {
+        self.found.read().clone()
+    }
+
+    pub(super) fn has_choices(self) -> bool {
+        self.found.peek().is_some()
+    }
+
+    pub(super) fn fill(mut self, choices: MatchChoices, item: &str, batch_label: Option<&str>) {
+        let first_load = !self.has_choices();
+        if first_load {
+            let mut draft = self.tags.write();
+            if let Some(best) = choices.candidates.first() {
+                draft.artist.clone_from(&best.artist);
+                if choices.kind == MatchKind::Album {
+                    draft.album = Some(best.title.clone());
+                } else {
+                    draft.title.clone_from(&best.title);
+                    draft.album.clone_from(&best.album);
+                }
+                draft.year = best.year.map(|year| year.to_string());
+            } else {
+                let (artist, album) = infer_artist_and_album(batch_label, item);
+                draft.artist = artist;
+                draft.album = Some(album);
+            }
+        }
+        if first_load && choices.missing_tags {
+            self.method.set(Method::Tags);
+        } else if choices.candidates.is_empty() && *self.method.peek() == Method::Suggestions {
+            self.method.set(Method::MusicBrainz);
+        }
+        self.found.set(Some(choices));
+    }
+
+    /// What the visible method would import.
+    fn choice(self) -> Option<ImportChoice> {
+        (self.found.read().as_ref()).and_then(|choices| match (self.method)() {
+            Method::Suggestions => {
+                suggested_choice(&choices.candidates, self.picked.read().as_ref())
+            }
+            Method::MusicBrainz => {
+                let link = self.typed.read();
+                (!link.trim().is_empty()).then(|| ImportChoice::MusicBrainz(link.trim().to_owned()))
+            }
+            Method::Tags => tag_choice(choices.kind, &self.tags.read()),
+        })
+    }
+}
+
+/// The match picker behind its own toggle.
 #[component]
 pub fn MatchPicker(props: MatchPickerProps) -> Element {
     let t = use_i18n();
-    let mut found = use_signal(|| None::<MatchChoices>);
-    let mut method = use_signal(|| Method::Suggestions);
-    let mut picked = use_signal(|| None::<(String, String)>);
-    let mut typed = use_signal(String::new);
-    let mut tags = use_signal(AsIsTagOverrides::default);
-    // The drawer and Activity can show the same download at once.
-    let group = dioxus::core::current_scope_id().0;
-
+    let draft = use_picker_draft();
     let on_load = props.on_load;
     let mut notice = props.notice;
     let item = props.item;
@@ -295,66 +356,23 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
         async move {
             match on_load.call(item.clone()).await {
                 Ok(choices) => {
-                    let first_load = found.peek().is_none();
-                    if first_load {
-                        let mut draft = tags.write();
-                        if let Some(best) = choices.candidates.first() {
-                            draft.artist.clone_from(&best.artist);
-                            if choices.kind == MatchKind::Album {
-                                draft.album = Some(best.title.clone());
-                            } else {
-                                draft.title.clone_from(&best.title);
-                                draft.album.clone_from(&best.album);
-                            }
-                            draft.year = best.year.map(|year| year.to_string());
-                        } else {
-                            let (artist, album) =
-                                infer_artist_and_album(batch_label.as_deref(), &item);
-                            draft.artist = artist;
-                            draft.album = Some(album);
-                        }
-                    }
-                    if first_load && choices.missing_tags {
-                        method.set(Method::Tags);
-                    } else if choices.candidates.is_empty() && *method.peek() == Method::Suggestions
-                    {
-                        method.set(Method::MusicBrainz);
-                    }
-                    found.set(Some(choices));
+                    draft.fill(choices, &item, batch_label.as_deref());
                     notice.set(None);
                     true
                 }
                 // A failed reopen still shows the list it loaded before.
-                Err(MatchPickerFailure::InPicker(message)) => {
+                Err(message) => {
                     notice.set(Some(message));
-                    found.read().is_some()
+                    draft.has_choices()
                 }
-                Err(MatchPickerFailure::OnRow) => false,
             }
         }
     });
 
     let busy = props.busy;
     let on_choose = props.on_choose;
-    let current_choice = move || {
-        found.read().as_ref().and_then(|choices| match method() {
-            Method::Suggestions => suggested_choice(&choices.candidates, picked.read().as_ref()),
-            Method::MusicBrainz => {
-                let link = typed.read();
-                (!link.trim().is_empty()).then(|| ImportChoice::MusicBrainz(link.trim().to_owned()))
-            }
-            Method::Tags => tag_choice(choices.kind, &tags.read()),
-        })
-    };
-    let disabled = current_choice().is_none();
-    let submit = use_callback(move |()| {
-        if !busy {
-            if let Some(choice) = current_choice() {
-                on_choose.call(choice);
-            }
-        }
-    });
-    let label = match &*found.read() {
+    let choices = draft.choices();
+    let label = match &choices {
         Some(choices) => t.downloads_picker_matches_n(choices.candidates.len()),
         None => t.downloads_picker_matches().to_string(),
     };
@@ -362,112 +380,28 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
     rsx! {
         Disclosure {
             label, on_open: load, look: DisclosureLook::Prominent, busy,
-            summary: props.summary,
             more: props.more.map(|extra| rsx! {
                 div { class: "mt-2 border-t border-beet-border-subtle pt-2",
                     div { class: "flex flex-wrap gap-2 items-center",
-                        RowAction { busy, onclick: move |_| on_choose.call(ImportChoice::Auto), "{t.downloads_retry_import()}" }
-                        RowAction { busy, onclick: move |_| on_choose.call(ImportChoice::AsIs), "{t.downloads_import_as_is()}" }
+                        RowAction { busy, onclick: move |_| on_choose.call(ImportChoice::Auto), "{t.downloads_match_again()}" }
+                        RowAction { busy, onclick: move |_| on_choose.call(ImportChoice::AsIs), "{t.downloads_current_tags()}" }
                         {extra}
                     }
                     {props.details}
                 }
             }),
-            if let Some(choices) = found() {
-                fieldset {
-                    class: "mt-3 space-y-3 min-w-0 scroll-mb-4",
-                    disabled: busy,
-                    onmounted: reveal,
-                    div {
-                        class: "flex flex-wrap gap-x-4 border-b border-beet-border-default",
-                        role: "radiogroup",
-                        aria_label: t.downloads_picker_method(),
-                        for (mode, name) in [
-                            (Method::Suggestions, t.downloads_picker_suggestions()),
-                            (Method::MusicBrainz, t.downloads_picker_musicbrainz()),
-                            (Method::Tags, t.downloads_picker_edit_tags()),
-                        ] {
-                            if mode != Method::Suggestions || !choices.candidates.is_empty() {
-                                label {
-                                    class: "relative flex items-center min-h-10 py-1 text-[13px] font-medium cursor-pointer border-b-2 border-transparent text-beet-text-secondary hover:text-beet-text-primary has-checked:text-beet-accent-text has-checked:border-beet-accent-text has-focus-visible:outline-2 has-focus-visible:outline-beet-accent-text",
-                                    input {
-                                        class: "sr-only",
-                                        r#type: "radio",
-                                        name: "method-{group}",
-                                        checked: method() == mode,
-                                        onchange: move |_| {
-                                            method.set(mode);
-                                            notice.set(None);
-                                        }
-                                    }
-                                    "{name}"
-                                }
-                            }
-                        }
-                    }
-                    if choices.candidates.is_empty() && !choices.missing_tags {
-                        p { class: "text-[13px] text-beet-text-secondary", "{t.downloads_picker_no_matches()}" }
-                    }
-                    match method() {
-                        Method::Suggestions => {
-                            let candidates = &choices.candidates;
-                            let mixed = candidates.windows(2).any(|p| p[0].data_source != p[1].data_source);
-                            let keys: Vec<_> = candidates.iter().map(|c| (c.data_source.clone(), c.id.clone())).collect();
-                            let selected = picked.read().as_ref().and_then(|p| keys.iter().position(|k| k == p));
-                            rsx! {
-                                ChoiceList {
-                                    class: "max-h-80 overflow-y-auto studio-scrollbar rounded-[8px] bg-beet-surface",
-                                    name: "matches-{group}",
-                                    label: t.downloads_picker_suggested(),
-                                    choices: candidates.iter().map(|c| choice_t(t, c, mixed)).collect(),
-                                    selected,
-                                    on_select: move |i: usize| {
-                                        picked.set(keys.get(i).cloned());
-                                        notice.set(None);
-                                    },
-                                }
-                            }
-                        },
-                        Method::MusicBrainz => rsx! {
-                            label { class: "block text-[13px] text-beet-text-secondary space-y-1.5",
-                                span { "{id_label(t, choices.kind)}" }
-                                TextInput {
-                                    no_autocorrect: true,
-                                    placeholder: "",
-                                    aria_label: id_label(t, choices.kind),
-                                    value: typed(),
-                                    oninput: move |text| typed.set(text),
-                                    on_enter: move |_| submit.call(()),
-                                }
-                            }
-                        },
-                        Method::Tags => rsx! {
-                            TagFields { kind: choices.kind, missing: choices.missing_tags, tags, submit }
-                        },
-                    }
-                    div { class: "flex flex-wrap items-center justify-end gap-2 max-sm:[&>button]:flex-1 max-sm:[&>button]:basis-full",
-                        if choices.kind == MatchKind::Album {
-                            RowAction {
-                                busy,
-                                onclick: move |_| on_choose.call(ImportChoice::AsSingletons),
-                                "{t.downloads_picker_import_singletons()}"
-                            }
-                        }
-                        RowAction {
-                            busy,
-                            disabled,
-                            variant: RowActionVariant::Primary,
-                            onclick: move |_| submit.call(()),
-                            if method() == Method::Tags {
-                                "{t.downloads_picker_tag_import()}"
-                            } else {
-                                "{t.downloads_picker_import_match()}"
-                            }
-                        }
-                    }
-                }
+            if let Some(choices) = choices {
+                PickerBody { draft, choices, busy, on_choose, notice }
             }
         }
+        PickerNotice { notice }
+    }
+}
+
+/// Why the last load or import failed. It is there before it has text, so it is read out.
+#[component]
+pub(super) fn PickerNotice(notice: Signal<Option<String>>) -> Element {
+    rsx! {
         p {
             class: if notice.read().is_some() { "mt-2 text-[13px] text-beet-crimson-text break-words" } else { "sr-only" },
             role: "status",
@@ -477,9 +411,132 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
     }
 }
 
+/// Only the visible method can submit.
+#[component]
+pub(super) fn PickerBody(
+    draft: PickerDraft,
+    choices: MatchChoices,
+    busy: bool,
+    on_choose: Callback<ImportChoice>,
+    notice: Signal<Option<String>>,
+) -> Element {
+    let t = use_i18n();
+    let PickerDraft {
+        mut method,
+        mut picked,
+        mut typed,
+        tags,
+        ..
+    } = draft;
+    // The drawer and Activity can show the same download at once.
+    let group = dioxus::core::current_scope_id().0;
+    let disabled = draft.choice().is_none();
+    let submit = use_callback(move |()| {
+        if !busy {
+            if let Some(choice) = draft.choice() {
+                on_choose.call(choice);
+            }
+        }
+    });
+
+    rsx! {
+        fieldset {
+            class: "mt-3 space-y-3 min-w-0 scroll-mb-4",
+            disabled: busy,
+            onmounted: reveal,
+            div {
+                class: "flex flex-wrap gap-x-4 border-b border-beet-border-default",
+                role: "radiogroup",
+                aria_label: t.downloads_picker_method(),
+                for (mode, name) in [
+                    (Method::Suggestions, t.downloads_picker_suggestions()),
+                    (Method::MusicBrainz, t.downloads_picker_musicbrainz()),
+                    (Method::Tags, t.downloads_picker_edit_tags()),
+                ] {
+                    if mode != Method::Suggestions || !choices.candidates.is_empty() {
+                        label {
+                            class: "relative flex items-center min-h-10 py-1 text-[13px] font-medium cursor-pointer border-b-2 border-transparent text-beet-text-secondary hover:text-beet-text-primary has-checked:text-beet-accent-text has-checked:border-beet-accent-text has-focus-visible:outline-2 has-focus-visible:outline-beet-accent-text",
+                            input {
+                                class: "sr-only",
+                                r#type: "radio",
+                                name: "method-{group}",
+                                checked: method() == mode,
+                                onchange: move |_| {
+                                    method.set(mode);
+                                    notice.set(None);
+                                }
+                            }
+                            "{name}"
+                        }
+                    }
+                }
+            }
+            if choices.candidates.is_empty() && !choices.missing_tags {
+                p { class: "text-[13px] text-beet-text-secondary", "{t.downloads_picker_no_matches()}" }
+            }
+            match method() {
+                Method::Suggestions => {
+                    let candidates = &choices.candidates;
+                    let mixed = candidates.windows(2).any(|p| p[0].data_source != p[1].data_source);
+                    let keys: Vec<_> = candidates.iter().map(|c| (c.data_source.clone(), c.id.clone())).collect();
+                    let selected = picked.read().as_ref().and_then(|p| keys.iter().position(|k| k == p));
+                    rsx! {
+                        ChoiceList {
+                            class: "max-h-80 overflow-y-auto studio-scrollbar rounded-[8px] bg-beet-surface",
+                            name: "matches-{group}",
+                            label: t.downloads_picker_suggested(),
+                            choices: candidates.iter().map(|c| choice_t(t, c, mixed)).collect(),
+                            selected,
+                            on_select: move |i: usize| {
+                                picked.set(keys.get(i).cloned());
+                                notice.set(None);
+                            },
+                        }
+                    }
+                },
+                Method::MusicBrainz => rsx! {
+                    label { class: "block text-[13px] text-beet-text-secondary space-y-1.5",
+                        span { "{id_label(t, choices.kind)}" }
+                        TextInput {
+                            no_autocorrect: true,
+                            placeholder: "",
+                            aria_label: id_label(t, choices.kind),
+                            value: typed(),
+                            oninput: move |text| typed.set(text),
+                            on_enter: move |_| submit.call(()),
+                        }
+                    }
+                },
+                Method::Tags => rsx! {
+                    TagFields { kind: choices.kind, missing: choices.missing_tags, tags, submit }
+                },
+            }
+            div { class: "flex flex-wrap items-center justify-end gap-2 max-sm:[&>button]:flex-1 max-sm:[&>button]:basis-full",
+                if choices.kind == MatchKind::Album {
+                    RowAction {
+                        busy,
+                        onclick: move |_| on_choose.call(ImportChoice::AsSingletons),
+                        "{t.downloads_picker_import_singletons()}"
+                    }
+                }
+                RowAction {
+                    busy,
+                    disabled,
+                    variant: RowActionVariant::Primary,
+                    onclick: move |_| submit.call(()),
+                    if method() == Method::Tags {
+                        "{t.downloads_picker_tag_import()}"
+                    } else {
+                        "{t.downloads_picker_import_match()}"
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::MatchPickerFailure as Failure;
     use super::*;
     use crate::components::simple::ToggleDriver;
     use shared::download::TrackFit;
@@ -518,10 +575,10 @@ mod tests {
                             candidates: vec![track("MusicBrainz", "r1")],
                             missing_tags: false,
                         }),
-                        false => Err(Failure::InPicker(LOAD_FAILED.to_string())),
+                        false => Err(LOAD_FAILED.to_string()),
                     };
                     Box::pin(async move { result })
-                        as Pin<Box<dyn Future<Output = Result<MatchChoices, Failure>>>>
+                        as Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>>
                 });
                 rsx! {
                     MatchPicker { item: "a", busy: false, on_load, on_choose: |_| {}, notice }
@@ -716,7 +773,7 @@ mod tests {
                         candidates: vec![],
                         missing_tags: true,
                     })
-                }) as Pin<Box<dyn Future<Output = Result<MatchChoices, Failure>>>>
+                }) as Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>>
             });
             rsx! {
                 MatchPicker { item: "bootleg", busy: false, on_load, on_choose: |_| {}, notice }
@@ -741,7 +798,7 @@ mod tests {
                         candidates: vec![],
                         missing_tags: true,
                     })
-                }) as Pin<Box<dyn Future<Output = Result<MatchChoices, Failure>>>>
+                }) as Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>>
             });
             rsx! {
                 MatchPicker {

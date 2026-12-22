@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import org.soulbeet.app.AppUiState
 import org.soulbeet.core.FfiDiscardReply
 import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiTransferItem
 import org.soulbeet.corebindings.CoreClient
 
 /** A kept download under review. Nothing of it is deleted before its listener confirms. */
@@ -37,15 +38,34 @@ sealed interface DiscardStep {
     data class Refused(val unreachable: Boolean) : DiscardStep
 }
 
-/** Takes finished transfers off the list, and separately reviews and discards kept downloads. */
+/**
+ * Stops downloads, takes finished transfers off the list, and separately reviews and discards
+ * kept downloads.
+ */
 class TransferCleanupController(
     private val scope: CoroutineScope,
     private val readState: () -> AppUiState,
     private val updateState: ((AppUiState) -> AppUiState) -> Unit,
     private val coreProvider: () -> CoreClient?,
     private val onDiscarded: (title: String, deleted: Int) -> Unit,
+    private val onStopFailed: (error: Throwable) -> Unit,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
+    private val stopping = mutableSetOf<String>()
+
+    fun stop(items: List<FfiTransferItem>) {
+        val core = coreProvider() ?: return
+        val asked = items.filter { stopping.add(it.item) }
+        if (asked.isEmpty()) return
+        scope.launch {
+            val refused = withContext(ioDispatcher) {
+                asked.mapNotNull { runCatching { core.cancelDownload(it.id, it.source, it.backend) }.exceptionOrNull() }
+            }
+            stopping -= asked.map { it.item }.toSet()
+            refused.firstOrNull()?.let(onStopFailed)
+        }
+    }
+
     fun clearHistory(items: List<String>) {
         val core = coreProvider() ?: return
         scope.launch { withContext(ioDispatcher) { core.clearTransferHistory(items) } }

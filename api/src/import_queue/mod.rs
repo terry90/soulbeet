@@ -2366,17 +2366,21 @@ fn ledger_end(
     let outcome = &done.result.outcome;
     let (next, index) = match (outcome, import.sources.first()) {
         // An import that ran had a source.
-        (ImportOutcome::Imported { items, .. }, Some(first)) if !items.is_empty() => (
-            ledger::JobState::Indexing,
-            Some(IndexWait {
-                import: first.display().to_string(),
-                library: library.to_path_buf(),
-                items: items.clone(),
-                since: chrono::Utc::now().timestamp(),
-                baseline: None,
-                checked: None,
-            }),
-        ),
+        (ImportOutcome::Imported { items, .. }, Some(first))
+            if rows::waits_for_index(outcome, &import.sources) =>
+        {
+            (
+                ledger::JobState::Indexing,
+                Some(IndexWait {
+                    import: first.display().to_string(),
+                    library: library.to_path_buf(),
+                    items: items.clone(),
+                    since: chrono::Utc::now().timestamp(),
+                    baseline: None,
+                    checked: None,
+                }),
+            )
+        }
         // beets left no report of what it imported (D14).
         (ImportOutcome::Imported { .. }, _) => (ledger::JobState::Done, None),
         _ if keep => (ledger::JobState::NeedsDecision, None),

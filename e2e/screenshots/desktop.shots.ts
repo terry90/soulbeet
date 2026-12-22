@@ -1,7 +1,7 @@
 // Desktop showcase screenshots at 2x covering every flagship v1.0
 // Studio view: Home + Endless Queue, Discover For You, Play a Mood Vibe Mixer,
 // Library Insights (dashboard), Library Care Studio, Unified Search, Album
-// Detail, Settings Service status, Active Transfers drawer, and Empty-Library
+// Detail, Settings Service status, Transfers drawer, and Empty-Library
 // Onboarding Workbench.
 
 import { expect, test } from '@playwright/test';
@@ -137,7 +137,7 @@ test('desktop v1.0 Studio showcase screenshots', async ({ page }) => {
   await expect(status.getByRole('button', { name: 'Hide details' })).toBeVisible();
   await save(page, 'settings');
 
-  // 9. downloads.png: Active Transfers drawer over Album Detail (captured last so
+  // 9. downloads.png: Transfers drawer over Album Detail (captured last so
   // the 4 Active badge never lingers in earlier screenshots).
   await page.getByRole('link', { name: 'Home', exact: true }).click();
   await page.getByText('Night Garden').first().click();
@@ -156,7 +156,7 @@ test('desktop v1.0 Studio showcase screenshots', async ({ page }) => {
   });
   await openDownloadsPanel(page);
   await expandCollapsedAlbumCards(page);
-  await expect(page.getByTestId('downloads-drawer-panel').getByText(/In Library/).first()).toBeVisible();
+  await expect(page.getByTestId('downloads-drawer-panel').getByText('In library').first()).toBeVisible();
   await save(page, 'downloads');
   await page.getByRole('button', { name: 'Close downloads' }).click();
   transfers.clear();

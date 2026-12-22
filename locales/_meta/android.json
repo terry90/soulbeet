@@ -4143,33 +4143,6 @@
     "context": "Reconnect button in TransfersSheet",
     "android": "app"
   },
-  "android_transfers_group_progress": {
-    "slot": "android_subtitle",
-    "max_chars": 52,
-    "context": "Transfer group progress summary",
-    "android": "app"
-  },
-  "android_transfers_hide_picker": {
-    "slot": "android_button",
-    "max_chars": 24,
-    "context": "Collapse match picker button",
-    "android": "app"
-  },
-  "android_transfers_choose_match": {
-    "slot": "android_button",
-    "max_chars": 24,
-    "context": "Expand match picker button",
-    "android": "app"
-  },
-  "android_transfers_needs_match": {
-    "slot": "status",
-    "context": "State of downloaded music that waits for its listener to pick a release",
-    "android": "app"
-  },
-  "android_transfers_choose_match_hint": {
-    "context": "Above the button that opens the releases to choose from",
-    "android": "app"
-  },
   "android_transfers_match_picker": {
     "slot": "android_section_title",
     "max_chars": 32,
@@ -4180,24 +4153,6 @@
     "slot": "android_subtitle",
     "max_chars": 84,
     "context": "Match picker instructions",
-    "android": "app"
-  },
-  "android_transfers_import_as_is": {
-    "slot": "android_button",
-    "max_chars": 24,
-    "context": "Import without MusicBrainz tagging button",
-    "android": "app"
-  },
-  "android_transfers_loading_matches": {
-    "slot": "android_status",
-    "max_chars": 44,
-    "context": "Loading Beets match candidates",
-    "android": "app"
-  },
-  "android_transfers_load_matches_error": {
-    "slot": "android_error",
-    "max_chars": 64,
-    "context": "Error loading Beets match candidates",
     "android": "app"
   },
   "android_transfers_no_auto_matches": {
@@ -4228,12 +4183,6 @@
     "slot": "android_subtitle",
     "max_chars": 44,
     "context": "Fields that differ on release match candidate",
-    "android": "app"
-  },
-  "android_transfers_cancel_cd": {
-    "slot": "android_a11y",
-    "max_chars": 28,
-    "context": "Accessibility label to cancel active transfer",
     "android": "app"
   },
   "android_share_send_to": {

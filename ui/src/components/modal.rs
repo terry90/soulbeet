@@ -25,16 +25,16 @@ pub struct Props {
     pub max_width_class: Option<String>,
 }
 
-/// Builds the open-modal JS snippet: opens the native `<dialog>`, saves the return focus
-/// element with its place in a `[data-focus-list]`, and focuses the first `[autofocus]`
-/// descendant if present before falling back to the scrollable modal body.
+/// Builds the open-modal JS snippet: opens the native `<dialog>`, saves the return focus element
+/// with its place among the `[data-focus-row]`s of a `[data-focus-list]`, and focuses the first
+/// `[autofocus]` descendant if present before falling back to the scrollable modal body.
 fn modal_open_script(id: &str) -> String {
     format!(
         r#"const dialog = document.getElementById("{id}");
         if (dialog && !dialog.open) {{
             const back = document.activeElement;
             const list = back?.closest("[data-focus-list]");
-            const at = list ? [...list.children].findIndex((row) => row.contains(back)) : -1;
+            const at = list ? [...list.querySelectorAll("[data-focus-row]")].findIndex((row) => row.contains(back)) : -1;
             window["{id}-return"] = {{ back, list, at }};
             dialog.showModal();
             const autoTarget = dialog.querySelector("[autofocus]");
@@ -58,7 +58,8 @@ fn modal_close_script(id: &str) -> String {
         back?.focus({{ preventScroll: true }});
         if (list) setTimeout(() => {{
             if (document.activeElement !== document.body) return;
-            const row = list.children[Math.min(at, list.children.length - 1)];
+            const rows = list.querySelectorAll("[data-focus-row]");
+            const row = rows[Math.min(at, rows.length - 1)];
             const next = row?.querySelector("button:not([disabled]), a[href]") ?? list;
             next.focus({{ preventScroll: true }});
         }}, 50);"#
@@ -276,6 +277,9 @@ mod tests {
         let open = modal_open_script("modal-42");
         assert!(open.contains(r#"closest("[data-focus-list]")"#), "{open}");
         let close = modal_close_script("modal-42");
+        assert!([&open, &close]
+            .iter()
+            .all(|script| script.contains(r#"querySelectorAll("[data-focus-row]")"#)));
         let back = close.find("back?.focus(").unwrap();
         let next = close.find("next.focus(").unwrap();
         assert!(back < next, "{close}");

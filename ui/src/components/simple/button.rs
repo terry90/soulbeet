@@ -10,6 +10,8 @@ pub enum ButtonVariant {
     Danger,
     DangerSolid,
     KeepSoft,
+    /// The one thing something waits for its listener to do.
+    Gold,
 }
 
 impl ButtonVariant {
@@ -35,6 +37,9 @@ impl ButtonVariant {
             }
             ButtonVariant::KeepSoft => {
                 "bg-beet-leaf-surface border border-beet-leaf-solid/35 text-beet-leaf-text font-semibold hover:bg-beet-leaf-solid hover:text-beet-leaf-ink active:scale-[0.98]"
+            }
+            ButtonVariant::Gold => {
+                "bg-beet-gold text-beet-sunken font-semibold hover:brightness-105 active:scale-[0.98]"
             }
         }
     }
@@ -174,6 +179,7 @@ mod tests {
             (ButtonVariant::Danger, "bg-beet-crimson-surface"),
             (ButtonVariant::DangerSolid, "bg-beet-crimson-solid"),
             (ButtonVariant::KeepSoft, "bg-beet-leaf-surface"),
+            (ButtonVariant::Gold, "bg-beet-gold text-beet-sunken"),
         ];
         for (variant, expected) in variants {
             let cls = button_classes(variant, ButtonSize::Md, ButtonShape::Rounded);

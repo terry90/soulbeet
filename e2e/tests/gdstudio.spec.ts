@@ -6,9 +6,11 @@
 
 import { expect, test } from '@playwright/test';
 import {
+  detail,
   downloadTrackRow,
   freshSession,
   openDownloadsPanel,
+  openRowDetails,
   openServiceStatus,
   performSearch,
   revealTransferRow,
@@ -28,7 +30,6 @@ import {
 } from '../helpers/files.js';
 import { glassAtlas, morseBloom, semaphoreGardens } from '../fixtures/dataset.js';
 import {
-  landingName,
   morseBloomTracks,
   semaphoreGardensTracks,
 } from '../fixtures/gdstudio-dataset.js';
@@ -90,8 +91,8 @@ test('auto-download fetches an album only NetEase has and imports it', async ({
   await card.getByRole('button', { name: 'Download' }).click();
 
   await openDownloadsPanel(page);
-  for (const [i, track] of semaphoreGardensTracks.entries()) {
-    await revealTransferRow(page, `${track.id}/${landingName(track, i + 1)}`, 60_000);
+  for (const track of semaphoreGardensTracks) {
+    await revealTransferRow(page, track.name, 60_000);
   }
   for (const track of semaphoreGardens.tracks) {
     const imported = importedAlbumTrackPath(
@@ -119,10 +120,11 @@ test('a file that does not match the MD5 it is named by fails and is not kept', 
     await downloadTrackRow(row);
 
     await openDownloadsPanel(page);
-    const item = transferRow(page, `${track.id}/${track.name} [${track.id}].${track.format}`);
-    await expect(item.getByText('Failed', { exact: true })).toBeVisible({ timeout: 90_000 });
+    const item = transferRow(page, track.name, 'failed');
+    await expect(item).toBeVisible({ timeout: 90_000 });
+    const details = await openRowDetails(item);
     await expect(
-      item.getByText('The file NetEase sent does not match the MD5 it is named by'),
+      detail(details, 'The file NetEase sent does not match the MD5 it is named by'),
     ).toBeVisible();
   } finally {
     await setNetEaseTrack(track.id, 'normal');

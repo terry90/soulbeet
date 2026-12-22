@@ -499,6 +499,7 @@ open class FakeCoreClient : CoreClient {
         connected = false,
         items = emptyList(),
         groups = emptyList(),
+        history = emptyList(),
         activeCount = 0u,
         needsAttentionCount = 0u,
     )
