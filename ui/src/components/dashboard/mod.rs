@@ -5,8 +5,9 @@ use soulbeet_i18n::format::{format_duration as format_localized_duration, format
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 
 use crate::{
-    friendly_error, Auth, IconActivity, IconClock, IconDisc3, IconDiscover, IconLibrary,
-    IconLoader, IconMusic, IconPlay, IconRefreshCw, IconStar, TasteDnaBar,
+    friendly_error, Auth, IconActivity, IconAlertTriangle, IconClock, IconDisc3, IconDiscover,
+    IconLibrary, IconMusic, IconPlay, IconRefreshCw, IconStar, IconTrash2, ListMessage,
+    TasteDnaBar,
 };
 
 #[derive(PartialEq, Clone, Copy, Default)]
@@ -786,7 +787,7 @@ fn format_deletion_timestamp(raw: &str) -> String {
 pub fn DeletionHistoryTab() -> Element {
     let t = use_i18n();
     let auth_ctx = try_use_context::<Auth>();
-    let history = use_resource(move || async move {
+    let mut history = use_resource(move || async move {
         match auth_ctx {
             Some(auth) => auth.call(api::get_deletion_history()).await,
             None => api::get_deletion_history().await,
@@ -820,25 +821,7 @@ pub fn DeletionHistoryTab() -> Element {
             }
 
             match state {
-                None => rsx! {
-                    div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
-                        IconLoader { size: 14 }
-                        span { "{t.dashboard_deletion_loading()}" }
-                    }
-                },
-                Some(Err(err)) => rsx! {
-                    div {
-                        role: "alert",
-                        class: "rounded-[12px] bg-beet-crimson-surface border border-beet-crimson-text/30 p-4 text-[13px] leading-[1.4] text-beet-crimson-text break-words",
-                        "{t.dashboard_deletion_error(friendly_error(&err))}"
-                    }
-                },
-                Some(Ok(items)) if items.is_empty() => rsx! {
-                    div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 text-[13px] leading-[1.4] text-beet-text-secondary",
-                        "{t.dashboard_deletion_empty()}"
-                    }
-                },
-                Some(Ok(items)) => rsx! {
+                Some(Ok(items)) if !items.is_empty() => rsx! {
                     div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle divide-y divide-beet-border-subtle max-h-[420px] overflow-y-auto studio-scrollbar",
                         for item in items {
                             {
@@ -897,7 +880,45 @@ pub fn DeletionHistoryTab() -> Element {
                         }
                     }
                 },
+                other => rsx! {
+                    NoDeletions {
+                        loading: *history.state().read() == UseResourceState::Pending,
+                        failure: other.and_then(|loaded| loaded.err()).map(|err| friendly_error(&err)),
+                        on_retry: move |_| history.restart(),
+                    }
+                },
             }
+        }
+    }
+}
+
+/// Stands in the place of the deletion history while there is none to show.
+#[component]
+fn NoDeletions(loading: bool, failure: Option<String>, on_retry: EventHandler<()>) -> Element {
+    let t = use_i18n();
+    let failed = failure.is_some();
+    let title = if failed {
+        t.dashboard_deletion_error()
+    } else if loading {
+        t.dashboard_deletion_loading()
+    } else {
+        t.dashboard_deletion_empty()
+    };
+    let icon = if failed {
+        rsx! { IconAlertTriangle { size: 28 } }
+    } else {
+        rsx! { IconTrash2 { size: 28 } }
+    };
+    rsx! {
+        ListMessage {
+            icon,
+            title,
+            line: failure,
+            action: failed.then(|| t.modal_retry().to_string()),
+            on_action: on_retry,
+            busy: loading,
+            failed,
+            room_for: t.dashboard_deletion_error(),
         }
     }
 }
@@ -936,6 +957,34 @@ mod tests {
             deletion_label(&review(DeletionReason::Disliked, None)),
             "Deleted"
         );
+    }
+
+    #[test]
+    fn no_deletions_says_why_and_offers_retry_only_after_a_failure() {
+        let html = |loading: bool, failure: Option<&str>| {
+            let mut dom = VirtualDom::new_with_props(
+                |(loading, failure): (bool, Option<String>)| {
+                    rsx! {
+                        NoDeletions { loading, failure, on_retry: |_| {} }
+                    }
+                },
+                (loading, failure.map(str::to_string)),
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+        let loading = html(true, None);
+        assert!(loading.contains("Loading deletion history...</p>"));
+        let empty = html(false, None);
+        assert!(empty.contains("No deletion history yet</p>"), "{empty}");
+        for calm in [loading, empty] {
+            assert!(!calm.contains("<button"), "{calm}");
+        }
+        for trying in [false, true] {
+            let failed = html(trying, Some("Timed out"));
+            assert!(failed.contains("Timed out</p>"), "{failed}");
+            assert!(failed.contains("Retry</button>"), "{failed}");
+        }
     }
 
     #[test]
