@@ -254,6 +254,32 @@
       "Soulbeet"
     ]
   },
+  "care.already_running": {
+    "context": "Why a run for covers and lyrics was refused"
+  },
+  "care.batch_removed_n": {
+    "context": "Shown briefly after duplicate copies were deleted, alone or before care.batch_kept_n"
+  },
+  "care.batch_kept_n": {
+    "context": "Shown briefly after duplicate copies were reviewed for deletion: those that stay"
+  },
+  "care.replace_better_n": {
+    "context": "After replacing: the files that were kept because nothing better was found"
+  },
+  "care.replace_storage_n": {
+    "context": "In the list of files to replace: their storage could lose a file while it is replaced"
+  },
+  "care.files_range": {
+    "context": "Which part of a long list is shown, such as 1 to 2000 of 6900"
+  },
+  "care.next_files": {
+    "slot": "button",
+    "max_chars": 34
+  },
+  "care.first_files": {
+    "slot": "button",
+    "max_chars": 34
+  },
   "care.needs_server": {
     "protected_terms": [
       "Soulbeet"

@@ -110,6 +110,7 @@ struct Fake {
     deletions: Cell<usize>,
     songs: Line<LowBitrateReport>,
     upgrades: Cell<usize>,
+    outcomes: Line<ArchivalUpgradeOutcome>,
     inspects: Line<TrackInspectView>,
     retags: Cell<usize>,
 }
@@ -141,7 +142,7 @@ impl CareServer for FakeServer {
     }
     fn upgrade(&self, _: TriggerArchivalUpgradeRequest) -> CareAnswer<ArchivalUpgradeOutcome> {
         self.0.upgrades.set(self.0.upgrades.get() + 1);
-        never()
+        self.0.outcomes.ask()
     }
     fn run(&self) -> CareAnswer<Option<BackfillJobStatus>> {
         self.0.runs.ask()
@@ -177,6 +178,9 @@ impl CareServer for FakeServer {
     }
     fn cover_url(&self, song_id: &str) -> Option<String> {
         Some(format!("/cover/{song_id}"))
+    }
+    fn picture_url(&self, review_id: &str, file_id: &str) -> Option<String> {
+        Some(format!("/reviewed/{review_id}/{file_id}"))
     }
 }
 
@@ -477,12 +481,11 @@ fn status_error(code: u16) -> ServerFnError {
 }
 
 fn outdated() -> ServerFnError {
-    let failure = Failure::new(
-        FailureCode::DeleteChangedSincePreview,
-        Stage::Delete,
-        RetryAdvice::NeedsDecision,
-        "gone",
-    );
+    refusal(FailureCode::DeleteChangedSincePreview)
+}
+
+fn refusal(code: FailureCode) -> ServerFnError {
+    let failure = Failure::new(code, Stage::Delete, RetryAdvice::NeedsDecision, "gone");
     ServerFnError::ServerError {
         message: "gone".into(),
         code: 409,
@@ -541,7 +544,7 @@ fn the_second_tap_of_a_double_tap_does_not_stop_the_run() {
     page.press("Stop");
     assert_eq!(page.server.stopped.get(), 0);
 
-    page.wait(700);
+    page.wait(600);
     page.press("Stop");
     assert_eq!(page.server.stopped.get(), 1);
     page.told(|server| {
@@ -715,6 +718,113 @@ fn a_run_of_another_device_is_picked_up_when_a_start_is_refused() {
     });
     assert!(page.says("0 of 10 songs checked"), "{}", page.html());
     assert!(page.can("Stop"));
+    // The second press on "Find & add".
+    page.press("Stop");
+    assert_eq!(page.server.stopped.get(), 0);
+}
+
+#[test]
+fn a_run_that_ends_at_once_is_not_followed_by_a_new_one() {
+    let mut page = Page::ready(3, 12);
+    page.live(run("job", BackfillJobState::Running));
+    page.wait(600);
+    page.press("Stop");
+    page.told(|server| {
+        let ended = run("job", BackfillJobState::Cancelled);
+        server.stops.give(Ok(Some(ended)));
+    });
+    page.press("Find & add");
+    assert!(page.server.added.borrow().is_empty());
+    page.wait(600);
+    page.press("Find & add");
+    assert_eq!(page.server.added.borrow().len(), 1);
+}
+
+#[test]
+fn a_failed_stop_says_so_and_leaves_the_result_alone() {
+    let mut page = Page::ready(3, 12);
+    let at = |processed| BackfillJobStatus {
+        processed,
+        artwork_written: 3,
+        lyrics_not_found: 2,
+        ..run("job", BackfillJobState::Running)
+    };
+    page.live(at(4));
+    page.wait(600);
+    page.press("Stop");
+    page.told(|server| server.stops.give(Err(status_error(503))));
+    assert!(page.says("Server error (503)"), "{}", page.html());
+    page.live(at(5));
+    assert!(page.says("Server error (503)"), "it has to be readable");
+    page.live(BackfillJobStatus {
+        state: BackfillJobState::Completed,
+        ..at(10)
+    });
+    assert!(!page.says("Server error (503)"), "{}", page.html());
+    assert!(page.says("We couldn’t find lyrics for 2 songs."));
+}
+
+#[test]
+fn an_old_refusal_does_not_hide_the_result_of_the_run_behind_it() {
+    let mut page = Page::ready(3, 12);
+    page.press("Find & add");
+    page.told(|server| server.adds.give(Err(refusal(FailureCode::AlreadyRunning))));
+    assert!(page.says("Covers and lyrics are already being updated."));
+    page.live(run("other", BackfillJobState::Running));
+    page.live(BackfillJobStatus {
+        artwork_written: 3,
+        ..run("other", BackfillJobState::Completed)
+    });
+    assert!(!page.says("Covers and lyrics are already being updated."));
+}
+
+#[test]
+fn the_counts_of_one_folder_are_never_shown_for_another() {
+    let mut page = Page::open();
+    page.told(|server| server.runs.give(Ok(None)));
+    let both = LibraryAuditReport {
+        folders_audited: vec![folder("a"), folder("b")],
+        ..report(0, 0)
+    };
+    page.told(|server| server.audits.give(Ok(both)));
+    page.told(|server| server.songs.give(Ok(low_quality())));
+    assert!(page.says("lyrics are complete"), "{}", page.html());
+    assert!(page.says("1 song"));
+    page.press("Filter by library folder");
+    page.press("B");
+    assert!(!page.says("lyrics are complete"), "{}", page.html());
+    assert!(!page.says("1 song"), "{}", page.html());
+    page.told(|server| server.audits.give(Err(status_error(500))));
+    assert!(!page.says("lyrics are complete"), "{}", page.html());
+}
+
+#[test]
+fn the_songs_that_were_not_found_stay_while_they_are_read() {
+    let mut page = Page::ready(0, 2);
+    page.live(run("job", BackfillJobState::Running));
+    page.live(BackfillJobStatus {
+        missed: json(serde_json::json!([{
+            "song_id": "frame", "title": "Cold Frame", "artist": "Hollow Pines",
+            "album": "Night Garden", "lyrics_status": "not_found",
+        }])),
+        lyrics_not_found: 1,
+        ..run("job", BackfillJobState::Completed)
+    });
+    page.wait(600);
+    page.press("See songs");
+    assert!(page.says("Cold Frame"), "{}", page.html());
+    page.live(run("next", BackfillJobState::Running));
+    assert!(page.says("Cold Frame"), "{}", page.html());
+}
+
+#[test]
+fn a_menu_that_a_run_took_away_does_not_open_again_by_itself() {
+    let mut page = Page::ready(3, 12);
+    page.press("More options");
+    assert!(page.says("Replace existing files"));
+    page.live(run("other", BackfillJobState::Running));
+    page.live(run("other", BackfillJobState::Completed));
+    assert!(!page.says("Replace existing files"), "{}", page.html());
 }
 
 #[test]
@@ -742,8 +852,15 @@ fn a_failed_scan_keeps_the_other_rows_and_can_be_repeated() {
     assert!(page.says("Couldn’t check your library."), "{}", page.html());
     assert!(page.can("Service status"));
     page.press("Try again");
+    let scans = page.server.folders.borrow().len();
+    assert!(page.says("Scanning..."), "{}", page.html());
+    page.press("care-box-act");
+    assert_eq!(page.server.folders.borrow().len(), scans);
     page.told(|server| server.audits.give(Ok(report(3, 12))));
     assert!(page.says("3 albums"));
+    // The button is another one now, and the press was meant for the old one.
+    page.press("Find & add");
+    assert!(page.server.added.borrow().is_empty());
 }
 
 fn reviewing(files: Vec<ReplacementFile>) -> Page {
@@ -753,7 +870,108 @@ fn reviewing(files: Vec<ReplacementFile>) -> Page {
     page.press("Review files");
     assert!(page.server.added.borrow().is_empty());
     page.told(|server| server.reviews.give(Ok(review("review-1", files))));
+    page.wait(600);
     page
+}
+
+#[test]
+fn every_cover_in_the_list_is_the_file_itself() {
+    let page = reviewing(vec![
+        file("a", CareAsset::Artwork),
+        ReplacementFile {
+            place: Some("Disc 2".into()),
+            ..file("b", CareAsset::Artwork)
+        },
+        file("c", CareAsset::Lyrics),
+    ]);
+    let html = page.html();
+    for picture in [
+        "/reviewed/review-1/a",
+        "/reviewed/review-1/b",
+        "/cover/song-c",
+    ] {
+        assert!(html.contains(&format!("src=\"{picture}\"")), "{html}");
+    }
+    assert!(!html.contains("/cover/song-a"), "{html}");
+    assert!(page.says(" · Disc 2"), "{html}");
+}
+
+#[test]
+fn the_first_press_after_the_list_arrived_ticks_nothing() {
+    let mut page = Page::ready(0, 12);
+    page.press("More options");
+    page.press("Replace existing files");
+    page.press("Review files");
+    page.told(|server| {
+        let files = vec![file("a", CareAsset::Artwork)];
+        server.reviews.give(Ok(review("review-1", files)));
+    });
+    assert!((page.handles("onchange").iter()).any(|h| h.disabled));
+    page.wait(600);
+    page.tick_row("Title a");
+    assert!(page.can("Replace 1 cover"), "{}", page.html());
+}
+
+#[test]
+fn the_end_of_a_long_list_leads_to_the_next_files() {
+    let part = |id: &str, offset| ReplacementReview {
+        total: 3,
+        offset,
+        ..review(id, vec![file(id, CareAsset::Artwork)])
+    };
+    let mut page = Page::ready(0, 12);
+    page.press("More options");
+    page.press("Replace existing files");
+    page.press("Review files");
+    page.told(|server| server.reviews.give(Ok(part("one", 0))));
+    page.wait(600);
+    assert!(page.says("1 to 1 of 3"), "{}", page.html());
+    page.tick_row("Title one");
+    page.press("Show the next files");
+    page.told(|server| server.reviews.give(Ok(part("two", 1))));
+    page.wait(600);
+    assert!(page.says("Title two") && !page.says("Title one"));
+    page.press("Replace");
+    assert!(
+        page.server.replaced.borrow().is_empty(),
+        "nothing is ticked"
+    );
+    page.press("Show the next files");
+    page.told(|server| server.reviews.give(Ok(part("three", 2))));
+    page.wait(600);
+    page.press("Back to the first files");
+    let asked: Vec<_> = (page.server.reviewed.borrow().iter())
+        .map(|req| req.offset)
+        .collect();
+    assert_eq!(asked, [0, 1, 2, 0]);
+}
+
+#[test]
+fn storage_that_cannot_replace_safely_is_said_in_the_list() {
+    let mut page = Page::ready(0, 12);
+    page.press("More options");
+    page.press("Replace existing files");
+    page.press("Review files");
+    page.told(|server| {
+        server.reviews.give(Ok(ReplacementReview {
+            unsupported: 4,
+            ..review("review-1", vec![file("a", CareAsset::Artwork)])
+        }))
+    });
+    assert!(page.says("4 files can’t be replaced safely on their storage"));
+    assert!(page.says("Title a"));
+
+    let mut page = Page::ready(0, 12);
+    page.press("More options");
+    page.press("Replace existing files");
+    page.press("Review files");
+    page.told(|server| {
+        server.reviews.give(Ok(ReplacementReview {
+            unsupported: 4,
+            ..review("review-1", Vec::new())
+        }))
+    });
+    assert!(page.says("Your files can’t be replaced safely on this storage."));
 }
 
 #[test]
@@ -900,6 +1118,9 @@ fn duplicates_are_reviewed_once_and_the_choice_stays_while_they_are() {
         }))))
     });
     page.press("Duplicate songs");
+    page.press("Select Lower-Quality Copies");
+    assert!(page.says("Remove (0)"), "{}", page.html());
+    page.wait(600);
     page.press("Review & Remove (0)");
     assert_eq!(page.server.delete_reviews.get(), 0, "nothing was chosen");
 
@@ -934,17 +1155,33 @@ fn a_failed_list_says_so_until_it_is_there_and_is_asked_for_once() {
     page.told(|server| server.songs.give(Ok(low_quality())));
     page.press("Low audio quality");
     page.told(|server| server.songs.give(Err(status_error(500))));
-    assert!(page.says("Couldn’t check your library."), "{}", page.html());
+    assert!(page.says("Couldn’t check your library"), "{}", page.html());
     page.press("Try again");
     page.press("Try again");
     assert_eq!(page.server.songs.waiting(), 1);
-    assert!(page.says("Couldn’t check your library."), "{}", page.html());
+    assert!(page.says("Couldn’t check your library"), "{}", page.html());
 
     page.told(|server| server.songs.give(Ok(low_quality())));
     assert!(page.says("Substation Relay"), "{}", page.html());
     page.press("Upgrade to FLAC");
+    assert_eq!(page.server.upgrades.get(), 0, "the second press on the row");
+    page.wait(600);
+    page.press("Upgrade to FLAC");
     page.press("Queueing...");
     assert_eq!(page.server.upgrades.get(), 1);
+
+    page.told(|server| {
+        let queued = serde_json::json!({ "outcome": "already_scheduled", "upgrade_id": "up-1" });
+        server.outcomes.give(Ok(json(queued)));
+    });
+    assert!(page.says("Queued"), "{}", page.html());
+    page.press("All Lossy");
+    assert!(
+        page.says("Queued"),
+        "it is still queued while the list loads"
+    );
+    page.told(|server| server.songs.give(Ok(low_quality())));
+    assert!(!page.says("Queued"), "the new list says it");
 }
 
 #[test]
@@ -959,6 +1196,7 @@ fn a_song_is_matched_once_however_often_the_button_is_pressed() {
     }]));
     page.told(|server| server.audits.give(Ok(unmatched)));
     page.press("Unmatched songs");
+    page.wait(600);
     page.press("Fix Match");
     page.told(|server| {
         server.inspects.give(Ok(json(serde_json::json!({
@@ -982,7 +1220,9 @@ impl Page {
         let html = self.html();
         let at = html.find(&format!(">{text}<")).unwrap();
         let nth = html[..at].matches("type=\"checkbox\"").count() - 1;
-        let target = self.handles("onchange")[nth].id;
+        let row = &self.handles("onchange")[nth];
+        assert!(!row.disabled, "{text} is held");
+        let target = row.id;
         let time = self._time.handle().clone();
         let _in = time.enter();
         crate::change(&mut self.dom, target);

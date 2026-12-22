@@ -642,8 +642,11 @@
   "care.run_failed": "Das wurde unterbrochen. Was schon erledigt ist, bleibt.",
   "care.complete": "Cover & Songtexte sind vollständig",
   "care.check_failed": "Deine Mediathek konnte nicht geprüft werden.",
+  "care.check_failed_title": "Deine Mediathek konnte nicht geprüft werden",
   "care.not_checked": "Nicht geprüft",
   "care.server_too_old": "Aktualisiere Soulbeet auf deinem Server, um die Mediathek-Pflege hier zu nutzen.",
+  "care.already_running": "Cover und Songtexte werden bereits aktualisiert.",
+  "care.folder_unreadable": "Dieser Ordner kann gerade nicht gelesen werden.",
   "care.needs_server": "Verbinde dich mit deinem Soulbeet-Server, um die Mediathek-Pflege zu nutzen.",
   "care.replace_title": "Vorhandene Dateien ersetzen",
   "care.replace_hint": "Prüfe zuerst die Dateien. Beim Ersetzen wird deine aktuelle Kopie überschrieben.",
@@ -651,7 +654,7 @@
   "care.review_covers": "Cover prüfen",
   "care.review_lyrics": "Songtexte prüfen",
   "care.replace_checking": "Deine Cover und Songtexte werden gesucht...",
-  "care.replace_pick": "Wähle die Dateien, die ersetzt werden sollen. Soulbeet sucht online nach einer neuen Version und überschreibt deine Kopie nur, wenn es eine findet.",
+  "care.replace_pick": "Wähle die Dateien, die ersetzt werden sollen. Soulbeet sucht online und überschreibt deine Kopie nur, wenn es eine mindestens so gute findet.",
   "care.replace_nothing": "Hier gibt es noch keine Dateien zum Ersetzen. Suche und ergänze zuerst, was fehlt.",
   "care.replace_changed": "Deine Dateien haben sich geändert oder die Liste ist zu alt. Nichts wurde ersetzt. Sieh dir die neue Liste an.",
   "care.replace_unsupported": "Aktualisiere Soulbeet auf deinem Server, um Cover und Songtexte zu ersetzen. Nichts wurde geändert.",
@@ -676,9 +679,21 @@
     "one": "{count} Datei konnte nicht ersetzt werden und wurde behalten.",
     "other": "{count} Dateien konnten nicht ersetzt werden und wurden behalten."
   },
+  "care.replace_better_n": {
+    "one": "Für {count} Datei gab es keine bessere Version.",
+    "other": "Für {count} Dateien gab es keine bessere Version."
+  },
+  "care.replace_storage_n": {
+    "one": "{count} Datei kann auf ihrem Speicher nicht sicher ersetzt werden und fehlt deshalb in der Liste.",
+    "other": "{count} Dateien können auf ihrem Speicher nicht sicher ersetzt werden und fehlen deshalb in der Liste."
+  },
+  "care.replace_storage_none": "Deine Dateien können auf diesem Speicher nicht sicher ersetzt werden. Nichts wurde geändert.",
   "care.other_issues": "Weitere Probleme der Mediathek",
   "care.files_title": "Album- & Dateiprobleme",
   "care.first_of": "Die ersten {shown} von {total} werden angezeigt.",
+  "care.files_range": "{from} bis {to} von {total}",
+  "care.next_files": "Nächste Dateien zeigen",
+  "care.first_files": "Zurück zu den ersten Dateien",
   "care.preview_changes": "Änderungen prüfen",
   "care.starting": "Startet...",
   "care.status_not_found": "Nicht gefunden",
@@ -714,6 +729,14 @@
   "care.batch_remove_n": {
     "one": "{count} Kopie entfernen",
     "other": "{count} Kopien entfernen"
+  },
+  "care.batch_removed_n": {
+    "one": "{count} Kopie wurde entfernt.",
+    "other": "{count} Kopien wurden entfernt."
+  },
+  "care.batch_kept_n": {
+    "one": "{count} Kopie wurde behalten.",
+    "other": "{count} Kopien wurden behalten."
   },
   "care.batch_will_remove_header": "Werden entfernt",
   "care.batch_protected_header": "Geschützt",

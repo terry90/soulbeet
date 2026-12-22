@@ -1,6 +1,9 @@
 //! The box that finds and adds missing covers and lyrics. Every state writes into the same frame:
 //! a title, a row for covers and one for lyrics, a sentence and a button.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use dioxus::prelude::*;
 use shared::library_care::{
     BackfillJobState, BackfillJobStatus, CareAsset, LibraryAuditSummary, DEFAULT_BACKFILL_LIMIT,
@@ -14,6 +17,7 @@ use crate::{
 
 pub(super) const TITLE_ID: &str = "care-box-title";
 const FIRST_CHOICE_ID: &str = "care-choice-covers";
+pub(super) const DOTS_ID: &str = "care-box-menu";
 
 /// Something for covers and for lyrics each.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -82,6 +86,7 @@ pub(super) struct Facts {
     pub gaps: Option<Gaps>,
     /// Why the last scan gave no counts.
     pub scan_failed: Option<String>,
+    pub scanning: bool,
     pub chosen: Pair<bool>,
     /// The listener opened "Replace existing files".
     pub replacing: bool,
@@ -128,8 +133,8 @@ pub(super) struct Shown {
     /// The button, and whether it can be pressed.
     act: Option<(Act, bool)>,
     act_words: &'static str,
-    /// The button was pressed and its run has not answered.
-    starting: bool,
+    /// The button was pressed and works on it.
+    busy: bool,
     /// The songs a run found nothing for can be read.
     songs_in_menu: bool,
     menu: bool,
@@ -144,9 +149,9 @@ impl Shown {
     /// Read out by a screen reader when it changes. Each checked song would be too much.
     fn spoken(&self) -> String {
         match self.progress {
-            Some(_) => self.title.clone(),
-            None if self.gold || self.done => format!("{}. {}", self.title, self.note),
-            None => String::new(),
+            Some(_) if !self.gold => self.title.clone(),
+            _ if self.gold || self.done => format!("{}. {}", self.title, self.note),
+            _ => String::new(),
         }
     }
 }
@@ -169,10 +174,12 @@ impl Facts {
             (Some(run), _) => self.result(run, t),
             _ => self.choose(t),
         };
-        if let (Some(reason), None) = (&self.refused, running) {
+        if let Some(reason) = &self.refused {
             (shown.note, shown.gold) = (reason.clone(), true);
         }
-        shown.starting = self.starting && shown.act() == Some(Act::Find);
+        if self.starting && shown.act() == Some(Act::Find) {
+            (shown.busy, shown.act_words) = (true, t.care_starting());
+        }
         shown
     }
 
@@ -194,7 +201,7 @@ impl Facts {
                 t.care_find_add_covers(),
                 t.care_find_add_lyrics(),
             ),
-            starting: false,
+            busy: false,
             songs_in_menu: false,
             menu: true,
             title_only: false,
@@ -207,8 +214,13 @@ impl Facts {
         if let Some(reason) = &self.scan_failed {
             shown.note = reason.clone();
             shown.gold = true;
-            shown.act = Some((Act::ScanAgain, true));
-            shown.act_words = t.downloads_try_again();
+            shown.act = Some((Act::ScanAgain, !self.scanning));
+            shown.busy = self.scanning;
+            shown.act_words = if self.scanning {
+                t.care_scanning()
+            } else {
+                t.downloads_try_again()
+            };
         }
         if complete {
             shown.title = t.care_complete().to_string();
@@ -249,7 +261,7 @@ impl Facts {
                 t.care_review_covers(),
                 t.care_review_lyrics(),
             ),
-            starting: false,
+            busy: false,
             songs_in_menu: false,
             menu: false,
             title_only: false,
@@ -316,6 +328,10 @@ impl Facts {
             }
             _ if run.errors > 0 => (t.care_n_failed(run.errors as u64), true),
             _ if run.kept_changed > 0 => (t.care_replace_kept_n(run.kept_changed as u64), true),
+            _ if run.kept_better > 0 => {
+                let kept = run.kept_better + run.artwork_not_found + run.lyrics_not_found;
+                (t.care_replace_better_n(kept as u64), false)
+            }
             _ if run.waiting > 0 => (t.care_n_left(run.waiting as u64), false),
             _ if !missed.none() => (not_found(missed, t), false),
             _ if gaps.none() && !run.replacing => (t.care_complete().to_string(), false),
@@ -355,7 +371,7 @@ impl Facts {
                 Some((Act::SeeSongs, _)) => t.care_see_songs(),
                 _ => choose.act_words,
             },
-            starting: false,
+            busy: false,
             songs_in_menu: has_songs && !matches!(act, Some((Act::SeeSongs, _))),
             act,
             menu: true,
@@ -406,6 +422,8 @@ fn button_words(t: Translator) -> Vec<String> {
         t.care_stop(),
         t.care_see_songs(),
         t.downloads_try_again(),
+        t.care_scanning(),
+        t.care_starting(),
     ]
     .map(str::to_string)
     .to_vec()
@@ -432,6 +450,17 @@ pub(super) fn GapBox(
     let mut menu_open = use_signal(|| false);
     let mut dots = use_signal(|| None::<MenuTriggerRef>);
     let reviewing = shown.act() == Some(Act::Review);
+    use_effect(use_reactive(&shown.menu, move |there| {
+        if !there {
+            menu_open.set(false);
+        }
+    }));
+    let had_button = use_hook(|| Rc::new(Cell::new(false)));
+    use_effect(use_reactive(&shown.act.is_some(), move |has_button| {
+        if had_button.replace(has_button) && !has_button {
+            catch_focus(TITLE_ID);
+        }
+    }));
 
     let row = |asset: CareAsset| {
         let (id, name, on, count) = match asset {
@@ -504,7 +533,8 @@ pub(super) fn GapBox(
             class: if shown.title_only { "pb-[8px]" } else { "pb-[14px] md:pb-[16px]" },
             div { class: "flex items-center gap-[8px] min-h-[44px]",
                 if shown.done {
-                    IconCheck { size: 20, class: "text-beet-leaf-text" }
+                    // Its ink starts on the line of the icons below, the title on that of their names.
+                    IconCheck { size: 20, class: "mr-[4px] -translate-x-[2px] text-beet-leaf-text" }
                 }
                 h3 {
                     id: TITLE_ID,
@@ -515,6 +545,7 @@ pub(super) fn GapBox(
                 if shown.menu {
                     div { class: "relative shrink-0 -mr-[15px] md:-mr-[9px]",
                         button {
+                            id: DOTS_ID,
                             r#type: "button",
                             class: "w-[44px] h-[44px] md:w-[32px] md:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
                             aria_label: t.search_more_options(),
@@ -587,24 +618,23 @@ pub(super) fn GapBox(
                             class: "{button_classes(ButtonVariant::Secondary, ButtonSize::Lg, ButtonShape::Pill)} max-md:px-[12px]",
                             onclick: move |_| {
                                 on_replace.call(false);
-                                if let Some(MenuTriggerRef(dots)) = dots() {
-                                    spawn(async move {
-                                        let _ = dots.set_focus(true).await;
-                                    });
-                                }
+                                focus_soon(DOTS_ID);
                             },
                             "{t.modal_cancel()}"
                         }
                     }
                     if let Some((act, free)) = shown.act {
                         button {
+                            id: "care-box-act",
                             r#type: "button",
-                            class: "{button_classes(act.look(), ButtonSize::Lg, ButtonShape::Pill)} max-md:flex-1 aria-disabled:cursor-default",
+                            // One weight and one border for both looks, or its edge would move.
+                            class: "{button_classes(act.look(), ButtonSize::Lg, ButtonShape::Pill)} font-semibold! max-md:flex-1 aria-disabled:cursor-default",
+                            class: if act.look() == ButtonVariant::Primary { "border border-transparent" },
                             class: if reviewing { "max-md:px-[12px]" },
-                            class: if !free && !shown.starting { "opacity-50" },
+                            class: if !free && !shown.busy { "opacity-50" },
                             // Not `disabled`, which would drop the keyboard focus.
                             aria_disabled: !free,
-                            aria_busy: shown.starting,
+                            aria_busy: shown.busy,
                             onclick: move |_| {
                                 if free {
                                     on_act.call(act);
@@ -622,12 +652,8 @@ pub(super) fn GapBox(
                                     } else {
                                         button_words(t)
                                     },
-                                    working: t.care_starting(),
-                                    showing: match act {
-                                        Act::SeeSongs => "",
-                                        _ if shown.starting => t.care_starting(),
-                                        _ => shown.act_words,
-                                    },
+                                    working: shown.busy.then(|| shown.act_words.to_string()),
+                                    showing: if act == Act::SeeSongs { "" } else { shown.act_words },
                                 }
                                 if act == Act::SeeSongs {
                                     span { class: "inline-flex items-center gap-[4px]",
@@ -666,6 +692,16 @@ pub(super) fn focus_soon(id: &str) {
     ));
 }
 
+/// Takes the focus if the current change removes what had it.
+pub(super) fn catch_focus(id: &str) {
+    document::eval(&format!(
+        r#"requestAnimationFrame(() => {{
+            if (!document.activeElement || document.activeElement === document.body)
+                document.getElementById("{id}")?.focus({{ preventScroll: true }});
+        }})"#
+    ));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -682,6 +718,7 @@ mod tests {
         Facts {
             gaps: found,
             scan_failed: None,
+            scanning: false,
             chosen: Pair::BOTH,
             replacing: false,
             run,
@@ -867,6 +904,16 @@ mod tests {
             "3 files couldn’t be replaced and were kept."
         );
 
+        let poorer = BackfillJobStatus {
+            kept_changed: 0,
+            kept_better: 2,
+            artwork_not_found: 1,
+            ..kept.clone()
+        };
+        let shown = facts(Some(gaps(0, 0)), Some(poorer)).show(EN);
+        assert_eq!(shown.note, "No better version was found for 3 files.");
+        assert!(!shown.gold);
+
         let none = BackfillJobStatus {
             artwork_written: 0,
             ..kept
@@ -889,7 +936,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_replaces_the_hint_but_not_the_progress() {
+    fn a_refusal_is_said_whether_something_runs_or_not() {
         let refused = Facts {
             refused: Some("The server is busy.".into()),
             ..facts(Some(gaps(3, 12)), None)
@@ -903,6 +950,12 @@ mod tests {
             run: Some(run(BackfillJobState::Running)),
             ..refused
         };
-        assert_eq!(working.show(EN).note, "3 of 8 songs checked");
+        let shown = working.show(EN);
+        assert_eq!(
+            (shown.note.as_str(), shown.gold),
+            ("The server is busy.", true)
+        );
+        assert_eq!(shown.progress, Some((3, 8)));
+        assert!(shown.spoken().contains("The server is busy."));
     }
 }

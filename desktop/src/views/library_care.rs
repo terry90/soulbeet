@@ -1,8 +1,11 @@
 //! Library Care on desktop: the page of the website, asking the connected server over HTTP.
 
+use std::future::Future;
 use std::time::Duration;
 
 use dioxus::prelude::*;
+use dioxus_desktop::use_asset_handler;
+use dioxus_desktop::wry::http::{header, Response};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use shared::download::{ArchivalUpgradeOutcome, TriggerArchivalUpgradeRequest};
@@ -24,6 +27,10 @@ use crate::desktop_state::{desktop_cover_art_url, use_desktop_studio, DesktopSer
 /// A scan of a large library is silent for longer than other requests.
 const SCAN_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// Reviewed covers come over this name, because a picture on the page cannot sign in by itself.
+const REVIEWED: &str = "care-file";
+
+#[derive(Clone)]
 struct DesktopCare {
     server: Memo<DesktopServer>,
     client: Option<reqwest::Client>,
@@ -40,23 +47,54 @@ impl DesktopCare {
         }
     }
 
-    fn ask<T: DeserializeOwned + 'static>(&self, path: &str, body: Option<Value>) -> CareAnswer<T> {
+    fn request(&self, path: &str, body: Option<Value>) -> Option<reqwest::RequestBuilder> {
         let server = self.server.peek().clone();
-        let base = server.base_url.filter(|_| !server.offline_only);
-        let request = (self.client.as_ref().zip(base)).map(|(client, base)| {
-            let url = format!("{}{path}", base.trim_end_matches('/'));
-            let request = match body {
-                Some(body) => client.post(url).json(&body),
-                None => client.get(url),
-            };
-            match server.auth {
-                Some(auth) => {
-                    let (name, value) = auth.header_name_and_value();
-                    request.header(name, value)
-                }
-                None => request,
+        let base = server.base_url.filter(|_| !server.offline_only)?;
+        let url = format!("{}{path}", base.trim_end_matches('/'));
+        let client = self.client.as_ref()?;
+        let request = match body {
+            Some(body) => client.post(url).json(&body),
+            None => client.get(url),
+        };
+        Some(match server.auth {
+            Some(auth) => {
+                let (name, value) = auth.header_name_and_value();
+                request.header(name, value)
             }
-        });
+            None => request,
+        })
+    }
+
+    /// The picture behind an address of [`CareServer::picture_url`], never kept on this computer.
+    fn picture(&self, address: &str) -> impl Future<Output = Response<Vec<u8>>> + Send + 'static {
+        let is_id = |id: &str| id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        let request = (address.strip_prefix(&format!("/{REVIEWED}/")))
+            .and_then(|ids| ids.split_once('/'))
+            .filter(|(review, file)| is_id(review) && is_id(file))
+            .and_then(|(review, file)| {
+                self.request(
+                    &format!("/api/library-care/replace/file/{review}/{file}"),
+                    None,
+                )
+            });
+        async move {
+            let found = async {
+                let reply = request?.send().await.ok()?.error_for_status().ok()?;
+                let kind = reply.headers().get("content-type")?.to_str().ok()?;
+                let kind = kind.starts_with("image/").then(|| kind.to_string())?;
+                Some((kind, reply.bytes().await.ok()?.to_vec()))
+            };
+            let answer = Response::builder().header(header::CACHE_CONTROL, "no-store");
+            match found.await {
+                Some((kind, picture)) => answer.header(header::CONTENT_TYPE, kind).body(picture),
+                None => answer.status(404).body(Vec::new()),
+            }
+            .unwrap_or_default()
+        }
+    }
+
+    fn ask<T: DeserializeOwned + 'static>(&self, path: &str, body: Option<Value>) -> CareAnswer<T> {
+        let request = self.request(path, body);
         Box::pin(async move {
             let request = request.ok_or_else(|| care_unreachable("no server"))?;
             let reply = request.send().await.map_err(care_unreachable)?;
@@ -150,6 +188,10 @@ impl CareServer for DesktopCare {
     fn cover_url(&self, song_id: &str) -> Option<String> {
         desktop_cover_art_url(Some(song_id))
     }
+
+    fn picture_url(&self, review_id: &str, file_id: &str) -> Option<String> {
+        Some(format!("/{REVIEWED}/{review_id}/{file_id}"))
+    }
 }
 
 /// The entry of the command search.
@@ -186,7 +228,12 @@ pub(super) fn LibraryCareView(offline: bool) -> Element {
 fn Page(base: String) -> Element {
     let t = use_i18n();
     let mut studio = use_desktop_studio();
-    let server = use_hook(|| CareApi::new(DesktopCare::new(studio.server)));
+    let care = use_hook(|| DesktopCare::new(studio.server));
+    let server = use_hook(|| CareApi::new(care.clone()));
+    use_asset_handler(REVIEWED, move |request, responder| {
+        let picture = care.picture(request.uri().path());
+        spawn(async move { responder.respond(picture.await) });
+    });
     let mut fixing = use_signal(|| None::<String>);
     let mut fixed = use_signal(|| 0u64);
     rsx! {
@@ -294,6 +341,42 @@ mod tests {
             panic!("{refused:?}");
         };
         assert_eq!(details["code"], "delete_changed_since_preview");
+    }
+
+    #[tokio::test]
+    async fn a_reviewed_cover_is_fetched_signed_in_and_nothing_else_is() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (dom, care) = care(Some(format!("http://{}", listener.local_addr().unwrap())));
+        let address = care.picture_url("0b7e-41", "3").unwrap();
+        let picture = dom.in_scope(ScopeId::ROOT, || care.picture(&address));
+        let server = tokio::spawn(async move {
+            let (mut client, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(client.read_u8().await.unwrap());
+            }
+            let answer = b"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 4\r\nConnection: close\r\n\r\nJPEG";
+            client.write_all(answer).await.unwrap();
+            String::from_utf8(head).unwrap().to_ascii_lowercase()
+        });
+        let picture = picture.await;
+        assert_eq!(
+            (picture.status().as_u16(), &picture.body()[..]),
+            (200, &b"JPEG"[..])
+        );
+        assert_eq!(picture.headers()[header::CONTENT_TYPE], "image/jpeg");
+        assert_eq!(picture.headers()[header::CACHE_CONTROL], "no-store");
+        let head = server.await.unwrap();
+        assert!(
+            head.starts_with("get /api/library-care/replace/file/0b7e-41/3 "),
+            "{head}"
+        );
+        assert!(head.contains("\r\ncookie: auth_token=secret\r\n"), "{head}");
+
+        for other in ["/care-file/a/../../retag", "/care-file/a", "/cover-art/a/3"] {
+            let refused = dom.in_scope(ScopeId::ROOT, || care.picture(other)).await;
+            assert_eq!(refused.status().as_u16(), 404, "{other}");
+        }
     }
 
     #[tokio::test]

@@ -5,17 +5,19 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 use shared::library_care::{
-    AuditedFolderSummary, BackfillJobState, BackfillJobStatus, BackfillRequest, CareAsset,
-    CareTrackSelection, DuplicatesReport, LibraryAuditReport, LowBitrateQuery, LowBitrateReport,
-    ReplacementReviewRequest, DEFAULT_BACKFILL_LIMIT,
+    AuditedFolderSummary, BackfillEntrySummary, BackfillJobState, BackfillJobStatus,
+    BackfillRequest, CareAsset, CareTrackSelection, DuplicatesReport, LibraryAuditReport,
+    LowBitrateQuery, LowBitrateReport, ReplacementReviewRequest, DEFAULT_BACKFILL_LIMIT,
 };
 use shared::system::ReadinessSeverity;
 use soulbeet_i18n::use_i18n;
 
 use super::gap_box::{
-    focus_soon, Act, Facts, GapBox, Gaps, Pair, ROW, ROW_ACTIVE, ROW_COUNT, ROW_NAME, TITLE_ID,
+    focus_soon, Act, Facts, GapBox, Gaps, Pair, DOTS_ID, ROW, ROW_ACTIVE, ROW_COUNT, ROW_NAME,
+    TITLE_ID,
 };
 use super::loaded::{reason, use_loaded};
+use super::press_guard::use_press_guard;
 use super::replace_dialog::ReplaceDialog;
 use super::server::CareApi;
 use super::tools::{DuplicatesTool, FilesTool, MissedTool, QualityTool, UnmatchedTool, LOW_KBPS};
@@ -28,8 +30,6 @@ use crate::{
 const SCAN_SAMPLE: usize = 50;
 /// How long a run may say nothing before this page asks for it.
 const QUIET_MS: u32 = 2_500;
-/// "Stop" appears where "Find & add" was, and is not meant by the second tap of a double tap.
-const STOP_GUARD_MS: u32 = 600;
 const PAGE_ID: &str = "library-care";
 const TOOL_TITLE_ID: &str = "care-tool-title";
 
@@ -144,6 +144,10 @@ pub fn LibraryCarePage(
 ) -> Element {
     let t = use_i18n();
     let mut tool = use_signal(|| None::<Tool>);
+    // The songs without a match that the listener opened, whatever runs meanwhile.
+    let mut missed = use_signal(Vec::<BackfillEntrySummary>::new);
+    let tool_guard = use_press_guard();
+    let box_guard = use_press_guard();
     let mut folder = use_signal(|| None::<String>);
     let mut folders = use_signal(Vec::<AuditedFolderSummary>::new);
     let mut scans = use_signal(|| 0u64);
@@ -162,7 +166,6 @@ pub fn LibraryCarePage(
     let mut started = use_signal(|| None::<(String, Option<String>)>);
     let mut asked_for_run = use_signal(|| false);
     let mut starting = use_signal(|| false);
-    let mut stop_guard = use_signal(|| false);
     let mut refused = use_signal(|| None::<String>);
 
     let mut chosen = use_signal(|| Pair::BOTH);
@@ -179,6 +182,11 @@ pub fn LibraryCarePage(
         heard += 1;
         if known.as_ref() == Some(&status) {
             return;
+        }
+        let at = |run: &BackfillJobStatus| (run.job_id.clone(), run.state, run.stopping);
+        if known.as_ref().map(at) != Some(at(&status)) {
+            // It was about the run as it was before.
+            refused.set(None);
         }
         if !status.state.is_terminal() {
             *UNREAD.write() = Some(status.job_id.clone());
@@ -350,6 +358,7 @@ pub fn LibraryCarePage(
                 t.care_check_failed().to_string()
             }
         }),
+        scanning: scan.loading(),
         chosen: chosen(),
         replacing: replacing(),
         run: shown_run.clone(),
@@ -358,6 +367,17 @@ pub fn LibraryCarePage(
         seen: frame_seen.get(),
     };
     let wanted = facts.wanted();
+    let shown = facts.show(t);
+    let last_act = use_hook(|| Rc::new(Cell::new(None)));
+    use_effect(use_reactive(&shown.act(), move |act| {
+        if let (before @ Some(_), Some(now)) = (last_act.replace(act), act) {
+            let stops = before == Some(Act::Stop) || now == Act::Stop;
+            let retried = before == Some(Act::ScanAgain) && now == Act::Find;
+            if before != act && (stops || retried) {
+                box_guard.start();
+            }
+        }
+    }));
 
     let took_off = use_callback(move |status: BackfillJobStatus| {
         *UNREAD.write() = Some(status.job_id.clone());
@@ -367,11 +387,6 @@ pub fn LibraryCarePage(
         if let Some(tell) = on_backfill_update {
             tell.call(Some(status));
         }
-        spawn(async move {
-            stop_guard.set(true);
-            sleep_ms(STOP_GUARD_MS).await;
-            stop_guard.set(false);
-        });
     });
     let asks = server.clone();
     let find = move || {
@@ -403,7 +418,7 @@ pub fn LibraryCarePage(
     };
     let asks = server.clone();
     let stop = move || {
-        if starting() || stop_guard() {
+        if starting() {
             return;
         }
         refused.set(None);
@@ -419,16 +434,26 @@ pub fn LibraryCarePage(
 
     let mut open = move |next: Tool| {
         remember_place();
+        tool_guard.start();
         tool.set(Some(next));
         focus_soon(TOOL_TITLE_ID);
+    };
+    let mut see_songs = move || {
+        missed.set((run.peek().as_ref()).map_or_else(Vec::new, |run| run.missed.clone()));
+        open(Tool::Missed);
     };
     let act = {
         let (mut find, mut stop) = (find, stop);
         move |act: Act| match act {
+            _ if box_guard.on() => {}
             Act::Find => find(),
             Act::Stop => stop(),
-            Act::SeeSongs => open(Tool::Missed),
-            Act::ScanAgain => scans += 1,
+            Act::SeeSongs => see_songs(),
+            Act::ScanAgain => {
+                if !scan.loading() {
+                    scans += 1;
+                }
+            }
             Act::Review => {
                 let Pair { covers, lyrics } = chosen();
                 reviewing.set(Some(ReplacementReviewRequest {
@@ -444,6 +469,18 @@ pub fn LibraryCarePage(
         leave_result();
         scans += 1;
     });
+
+    let fix_match = use_callback(move |song_id| {
+        if !tool_guard.on() {
+            on_open_retag.call(song_id);
+        }
+    });
+    let go = use_callback(move |path| {
+        if let (Some(go), false) = (on_navigate_route, tool_guard.on()) {
+            go.call(path);
+        }
+    });
+    let go = on_navigate_route.map(|_| go);
 
     if let Some(now) = tool() {
         let name = match now {
@@ -475,26 +512,34 @@ pub fn LibraryCarePage(
                 }
                 match now {
                     Tool::Duplicates => rsx! {
-                        DuplicatesTool { server, report: duplicates, scope: folder(), on_rescan: rescan, on_toast }
+                        DuplicatesTool {
+                            server,
+                            report: duplicates,
+                            scope: folder(),
+                            guard: tool_guard,
+                            on_rescan: rescan,
+                            on_toast,
+                        }
                     },
                     Tool::Quality => rsx! {
                         QualityTool {
                             server,
                             scope: folder(),
                             refresh: refresh_rev,
-                            on_fix_match: on_open_retag,
-                            on_go: on_navigate_route,
+                            guard: tool_guard,
+                            on_fix_match: fix_match,
+                            on_go: go,
                             on_toast,
                         }
                     },
                     Tool::Files => rsx! {
-                        FilesTool { scan, on_rescan: rescan, on_go: on_navigate_route }
+                        FilesTool { scan, on_rescan: rescan, on_go: go }
                     },
                     Tool::Unmatched => rsx! {
-                        UnmatchedTool { scan, on_rescan: rescan, on_fix_match: on_open_retag }
+                        UnmatchedTool { scan, on_rescan: rescan, on_fix_match: fix_match }
                     },
                     Tool::Missed => rsx! {
-                        MissedTool { missed: shown_run.map(|run| run.missed).unwrap_or_default() }
+                        MissedTool { missed: missed() }
                     },
                 }
             }
@@ -522,6 +567,9 @@ pub fn LibraryCarePage(
                                 .collect::<Vec<_>>(),
                             on_change: move |id: String| {
                                 leave_result();
+                                scan.forget();
+                                duplicates.forget();
+                                quality.forget();
                                 folder.set(Some(id).filter(|id| !id.is_empty()));
                             },
                         }
@@ -531,7 +579,7 @@ pub fn LibraryCarePage(
                 div { class: "flex-1 md:flex-none min-w-[44px] flex justify-end",
                     button {
                         r#type: "button",
-                        class: "min-w-0 h-[44px] -mr-[8px] px-[8px] overflow-hidden rounded-[8px] flex flex-wrap justify-end gap-x-[8px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
+                        class: "min-w-0 h-[44px] -mr-[8px] md:-ml-[8px] px-[8px] rounded-[8px] grid grid-cols-[minmax(0,auto)] *:col-start-1 *:row-start-1 text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
                         aria_label: t.care_scan_again(),
                         title: t.care_scan_again(),
                         aria_busy: scanning,
@@ -540,14 +588,17 @@ pub fn LibraryCarePage(
                                 rescan.call(());
                             }
                         },
-                        span { class: "h-[44px] min-w-[28px] inline-flex items-center justify-end",
-                            IconRefreshCw { size: 16, class: if scanning { "animate-spin" } else { "" } }
-                        }
-                        span { class: "h-[44px] inline-flex items-center",
-                            crate::ChangingWords {
-                                words: vec![t.care_scan_again().to_string(), t.care_scanning().to_string()],
-                                showing: if scanning { t.care_scanning() } else { t.care_scan_again() },
-                                align: "items-center justify-items-end",
+                        // Not ChangingWords: on a narrow phone only the icon stays.
+                        for (now, word) in [(!scanning, t.care_scan_again()), (scanning, t.care_scanning())] {
+                            span {
+                                key: "{word}",
+                                class: "h-[44px] overflow-hidden flex flex-wrap justify-end gap-x-[8px]",
+                                class: if !now { "invisible" },
+                                aria_hidden: !now,
+                                span { class: "h-[44px] min-w-[28px] md:min-w-0 inline-flex items-center justify-end",
+                                    IconRefreshCw { size: 16, class: if scanning { "animate-spin" } else { "" } }
+                                }
+                                span { class: "h-[44px] inline-flex items-center", "{word}" }
                             }
                         }
                     }
@@ -556,7 +607,7 @@ pub fn LibraryCarePage(
 
             div { class: "mt-[12px] grid items-start gap-x-[32px] gap-y-[7px] grid-cols-[repeat(auto-fit,minmax(min(100%,312px),1fr))]",
                 GapBox {
-                    shown: facts.show(t),
+                    shown,
                     dimmed: scanning,
                     on_choose: move |asset: CareAsset| {
                         let mut chosen = chosen.write();
@@ -568,7 +619,7 @@ pub fn LibraryCarePage(
                         leave_result();
                         replacing.set(on);
                     },
-                    on_songs: move |()| open(Tool::Missed),
+                    on_songs: move |()| see_songs(),
                 }
 
                 section { class: "pt-[9px]",
@@ -647,6 +698,9 @@ pub fn LibraryCarePage(
                     on_close: move |had_files: bool| {
                         reviewing.set(None);
                         replacing.set(had_files);
+                        if !had_files {
+                            focus_soon(DOTS_ID);
+                        }
                     },
                 }
             }

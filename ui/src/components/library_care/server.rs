@@ -38,6 +38,8 @@ pub trait CareServer {
     fn readiness(&self) -> CareAnswer<SystemReadiness>;
     /// Where the page loads the cover of a song from.
     fn cover_url(&self, song_id: &str) -> Option<String>;
+    /// Where it loads a reviewed cover from, as it is on disk.
+    fn picture_url(&self, review_id: &str, file_id: &str) -> Option<String>;
 }
 
 /// A [`CareServer`] as a component property.
@@ -124,6 +126,12 @@ impl CareServer for Auth {
 
     fn cover_url(&self, song_id: &str) -> Option<String> {
         Some(web_cover_art_url(song_id, 100))
+    }
+
+    fn picture_url(&self, review_id: &str, file_id: &str) -> Option<String> {
+        Some(format!(
+            "/api/library-care/replace/file/{review_id}/{file_id}"
+        ))
     }
 }
 

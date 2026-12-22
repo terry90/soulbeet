@@ -584,12 +584,12 @@
   "care.replacing_covers": "Remplacement des pochettes",
   "care.replacing_lyrics": "Remplacement des paroles",
   "care.songs_checked": {
-    "one": "{done} titre vérifié sur {count}",
-    "other": "{done} titres vérifiés sur {count}"
+    "one": "Titres vérifiés : {done} sur {count}",
+    "other": "Titres vérifiés : {done} sur {count}"
   },
   "care.files_checked": {
-    "one": "{done} fichier vérifié sur {count}",
-    "other": "{done} fichiers vérifiés sur {count}"
+    "one": "Fichiers vérifiés : {done} sur {count}",
+    "other": "Fichiers vérifiés : {done} sur {count}"
   },
   "care.updating_library": "Mise à jour de votre bibliothèque...",
   "care.n_covers": {
@@ -642,8 +642,11 @@
   "care.run_failed": "Opération interrompue. Ce qui est déjà fait est conservé.",
   "care.complete": "Pochettes et paroles au complet",
   "care.check_failed": "Impossible d’analyser votre bibliothèque.",
+  "care.check_failed_title": "Impossible d’analyser votre bibliothèque",
   "care.not_checked": "Non vérifié",
   "care.server_too_old": "Mettez à jour Soulbeet sur votre serveur pour utiliser la maintenance ici.",
+  "care.already_running": "Les pochettes et les paroles sont déjà en cours de mise à jour.",
+  "care.folder_unreadable": "Ce dossier est illisible pour le moment.",
   "care.needs_server": "Connectez-vous à votre serveur Soulbeet pour utiliser la maintenance.",
   "care.replace_title": "Remplacer des fichiers existants",
   "care.replace_hint": "Vérifiez d’abord les fichiers. Remplacer un fichier écrase votre copie actuelle.",
@@ -651,7 +654,7 @@
   "care.review_covers": "Vérifier les pochettes",
   "care.review_lyrics": "Vérifier les paroles",
   "care.replace_checking": "Recherche de vos pochettes et paroles...",
-  "care.replace_pick": "Choisissez les fichiers à remplacer. Soulbeet cherche une nouvelle version en ligne et n’écrase votre copie que s’il en trouve une.",
+  "care.replace_pick": "Choisissez les fichiers à remplacer. Soulbeet cherche en ligne et n’écrase votre copie que s’il en trouve une au moins aussi bonne.",
   "care.replace_nothing": "Il n’y a pas encore de fichiers à remplacer ici. Commencez par ajouter ce qui manque.",
   "care.replace_changed": "Vos fichiers ont changé ou cette liste est trop ancienne. Rien n’a été remplacé. Vérifiez la nouvelle liste.",
   "care.replace_unsupported": "Mettez à jour Soulbeet sur votre serveur pour remplacer pochettes et paroles. Rien n’a été modifié.",
@@ -676,9 +679,21 @@
     "one": "{count} fichier n’a pas pu être remplacé et a été conservé.",
     "other": "{count} fichiers n’ont pas pu être remplacés et ont été conservés."
   },
+  "care.replace_better_n": {
+    "one": "Aucune meilleure version trouvée pour {count} fichier.",
+    "other": "Aucune meilleure version trouvée pour {count} fichiers."
+  },
+  "care.replace_storage_n": {
+    "one": "{count} fichier ne peut pas être remplacé sans risque sur son stockage et n’est donc pas dans la liste.",
+    "other": "{count} fichiers ne peuvent pas être remplacés sans risque sur leur stockage et ne sont donc pas dans la liste."
+  },
+  "care.replace_storage_none": "Vos fichiers ne peuvent pas être remplacés sans risque sur ce stockage. Rien n’a été modifié.",
   "care.other_issues": "Autres problèmes de la bibliothèque",
   "care.files_title": "Problèmes d’albums et de fichiers",
   "care.first_of": "Affichage des {shown} premiers sur {total}.",
+  "care.files_range": "{from} à {to} sur {total}",
+  "care.next_files": "Afficher les fichiers suivants",
+  "care.first_files": "Revenir aux premiers fichiers",
   "care.preview_changes": "Aperçu des changements",
   "care.starting": "Démarrage...",
   "care.status_not_found": "Introuvable",
@@ -714,6 +729,14 @@
   "care.batch_remove_n": {
     "one": "Supprimer {count} copie",
     "other": "Supprimer {count} copies"
+  },
+  "care.batch_removed_n": {
+    "one": "{count} copie a été supprimée.",
+    "other": "{count} copies ont été supprimées."
+  },
+  "care.batch_kept_n": {
+    "one": "{count} copie a été conservée.",
+    "other": "{count} copies ont été conservées."
   },
   "care.batch_will_remove_header": "Seront supprimées",
   "care.batch_protected_header": "Protégées",

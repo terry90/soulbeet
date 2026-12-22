@@ -6,13 +6,14 @@ use dioxus::prelude::*;
 use shared::download::{ArchivalUpgradeOutcome, TriggerArchivalUpgradeRequest};
 use shared::library_care::{
     BackfillEntrySummary, BackfillItemStatus, BatchDeleteConfirmation, BatchDeletePreview,
-    DuplicateSelection, DuplicatesReport, LibraryAuditReport, LowBitrateQuery, LowBitrateReport,
-    LowBitrateTrackItem, MAX_DUPLICATE_DELETE_BATCH,
+    BatchDeleteResult, DuplicateSelection, DuplicatesReport, LibraryAuditReport, LowBitrateQuery,
+    LowBitrateReport, LowBitrateTrackItem, MAX_DUPLICATE_DELETE_BATCH,
 };
 use soulbeet_i18n::format::format_bytes;
 use soulbeet_i18n::{use_i18n, Translator};
 
 use super::loaded::{reason, use_loaded, Loaded};
+use super::press_guard::PressGuard;
 use super::server::CareApi;
 use crate::{
     button_classes, BatchDeleteGuardModal, ButtonShape, ButtonSize, ButtonVariant, ChangingWords,
@@ -40,6 +41,16 @@ fn upgrade_status_label(t: Translator, raw: &str) -> &str {
     }
 }
 
+fn deletion_words(result: &BatchDeleteResult, t: Translator) -> String {
+    let removed = result.deleted_count as u64;
+    let kept = (result.protected_count + result.blocked_count) as u64;
+    match (removed, kept) {
+        (_, 0) => t.care_batch_removed_n(removed),
+        (0, _) => t.care_batch_kept_n(kept),
+        _ => [t.care_batch_removed_n(removed), t.care_batch_kept_n(kept)].join(" "),
+    }
+}
+
 fn by_and_from(artist: &str, album: &str) -> String {
     match (artist.trim(), album.trim()) {
         (a, "") => a.to_string(),
@@ -48,7 +59,10 @@ fn by_and_from(artist: &str, album: &str) -> String {
     }
 }
 
-const SMALL: &str = "max-md:min-h-[44px] whitespace-nowrap";
+/// The buttons in and above the lists: 44 px high with full words on phones.
+const SMALL: &str = "max-md:min-h-[44px] max-md:text-[14px] gap-[8px]!";
+/// On phones long words take two lines, so that the name of the song has room beside them.
+const TWO_LINES: &str = "leading-[18px] max-md:whitespace-normal max-md:px-[10px]";
 
 /// One song or album of a list, with what can be done about it at its end.
 #[component]
@@ -58,7 +72,7 @@ fn Entry(
     #[props(default)] children: Element,
 ) -> Element {
     rsx! {
-        li { class: "flex flex-wrap items-center gap-x-[12px] gap-y-[8px] min-h-[56px] py-[8px] border-b border-beet-border-subtle",
+        li { class: "flex flex-wrap items-center gap-x-[12px] gap-y-[8px] min-h-[56px] py-[5px] border-b border-beet-border-subtle",
             div { class: "flex-1 min-w-[180px]",
                 p { class: "truncate text-[15px] leading-[20px] font-medium text-beet-text-primary", "{title}" }
                 if !under.is_empty() {
@@ -83,11 +97,27 @@ fn Label(text: String, #[props(default)] gold: bool) -> Element {
 
 /// What a tool says before its list, and the actions beside it.
 #[component]
-fn Intro(text: String, #[props(default)] children: Element) -> Element {
+fn Intro(
+    text: String,
+    /// Why the last action failed, said in the same place.
+    #[props(default)]
+    failure: Option<String>,
+    #[props(default)] children: Element,
+) -> Element {
+    let failed = failure.is_some();
     rsx! {
         div { class: "flex flex-wrap items-center gap-x-[16px] gap-y-[12px]",
-            p { class: "flex-1 min-w-[240px] text-[13px] leading-[18px] text-beet-text-secondary", "{text}" }
-            div { class: "flex flex-wrap items-center gap-[8px] max-w-full empty:hidden", {children} }
+            p {
+                class: "flex-1 min-w-[240px] text-[13px] leading-[18px]",
+                class: if failed { "text-beet-gold" } else { "text-beet-text-secondary" },
+                aria_live: "polite",
+                ChangingWords {
+                    showing: failure.unwrap_or_else(|| text.clone()),
+                    words: vec![text],
+                    align: "justify-items-start",
+                }
+            }
+            div { class: "flex flex-wrap items-center gap-[8px] max-w-full max-md:[&:has(>.w-full)]:w-full empty:hidden", {children} }
         }
     }
 }
@@ -113,13 +143,13 @@ fn NoList(
     rsx! {
         ListMessage {
             icon,
-            title: if broken { t.care_check_failed() } else { empty.unwrap_or(waiting) },
+            title: if broken { t.care_check_failed_title() } else { empty.unwrap_or(waiting) },
             line: failed,
             action: broken.then(|| t.downloads_try_again().to_string()),
             on_action: move |_| on_retry.call(()),
             busy: loading,
             failed: broken,
-            room_for: t.care_check_failed(),
+            room_for: t.care_check_failed_title(),
         }
     }
 }
@@ -154,10 +184,25 @@ fn FixMatch(label: &'static str, song_id: String, on_fix: EventHandler<String>) 
     rsx! {
         button {
             r#type: "button",
-            class: "{button_classes(ButtonVariant::Secondary, ButtonSize::Sm, ButtonShape::Pill)} {SMALL}",
+            class: fix_look(),
             onclick: move |_| on_fix.call(song_id.clone()),
-            IconPencil { size: 16 }
-            "{label}"
+            FixWords { label }
+        }
+    }
+}
+
+fn fix_look() -> String {
+    let look = button_classes(ButtonVariant::Secondary, ButtonSize::Sm, ButtonShape::Pill);
+    format!("{look} {SMALL} {TWO_LINES}")
+}
+
+#[component]
+fn FixWords(label: &'static str) -> Element {
+    rsx! {
+        ChangingWords {
+            words: Vec::new(),
+            showing: label,
+            icon: rsx! { IconPencil { size: 16 } },
         }
     }
 }
@@ -168,6 +213,7 @@ pub(super) fn DuplicatesTool(
     report: Loaded<DuplicatesReport>,
     /// The folder the page looks at, or all of them.
     scope: Option<String>,
+    guard: PressGuard,
     /// Reads the library again.
     on_rescan: EventHandler,
     on_toast: Option<EventHandler<String>>,
@@ -234,7 +280,7 @@ pub(super) fn DuplicatesTool(
                     chosen.write().clear();
                     on_rescan.call(());
                     if let Some(toast) = on_toast {
-                        toast.call(result.message);
+                        toast.call(deletion_words(&result, t));
                     }
                 }
                 Err(e) => refused.set(Some(reason(&e, t))),
@@ -256,27 +302,36 @@ pub(super) fn DuplicatesTool(
     let failed = report.failed();
     let groups = (known.filter(|_| failed.is_none()).map(|r| r.groups)).unwrap_or_default();
     let nothing = report.known().map(|_| t.care_no_duplicates_body());
+    let all_lower = !lower_quality.is_empty() && *chosen.read() == lower_quality;
+    let some_lower = !lower_quality.is_empty();
+    let choose_lower = use_callback(move |on: bool| {
+        if !busy && !guard.on() {
+            chosen.set(if on {
+                lower_quality.clone()
+            } else {
+                HashMap::new()
+            });
+        }
+    });
 
     rsx! {
         div { class: "space-y-[16px]",
-            Intro { text: t.care_duplicates_desc(MAX_DUPLICATE_DELETE_BATCH),
+            Intro {
+                text: t.care_duplicates_desc(MAX_DUPLICATE_DELETE_BATCH),
+                failure: refused().filter(|_| review.read().is_none()),
                 if !groups.is_empty() {
-                    if !lower_quality.is_empty() {
+                    if some_lower {
                         button {
                             r#type: "button",
-                            class: button_classes(ButtonVariant::Secondary, ButtonSize::Lg, ButtonShape::Pill),
+                            class: "{button_classes(ButtonVariant::Secondary, ButtonSize::Lg, ButtonShape::Pill)} max-md:hidden",
                             aria_disabled: busy,
-                            onclick: move |_| {
-                                if !busy {
-                                    chosen.set(lower_quality.clone());
-                                }
-                            },
+                            onclick: move |_| choose_lower.call(true),
                             "{t.care_select_lower_quality()}"
                         }
                     }
                     button {
                         r#type: "button",
-                        class: "{button_classes(ButtonVariant::DangerSolid, ButtonSize::Lg, ButtonShape::Pill)} tabular-nums",
+                        class: "{button_classes(ButtonVariant::DangerSolid, ButtonSize::Lg, ButtonShape::Pill)} w-full md:w-auto tabular-nums",
                         class: if count == 0 { "opacity-50 cursor-default" },
                         aria_busy: reviewing(),
                         aria_disabled: count == 0 || busy,
@@ -294,9 +349,6 @@ pub(super) fn DuplicatesTool(
                     }
                 }
             }
-            if let Some(reason) = refused().filter(|_| review.read().is_none()) {
-                p { class: "text-[14px] leading-[20px] text-beet-gold", role: "alert", "{reason}" }
-            }
             if groups.is_empty() {
                 NoList {
                     icon: rsx! { IconCopy { size: 28 } },
@@ -307,6 +359,21 @@ pub(super) fn DuplicatesTool(
                     on_retry: on_rescan,
                 }
             } else {
+                if some_lower {
+                    label { class: "md:hidden relative flex items-center gap-[12px] min-h-[56px] px-[12px] py-[6px] rounded-[10px] bg-beet-surface border border-beet-border-subtle has-[:focus-visible]:shadow-[var(--beet-focus-ring)]",
+                        input {
+                            r#type: "checkbox",
+                            class: "sr-only",
+                            checked: all_lower,
+                            disabled: busy || guard.on(),
+                            onchange: move |_| choose_lower.call(!all_lower),
+                        }
+                        Checkbox { is_selected: all_lower }
+                        span { class: "text-[14px] leading-[20px] font-medium text-beet-text-primary",
+                            "{t.care_select_lower_quality()}"
+                        }
+                    }
+                }
                 for group in groups.iter() {
                     div {
                         key: "{group.group_key}",
@@ -370,7 +437,7 @@ pub(super) fn DuplicatesTool(
                                             input {
                                                 r#type: "checkbox",
                                                 class: "sr-only",
-                                                disabled: held || busy,
+                                                disabled: held || busy || guard.on(),
                                                 checked: on,
                                                 onchange: move |_| {
                                                     let mut chosen = chosen.write();
@@ -427,6 +494,7 @@ pub(super) fn QualityTool(
     scope: Option<String>,
     /// Changes when the library was read again.
     refresh: u64,
+    guard: PressGuard,
     on_fix_match: EventHandler<String>,
     on_go: Option<EventHandler<String>>,
     on_toast: Option<EventHandler<String>>,
@@ -442,7 +510,6 @@ pub(super) fn QualityTool(
     use_effect(use_reactive((&refresh, &scope), move |(_, scope)| {
         retry();
         let (max_bitrate_kbps, format) = filter();
-        answered.write().clear();
         songs.load(
             asks.low_quality(LowBitrateQuery {
                 folder_id: scope,
@@ -454,10 +521,16 @@ pub(super) fn QualityTool(
             t,
         );
     }));
+    // A new list knows what was asked for in the old one.
+    use_effect(move || {
+        if songs.known().is_some() {
+            answered.write().clear();
+        }
+    });
 
     let upgrade = use_callback(move |item: LowBitrateTrackItem| {
         let id = item.song_id.clone();
-        if !asking.write().insert(id.clone()) {
+        if guard.on() || !asking.write().insert(id.clone()) {
             return;
         }
         let answer = server.upgrade(TriggerArchivalUpgradeRequest {
@@ -544,37 +617,14 @@ pub(super) fn QualityTool(
                 Cut { shown: known.items.len(), total: known.total }
                 ul { class: if songs.loading() { "opacity-70" },
                     for item in known.items {
-                        Entry {
+                        QualityRow {
                             key: "{item.song_id}",
-                            title: item.title.clone(),
-                            under: by_and_from(&item.artist, &item.album),
-                            Label { text: format!("{} {} kbps", item.format.to_ascii_uppercase(), item.bitrate_kbps) }
-                            {
-                                let busy = asking.read().contains(&item.song_id);
-                                let status = (answered.read().get(&item.song_id).map(|s| s.to_string()))
-                                    .or_else(|| item.active_upgrade_status.clone());
-                                rsx! {
-                                    if let Some(status) = status {
-                                        Label { text: upgrade_status_label(t, &status) }
-                                    } else if item.archival_eligible {
-                                        button {
-                                            r#type: "button",
-                                            aria_busy: busy,
-                                            aria_disabled: busy,
-                                            class: "{button_classes(ButtonVariant::Primary, ButtonSize::Sm, ButtonShape::Pill)} {SMALL}",
-                                            onclick: move |_| upgrade.call(item.clone()),
-                                            ChangingWords {
-                                                words: vec![t.care_upgrade_to_flac().to_string()],
-                                                working: t.care_queueing(),
-                                                showing: if busy { t.care_queueing() } else { t.care_upgrade_to_flac() },
-                                                icon: rsx! { IconDownload { size: 16 } },
-                                            }
-                                        }
-                                    } else if !item.has_musicbrainz_match && item.is_own_folder {
-                                        FixMatch { label: t.care_fix_match_first(), song_id: item.song_id.clone(), on_fix: on_fix_match }
-                                    }
-                                }
-                            }
+                            busy: asking.read().contains(&item.song_id),
+                            status: (answered.read().get(&item.song_id).map(|s| s.to_string()))
+                                .or_else(|| item.active_upgrade_status.clone()),
+                            song: item,
+                            on_upgrade: upgrade,
+                            on_fix_match,
                         }
                     }
                 }
@@ -586,6 +636,72 @@ pub(super) fn QualityTool(
                     failed: songs.failed(),
                     loading: songs.loading(),
                     on_retry: move |_| retry += 1,
+                }
+            }
+        }
+    }
+}
+
+/// A song and the one thing that can be done about it. Quality and action stand in the same places
+/// in every row, whatever the action is and once it is done.
+#[component]
+fn QualityRow(
+    song: LowBitrateTrackItem,
+    busy: bool,
+    status: Option<String>,
+    on_upgrade: Callback<LowBitrateTrackItem>,
+    on_fix_match: EventHandler<String>,
+) -> Element {
+    let t = use_i18n();
+    let quality = format!(
+        "{} {} kbps",
+        song.format.to_ascii_uppercase(),
+        song.bitrate_kbps
+    );
+    let upgrade_look = format!(
+        "{} {SMALL} {TWO_LINES}",
+        button_classes(ButtonVariant::Primary, ButtonSize::Sm, ButtonShape::Pill)
+    );
+    let upgrade_words = |showing: &'static str| {
+        rsx! {
+            ChangingWords {
+                words: vec![t.care_upgrade_to_flac().to_string()],
+                working: t.care_queueing(),
+                showing,
+                icon: rsx! { IconDownload { size: 16 } },
+            }
+        }
+    };
+    let can_upgrade = song.archival_eligible;
+    let can_fix = !song.has_musicbrainz_match && song.is_own_folder;
+    let song_id = song.song_id.clone();
+    rsx! {
+        li { class: "flex items-center gap-x-[12px] min-h-[56px] py-[5px] border-b border-beet-border-subtle",
+            div { class: "flex-1 min-w-0",
+                p { class: "truncate text-[15px] leading-[20px] font-medium text-beet-text-primary", "{song.title}" }
+                p { class: "truncate text-[13px] leading-[18px] tabular-nums text-beet-text-secondary",
+                    span { class: "md:hidden", "{quality} · " }
+                    "{by_and_from(&song.artist, &song.album)}"
+                }
+            }
+            span { class: "max-md:hidden shrink-0 text-[13px] leading-[18px] tabular-nums text-beet-text-secondary", "{quality}" }
+            div { class: "shrink-0 max-md:max-w-[46%] grid items-center justify-items-end *:col-start-1 *:row-start-1",
+                // Unseen, so that the place is as wide as the wider button in every row.
+                span { class: "invisible {upgrade_look}", aria_hidden: "true", {upgrade_words("")} }
+                span { class: "invisible {fix_look()}", aria_hidden: "true", FixWords { label: t.care_fix_match_first() } }
+                if let Some(status) = status {
+                    Label { text: upgrade_status_label(t, &status) }
+                } else if can_upgrade {
+                    button {
+                        r#type: "button",
+                        aria_busy: busy,
+                        aria_disabled: busy,
+                        class: "{upgrade_look}",
+                        onclick: move |_| on_upgrade.call(song.clone()),
+                        {upgrade_words(if busy { t.care_queueing() } else { t.care_upgrade_to_flac() })}
+                    }
+                } else if can_fix {
+                    FixMatch { label: t.care_fix_match_first(), song_id, on_fix: on_fix_match }
                 }
             }
         }
@@ -777,5 +893,32 @@ pub(super) fn MissedTool(missed: Vec<BackfillEntrySummary>) -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soulbeet_i18n::Locale;
+
+    #[test]
+    fn a_deletion_is_told_in_the_language_of_its_listener() {
+        let told = |deleted_count, protected_count, blocked_count| {
+            let message = "Removed 2 duplicate copies from your library.".into();
+            let result = BatchDeleteResult {
+                deleted_count,
+                protected_count,
+                blocked_count,
+                message,
+                ..BatchDeleteResult::default()
+            };
+            deletion_words(&result, Translator(Locale::De))
+        };
+        assert_eq!(told(2, 0, 0), "2 Kopien wurden entfernt.");
+        assert_eq!(told(0, 1, 0), "1 Kopie wurde behalten.");
+        assert_eq!(
+            told(1, 1, 1),
+            "1 Kopie wurde entfernt. 2 Kopien wurden behalten."
+        );
     }
 }

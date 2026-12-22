@@ -642,8 +642,11 @@
   "care.run_failed": "This was interrupted. What was done so far stays.",
   "care.complete": "Covers & lyrics are complete",
   "care.check_failed": "Couldn’t check your library.",
+  "care.check_failed_title": "Couldn’t check your library",
   "care.not_checked": "Couldn’t check",
   "care.server_too_old": "Update Soulbeet on your server to use Library Care here.",
+  "care.already_running": "Covers and lyrics are already being updated.",
+  "care.folder_unreadable": "This folder can’t be read right now.",
   "care.needs_server": "Connect to your Soulbeet server to use Library Care.",
   "care.replace_title": "Replace existing files",
   "care.replace_hint": "Review the files first. Replacing a file overwrites your current copy.",
@@ -651,7 +654,7 @@
   "care.review_covers": "Review covers",
   "care.review_lyrics": "Review lyrics",
   "care.replace_checking": "Looking for your covers and lyrics...",
-  "care.replace_pick": "Choose the files to replace. Soulbeet looks for a new version online and overwrites your copy only if it finds one.",
+  "care.replace_pick": "Choose the files to replace. Soulbeet looks online and overwrites your copy only if it finds one that is at least as good.",
   "care.replace_nothing": "There are no files to replace here yet. Find and add what’s missing first.",
   "care.replace_changed": "Your files changed or this list got too old. Nothing was replaced. Look through the new list.",
   "care.replace_unsupported": "Update Soulbeet on your server to replace covers and lyrics. Nothing was changed.",
@@ -676,9 +679,21 @@
     "one": "{count} file couldn’t be replaced and was kept.",
     "other": "{count} files couldn’t be replaced and were kept."
   },
+  "care.replace_better_n": {
+    "one": "No better version was found for {count} file.",
+    "other": "No better version was found for {count} files."
+  },
+  "care.replace_storage_n": {
+    "one": "{count} file can’t be replaced safely on its storage, so it isn’t listed.",
+    "other": "{count} files can’t be replaced safely on their storage, so they aren’t listed."
+  },
+  "care.replace_storage_none": "Your files can’t be replaced safely on this storage. Nothing was changed.",
   "care.other_issues": "Other library issues",
   "care.files_title": "Album & file issues",
   "care.first_of": "Showing the first {shown} of {total}.",
+  "care.files_range": "{from} to {to} of {total}",
+  "care.next_files": "Show the next files",
+  "care.first_files": "Back to the first files",
   "care.preview_changes": "Preview Changes",
   "care.starting": "Starting...",
   "care.status_not_found": "Not found",
@@ -714,6 +729,14 @@
   "care.batch_remove_n": {
     "one": "Remove {count} Copy",
     "other": "Remove {count} Copies"
+  },
+  "care.batch_removed_n": {
+    "one": "{count} copy was removed.",
+    "other": "{count} copies were removed."
+  },
+  "care.batch_kept_n": {
+    "one": "{count} copy was kept.",
+    "other": "{count} copies were kept."
   },
   "care.batch_will_remove_header": "Will Remove",
   "care.batch_protected_header": "Protected",

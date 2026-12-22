@@ -1,27 +1,28 @@
 use std::collections::HashSet;
 
 use dioxus::prelude::*;
-use shared::failure::{Failure, FailureCode};
+use shared::failure::FailureCode;
 use shared::library_care::{
     BackfillJobStatus, CareAsset, ReplacementConfirmation, ReplacementFile, ReplacementReview,
     ReplacementReviewRequest,
 };
 use soulbeet_i18n::{use_i18n, Translator};
 
+use super::gap_box::catch_focus;
+use super::loaded::{failure_in, reason};
+use super::press_guard::use_press_guard;
 use super::server::{is_older, CareApi};
 use crate::{
-    button_classes, friendly_error, ButtonShape, ButtonSize, ButtonVariant, ChangingWords,
-    Checkbox, CoverImage, IconLoader, Modal,
+    button_classes, ButtonShape, ButtonSize, ButtonVariant, ChangingWords, Checkbox, CoverImage,
+    IconAlertTriangle, IconChevronRight, IconFolder, ListMessage, Modal, FOCUS_RING,
 };
+
+const CANCEL_ID: &str = "care-replace-cancel";
 
 #[derive(Debug, Clone, PartialEq)]
 enum Step {
     Checking,
-    Pick {
-        review: ReplacementReview,
-        /// The list looked at before is no longer the one on disk.
-        changed: bool,
-    },
+    Pick(ReplacementReview),
     Starting(ReplacementReview),
     Unsupported,
     Refused(String),
@@ -29,24 +30,12 @@ enum Step {
 
 /// The files changed, or the review was used, replaced or too old.
 fn is_outdated(error: &ServerFnError) -> bool {
-    let ServerFnError::ServerError {
-        details: Some(details),
-        ..
-    } = error
-    else {
-        return false;
-    };
-    serde_json::from_value::<Failure>(details.clone())
-        .is_ok_and(|failure| failure.code == FailureCode::DeleteChangedSincePreview)
-}
-
-fn covers_and_all(files: &[&ReplacementFile]) -> (u64, u64) {
-    let covers = files.iter().filter(|f| f.asset == CareAsset::Artwork);
-    (covers.count() as u64, files.len() as u64)
+    failure_in(error).is_some_and(|failure| failure.code == FailureCode::DeleteChangedSincePreview)
 }
 
 fn confirm_label(picked: &[&ReplacementFile], t: Translator) -> String {
-    match covers_and_all(picked) {
+    let covers = picked.iter().filter(|f| f.asset == CareAsset::Artwork);
+    match (covers.count() as u64, picked.len() as u64) {
         (_, 0) => t.care_replace().to_string(),
         (0, songs) => t.care_replace_n_lyrics(songs),
         (covers, all) if covers == all => t.care_replace_n_covers(all),
@@ -54,21 +43,21 @@ fn confirm_label(picked: &[&ReplacementFile], t: Translator) -> String {
     }
 }
 
-/// Every length the button can have while files of this list are ticked and unticked: each form of
-/// each word, with one digit and with as many as the list needs.
-fn confirm_labels(listed: &[&ReplacementFile], t: Translator) -> Vec<String> {
-    let (covers, all) = covers_and_all(listed);
-    let lyrics = all - covers;
-    let up_to = |most: u64| (1..=most.min(9)).chain(most.saturating_sub(9).max(10)..=most);
-    let files = if covers > 0 && lyrics > 0 { all } else { 0 };
-    (up_to(covers).map(|n| t.care_replace_n_covers(n)))
-        .chain(up_to(lyrics).map(|n| t.care_replace_n_lyrics(n)))
-        .chain(up_to(files).map(|n| t.care_replace_n_files(n)))
-        .chain([t.care_replace().to_string()])
-        .collect()
+/// Every length the button can have in a review of `request`, before its list is known: each form
+/// of each word, with one digit and with as many as a list can have.
+fn confirm_labels(request: &ReplacementReviewRequest, t: Translator) -> Vec<String> {
+    let (covers, lyrics) = (request.artwork, request.lyrics);
+    let mut labels = vec![t.care_replace().to_string()];
+    for n in [1, 2, 5, 1001, 1002, 1005] {
+        labels.extend(covers.then(|| t.care_replace_n_covers(n)));
+        labels.extend(lyrics.then(|| t.care_replace_n_lyrics(n)));
+        labels.extend((covers && lyrics).then(|| t.care_replace_n_files(n)));
+    }
+    labels
 }
 
-/// Shows the exact existing files and replaces only the ones ticked here.
+/// Shows the exact existing files and replaces only the ones ticked here. Its frame and its buttons
+/// have their place before the files are known.
 #[component]
 pub(super) fn ReplaceDialog(
     server: CareApi,
@@ -83,27 +72,38 @@ pub(super) fn ReplaceDialog(
     let t = use_i18n();
     let mut step = use_signal(|| Step::Checking);
     let mut picked = use_signal(HashSet::<String>::new);
+    // The list looked at before is no longer the one on disk.
+    let mut changed = use_signal(|| false);
+    // Where the part of a very long list starts that is shown.
+    let mut part = use_signal(|| 0usize);
+    let guard = use_press_guard();
+    let labels = confirm_labels(&request, t);
 
     let check = use_callback({
         let server = server.clone();
-        move |changed: bool| {
+        move |()| {
             step.set(Step::Checking);
             picked.write().clear();
-            let answer = server.review_files(request.clone());
+            guard.start();
+            let answer = server.review_files(ReplacementReviewRequest {
+                offset: *part.peek(),
+                ..request.clone()
+            });
             spawn(async move {
                 step.set(match answer.await {
-                    Ok(review) => Step::Pick { review, changed },
+                    Ok(review) => Step::Pick(review),
                     Err(e) if is_older(&e) => Step::Unsupported,
-                    Err(e) => Step::Refused(friendly_error(&e)),
+                    Err(e) => Step::Refused(reason(&e, t)),
                 });
+                catch_focus(CANCEL_ID);
             });
         }
     });
-    use_hook(|| check.call(false));
+    use_hook(|| check.call(()));
 
     let to = server.clone();
     let replace = use_callback(move |()| {
-        let Step::Pick { review, .. } = step.peek().clone() else {
+        let Step::Pick(review) = step.peek().clone() else {
             return;
         };
         let file_ids: Vec<String> = (review.files.iter())
@@ -113,6 +113,7 @@ pub(super) fn ReplaceDialog(
         let Some(review_id) = review.review_id.clone().filter(|_| !file_ids.is_empty()) else {
             return;
         };
+        changed.set(false);
         step.set(Step::Starting(review));
         let answer = to.replace_files(ReplacementConfirmation {
             review_id,
@@ -121,9 +122,12 @@ pub(super) fn ReplaceDialog(
         spawn(async move {
             match answer.await {
                 Ok(status) => on_started.call(status),
-                Err(e) if is_outdated(&e) => check.call(true),
+                Err(e) if is_outdated(&e) => {
+                    changed.set(true);
+                    check.call(());
+                }
                 Err(e) => {
-                    step.set(Step::Refused(friendly_error(&e)));
+                    step.set(Step::Refused(reason(&e, t)));
                     on_unsure.call(());
                 }
             }
@@ -138,10 +142,9 @@ pub(super) fn ReplaceDialog(
 
     let now = step.read().clone();
     let starting = matches!(now, Step::Starting(_));
-    let (review, changed) = match &now {
-        Step::Pick { review, changed } => (Some(review), *changed),
-        Step::Starting(review) => (Some(review), false),
-        _ => (None, false),
+    let review = match &now {
+        Step::Pick(review) | Step::Starting(review) => Some(review),
+        _ => None,
     };
     let listed = review.filter(|review| !review.files.is_empty());
     let nothing = review.is_some() && listed.is_none();
@@ -154,15 +157,29 @@ pub(super) fn ReplaceDialog(
         .flat_map(|review| &review.files)
         .filter(|file| picked.read().contains(&file.file_id))
         .collect();
-    let every = (listed.iter())
-        .flat_map(|review| &review.files)
-        .collect::<Vec<_>>();
-    let labels = confirm_labels(&every, t);
-    let all = listed.is_some_and(|review| review.files.len() == ticked.len());
-    let all_ids: Vec<String> = (listed.iter())
-        .flat_map(|review| &review.files)
-        .map(|file| file.file_id.clone())
-        .collect();
+    let choosing = listed.is_some() || now == Step::Checking;
+    let hint = if changed() {
+        t.care_replace_changed()
+    } else if choosing {
+        t.care_replace_pick()
+    } else {
+        ""
+    };
+    let instead = match &now {
+        Step::Checking => t.care_replace_checking().to_string(),
+        Step::Unsupported => t.care_replace_unsupported().to_string(),
+        Step::Refused(reason) => reason.clone(),
+        _ if review.is_some_and(|review| review.unsupported > 0) => {
+            t.care_replace_storage_none().to_string()
+        }
+        _ => t.care_replace_nothing().to_string(),
+    };
+    let refused = matches!(now, Step::Refused(_));
+    let icon = if refused {
+        rsx! { IconAlertTriangle { size: 28 } }
+    } else {
+        rsx! { IconFolder { size: 28 } }
+    };
 
     rsx! {
         Modal {
@@ -173,97 +190,88 @@ pub(super) fn ReplaceDialog(
                 }
             },
             footer: rsx! {
-                div { class: "flex flex-wrap justify-end gap-2.5 max-sm:[&>button]:grow",
+                div { class: "flex flex-wrap justify-end gap-[8px] max-sm:[&>button]:grow max-sm:[&>button]:px-[12px]",
                     button {
+                        id: CANCEL_ID,
                         r#type: "button",
                         class: button_classes(ButtonVariant::Secondary, ButtonSize::Lg, ButtonShape::Pill),
                         autofocus: true,
                         aria_disabled: starting,
                         onclick: move |_| close(()),
-                        if listed.is_some() || now == Step::Checking {
-                            "{t.modal_cancel()}"
-                        } else {
-                            "{t.modal_close()}"
+                        ChangingWords {
+                            words: vec![t.modal_cancel().to_string(), t.modal_close().to_string()],
+                            showing: if choosing { t.modal_cancel() } else { t.modal_close() },
                         }
                     }
-                    if listed.is_some() {
-                        button {
-                            r#type: "button",
-                            class: "{button_classes(ButtonVariant::DangerSolid, ButtonSize::Lg, ButtonShape::Pill)} tabular-nums",
-                            class: if ticked.is_empty() { "opacity-50 cursor-default" },
-                            aria_disabled: starting || ticked.is_empty(),
-                            aria_busy: starting,
-                            onclick: move |_| replace.call(()),
-                            ChangingWords {
-                                words: labels,
-                                working: t.care_starting(),
-                                showing: if starting { t.care_starting().to_string() } else { confirm_label(&ticked, t) },
+                    button {
+                        r#type: "button",
+                        class: "{button_classes(ButtonVariant::DangerSolid, ButtonSize::Lg, ButtonShape::Pill)} tabular-nums",
+                        class: if listed.is_none() { "invisible" },
+                        class: if ticked.is_empty() { "opacity-50 cursor-default" },
+                        disabled: listed.is_none(),
+                        aria_disabled: starting || ticked.is_empty(),
+                        aria_busy: starting,
+                        onclick: move |_| {
+                            if !guard.on() {
+                                replace.call(());
                             }
-                        }
-                    } else if let Step::Refused(_) = &now {
-                        button {
-                            r#type: "button",
-                            class: button_classes(ButtonVariant::Primary, ButtonSize::Lg, ButtonShape::Pill),
-                            onclick: move |_| check.call(false),
-                            "{t.downloads_discard_check_again()}"
+                        },
+                        ChangingWords {
+                            words: labels,
+                            working: t.care_starting(),
+                            showing: if starting { t.care_starting().to_string() } else { confirm_label(&ticked, t) },
                         }
                     }
                 }
             },
-            div { class: "space-y-[12px] text-[14px] leading-[20px] text-beet-text-secondary",
-                div { aria_live: "polite", class: "space-y-[8px]",
-                    match &now {
-                        Step::Checking => rsx! {
-                            p { class: "flex items-center gap-[8px]",
-                                IconLoader { size: 16 }
-                                "{t.care_replace_checking()}"
-                            }
-                        },
-                        Step::Unsupported => rsx! { p { "{t.care_replace_unsupported()}" } },
-                        Step::Refused(reason) => rsx! { p { "{reason}" } },
-                        _ if nothing => rsx! { p { "{t.care_replace_nothing()}" } },
-                        _ => rsx! {
-                            if changed {
-                                p { class: "text-beet-gold", "{t.care_replace_changed()}" }
-                            }
-                            p { "{t.care_replace_pick()}" }
-                        },
+            // On a low window the list gives way, so that it is the only thing that scrolls.
+            div { class: "grid grid-rows-[auto_clamp(112px,85dvh_-_370px,38dvh)] gap-y-[12px] text-[14px] leading-[20px] text-beet-text-secondary",
+                p {
+                    class: "col-start-1 row-start-1",
+                    class: if changed() { "text-beet-gold" },
+                    aria_live: "polite",
+                    ChangingWords {
+                        words: vec![t.care_replace_pick().to_string(), t.care_replace_changed().to_string()],
+                        showing: hint,
+                        align: "justify-items-start",
                     }
                 }
-                if let Some(review) = listed {
-                    ul {
-                        class: "max-h-[38dvh] overflow-y-auto studio-scrollbar rounded-[10px] bg-beet-surface border border-beet-border-subtle divide-y divide-beet-border-subtle",
-                        li {
-                            PickRow {
-                                on: all,
+                div {
+                    class: "col-start-1 min-h-0 overflow-hidden rounded-[10px] bg-beet-surface border border-beet-border-subtle",
+                    // Where there is nothing to choose it takes the place of the sentence too.
+                    class: if hint.is_empty() { "row-start-1 row-end-3" } else { "row-start-2" },
+                    if let Some(review) = listed {
+                        // Its own element, so that a new list starts at its top.
+                        div { class: "h-full overflow-y-auto studio-scrollbar",
+                            FileList {
+                                review: review.clone(),
+                                picked: picked(),
+                                server,
                                 held: starting,
-                                on_toggle: move |_| {
-                                    let mut picked = picked.write();
-                                    picked.clear();
-                                    if !all {
-                                        picked.extend(all_ids.iter().cloned());
+                                fresh: guard.on(),
+                                on_toggle: toggle,
+                                on_all: move |ids: HashSet<String>| picked.set(ids),
+                                on_part: move |start| {
+                                    if !starting && !guard.on() {
+                                        changed.set(false);
+                                        part.set(start);
+                                        check.call(());
                                     }
                                 },
-                                span { class: "text-[14px] leading-[20px] font-medium text-beet-text-primary",
-                                    "{t.modal_select_all()}"
-                                }
                             }
                         }
-                        for file in review.files.iter() {
-                            li { key: "{file.file_id}",
-                                FileRow {
-                                    file: file.clone(),
-                                    cover: server.cover_url(&file.song_id),
-                                    on: picked.read().contains(&file.file_id),
-                                    held: starting,
-                                    on_toggle: toggle,
+                    } else {
+                        div { class: "h-full overflow-y-auto studio-scrollbar",
+                            div { class: "grid min-h-full items-center",
+                                ListMessage {
+                                    icon,
+                                    title: instead,
+                                    action: refused.then(|| t.downloads_discard_check_again().to_string()),
+                                    on_action: move |_| check.call(()),
+                                    busy: now == Step::Checking,
+                                    failed: refused,
                                 }
                             }
-                        }
-                    }
-                    if review.total > review.files.len() {
-                        p { class: "text-[13px] leading-[18px]",
-                            "{t.care_first_of(review.files.len(), review.total)}"
                         }
                     }
                 }
@@ -273,7 +281,94 @@ pub(super) fn ReplaceDialog(
 }
 
 #[component]
-fn PickRow(on: bool, held: bool, on_toggle: EventHandler, children: Element) -> Element {
+fn FileList(
+    review: ReplacementReview,
+    picked: HashSet<String>,
+    server: CareApi,
+    held: bool,
+    /// The list has just appeared, so a press may still be meant for what was here before.
+    fresh: bool,
+    on_toggle: Callback<String>,
+    on_all: EventHandler<HashSet<String>>,
+    /// Shows the part of the list that starts there.
+    on_part: EventHandler<usize>,
+) -> Element {
+    let t = use_i18n();
+    let review_id = review.review_id.clone().unwrap_or_default();
+    let ids = || review.files.iter().map(|file| file.file_id.clone());
+    let all = ids().all(|id| picked.contains(&id));
+    let every: HashSet<String> = if all { HashSet::new() } else { ids().collect() };
+    let end = review.offset + review.files.len();
+    let in_parts = review.total > review.files.len();
+    rsx! {
+        ul { class: "divide-y divide-beet-border-subtle",
+            li {
+                PickRow {
+                    on: all,
+                    held,
+                    fresh,
+                    on_toggle: move |_| on_all.call(every.clone()),
+                    span { class: "flex-1 text-[14px] leading-[20px] font-medium text-beet-text-primary",
+                        "{t.modal_select_all()}"
+                    }
+                    if in_parts {
+                        span { class: "text-[13px] leading-[18px] tabular-nums text-right",
+                            "{t.care_files_range(review.offset + 1, end, review.total)}"
+                        }
+                    }
+                }
+            }
+            if review.unsupported > 0 {
+                li { class: "px-[12px] py-[10px] text-[13px] leading-[18px]",
+                    "{t.care_replace_storage_n(review.unsupported as u64)}"
+                }
+            }
+            for file in review.files.iter() {
+                li { key: "{file.file_id}",
+                    FileRow {
+                        file: file.clone(),
+                        // A cover shows itself, never one that only looks like it.
+                        picture: match file.asset {
+                            CareAsset::Artwork => server.picture_url(&review_id, &file.file_id),
+                            CareAsset::Lyrics => server.cover_url(&file.song_id),
+                        },
+                        on: picked.contains(&file.file_id),
+                        held,
+                        fresh,
+                        on_toggle,
+                    }
+                }
+            }
+            if in_parts {
+                li {
+                    button {
+                        r#type: "button",
+                        class: "w-full min-h-[56px] px-[12px] py-[6px] flex items-center gap-[12px] text-left text-[14px] leading-[20px] font-medium text-beet-text-primary cursor-pointer hover:bg-beet-surface-high/45 aria-disabled:opacity-50 {FOCUS_RING}",
+                        aria_disabled: held,
+                        onclick: move |_| on_part.call(if end < review.total { end } else { 0 }),
+                        span { class: "flex-1",
+                            if end < review.total {
+                                "{t.care_next_files()}"
+                            } else {
+                                "{t.care_first_files()}"
+                            }
+                        }
+                        IconChevronRight { size: 16 }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn PickRow(
+    on: bool,
+    held: bool,
+    fresh: bool,
+    on_toggle: EventHandler,
+    children: Element,
+) -> Element {
     rsx! {
         // relative keeps the hidden checkbox in its row, or focus scrolls the whole window to it.
         label {
@@ -283,7 +378,7 @@ fn PickRow(on: bool, held: bool, on_toggle: EventHandler, children: Element) -> 
                 r#type: "checkbox",
                 class: "sr-only",
                 checked: on,
-                disabled: held,
+                disabled: held || fresh,
                 onchange: move |_| on_toggle.call(()),
             }
             Checkbox { is_selected: on }
@@ -295,9 +390,10 @@ fn PickRow(on: bool, held: bool, on_toggle: EventHandler, children: Element) -> 
 #[component]
 fn FileRow(
     file: ReplacementFile,
-    cover: Option<String>,
+    picture: Option<String>,
     on: bool,
     held: bool,
+    fresh: bool,
     on_toggle: Callback<String>,
 ) -> Element {
     let t = use_i18n();
@@ -310,13 +406,20 @@ fn FileRow(
         PickRow {
             on,
             held,
+            fresh,
             on_toggle: move |_| on_toggle.call(id.clone()),
             div { class: "w-[44px] h-[44px] shrink-0 rounded-[6px] overflow-hidden",
-                CoverImage { src: cover, alt: "", icon_size: 20 }
+                CoverImage { src: picture, alt: "", icon_size: 20 }
             }
             span { class: "min-w-0 flex-1",
                 span { class: "block truncate text-[14px] leading-[20px] font-medium text-beet-text-primary", "{file.title}" }
-                span { class: "block truncate text-[13px] leading-[18px] text-beet-text-secondary", "{under}" }
+                span { class: "flex text-[13px] leading-[18px] text-beet-text-secondary",
+                    span { class: "truncate", "{under}" }
+                    if let Some(place) = &file.place {
+                        // Two rows can differ in this only, so it is not the part that is cut.
+                        span { class: "shrink-0 max-w-[70%] truncate whitespace-pre", " · {place}" }
+                    }
+                }
             }
         }
     }
@@ -339,24 +442,36 @@ mod tests {
             file_name: String::new(),
             place: None,
         };
-        let files: Vec<_> = (0..23)
-            .map(|_| file(CareAsset::Artwork))
-            .chain((0..9).map(|_| file(CareAsset::Lyrics)))
-            .collect();
-        let (covers, lyrics) = files.split_at(23);
-        // Digits are equally wide.
-        let form = |label: &str| label.replace(|c: char| c.is_ascii_digit(), "0");
+        let covers = vec![file(CareAsset::Artwork); 23];
+        let lyrics = vec![file(CareAsset::Lyrics); 9];
+        // Digits are equally wide, and no list needs more than four.
+        let form = |label: &str| {
+            let words: Vec<_> = label.split(|c: char| c.is_ascii_digit()).collect();
+            words
+                .into_iter()
+                .filter(|word| !word.is_empty())
+                .collect::<Vec<_>>()
+                .join("#")
+        };
+        let most = shared::library_care::MAX_REPLACEMENT_REVIEW;
+        assert!(most < 10_000, "{most}");
         for locale in [Locale::En, Locale::De, Locale::Fr, Locale::Es, Locale::Ru] {
             let t = Translator(locale);
-            let room: Vec<_> = confirm_labels(&files.iter().collect::<Vec<_>>(), t)
-                .iter()
-                .map(|label| form(label))
-                .collect();
-            for c in 0..=covers.len() {
-                for l in 0..=lyrics.len() {
-                    let ticked: Vec<_> = covers[..c].iter().chain(&lyrics[..l]).collect();
-                    let label = confirm_label(&ticked, t);
-                    assert!(room.contains(&form(&label)), "{label}");
+            for (artwork, with_lyrics) in [(true, true), (true, false), (false, true)] {
+                let request = ReplacementReviewRequest {
+                    folder_id: None,
+                    artwork,
+                    lyrics: with_lyrics,
+                    offset: 0,
+                };
+                let labels = confirm_labels(&request, t);
+                let room: Vec<_> = labels.iter().map(|label| form(label)).collect();
+                for c in 0..=if artwork { covers.len() } else { 0 } {
+                    for l in 0..=if with_lyrics { lyrics.len() } else { 0 } {
+                        let ticked: Vec<_> = covers[..c].iter().chain(&lyrics[..l]).collect();
+                        let label = confirm_label(&ticked, t);
+                        assert!(room.contains(&form(&label)), "{label}");
+                    }
                 }
             }
         }

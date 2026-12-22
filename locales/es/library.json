@@ -642,8 +642,11 @@
   "care.run_failed": "Se interrumpió. Lo ya hecho se conserva.",
   "care.complete": "Portadas y letras completas",
   "care.check_failed": "No se pudo analizar tu biblioteca.",
+  "care.check_failed_title": "No se pudo analizar tu biblioteca",
   "care.not_checked": "Sin revisar",
   "care.server_too_old": "Actualiza Soulbeet en tu servidor para usar el mantenimiento aquí.",
+  "care.already_running": "Las portadas y las letras ya se están actualizando.",
+  "care.folder_unreadable": "Ahora mismo no se puede leer esta carpeta.",
   "care.needs_server": "Conéctate a tu servidor de Soulbeet para usar el mantenimiento.",
   "care.replace_title": "Reemplazar archivos existentes",
   "care.replace_hint": "Revisa primero los archivos. Al reemplazar un archivo se sobrescribe tu copia actual.",
@@ -651,7 +654,7 @@
   "care.review_covers": "Revisar portadas",
   "care.review_lyrics": "Revisar letras",
   "care.replace_checking": "Buscando tus portadas y letras...",
-  "care.replace_pick": "Elige los archivos que quieres reemplazar. Soulbeet busca una versión nueva en línea y solo sobrescribe tu copia si la encuentra.",
+  "care.replace_pick": "Elige los archivos que quieres reemplazar. Soulbeet busca en línea y solo sobrescribe tu copia si encuentra una igual de buena o mejor.",
   "care.replace_nothing": "Aquí todavía no hay archivos que reemplazar. Primero busca y añade lo que falta.",
   "care.replace_changed": "Tus archivos cambiaron o la lista es demasiado antigua. No se reemplazó nada. Revisa la lista nueva.",
   "care.replace_unsupported": "Actualiza Soulbeet en tu servidor para reemplazar portadas y letras. No se cambió nada.",
@@ -676,9 +679,21 @@
     "one": "{count} archivo no se pudo reemplazar y se conservó.",
     "other": "{count} archivos no se pudieron reemplazar y se conservaron."
   },
+  "care.replace_better_n": {
+    "one": "No se encontró una versión mejor para {count} archivo.",
+    "other": "No se encontró una versión mejor para {count} archivos."
+  },
+  "care.replace_storage_n": {
+    "one": "{count} archivo no se puede reemplazar de forma segura en su almacenamiento y por eso no aparece en la lista.",
+    "other": "{count} archivos no se pueden reemplazar de forma segura en su almacenamiento y por eso no aparecen en la lista."
+  },
+  "care.replace_storage_none": "Tus archivos no se pueden reemplazar de forma segura en este almacenamiento. No se cambió nada.",
   "care.other_issues": "Otros problemas de la biblioteca",
   "care.files_title": "Problemas de álbumes y archivos",
   "care.first_of": "Se muestran los primeros {shown} de {total}.",
+  "care.files_range": "{from} a {to} de {total}",
+  "care.next_files": "Ver los archivos siguientes",
+  "care.first_files": "Volver a los primeros archivos",
   "care.preview_changes": "Previsualizar cambios",
   "care.starting": "Iniciando...",
   "care.status_not_found": "No encontrado",
@@ -714,6 +729,14 @@
   "care.batch_remove_n": {
     "one": "Eliminar {count} copia",
     "other": "Eliminar {count} copias"
+  },
+  "care.batch_removed_n": {
+    "one": "Se eliminó {count} copia.",
+    "other": "Se eliminaron {count} copias."
+  },
+  "care.batch_kept_n": {
+    "one": "Se conservó {count} copia.",
+    "other": "Se conservaron {count} copias."
   },
   "care.batch_will_remove_header": "Se eliminarán",
   "care.batch_protected_header": "Protegidas",

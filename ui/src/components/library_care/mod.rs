@@ -6,6 +6,7 @@ mod gap_box;
 mod loaded;
 #[cfg(test)]
 mod page_tests;
+mod press_guard;
 mod readiness_panel;
 mod replace_dialog;
 mod retag_modal;
