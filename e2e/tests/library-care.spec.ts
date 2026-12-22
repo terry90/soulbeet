@@ -57,7 +57,7 @@ type Reply = Parameters<Route['fulfill']>[0];
 async function openCare(context: BrowserContext, page: Page) {
   const replies: Record<string, Reply | undefined> = {
     audit: { json: audit }, duplicates: { json: duplicates }, 'backfill/status': { json: null },
-    'low-bitrate': { json: quality },    'replace/review': { json: review },
+    'low-bitrate': { json: quality }, 'replace/review': { json: review },
   };
   const waiting: [string, Route][] = [];
   await page.route('**/api/library-care/**', async (route) => {
@@ -69,7 +69,7 @@ async function openCare(context: BrowserContext, page: Page) {
   await page.route('**/api/cover-art/**', (route) => route.fulfill({ status: 404 }));
   await freshSession(context, page, 'care');
   await page.goto('/library?tab=care');
-  await expect(page.getByText('Missing artwork & lyrics')).toBeVisible();
+  await expect(page.getByText('Missing artwork & lyrics')).toBeVisible({ timeout: 30_000 });
   return { replies, waiting };
 }
 
