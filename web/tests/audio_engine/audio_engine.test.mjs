@@ -1558,6 +1558,48 @@ test("A failing stream reports the second try, then one failure, and Retry start
   assert.deepEqual(kinds(h), ["loadedmetadata", "playing"]);
 });
 
+const rejectPlay = (name) => () => {
+  const err = new Error(name);
+  err.name = name;
+  return Promise.reject(err);
+};
+
+// Firefox rejects play() before it sends the error event, Chromium after it.
+test("A song that cannot load is one failure in every browser, never a refused play", async () => {
+  for (const order of ["rejection first", "error first", "rejection only"]) {
+    const h = createAudioEngineHarness({ isIos: true });
+    const deck = h.engine._audioElement();
+    deck.playBehavior = rejectPlay("NotSupportedError");
+    const gen = h.engine.loadTrack(makeTrack("f"));
+    h.clearEvents();
+    if (order === "error first") {
+      deck.simulateError(4);
+      deck.simulateError(4);
+      await h.flushMicrotasks();
+    } else {
+      await h.flushMicrotasks();
+      await h.flushMicrotasks();
+      if (order === "rejection first") deck.simulateError(4);
+    }
+    assert.deepEqual(
+      h.events.filter((e) => e.type !== "buffering"),
+      [{ type: "recovering", gen, trackId: "f" }, { type: "error", gen, trackId: "f" }],
+      order
+    );
+    assert.deepEqual(deck.srcHistory, ["/api/stream/f", "/api/stream/f?format=mp3"], order);
+  }
+});
+
+test("A browser that wants a tap first is told apart from a song that fails", async () => {
+  const h = createAudioEngineHarness({ isIos: true });
+  const deck = h.engine._audioElement();
+  deck.playBehavior = rejectPlay("NotAllowedError");
+  h.engine.loadTrack(makeTrack("t"));
+  h.clearEvents();
+  await h.flushMicrotasks();
+  assert.deepEqual(h.events.map((e) => [e.type, e.notAllowed]), [["playRejected", true]]);
+});
+
 test("The next song failing while the listener is away reports its own second try", () => {
   const h = createAudioEngineHarness({ isIos: true });
   const deck = h.engine._audioElement();

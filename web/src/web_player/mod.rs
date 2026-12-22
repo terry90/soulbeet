@@ -8,6 +8,8 @@ mod mix_context;
 mod player_host;
 pub mod resume;
 mod session;
+#[cfg(any(feature = "web", test))]
+mod stream_end;
 mod studio_context;
 mod sync_ws;
 mod types;
