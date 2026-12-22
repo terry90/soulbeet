@@ -169,7 +169,6 @@
     "other": "{count} retries"
   },
   "settings.desktop.activity.connect_shares_hint": "Connect a Soulbeet server in Settings to view shared music history.",
-  "settings.desktop.activity.offline_shares_hint": "Offline Only mode is active. Disable it to load shared music history from your server.",
   "settings.loading": "Loading...",
   "settings.common.loading": "Loading",
   "settings.common.saving": "Saving...",
