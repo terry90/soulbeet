@@ -38,7 +38,7 @@ pub use playback_failure::{
 };
 pub use player_bar::{ConnectHubStatus, StudioPlayerBar};
 pub use right_drawer::{use_is_overlay_viewport, DrawerTab, StudioRightDrawer};
-pub use share_modal::{ShareModal, ShareModalTarget};
+pub use share_modal::{ShareButtonWords, ShareModal, ShareModalTarget};
 pub use shell::{
     classify_local_playlist_category, classify_playlist_category, PlaylistCategory,
     SidebarPlaylistItem, StudioMobileNav, StudioNavSection, StudioSidebar, StudioTopBar,
