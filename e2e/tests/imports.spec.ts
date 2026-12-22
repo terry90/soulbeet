@@ -394,8 +394,8 @@ test('a typed MusicBrainz recording link imports with it, and a release link is 
   const asked = (await mbRequests()).length;
   await field.fill(`https://musicbrainz.org/release/${thimbleHymn.releaseMbid}`);
   await importButton.click();
-  // The refusal shows on the row, which still needs a match.
-  await expect(row.getByRole('status')).toHaveText(
+  // The refusal shows once, beside the button. The row still needs a match.
+  await expect(row.getByRole('status').filter({ hasText: /\S/ })).toHaveText(
     'That link does not fit. A track needs a MusicBrainz recording, an album a release.',
   );
   await expect(row.getByRole('button', { name: 'Hide matches' })).toBeVisible();
