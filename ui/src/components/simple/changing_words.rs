@@ -12,36 +12,50 @@ pub fn ChangingWords(
     /// What it says now. Nothing while empty, the place stays.
     #[props(into)]
     showing: String,
-    /// The one with a spinner before it, where no icon stands beside the words to give way to it.
+    /// The one with a spinner before it.
     #[props(default, into)]
     working: Option<String>,
+    /// 16 px, stands before every other word and gives way to the spinner. Icon and word lie in
+    /// the place as one.
+    #[props(default)]
+    icon: Option<Element>,
     /// How shorter words lie in the place, as grid classes.
     #[props(default = "place-items-center")]
     align: &'static str,
 ) -> Element {
     let hidden = (words.into_iter().chain(working.clone())).filter(|word| *word != showing);
+    let before = |word: &str| {
+        if working.as_deref() == Some(word) {
+            Some(rsx! { IconLoader { size: 16 } })
+        } else {
+            icon.clone()
+        }
+    };
     rsx! {
         span { class: "grid min-w-0 {align}",
-            Words { spinner: working.as_ref() == Some(&showing), text: showing.clone() }
+            Words { before: before(&showing), shown: true, text: showing.clone() }
             for (index, word) in hidden.enumerate() {
-                Words { key: "{index}", spinner: working.as_ref() == Some(&word), hidden: true, text: word.clone() }
+                Words { key: "{index}", before: before(&word), text: word.clone() }
             }
         }
     }
 }
 
 #[component]
-fn Words(text: String, spinner: bool, #[props(default)] hidden: bool) -> Element {
+fn Words(text: String, before: Option<Element>, #[props(default)] shown: bool) -> Element {
     rsx! {
         span {
             class: "col-start-1 row-start-1 min-w-0",
-            class: if spinner { "inline-flex items-center gap-[8px]" },
-            class: if hidden { "invisible" },
-            aria_hidden: hidden.then_some("true"),
-            if spinner && hidden {
-                span { class: "size-[16px] shrink-0" }
-            } else if spinner {
-                IconLoader { size: 16 }
+            class: if !shown { "invisible" },
+            aria_hidden: (!shown).then_some("true"),
+            if let Some(before) = &before {
+                // In the line, not beside it, so that it stays with words that need two lines. Its
+                // middle is that of a capital.
+                span { class: "mr-[8px] inline-grid size-[16px] place-items-center align-[calc(0.35em-8px)]",
+                    if shown {
+                        {before}
+                    }
+                }
             }
             "{text}"
         }
@@ -51,14 +65,23 @@ fn Words(text: String, spinner: bool, #[props(default)] hidden: bool) -> Element
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::IconUndo;
+
+    /// The place before a word, 16 px and 8 to the word.
+    const BEFORE: &str = "mr-[8px] inline-grid size-[16px]";
 
     fn render(showing: &str, working: Option<&str>) -> String {
+        render_with(None, showing, working)
+    }
+
+    fn render_with(icon: Option<Element>, showing: &str, working: Option<&str>) -> String {
         let mut dom = VirtualDom::new_with_props(
             ChangingWords,
             ChangingWordsProps {
                 words: vec!["Save".into(), "Try again".into()],
                 showing: showing.into(),
                 working: working.map(str::to_string),
+                icon,
                 align: "place-items-center",
             },
         );
@@ -101,14 +124,7 @@ mod tests {
     fn the_word_with_the_spinner_keeps_its_room_and_does_not_turn_while_hidden() {
         let resting = render("Save", Some("Saving..."));
         assert!(!resting.contains("<svg"), "{resting}");
-        assert!(
-            tag_of(&resting, "Saving...").contains("size-[16px] shrink-0"),
-            "{resting}"
-        );
-        assert!(
-            tag_of(&resting, "Saving...").contains("gap-[8px]"),
-            "{resting}"
-        );
+        assert!(tag_of(&resting, "Saving...").contains(BEFORE), "{resting}");
         assert!(
             tag_of(&resting, "Saving...").contains("aria-hidden=\"true\""),
             "{resting}"
@@ -120,11 +136,27 @@ mod tests {
             tag_of(&working, "Saving...").contains("width=\"16\""),
             "{working}"
         );
+        assert!(tag_of(&working, "Saving...").contains(BEFORE), "{working}");
+        assert!(tag_of(&working, "Save").contains("invisible"), "{working}");
+    }
+
+    #[test]
+    fn an_icon_lies_in_the_cell_with_every_word_and_gives_way_to_the_spinner() {
+        let icon = || Some(rsx! { IconUndo { size: 16 } });
+        let resting = render_with(icon(), "Save", Some("Saving..."));
+        for word in ["Save", "Try again", "Saving..."] {
+            let tag = tag_of(&resting, word);
+            assert!(tag.contains(BEFORE), "{tag}");
+            assert_eq!(tag.contains("<svg"), word == "Save", "{tag}");
+        }
+        assert!(!resting.contains("animate-spin"), "{resting}");
+
+        let working = render_with(icon(), "Saving...", Some("Saving..."));
+        assert_eq!(working.matches("<svg").count(), 1, "{working}");
         assert!(
-            tag_of(&working, "Saving...").contains("gap-[8px]"),
+            tag_of(&working, "Saving...").contains("animate-spin"),
             "{working}"
         );
-        assert!(tag_of(&working, "Save").contains("invisible"), "{working}");
     }
 
     #[test]
