@@ -123,7 +123,6 @@ import coil.compose.SubcomposeAsyncImage
 import coil.compose.SubcomposeAsyncImageContent
 import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.soulbeet.app.PinDownloadProgress
 import org.soulbeet.app.R
@@ -132,7 +131,6 @@ import org.soulbeet.app.data.AlbumDeleteGuardPreviewUi
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.DeleteGuardPreviewUi
 import org.soulbeet.app.data.FormattingUtils
-import org.soulbeet.app.data.PendingDropAction
 import org.soulbeet.app.data.PendingDropMode
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
@@ -1343,107 +1341,6 @@ fun StarStrip(
                     contentDescription = stringResource(R.string.android_comp_rate_stars_cd, star.toString()),
                     tint = if (filled) colors.gold else colors.textMuted,
                     modifier = Modifier.size(22.dp),
-                )
-            }
-        }
-    }
-}
-
-/**
- * 5-second non-blocking Undo snackbar with live linear shrinking countdown rail along bottom edge.
- */
-@Composable
-fun UndoDropSnackbar(
-    pending: PendingDropAction,
-    onUndo: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    var remainingFraction by remember(pending.trackId, pending.createdAtMs) {
-        mutableFloatStateOf(1f)
-    }
-
-    LaunchedEffect(pending.trackId, pending.createdAtMs) {
-        val total = pending.durationMs.coerceAtLeast(100L).toFloat()
-        while (true) {
-            val elapsed = (System.currentTimeMillis() - pending.createdAtMs).coerceAtLeast(0L)
-            remainingFraction = (1f - (elapsed / total)).coerceIn(0f, 1f)
-            if (remainingFraction <= 0f) break
-            delay(50L)
-        }
-    }
-
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp),
-        color = colors.surfaceHigh,
-        shape = SoulbeetShapes.md,
-        border = BorderStroke(1.dp, colors.borderDefault),
-    ) {
-        Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    val headline = when (pending.mode) {
-                        PendingDropMode.DropDiscovery -> {
-                            val src = pending.sourceLabel
-                            if (!src.isNullOrBlank()) {
-                                stringResource(R.string.android_comp_dropped_track_from, pending.title, src)
-                            } else {
-                                stringResource(R.string.android_comp_dropped_track, pending.title)
-                            }
-                        }
-                        PendingDropMode.DeleteFromLibrary ->
-                            stringResource(R.string.android_comp_deleting_track, pending.title)
-                        PendingDropMode.UnstarAndHide ->
-                            stringResource(R.string.android_comp_hiding_track, pending.title)
-                    }
-                    Text(
-                        text = headline,
-                        style = type.body,
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = pending.artist,
-                        style = type.bodySm,
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                TextButton(
-                    onClick = onUndo,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.android_comp_undo_upper),
-                        style = type.monoSm,
-                        color = colors.leafText,
-                    )
-                }
-            }
-
-            // Live shrinking countdown rail
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(3.dp)
-                    .background(colors.surfaceLow),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(remainingFraction)
-                        .height(3.dp)
-                        .background(colors.crimsonText),
                 )
             }
         }

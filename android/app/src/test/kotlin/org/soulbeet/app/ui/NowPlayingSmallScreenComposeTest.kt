@@ -47,6 +47,7 @@ import org.soulbeet.app.buildPlaybackSnapshotFromState
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.ConnectDevicesSheet
 import org.soulbeet.app.ui.screens.NowPlayingSheet
+import org.soulbeet.app.ui.screens.QueueActions
 import org.soulbeet.core.FfiActiveDiscoveryPlay
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectRepeatMode
@@ -117,15 +118,11 @@ class NowPlayingSmallScreenComposeTest {
                     onFetchLyrics = { lyricRequests++ },
                     onOpenQueue = {},
                     onDismissQueue = {},
-                    onPlayQueueIndex = {},
-                    onRemoveQueueIndex = {},
-                    onMoveQueueItem = { _, _ -> },
-                    onClearQueue = {},
+                    queueActions = QueueActions(),
                     onOpenConnect = {},
                     onClaimActiveDevice = {},
                     onSetRemoteVolume = {},
                     onToggleRemoteMute = {},
-                    onUndoPendingDrop = {},
                 )
             }
         }

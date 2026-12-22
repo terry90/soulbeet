@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import android.os.Build
 import android.view.accessibility.AccessibilityManager
+import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.WorkManager
@@ -63,7 +64,11 @@ import org.soulbeet.app.data.NativeOidcController
 import org.soulbeet.app.data.NativeOidcUiState
 import org.soulbeet.app.data.PendingDropAction
 import org.soulbeet.app.data.PendingDropMode
-import org.soulbeet.app.data.PendingDropUndoController
+import org.soulbeet.app.data.QueueCuts
+import org.soulbeet.app.data.UndoHost
+import org.soulbeet.app.data.UndoMessage
+import org.soulbeet.app.data.UndoNotice
+import org.soulbeet.app.data.UndoOffer
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.ResolvedShareUrlUi
 import org.soulbeet.app.data.RisingArtistPortraitUi
@@ -598,6 +603,14 @@ data class QueueTrack(
     val reasonLabel: String? = null,
 )
 
+/** The songs to save, as they were when the dialog opened. */
+data class SaveQueueUi(
+    val songIds: List<String>,
+    @StringRes val blocked: Int? = null,
+    val saving: Boolean = false,
+    val error: String? = null,
+)
+
 data class NotificationsInboxUiState(
     val isOpen: Boolean = false,
     val isLoading: Boolean = false,
@@ -735,7 +748,8 @@ data class AppUiState(
     val albumGuardSheetPreview: AlbumDeleteGuardPreviewUi? = null,
     val albumDeleteInFlight: Boolean = false,
     val isLoadingGuard: Boolean = false,
-    val pendingDrop: PendingDropAction? = null,
+    val undoNotice: UndoNotice? = null,
+    val saveQueue: SaveQueueUi? = null,
     val shareSheet: ShareSheetUiState? = null,
     val shareHistory: ShareHistoryUiState = ShareHistoryUiState(),
     val acceptShares: Boolean? = null,
@@ -1127,6 +1141,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val inFlightTriageIds: MutableSet<String> = mutableSetOf()
     internal var mediaRepository: SoulbeetMediaRepository = SoulbeetMediaRepository.shared
     internal var coreClientProvider: () -> CoreClient? = { SoulbeetCoreProvider.getOrNull() }
+    internal var queueCuts: QueueCuts = mediaBridge
+    internal var createPlaylistRequest: suspend (PersistedAppConfig, String, List<String>) -> Result<String> =
+        { config, name, songIds ->
+            apiClient.createPlaylist(config = config, name = name, songIds = songIds).map { it.name }
+        }
     internal var removeTrackFromQueueAction: (String) -> Unit = { mediaBridge.removeTrackFromQueue(it) }
     internal var removeUpcomingTrackFromQueueAction: (String) -> Unit = {
         mediaBridge.removeUpcomingTrackFromQueue(it)
@@ -1338,24 +1357,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     val vibeStudioState: StateFlow<VibeStudioUiState> = vibeStudioController.state
 
-    private val undoController = PendingDropUndoController(
-        timerScope = viewModelScope,
-        commitScope = appScope,
-        onCommit = { action -> commitDropMutation(action) },
-        onUndo = { action ->
-            if (action.trackId.isNotBlank()) {
-                mediaRepository.removePendingDropTrackId(action.trackId)
-            }
-            val keysToRestore = listOfNotNull(action.trackId, action.discoveryTrackId)
-                .filter { it.isNotBlank() }
-                .toSet()
-            if (keysToRestore.isNotEmpty()) {
-                hiddenTriageIds.update { it - keysToRestore }
-            }
-            viewModelScope.launch { refreshLibrarySnapshot() }
-            showNotice("Restored \"${action.title}\"")
-        },
-    )
+    private val undoHost = UndoHost(timerScope = viewModelScope, commitScope = appScope)
+    private var nextQueueUndo = 0L
 
     init {
         mediaBridge.connect()
@@ -1642,8 +1645,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            undoController.pending.collectLatest { pending ->
-                _uiState.update { it.copy(pendingDrop = pending) }
+            undoHost.notice.collect { notice ->
+                _uiState.update { it.copy(undoNotice = notice) }
+            }
+        }
+        viewModelScope.launch {
+            var before = emptySet<String>()
+            queueCuts.openCuts.collect { open ->
+                (before - open).filter { it.startsWith(UNDO_QUEUE) }.forEach(undoHost::withdraw)
+                before = open
+            }
+        }
+        viewModelScope.launch {
+            _uiState.map { it.isRemoteControlling }.distinctUntilChanged().collect { remote ->
+                if (remote) undoHost.withdrawGroup(UNDO_QUEUE)
             }
         }
 
@@ -1788,7 +1803,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pinOperationJobs.clear()
         remotePositionTickerJob?.cancel()
         remotePositionTickerJob = null
-        undoController.flushAsync()
+        undoHost.flush()
         SoulbeetMediaRepository.shared.setRemoteControlling(false)
         // Keep SoulbeetApplication's Connect listener & MediaControllerBridge alive in the background!
         // Only tear down when MainViewModel created standalone instances (e.g. unit tests).
@@ -2176,7 +2191,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     unpinningTargets = emptySet(),
                 )
             }
-            undoController.undo()
+            undoHost.withdrawAll()
+            mediaRepository.setPendingDropTrackIds(emptySet())
             mediaBridge.cancelSleepTimer()
             mediaBridge.stopAndClear()
             SoulbeetMediaRepository.shared.clearActiveTrack()
@@ -2246,6 +2262,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             pendingImportedTitles.clear()
             connectController.cancelDialJobs(clearConnectState = true)
             hiddenTriageIds.value = emptySet()
+            queueTracksById = emptyMap()
             inFlightTriageIds.clear()
             _uiState.update {
                 AppUiState(
@@ -5693,7 +5710,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             safeIdx.toUInt()
         }
         if (sendRemoteCommand(FfiConnectCommand.RemoveFromQueue(targetIdx))) return
-        mediaBridge.removeQueueItemAt(safeIdx)
+        val state = _uiState.value
+        val title = state.queueTracks.getOrNull(safeIdx)?.title ?: return
+        val trackId = state.playback.queueTrackIds.getOrNull(safeIdx) ?: return
+        offerQueueUndo(UndoMessage.Text(R.string.player_removed_song, title)) { queueCuts.cutEntry(it, safeIdx, trackId) }
+    }
+
+    private fun offerQueueUndo(message: UndoMessage, cut: (key: String) -> Unit) {
+        val key = "$UNDO_QUEUE:${nextQueueUndo++}"
+        cut(key)
+        undoHost.offer(
+            UndoOffer(
+                key = key,
+                message = message,
+                group = UNDO_QUEUE,
+                onUndo = { queueCuts.restore(key) },
+                onCommit = { queueCuts.forget(key) },
+            ),
+        )
     }
 
     fun moveQueueItem(fromIndex: Int, toIndex: Int) {
@@ -5701,18 +5735,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         mediaBridge.moveQueueItem(fromIndex, toIndex)
     }
 
-    fun clearQueue() {
-        if (_uiState.value.isRemoteControlling) return
-        pendingOriginDispatch = null
-        mediaBridge.clearQueue()
-        _uiState.update {
-            it.copy(
-                playbackOrigin = PlaybackOrigin.NonMix,
-                showQueueSheet = false,
-                showNowPlayingSheet = false,
-            )
-        }
-        showNotice("Queue cleared")
+    /** Keeps the song that plays and the ones before it. */
+    fun clearUpNext() {
+        val state = _uiState.value
+        if (state.isRemoteControlling) return
+        val count = state.effectiveQueueEntries.size - state.effectiveActiveDisplayIndex - 1
+        if (count <= 0) return
+        offerQueueUndo(UndoMessage.Count(R.plurals.player_cleared_songs, count), queueCuts::cutUpNext)
     }
 
     fun toggleShuffle() {
@@ -6254,9 +6283,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun dropDiscoveryTrackWithUndo(
         trackId: String,
         title: String,
-        artist: String,
         discoveryTrackId: String? = null,
-        sourceLabel: String? = "Discovery",
     ) {
         val guardKeys = listOfNotNull(trackId, discoveryTrackId)
             .filter { it.isNotBlank() }
@@ -6273,35 +6300,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 },
             )
         }
-        if (hasTrackId) {
-            mediaRepository.addPendingDropTrackId(trackId)
-            val currentState = _uiState.value
-            if (currentState.isRemoteControlling) {
-                val remoteIndices = currentState.controlledSnapshot?.let { snap ->
-                    findAllRemoteQueueIndicesForTrackId(snap, trackId)
+        removeWithUndo(PendingDropAction(trackId, title, discoveryTrackId, PendingDropMode.DropDiscovery))
+    }
+
+    /** Takes the song out of the queue now. The server hears of it when Undo is over. */
+    private fun removeWithUndo(action: PendingDropAction) {
+        val key = action.undoKey
+        if (action.trackId.isNotBlank()) {
+            // Registered first, so that Endless cannot pick the song again.
+            mediaRepository.addPendingDropTrackId(action.trackId)
+            val state = _uiState.value
+            if (state.isRemoteControlling) {
+                val remoteIndices = state.controlledSnapshot?.let { snap ->
+                    findAllRemoteQueueIndicesForTrackId(snap, action.trackId)
                 }.orEmpty()
                 for (remoteIdx in remoteIndices) {
                     remoteCommandSender(FfiConnectCommand.RemoveFromQueue(index = remoteIdx))
                 }
             } else {
-                removeTrackFromQueueAction(trackId)
+                queueCuts.cutCopies(key, action.trackId)
             }
         }
-        undoController.scheduleDrop(
-            PendingDropAction(
-                trackId = trackId,
-                title = title,
-                artist = artist,
-                discoveryTrackId = discoveryTrackId,
-                mode = PendingDropMode.DropDiscovery,
-                sourceLabel = sourceLabel,
-                createdAtMs = System.currentTimeMillis(),
+        undoHost.offer(
+            UndoOffer(
+                key = key,
+                message = action.message,
+                group = UNDO_REMOVALS,
+                alone = true,
+                onUndo = { undoRemoval(action) },
+                onCommit = {
+                    queueCuts.forget(key)
+                    commitDropMutation(action)
+                },
             ),
         )
     }
 
-    fun undoPendingDrop() {
-        undoController.undo()
+    private fun undoRemoval(action: PendingDropAction) {
+        if (action.trackId.isNotBlank()) {
+            mediaRepository.removePendingDropTrackId(action.trackId)
+            queueCuts.restore(action.undoKey)
+        }
+        hiddenTriageIds.update { it - setOfNotNull(action.trackId, action.discoveryTrackId) }
+        viewModelScope.launch { refreshLibrarySnapshot() }
+        showNotice(LocalizedContext.wrapSaved(appContext).getString(R.string.undo_restored, action.title))
+    }
+
+    fun undo(key: String) {
+        undoHost.undo(key)
     }
 
     fun toggleStarTrack(trackId: String, currentlyStarred: Boolean, discoveryTrackId: String? = null) {
@@ -6709,36 +6755,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun confirmGuardedRemoval(preview: DeleteGuardPreviewUi) {
         _uiState.update { it.copy(guardSheetPreview = null) }
-        val mode = preview.toPendingDropMode()
-        if (preview.songId.isNotBlank()) {
-            mediaRepository.addPendingDropTrackId(preview.songId)
-            val currentState = _uiState.value
-            if (currentState.isRemoteControlling) {
-                val remoteIndices = currentState.controlledSnapshot?.let { snap ->
-                    findAllRemoteQueueIndicesForTrackId(snap, preview.songId)
-                }.orEmpty()
-                for (remoteIdx in remoteIndices) {
-                    remoteCommandSender(FfiConnectCommand.RemoveFromQueue(index = remoteIdx))
-                }
-            } else {
-                removeTrackFromQueueAction(preview.songId)
-            }
-        }
-        val sourceLabel = when (mode) {
-            PendingDropMode.DropDiscovery -> "Discovery"
-            PendingDropMode.DeleteFromLibrary -> "Library"
-            PendingDropMode.UnstarAndHide -> "your mixes"
-        }
-        undoController.scheduleDrop(
-            PendingDropAction(
-                trackId = preview.songId,
-                title = preview.trackTitle,
-                artist = preview.trackArtist,
-                discoveryTrackId = preview.discoveryTrackId,
-                mode = mode,
-                sourceLabel = sourceLabel,
-                createdAtMs = System.currentTimeMillis(),
-            ),
+        removeWithUndo(
+            PendingDropAction(preview.songId, preview.trackTitle, preview.discoveryTrackId, preview.toPendingDropMode()),
         )
     }
 
@@ -6808,7 +6826,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 hiddenTriageIds.update { it - keysToRelease }
             }
         } finally {
-            if (action.trackId.isNotBlank() && undoController.pending.value?.trackId != action.trackId) {
+            if (action.trackId.isNotBlank() && !undoHost.isOpen(action.undoKey)) {
                 mediaRepository.removePendingDropTrackId(action.trackId)
             }
         }
@@ -9230,6 +9248,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Opens the dialog with the songs as they are now, in the order they play. */
+    fun startSavingQueue() {
+        val state = _uiState.value
+        if (state.isRemoteControlling) return
+        val songIds = state.effectiveQueueEntries.map { it.track.id }
+        if (songIds.isEmpty()) return
+        val blocked = R.string.playlists_offline_save_hint.takeIf { state.config.offlineOnly || !state.config.isConfigured }
+        _uiState.update { it.copy(saveQueue = SaveQueueUi(songIds, blocked)) }
+    }
+
+    fun closeSaveQueue() {
+        _uiState.update { if (it.saveQueue?.saving == true) it else it.copy(saveQueue = null) }
+    }
+
+    fun saveQueue(name: String) {
+        val state = _uiState.value
+        val dialog = state.saveQueue ?: return
+        if (dialog.saving || dialog.blocked != null || name.isBlank() || !tryAcquirePlaylistMutation()) return
+        _uiState.update { it.copy(saveQueue = dialog.copy(saving = true, error = null)) }
+        viewModelScope.launch {
+            try {
+                createPlaylistRequest(state.config, name.trim(), dialog.songIds).fold(
+                    onSuccess = { created ->
+                        _uiState.update { it.copy(saveQueue = null) }
+                        showConfirmation(
+                            LocalizedContext.wrapSaved(appContext).getString(R.string.library_created_playlist_toast, created),
+                        )
+                        syncAndRefreshPlaylists()
+                    },
+                    onFailure = { err ->
+                        val error = err.localizedMessage.orEmpty()
+                        _uiState.update { it.copy(saveQueue = dialog.copy(saving = false, error = error)) }
+                    },
+                )
+            } finally {
+                _uiState.update { it.copy(playlistMutationInFlight = false) }
+            }
+        }
+    }
+
     fun updatePlaylist(playlistId: String, name: String, comment: String?) {
         val trimmedName = name.trim()
         if (trimmedName.isEmpty()) {
@@ -11219,6 +11277,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    @Volatile
+    private var queueTracksById: Map<String, FfiTrack> = emptyMap()
+
     private fun loadActiveTrackDetails(
         pb: MediaPlaybackUiState,
         trackChanged: Boolean,
@@ -11257,12 +11318,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val willFetchLyrics = trackChanged && state.showLyricsPanel
             shouldFetchLyrics = willFetchLyrics
             val canFetchLyricsOnline = state.config.isConfigured && !state.config.offlineOnly
-            val loadingQueue = queueIds.isNotEmpty() && (queueChanged || state.queueTracks.isEmpty())
+            // A song that moved, left or came back is known. Show the new order at once.
+            val known = queueIds.mapNotNull(queueTracksById::get).takeIf { it.size == queueIds.size }
+            val loadingQueue = known == null && queueIds.isNotEmpty() && (queueChanged || state.queueTracks.isEmpty())
             state.copy(
                 playback = pb,
                 currentTrackDetails = if (trackChanged) null else state.currentTrackDetails,
                 currentDiscoveryInfo = if (trackChanged) null else state.currentDiscoveryInfo,
-                queueTracks = if (queueIds.isEmpty()) emptyList() else state.queueTracks,
+                queueTracks = known ?: state.queueTracks,
                 isLoadingQueue = loadingQueue,
                 lyricsData = if (trackChanged) null else state.lyricsData,
                 lyricsError = when {
@@ -11336,6 +11399,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 emptyList()
             }
             if (activeTrackDetailsGen.get() != gen) return@launch
+            val loaded = queue.associateBy { it.id }
+            queueTracksById = if (queueTracksById.size + loaded.size > MAX_KNOWN_QUEUE_TRACKS) loaded else queueTracksById + loaded
             _uiState.update { state ->
                 if (activeTrackDetailsGen.get() != gen) return@update state
                 state.copy(
@@ -11514,6 +11579,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
+        private const val UNDO_QUEUE = "queue"
+        private const val UNDO_REMOVALS = "removals"
+        private const val MAX_KNOWN_QUEUE_TRACKS = 4_000
         private const val CONFIRMATION_DURATION_MS = 1_800L
         private const val INFO_NOTICE_DURATION_MS = 3_000L
         private const val ERROR_NOTICE_DURATION_MS = 4_500L

@@ -36,6 +36,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.soulbeet.app.data.QueueCuts
 import org.soulbeet.core.FfiConnectQueueItem
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.media.PlaybackContinuation
@@ -63,7 +64,7 @@ import kotlin.math.abs
 @OptIn(UnstableApi::class)
 class MediaControllerBridge(
     private val context: Context,
-) {
+) : QueueCuts {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val artAuthority: String = CoverArtContentProvider.authorityFor(context)
 
@@ -1018,6 +1019,48 @@ class MediaControllerBridge(
         }
     }
 
+    override val openCuts: StateFlow<Set<String>> = SoulbeetMediaRepository.shared.queueCuts
+
+    override fun cutEntry(key: String, index: Int, trackId: String) =
+        cutQueue(key, trackId, takesCurrent = { it.currentMediaItemIndex == index }) {
+            putInt(AutoCustomActions.EXTRA_INDEX, index)
+        }
+
+    override fun cutCopies(key: String, trackId: String) =
+        cutQueue(key, trackId, takesCurrent = { currentTrackIdOf(it) == trackId })
+
+    override fun cutUpNext(key: String) = cutQueue(key, trackId = "", takesCurrent = { false }) {
+        putBoolean(AutoCustomActions.EXTRA_CUT_UP_NEXT, true)
+    }
+
+    override fun restore(key: String) = sendCutCommand(AutoCustomActions.COMMAND_RESTORE_QUEUE_CUT, key)
+
+    override fun forget(key: String) = sendCutCommand(AutoCustomActions.COMMAND_FORGET_QUEUE_CUT, key)
+
+    private fun cutQueue(
+        key: String,
+        trackId: String,
+        takesCurrent: (MediaController) -> Boolean,
+        extras: Bundle.() -> Unit = {},
+    ) = withControllerOrQueue { active ->
+        if (takesCurrent(active)) {
+            clearPendingSeek(updateRepo = true)
+            _playbackPositionMs.value = 0L
+        }
+        val args = Bundle().apply {
+            putString(AutoCustomActions.EXTRA_CUT_KEY, key)
+            putString(AutoBrowseTree.EXTRA_TRACK_ID, trackId)
+            extras()
+        }
+        active.sendCustomCommand(AutoCustomActions.COMMAND_CUT_QUEUE, args)
+        _snapshotTriggerFlow.tryEmit(Unit)
+    }
+
+    private fun sendCutCommand(command: SessionCommand, key: String) = withControllerOrQueue { active ->
+        active.sendCustomCommand(command, Bundle().apply { putString(AutoCustomActions.EXTRA_CUT_KEY, key) })
+        _snapshotTriggerFlow.tryEmit(Unit)
+    }
+
     fun setEndlessEnabled(enabled: Boolean) {
         val args = Bundle().apply {
             putBoolean(AutoCustomActions.EXTRA_PLAYBACK_ONLY, true)
@@ -1053,14 +1096,6 @@ class MediaControllerBridge(
         withControllerOrQueue { active ->
             active.sendCustomCommand(AutoCustomActions.COMMAND_PROMOTE_ENDLESS_ITEM, args)
         }
-    }
-
-    /**
-     * Stops playback and clears all queued items cleanly.
-     */
-    fun clearQueue() {
-        stopAndClear()
-        SoulbeetMediaRepository.shared.clearActiveTrack()
     }
 
     fun setShuffleEnabled(enabled: Boolean) {

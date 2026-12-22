@@ -254,7 +254,7 @@ private fun SectionHeading(section: FfiTransferSection, listWidth: Dp, onClearHi
 }
 
 /** Reaches over what is around it, so a large target takes no more room than what is seen of it. */
-private fun Modifier.reachesOver(start: Dp, end: Dp, vertical: Dp) = layout { measurable, constraints ->
+internal fun Modifier.reachesOver(start: Dp, end: Dp, vertical: Dp) = layout { measurable, constraints ->
     val (left, y) = start.roundToPx() to vertical.roundToPx()
     val sides = left + end.roundToPx()
     val placeable = measurable.measure(constraints.offset(sides, 2 * y))

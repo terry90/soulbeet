@@ -1,7 +1,6 @@
 package org.soulbeet.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.rememberScrollState
@@ -40,8 +39,6 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.AllInclusive
-import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
@@ -51,12 +48,10 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Share
@@ -68,7 +63,6 @@ import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
@@ -78,8 +72,6 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -109,7 +101,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -126,7 +117,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import kotlinx.coroutines.flow.StateFlow
 import org.soulbeet.app.AppUiState
-import org.soulbeet.app.QueueTrack
 import org.soulbeet.app.R
 import org.soulbeet.app.hasTransferableContent
 import org.soulbeet.app.data.FormattingUtils
@@ -144,12 +134,10 @@ import org.soulbeet.app.ui.components.SoulbeetSliderThumb
 import org.soulbeet.app.ui.components.SoulbeetSliderTrack
 import org.soulbeet.app.ui.components.StarStrip
 import org.soulbeet.app.ui.components.TrackArtwork
-import org.soulbeet.app.ui.components.UndoDropSnackbar
+import org.soulbeet.app.ui.components.UndoNoticeBar
+import org.soulbeet.app.ui.components.overContent
 import org.soulbeet.app.ui.previewHintResource
 import org.soulbeet.core.FfiDevicePlatform
-import org.soulbeet.media.ENDLESS_FEEL_ADVENTUROUS
-import org.soulbeet.media.ENDLESS_FEEL_BALANCED
-import org.soulbeet.media.ENDLESS_FEEL_TIGHT
 import kotlin.math.roundToInt
 
 @Composable
@@ -322,19 +310,11 @@ fun NowPlayingSheet(
     onFetchLyrics: () -> Unit,
     onOpenQueue: () -> Unit,
     onDismissQueue: () -> Unit,
-    onPlayQueueIndex: (Int) -> Unit,
-    onRemoveQueueIndex: (Int) -> Unit,
-    onMoveQueueItem: (fromIndex: Int, toIndex: Int) -> Unit,
-    onClearQueue: () -> Unit,
-    onSetEndlessEnabled: (Boolean) -> Unit = {},
-    onSetEndlessFeel: (String) -> Unit = {},
-    onRefreshEndless: () -> Unit = {},
-    onPromoteEndlessItem: (Int) -> Unit = {},
+    queueActions: QueueActions,
     onOpenConnect: () -> Unit,
     onClaimActiveDevice: () -> Unit,
     onSetRemoteVolume: (Float) -> Unit,
     onToggleRemoteMute: () -> Unit,
-    onUndoPendingDrop: () -> Unit,
     onDismissNotice: () -> Unit = {},
     onSelectSleepTimerMinutes: (Int) -> Unit = {},
     onSelectSleepTimerEndOfTrack: () -> Unit = {},
@@ -419,7 +399,7 @@ fun NowPlayingSheet(
         contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
     ) {
         PlayerSheetSystemBars()
-        if (state.pendingDrop == null) FloatingNotice(state.notice, onDismissNotice)
+        FloatingNotice(state.notice, onDismissNotice)
         val glowColor = if (pb.isPendingDiscovery) {
             colors.accentGlow.copy(alpha = 0.22f)
         } else {
@@ -647,18 +627,17 @@ fun NowPlayingSheet(
             ) {
                 if (!landscape) header()
                 if (!scrollRemoteControls) remoteDeviceRow()
+                UndoNoticeBar(
+                    notice = state.undoNotice.takeUnless { state.showQueueSheet },
+                    onUndo = queueActions.onUndo,
+                    modifier = Modifier.overContent(top = 4.dp),
+                )
 
                 // Keep explanations out of the small square cover and out of the scrolling
                 // content, so they stay readable even after scrolling to the audio badge.
                 val infoBanner: @Composable (Modifier) -> Unit = { modifier ->
                     val preview = pb.isPendingDiscovery && showPreviewInfo
-                    if (state.pendingDrop != null) {
-                        UndoDropSnackbar(
-                            pending = state.pendingDrop,
-                            onUndo = onUndoPendingDrop,
-                            modifier = Modifier.padding(bottom = 6.dp),
-                        )
-                    } else if (preview || showCodecInfo) {
+                    if (preview || showCodecInfo) {
                         Surface(
                             onClick = {
                                 showPreviewInfo = false
@@ -1248,22 +1227,12 @@ fun NowPlayingSheet(
     }
 
     if (state.showQueueSheet) {
-        UpNextQueueSheet(
+        QueueSheet(
             state = state,
             artAuthority = artAuthority,
-            onDismiss = onDismissQueue,
+            actions = queueActions,
             onDismissNotice = onDismissNotice,
-            onPlayIndex = { idx ->
-                onPlayQueueIndex(idx)
-                onDismissQueue()
-            },
-            onRemoveIndex = onRemoveQueueIndex,
-            onMoveItem = onMoveQueueItem,
-            onClearQueue = onClearQueue,
-            onSetEndlessEnabled = onSetEndlessEnabled,
-            onSetEndlessFeel = onSetEndlessFeel,
-            onRefreshEndless = onRefreshEndless,
-            onPromoteEndlessItem = onPromoteEndlessItem,
+            onDismiss = onDismissQueue,
         )
     }
 }
@@ -1690,626 +1659,6 @@ private fun SyncedLyricsPanel(
                         )
                     }
                 }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun UpNextQueueSheet(
-    state: AppUiState,
-    artAuthority: String,
-    onDismiss: () -> Unit,
-    onDismissNotice: () -> Unit,
-    onPlayIndex: (Int) -> Unit,
-    onRemoveIndex: (Int) -> Unit,
-    onMoveItem: (fromIndex: Int, toIndex: Int) -> Unit,
-    onClearQueue: () -> Unit,
-    onSetEndlessEnabled: (Boolean) -> Unit,
-    onSetEndlessFeel: (String) -> Unit,
-    onRefreshEndless: () -> Unit,
-    onPromoteEndlessItem: (Int) -> Unit,
-) {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    val queueSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = queueSheetState,
-        sheetMaxWidth = Dp.Unspecified,
-        containerColor = colors.surfaceHigh,
-        contentColor = colors.textPrimary,
-        scrimColor = colors.scrim,
-    ) {
-        FloatingNotice(state.notice, onDismissNotice)
-        PlayerSheetSystemBars()
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .displayCutoutPadding()
-                .imePadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            val isRemote = state.isRemoteControlling
-            val controlledDevice = state.controlledDevice
-            val entries = state.effectiveQueueEntries
-            val activeDisplayIndex = state.effectiveActiveDisplayIndex
-            val isShuffled = state.effectiveShuffleEnabled && entries.isNotEmpty()
-            val shuffleSuffix = if (isShuffled) " · ${stringResource(R.string.android_queue_shuffled_upper)}" else ""
-            val tracksCountUpper = pluralStringResource(R.plurals.android_plural_tracks_upper, entries.size, entries.size)
-            val isQueueLoading = !isRemote && state.isLoadingQueue && entries.isEmpty()
-            val endlessEnabled = state.effectiveEndlessEnabled
-            val endlessFeel = state.playback.endlessFeel
-            val endlessLoading = !isRemote && state.playback.endlessLoading
-            val repeatMode = state.effectiveRepeatMode
-            val (endlessEntries, manualEntries) = remember(entries, activeDisplayIndex) {
-                entries.partition { it.displayIndex > activeDisplayIndex && it.isEndless }
-            }
-            val lastManualDisplayIndex = remember(manualEntries, entries) {
-                manualEntries.lastOrNull()?.displayIndex ?: entries.lastIndex
-            }
-            val listState = rememberLazyListState(
-                initialFirstVisibleItemIndex = activeDisplayIndex.coerceAtLeast(0),
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.android_queue_up_next),
-                        style = type.titleMd,
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = when {
-                            isQueueLoading -> stringResource(R.string.android_queue_loading_upper)
-                            controlledDevice != null ->
-                                "${controlledDevice.name.uppercase()} · $tracksCountUpper$shuffleSuffix"
-                            else -> "$tracksCountUpper$shuffleSuffix"
-                        },
-                        style = type.monoXs,
-                        color = if (controlledDevice != null || isShuffled) colors.leafText else colors.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (!isRemote && entries.isNotEmpty()) {
-                    TextButton(
-                        onClick = onClearQueue,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.android_queue_clear),
-                            style = type.monoSm,
-                            color = colors.crimsonText,
-                        )
-                    }
-                }
-            }
-
-            when {
-                isQueueLoading -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 24.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(
-                            color = colors.leafSolid,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = stringResource(R.string.android_queue_loading),
-                            style = type.bodySm,
-                            color = colors.textSecondary,
-                        )
-                    }
-                }
-
-                entries.isEmpty() -> {
-                    Text(
-                        text = stringResource(R.string.android_queue_empty),
-                        style = type.bodySm,
-                        color = colors.textSecondary,
-                        modifier = Modifier.padding(vertical = 24.dp),
-                    )
-                }
-
-                else -> {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f, fill = false),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        items(
-                            items = manualEntries,
-                            key = { entry -> "q_${entry.index}_${entry.track.id}" },
-                        ) { entry ->
-                            val idx = entry.index
-                            val displayIdx = entry.displayIndex
-                            val track = entry.track
-                            val isPlaying = displayIdx == activeDisplayIndex
-                            val canMoveUp = if (displayIdx > activeDisplayIndex) {
-                                displayIdx > activeDisplayIndex + 1
-                            } else {
-                                displayIdx > 0
-                            }
-                            val canMoveDown = if (displayIdx < activeDisplayIndex) {
-                                displayIdx < activeDisplayIndex - 1
-                            } else {
-                                displayIdx < lastManualDisplayIndex
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 60.dp)
-                                    .clip(SoulbeetShapes.sm)
-                                    .background(if (isPlaying) colors.surfaceLow else Color.Transparent)
-                                    .clickable { onPlayIndex(idx) }
-                                    .padding(horizontal = 4.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                TrackArtwork(
-                                    coverArtId = track.coverArtId,
-                                    artAuthority = artAuthority,
-                                    fallbackTitle = track.title,
-                                    size = 38.dp,
-                                    shape = SoulbeetShapes.xs,
-                                )
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Text(
-                                        text = track.title,
-                                        style = type.body,
-                                        color = if (isPlaying) colors.leafText else colors.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = track.artistName,
-                                        style = type.bodySm,
-                                        color = colors.textSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    if (!isRemote && !isPlaying) {
-                                        IconButton(
-                                            onClick = { onMoveItem(displayIdx, displayIdx - 1) },
-                                            enabled = canMoveUp,
-                                            modifier = Modifier.size(40.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.KeyboardArrowUp,
-                                                contentDescription = stringResource(R.string.android_queue_move_up_cd),
-                                                tint = if (canMoveUp) colors.textSecondary else colors.textDisabled,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.width(2.dp))
-                                        IconButton(
-                                            onClick = { onMoveItem(displayIdx, displayIdx + 1) },
-                                            enabled = canMoveDown,
-                                            modifier = Modifier.size(40.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.KeyboardArrowDown,
-                                                contentDescription = stringResource(R.string.android_queue_move_down_cd),
-                                                tint = if (canMoveDown) colors.textSecondary else colors.textDisabled,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                    }
-                                    IconButton(
-                                        onClick = { onRemoveIndex(idx) },
-                                        modifier = Modifier.size(40.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Close,
-                                            contentDescription = stringResource(R.string.android_queue_remove_cd),
-                                            tint = colors.textMuted,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // Endless Section Divider (works in both local and remote Connect mode)
-                        item(key = "endless_section_divider") {
-                            EndlessQueueSectionHeader(
-                                enabled = endlessEnabled,
-                                feel = endlessFeel,
-                                endlessCount = endlessEntries.size,
-                                isRemote = isRemote,
-                                isPausedByRepeat = endlessEnabled && repeatMode != Player.REPEAT_MODE_OFF,
-                                isLoading = endlessLoading,
-                                onToggleEnabled = onSetEndlessEnabled,
-                                onSelectFeel = onSetEndlessFeel,
-                                onRefresh = onRefreshEndless,
-                            )
-                        }
-
-                        if (endlessEnabled || endlessEntries.isNotEmpty()) {
-                            items(
-                                items = endlessEntries,
-                                key = { entry -> "endless_${entry.index}_${entry.track.id}" },
-                            ) { entry ->
-                                EndlessQueueTrackRow(
-                                    entry = entry,
-                                    artAuthority = artAuthority,
-                                    isOfflineCached = !isRemote && state.offlineTrackIds.contains(entry.track.id),
-                                    onPlay = { onPlayIndex(entry.index) },
-                                    onPromote = if (isRemote) null else ({ onPromoteEndlessItem(entry.index) }),
-                                    onRemove = { onRemoveIndex(entry.index) },
-                                )
-                            }
-
-                            if (endlessEnabled && endlessLoading) {
-                                item(key = "endless_loading_row") {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 12.dp),
-                                        horizontalArrangement = Arrangement.Center,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        CircularProgressIndicator(
-                                            color = colors.leafSolid,
-                                            strokeWidth = 2.dp,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = stringResource(R.string.android_endless_loading),
-                                            style = type.bodySm,
-                                            color = colors.textSecondary,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun EndlessQueueSectionHeader(
-    enabled: Boolean,
-    feel: String,
-    endlessCount: Int,
-    isRemote: Boolean,
-    isPausedByRepeat: Boolean,
-    isLoading: Boolean,
-    onToggleEnabled: (Boolean) -> Unit,
-    onSelectFeel: (String) -> Unit,
-    onRefresh: () -> Unit,
-) {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 8.dp, bottom = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        HorizontalDivider(color = colors.borderSubtle)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.AllInclusive,
-                    contentDescription = null,
-                    tint = if (enabled) colors.leafText else colors.textMuted,
-                    modifier = Modifier.size(18.dp),
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = if (!isRemote) {
-                            stringResource(R.string.android_settings_endless_title)
-                        } else if (endlessCount > 0) {
-                            stringResource(R.string.android_endless_title_count, endlessCount)
-                        } else {
-                            stringResource(R.string.android_endless_title)
-                        },
-                        style = type.titleMd,
-                        color = colors.textPrimary,
-                    )
-                    if (isPausedByRepeat) {
-                        Text(
-                            text = stringResource(R.string.android_endless_paused_repeat),
-                            style = type.monoXs,
-                            color = colors.textMuted,
-                        )
-                    } else if (!enabled) {
-                        Text(
-                            text = stringResource(R.string.android_settings_endless_sub),
-                            style = type.bodySm,
-                            color = colors.textMuted,
-                        )
-                    } else if (!isRemote && endlessCount > 0) {
-                        Text(
-                            text = stringResource(R.string.android_endless_title_count, endlessCount),
-                            style = type.bodySm,
-                            color = colors.textSecondary,
-                        )
-                    }
-                }
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (enabled && !isRemote) {
-                    IconButton(
-                        onClick = onRefresh,
-                        enabled = !isLoading,
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Refresh,
-                            contentDescription = stringResource(R.string.android_endless_refresh_cd),
-                            tint = if (isLoading) colors.textDisabled else colors.textSecondary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-                Switch(
-                    checked = enabled,
-                    onCheckedChange = onToggleEnabled,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = colors.leafInk,
-                        checkedTrackColor = colors.leafSolid,
-                        uncheckedThumbColor = colors.textMuted,
-                        uncheckedTrackColor = colors.surface,
-                    ),
-                )
-            }
-        }
-
-        if (enabled && !isRemote) {
-            EndlessFeelSelector(
-                feel = feel,
-                onSelectFeel = onSelectFeel,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
-        }
-    }
-}
-
-@Composable
-internal fun EndlessFeelSelector(
-    feel: String,
-    onSelectFeel: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    val fontScale = LocalDensity.current.fontScale
-    val feelLabelStyle = if (fontScale >= 1.12f) {
-        type.bodySm.copy(fontSize = 11.sp, lineHeight = 14.sp)
-    } else {
-        type.bodySm
-    }
-    val feelOptions = listOf(
-        ENDLESS_FEEL_TIGHT to stringResource(R.string.android_endless_feel_tight),
-        ENDLESS_FEEL_BALANCED to stringResource(R.string.android_endless_feel_balanced),
-        ENDLESS_FEEL_ADVENTUROUS to stringResource(R.string.android_endless_feel_adventurous),
-    )
-    Surface(
-        color = colors.surface,
-        shape = SoulbeetShapes.sm,
-        border = BorderStroke(1.dp, colors.borderSubtle),
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            feelOptions.forEach { (key, label) ->
-                val selected = feel == key
-                Surface(
-                    selected = selected,
-                    onClick = { if (!selected) onSelectFeel(key) },
-                    color = if (selected) colors.leafSurface else Color.Transparent,
-                    shape = SoulbeetShapes.xs,
-                    border = if (selected) {
-                        BorderStroke(1.dp, colors.leafText.copy(alpha = 0.55f))
-                    } else {
-                        null
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp),
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = label,
-                            style = feelLabelStyle,
-                            color = if (selected) colors.leafText else colors.textSecondary,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun EndlessQueueTrackRow(
-    entry: QueueTrack,
-    artAuthority: String,
-    isOfflineCached: Boolean = false,
-    onPlay: () -> Unit,
-    onPromote: (() -> Unit)?,
-    onRemove: () -> Unit,
-) {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    val track = entry.track
-    val reasonLabel = entry.reasonLabel?.trim()?.takeIf { it.isNotEmpty() }
-    val hasLine3 = reasonLabel != null || track.isDiscovery || isOfflineCached
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 60.dp)
-            .clip(SoulbeetShapes.sm)
-            .clickable(onClick = onPlay)
-            .padding(horizontal = 4.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        TrackArtwork(
-            coverArtId = track.coverArtId,
-            artAuthority = artAuthority,
-            fallbackTitle = track.title,
-            size = 38.dp,
-            shape = SoulbeetShapes.xs,
-        )
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = track.title,
-                style = type.body,
-                color = colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = track.artistName,
-                style = type.bodySm,
-                color = colors.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (hasLine3) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(top = 2.dp),
-                ) {
-                    if (reasonLabel != null) {
-                        Surface(
-                            color = colors.surfaceHighest,
-                            shape = SoulbeetShapes.xs,
-                            modifier = Modifier.weight(1f, fill = false),
-                        ) {
-                            Text(
-                                text = reasonLabel,
-                                style = type.monoXs,
-                                color = colors.textSecondary,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                    if (track.isDiscovery) {
-                        Surface(
-                            color = colors.accentSurface,
-                            shape = SoulbeetShapes.xs,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.android_endless_disc_badge),
-                                style = type.monoXs,
-                                color = colors.accentText,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                    if (isOfflineCached) {
-                        Surface(
-                            color = colors.leafSurface,
-                            shape = SoulbeetShapes.xs,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.android_player_cached_upper),
-                                style = type.monoXs,
-                                color = colors.leafText,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (onPromote != null) {
-                IconButton(
-                    onClick = onPromote,
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.ArrowUpward,
-                        contentDescription = stringResource(R.string.android_endless_promote_cd, track.title),
-                        tint = colors.leafText,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-            IconButton(
-                onClick = onRemove,
-                modifier = Modifier.size(48.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Close,
-                    contentDescription = stringResource(R.string.android_queue_remove_item_cd, track.title),
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(18.dp),
-                )
             }
         }
     }

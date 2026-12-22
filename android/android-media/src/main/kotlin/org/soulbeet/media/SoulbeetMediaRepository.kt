@@ -131,6 +131,11 @@ class SoulbeetMediaRepository {
     private val _pendingDropTrackIds = MutableStateFlow<Set<String>>(emptySet())
     val pendingDropTrackIds: StateFlow<Set<String>> = _pendingDropTrackIds.asStateFlow()
 
+    private val _queueCuts = MutableStateFlow<Set<String>>(emptySet())
+
+    /** Keys of what was taken out of the queue and can still return to it. */
+    val queueCuts: StateFlow<Set<String>> = _queueCuts.asStateFlow()
+
     private val _mixesSyncVersion = MutableStateFlow(0L)
     val mixesSyncVersion: StateFlow<Long> = _mixesSyncVersion.asStateFlow()
 
@@ -178,6 +183,10 @@ class SoulbeetMediaRepository {
             .filter { it.isNotEmpty() }
             .toSet()
         _pendingDropTrackIds.value = clean
+    }
+
+    internal fun updateQueueCuts(keys: Set<String>) {
+        _queueCuts.value = keys
     }
 
     fun addPendingDropTrackId(trackId: String) {
@@ -521,6 +530,7 @@ class SoulbeetMediaRepository {
         _streamBaseOffsetMs.value = 0L
         _playbackState.value = MediaPlaybackUiState()
         _pendingDropTrackIds.value = emptySet()
+        _queueCuts.value = emptySet()
     }
 
     companion object {
