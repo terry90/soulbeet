@@ -1,6 +1,7 @@
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
+use super::undo_warning::WarningSnackbar;
 use crate::{monotonic_ms, use_undo, UndoNotice, UndoPlace, UNDO_MS};
 
 /// Shows the newest action that can be taken back, in front of the page and without moving it.
@@ -46,6 +47,10 @@ pub fn UndoNotices(
 fn UndoSnackbar(notice: UndoNotice, on_undo: EventHandler<String>) -> Element {
     let t = use_i18n();
     let elapsed = use_hook(|| notice.elapsed_ms(monotonic_ms()));
+    let host = use_undo();
+    if let Some(warning) = use_hook(|| host.warning(&notice.key)) {
+        return rsx! { WarningSnackbar { notice, warning, elapsed, on_undo } };
+    }
 
     rsx! {
         div { class: "beet-undo-in pointer-events-auto relative overflow-hidden flex items-center gap-[8px] min-h-[48px] pl-[14px] rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-lg",

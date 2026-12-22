@@ -2,7 +2,8 @@ use api::{UpdateUserSettings, UserSettings};
 use dioxus::prelude::*;
 
 use super::panel::Messages;
-use crate::{friendly_error, use_settings, Settings};
+use super::setting_status::SettingStatus;
+use crate::{friendly_error, use_settings, OneStarDeletion, Settings};
 
 /// Inputs read confirmed values from Settings. Only editable drafts live in the form.
 #[derive(Clone, Copy)]
@@ -11,6 +12,7 @@ pub(super) struct SettingSaver {
     pub(super) busy: Signal<bool>,
     error: Signal<String>,
     saved: Signal<bool>,
+    last: Signal<Option<UpdateUserSettings>>,
 }
 
 pub(super) fn use_setting_saver() -> SettingSaver {
@@ -19,6 +21,7 @@ pub(super) fn use_setting_saver() -> SettingSaver {
         busy: use_signal(|| false),
         error: use_signal(String::new),
         saved: use_signal(|| false),
+        last: use_signal(|| None),
     }
 }
 
@@ -33,6 +36,34 @@ impl SettingSaver {
                 } else if (self.saved)() {
                     "{t.settings_saved()}"
                 }
+            }
+        }
+    }
+
+    /// The same in one line that is always there, with Retry. A failed save says so until the next
+    /// one, and before anything was saved the line tells that the settings could not be read.
+    pub(super) fn status(self) -> Element {
+        let t = crate::components::error_display::current_translator();
+        let error = (self.error)();
+        let settings = self.settings;
+        let (problem, reason) = if !error.is_empty() {
+            (Some(t.settings_common_not_saved()), error)
+        } else if settings.one_star_deletion() == OneStarDeletion::Unknown {
+            (Some(t.settings_load_failed()), String::new())
+        } else {
+            (None, String::new())
+        };
+        let last = (self.last)().filter(|_| !(self.error)().is_empty());
+        rsx! {
+            SettingStatus {
+                saving: (self.busy)(),
+                saved: (self.saved)(),
+                problem: problem.map(str::to_string),
+                reason,
+                on_retry: move |()| match &last {
+                    Some(change) => self.save(change.clone()),
+                    None => settings.refresh_silently(),
+                },
             }
         }
     }
@@ -55,6 +86,7 @@ impl SettingSaver {
             return;
         }
         self.clear();
+        self.last.set(Some(change.clone()));
         self.busy.set(true);
         let request = async move {
             let result = self.settings.update(change).await;
@@ -117,5 +149,49 @@ mod tests {
             rsx! {}
         });
         dom.rebuild_in_place();
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Shown {
+        Resting,
+        Saving,
+        Refused,
+        Unread,
+    }
+
+    #[component]
+    fn Line(shown: Shown) -> Element {
+        let state = use_signal(|| (shown != Shown::Unread).then(|| UserSettings::defaults("u1")));
+        let loaded = use_signal(|| true);
+        use_context_provider(|| Settings::new(state, loaded));
+        let mut saver = use_setting_saver();
+        use_hook(|| {
+            saver.last.set(Some(UpdateUserSettings::default()));
+            saver.busy.set(shown == Shown::Saving);
+            if shown == Shown::Refused {
+                saver.error.set("The server is busy.".into());
+            }
+        });
+        saver.status()
+    }
+
+    fn line(shown: Shown) -> String {
+        let mut dom = VirtualDom::new_with_props(Line, LineProps { shown });
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn the_line_is_there_in_every_state_and_tells_what_went_wrong() {
+        for shown in [Shown::Resting, Shown::Saving, Shown::Refused, Shown::Unread] {
+            assert_eq!(line(shown).matches("h-[24px]").count(), 1);
+        }
+        assert!(!line(Shown::Resting).contains("Retry"));
+        assert!(line(Shown::Saving).contains("Saving..."));
+        let refused = line(Shown::Refused);
+        assert!(refused.contains("Couldn’t save.") && refused.contains("The server is busy."));
+        assert!(refused.contains("Retry"));
+        let unread = line(Shown::Unread);
+        assert!(unread.contains("Couldn’t load your settings.") && unread.contains("Retry"));
     }
 }

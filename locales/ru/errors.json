@@ -40,7 +40,7 @@
   "errors.action.enable_indexing": "Настроить учётную запись администратора Navidrome",
   "errors.action.add_folder": "Настроить папку вашей медиатеки",
   "errors.action.rate_in_navidrome": "Обновить оценку напрямую в Navidrome",
-  "errors.action.enable_auto_delete": "Включить автоудаление в настройках",
+  "errors.action.enable_auto_delete": "Включить удаление за одну звезду в настройках",
   "errors.action.change_discovery_settings": "Проверить настройки рекомендаций",
   "errors.action.listen_in_navidrome": "Сначала послушайте или добавьте треки в избранное в Navidrome",
   "errors.code.invalid_input": "Некорректные данные.",

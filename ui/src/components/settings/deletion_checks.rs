@@ -204,7 +204,7 @@ mod tests {
             ),
             "{html}"
         );
-        assert!(render_kept(vec![]).contains("Auto-delete is not keeping any track."));
+        assert!(render_kept(vec![]).contains("No song with one star was kept."));
     }
 
     #[test]

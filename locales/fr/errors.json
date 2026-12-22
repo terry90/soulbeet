@@ -38,7 +38,7 @@
   "errors.action.enable_indexing": "Configurer le compte admin Navidrome pour l'analyse",
   "errors.action.add_folder": "Configurer votre dossier de bibliothèque musicale",
   "errors.action.rate_in_navidrome": "Mettre à jour la note directement dans Navidrome",
-  "errors.action.enable_auto_delete": "Activer la suppression automatique dans les Paramètres",
+  "errors.action.enable_auto_delete": "Activer la suppression à une étoile dans les Paramètres",
   "errors.action.change_discovery_settings": "Vérifier les paramètres Découverte",
   "errors.action.listen_in_navidrome": "Écoutez ou ajoutez des titres aux favoris dans Navidrome d'abord",
   "errors.code.invalid_input": "Saisie invalide.",

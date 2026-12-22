@@ -10,19 +10,28 @@ pub fn Toggle(
     #[props(default, into)] aria_label: Option<String>,
     #[props(default, into)] aria_describedby: Option<String>,
     #[props(default)] disabled: bool,
+    #[props(default, into)] id: Option<String>,
+    /// Neither on nor off, because nobody could ask.
+    #[props(default)]
+    unknown: bool,
 ) -> Element {
     let track_class = if on {
         format!("border border-transparent {on_class}")
     } else {
         "bg-beet-surface-highest border border-beet-border-default".to_string()
     };
-    let knob_offset = if on { "translate-x-[20px]" } else { "" };
+    let knob_offset = match (unknown, on) {
+        (true, _) => "translate-x-[10px]",
+        (false, true) => "translate-x-[20px]",
+        (false, false) => "",
+    };
 
     rsx! {
         button {
+            id,
             r#type: "button",
-            role: "switch",
-            aria_checked: if on { "true" } else { "false" },
+            role: (!unknown).then_some("switch"),
+            aria_checked: (!unknown).then_some(if on { "true" } else { "false" }),
             aria_label: aria_label,
             aria_describedby: aria_describedby,
             disabled,

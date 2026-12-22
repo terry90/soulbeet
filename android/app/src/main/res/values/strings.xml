@@ -587,7 +587,9 @@
     <string name="android_settings_auto_controls">Android Auto shortcut</string>
     <string name="android_settings_auto_controls_sub">A one-star rating can publish feedback or delete the song, depending on your settings.</string>
     <string name="android_settings_auto_download">Automatic downloads</string>
+    <string name="android_settings_auto_drop_warning">On a new pick this button is Drop. It has no Undo there either.</string>
     <string name="android_settings_auto_one_star">1★ &amp; Skip</string>
+    <string name="android_settings_auto_one_star_warning">1★ &amp; Skip can delete the song when one-star deletion is on. There is no Undo in the car or in the notification.</string>
     <string name="android_settings_auto_track_radio">Track Radio</string>
     <string name="android_settings_autopin_drive">Drive Mix</string>
     <string name="android_settings_autopin_drive_sub">Keep your daily driving mix ready offline</string>
@@ -901,6 +903,11 @@
         <item quantity="one">Too many attempts. Try again in %1$d second.</item>
         <item quantity="other">Too many attempts. Try again in %1$d seconds.</item>
     </plurals>
+    <string name="dashboard_one_star_checking">Checking one-star deletion…</string>
+    <string name="dashboard_one_star_manage">Manage</string>
+    <string name="dashboard_one_star_off">One-star deletion is off</string>
+    <string name="dashboard_one_star_on">One-star deletion is &lt;strong&gt;on&lt;/strong&gt;</string>
+    <string name="dashboard_one_star_unknown">Couldn’t check deletion settings</string>
     <string name="discover_preview_pending">This pick is still being added. It can play in a moment.</string>
     <string name="discover_saved_living_mix_toast">Saved Living Mix \"%1$s\"</string>
     <string name="downloads_adding_to_library">Adding to library</string>
@@ -1349,6 +1356,8 @@
     <string name="settings_advanced_volume">Volume</string>
     <string name="settings_common_copied">Copied</string>
     <string name="settings_common_copy">Copy</string>
+    <string name="settings_common_not_saved">Couldn’t save.</string>
+    <string name="settings_desktop_shares_offline_hint">Turn off Offline Only to change this setting.</string>
     <string name="settings_discovery_expires_after_label">Days to review</string>
     <string name="settings_discovery_invalid_name">Enter a playlist name of 1 to 255 characters.</string>
     <string name="settings_discovery_last_mix">To stop all mixes, turn off Discovery mixes.</string>
@@ -1411,6 +1420,9 @@
     <string name="settings_save">Save</string>
     <string name="settings_scope_account">Your account</string>
     <string name="settings_scope_device">This device</string>
+    <string name="settings_sharing_auto_delete_desc">Rating sync can permanently delete files, including songs you already rated one star. Your own favorites can be affected.</string>
+    <string name="settings_sharing_auto_delete_protected">A song stays while another listener has it in their favorites or a regular playlist, or rated it above one star.</string>
+    <string name="settings_sharing_auto_delete_title">Delete library songs I rate one star</string>
     <string name="settings_tab_account">Account</string>
     <string name="settings_tab_advanced">Advanced</string>
     <string name="settings_tab_connections">Connections</string>
@@ -1438,6 +1450,10 @@
     <string name="undo_deleting">Deleting “%1$s” from Library</string>
     <string name="undo_dropped">Dropped “%1$s”</string>
     <string name="undo_hiding">Hiding “%1$s” from your mixes</string>
+    <string name="undo_one_star">One star for %1$s. Its file may be deleted at sync.</string>
+    <string name="undo_one_star_link">One-star deletion</string>
+    <string name="undo_one_star_unknown">One star for %1$s. Its file may be deleted if one-star deletion is on.</string>
+    <string name="undo_rating_failed">Couldn’t rate “%1$s”: %2$s</string>
     <string name="undo_restored">Restored “%1$s”</string>
     <string name="vibe_energy_and_up">%1$s and up</string>
     <string name="vibe_energy_any">Any energy</string>

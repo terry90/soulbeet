@@ -140,10 +140,21 @@ pub enum UndoPlace {
 
 type Work = Pin<Box<dyn Future<Output = ()>>>;
 
+/// What a notice with a second row says: a sentence around a song title, above a link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UndoWarning {
+    pub before: String,
+    /// The only part that may be shortened.
+    pub title: String,
+    pub after: String,
+    pub link: String,
+}
+
 /// One action and what happens to it. Exactly one of `undo`, `commit` and `leave` runs, once.
 pub struct UndoOffer {
     key: String,
     message: String,
+    warning: Option<UndoWarning>,
     group: Option<&'static str>,
     alone: bool,
     undo: Box<dyn FnOnce()>,
@@ -156,12 +167,19 @@ impl UndoOffer {
         Self {
             key: key.into(),
             message: message.into(),
+            warning: None,
             group: None,
             alone: false,
             undo: Box::new(|| {}),
             commit: Box::new(|| Box::pin(async {})),
             leave: None,
         }
+    }
+
+    /// Replaces the plain message in the notice, not in what is read aloud.
+    pub fn warning(mut self, warning: UndoWarning) -> Self {
+        self.warning = Some(warning);
+        self
     }
 
     /// Actions that lose their meaning together, see [`UndoHost::withdraw_group`].
@@ -354,6 +372,10 @@ impl UndoHost {
 
     pub fn is_open(self, key: &str) -> bool {
         self.stack.read().is_open(key)
+    }
+
+    pub(crate) fn warning(self, key: &str) -> Option<UndoWarning> {
+        self.offers.peek().get(key)?.warning.clone()
     }
 
     /// The place in front, where the notice is shown.

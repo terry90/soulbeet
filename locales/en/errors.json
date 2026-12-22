@@ -38,7 +38,7 @@
   "errors.action.enable_indexing": "Configure Navidrome admin scanner",
   "errors.action.add_folder": "Set up your music library folder",
   "errors.action.rate_in_navidrome": "Update rating directly in Navidrome",
-  "errors.action.enable_auto_delete": "Enable auto-delete in Settings",
+  "errors.action.enable_auto_delete": "Turn on one-star deletion in Settings",
   "errors.action.change_discovery_settings": "Review Discovery settings",
   "errors.action.listen_in_navidrome": "Play or star tracks in Navidrome first",
   "errors.code.invalid_input": "Invalid input.",

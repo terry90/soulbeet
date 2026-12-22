@@ -838,5 +838,31 @@
     "slot": "setting_description",
     "max_chars": 64,
     "context": "Listener settings"
+  },
+  "settings.sharing.auto_delete_title": {
+    "slot": "setting_label",
+    "context": "Name of the red switch",
+    "android": "app"
+  },
+  "settings.sharing.auto_delete_desc": {
+    "slot": "setting_description",
+    "max_chars": 240,
+    "context": "Always readable under the red switch, on and off",
+    "android": "app"
+  },
+  "settings.sharing.auto_delete_protected": {
+    "slot": "setting_description",
+    "max_chars": 240,
+    "context": "Second sentence under the red switch: what is never deleted",
+    "android": "app"
+  },
+  "settings.desktop.shares_offline_hint": {
+    "slot": "setting_description",
+    "context": "Why a setting of the account cannot be changed while Offline Only is on",
+    "android": "app"
+  },
+  "settings.common.not_saved": {
+    "context": "Short words beside Retry when a setting could not be saved",
+    "android": "app"
   }
 }

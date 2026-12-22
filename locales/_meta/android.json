@@ -3087,6 +3087,14 @@
     "context": "Android Auto secondary action description",
     "android": "app"
   },
+  "android_settings_auto_one_star_warning": {
+    "context": "Warning under the Android Auto shortcut chips, shown only while \"1★ & Skip\" is chosen. Keep the name of the chip as in android_settings_auto_one_star.",
+    "android": "app"
+  },
+  "android_settings_auto_drop_warning": {
+    "context": "Second sentence of the same warning. A new pick is a song from Discovery that waits for a decision. Drop is the name of the button, as in android_curation_drop.",
+    "android": "app"
+  },
   "android_settings_auto_one_star": {
     "slot": "android_chip",
     "max_chars": 20,

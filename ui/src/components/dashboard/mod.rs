@@ -7,8 +7,11 @@ use soulbeet_i18n::{use_i18n, Locale, Translator};
 use crate::{
     friendly_error, use_player, Auth, IconActivity, IconAlertTriangle, IconClock, IconCloudOff,
     IconDisc3, IconDiscover, IconLibrary, IconMusic, IconPlay, IconRefreshCw, IconStar, IconTrash2,
-    ListHint, ListMessage, TasteDnaBar,
+    ListHint, ListMessage, OneStarDeletion, TasteDnaBar,
 };
+
+mod one_star;
+pub use one_star::OneStarState;
 
 #[derive(PartialEq, Clone, Copy, Default)]
 pub enum DashboardTab {
@@ -139,6 +142,11 @@ pub fn StatsOverview(
     #[props(default)] on_play_track: Option<EventHandler<TopPlayedTrack>>,
     #[props(default)] on_refresh: Option<EventHandler<()>>,
     #[props(default)] refreshing: bool,
+    /// What is known about the deletion of songs rated one star.
+    #[props(default)]
+    one_star: OneStarDeletion,
+    #[props(default)] on_manage_one_star: EventHandler<()>,
+    #[props(default)] on_check_one_star: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
     if stats.total_tracks == 0 {
@@ -427,7 +435,7 @@ pub fn StatsOverview(
                 // Rating Distribution (lg:col-span-5)
                 section {
                     aria_label: "{t.dashboard_rating_dist()}",
-                    class: "lg:col-span-5 rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 space-y-4",
+                    class: "lg:col-span-5 rounded-[12px] bg-beet-surface border border-beet-border-subtle px-4 md:px-5 pt-4 md:pt-5 pb-[2px] md:pb-[8px] space-y-4",
                     div { class: "flex items-center justify-between gap-2",
                         h3 { class: "text-[15px] font-semibold text-beet-text-primary",
                             "{t.dashboard_rating_dist()}"
@@ -451,7 +459,7 @@ pub fn StatsOverview(
                                     _ => ("text-beet-crimson-text", "bg-beet-crimson-solid"),
                                 };
                                 rsx! {
-                                    div { key: "rating-{stars}", class: "space-y-1",
+                                    div { key: "rating-{stars}",
                                         div { class: "flex items-center gap-3",
                                             div { class: "flex items-center gap-1.5 w-11 shrink-0",
                                                 span { class: "tabular-nums-mono text-[12px] font-semibold text-beet-text-primary w-3",
@@ -474,27 +482,20 @@ pub fn StatsOverview(
                                                 }
                                             }
                                         }
-                                        if stars == 1 {
-                                            div { class: "pl-14 flex items-center gap-1.5",
-                                                span { class: "px-1.5 py-0.5 rounded bg-beet-crimson-surface text-beet-crimson-text tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider",
-                                                    "{t.dashboard_auto_delete()}"
-                                                }
-                                                span { class: "text-[11px] text-beet-text-tertiary",
-                                                    "{t.dashboard_auto_delete_hint()}"
-                                                }
-                                            }
-                                        }
                                     }
                                 }
                             }
                         }
+                    }
+                    div { class: "mt-[16px] border-t border-beet-border-subtle",
+                        OneStarState { deletion: one_star, on_manage: on_manage_one_star, on_retry: on_check_one_star }
                     }
                 }
 
                 // Top Genres (lg:col-span-7)
                 section {
                     aria_label: "{t.dashboard_top_genres()}",
-                    class: "lg:col-span-7 rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 space-y-4",
+                    class: "lg:col-span-7 rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4 md:p-5 space-y-4",
                     div { class: "flex items-center justify-between gap-2",
                         h3 { class: "text-[15px] font-semibold text-beet-text-primary",
                             "{t.dashboard_top_genres()}"
@@ -565,7 +566,7 @@ pub fn StatsOverview(
                     // Top Played Artists (lg:col-span-5)
                     section {
                         aria_label: "{t.dashboard_top_played_artists()}",
-                        class: "lg:col-span-5 rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 space-y-4",
+                        class: "lg:col-span-5 rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4 md:p-5 space-y-4",
                         div { class: "flex items-center justify-between gap-2",
                             h3 { class: "text-[15px] font-semibold text-beet-text-primary",
                                 "{t.dashboard_top_played_artists()}"
@@ -620,7 +621,7 @@ pub fn StatsOverview(
                     // Most Played Tracks (lg:col-span-7)
                     section {
                         aria_label: "{t.dashboard_most_played_tracks()}",
-                        class: "lg:col-span-7 rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 space-y-4",
+                        class: "lg:col-span-7 rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4 md:p-5 space-y-4",
                         div { class: "flex items-center justify-between gap-2",
                             div { class: "flex items-center gap-2",
                                 IconMusic { size: 15, class: "text-beet-leaf-text".to_string() }
@@ -1139,7 +1140,7 @@ mod tests {
         assert!(html.contains("2,384"));
         assert!(html.contains("42h 18m"));
         assert!(html.contains("Rating Distribution"));
-        assert!(html.contains("Auto-delete"));
+        assert!(html.contains("Checking one-star deletion"));
         assert!(html.contains("Top Genres"));
         assert!(html.contains("Top Played Artists"));
         assert!(html.contains("Most Played Tracks"));

@@ -16,6 +16,7 @@ mod search;
 mod settings;
 mod share_capture;
 mod shared_batch;
+mod stats_place;
 mod studio_shell;
 
 pub use activity::ActivityPage;

@@ -241,6 +241,24 @@ fn StudioShellContent() -> Element {
         }
     }));
 
+    crate::views::stats_place::use_stats_place();
+    let open_one_star = use_callback(move |()| {
+        // Away and back again, so that what lies over the page closes and the switch gets the
+        // focus also when the setting was open already.
+        let setting = Route::settings("library", Some("one-star"));
+        if *prev_route.peek() == setting {
+            nav.replace(Route::settings("library", None));
+        }
+        if *is_overlay_viewport.peek() {
+            studio.drawer_tab.set(None);
+        }
+        spawn(async move {
+            ui::sleep_ms(0).await;
+            nav.push(setting);
+        });
+    });
+    use_context_provider(|| ui::OpenOneStarDeletion(open_one_star));
+
     // Shell-scoped playlist refresh so child route unmounts (e.g. deleting a playlist then
     // navigating to Library) never cancel the spawned fetch.
     let mut playlists_refresh_req_id = use_signal(|| 0u64);
@@ -320,6 +338,7 @@ fn StudioShellContent() -> Element {
             // Send what Undo still holds back and unregister Web Push on the server
             // (short timeout so offline sign-out never blocks) before ending the session.
             // Only remove the local browser subscription once `auth.logout()` succeeds.
+            studio.ratings.take_back_all();
             studio.undo.flush().await;
             crate::push_bridge::best_effort_unregister_push_on_server(1500).await;
             let failed = auth.logout().await.err();
@@ -1082,7 +1101,7 @@ fn settings_palette_commands(
                 t.settings_sharing_accept_title(),
                 t.settings_sharing_ext_ratings_title(),
                 t.settings_sharing_auto_delete_title(),
-                "import flac upgrades auto-delete",
+                "import flac upgrades one star deletion",
             ],
             SettingsTab::Discovery => &[
                 t.settings_discovery_seasonal_title(),

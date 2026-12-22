@@ -9,10 +9,12 @@ mod folder_admin;
 mod folder_manager;
 mod library_import_modal;
 mod link_device;
+mod one_star;
 mod panel;
 mod remote_access;
 mod save_setting;
 mod security_status;
+mod setting_status;
 mod sign_in_methods;
 mod toggle;
 mod user_manager;
@@ -30,10 +32,12 @@ pub use library_import_modal::LibraryImportModal;
 pub use link_device::{
     LinkDeviceModal, LinkDevicePanel, PairingAnswer, PairingFailure, PairingRequests, PairingServer,
 };
+pub use one_star::{OneStarRow, ONE_STAR_SWITCH_ID};
 pub use panel::{
     BadgeTone, NumberStepper, SecretInput, SegmentOption, SegmentedControl, SettingBadge,
     SettingList, SettingRow, SettingsSection,
 };
 pub use remote_access::RemoteAccessPanel;
 pub use security_status::SecurityStatusPanel;
+pub use setting_status::SettingStatus;
 pub use user_manager::{AccountPanel, UserManager};

@@ -330,7 +330,7 @@ test('one-star deletion stays visible and independent in all four ratings states
   const ratings = page.getByRole('switch', { name: 'Use ratings from other apps' });
   const deletion = page.getByRole('switch', { name: 'Delete library songs I rate one star' });
   await expect(page.getByRole('switch', { name: 'Accept shared music' })).toBeChecked();
-  await expect(deletion).toHaveAccessibleDescription(/Permanently deletes files/);
+  await expect(deletion).toHaveAccessibleDescription(/can permanently delete files/);
   await expect(deletion).not.toBeChecked();
   await expect(ratings).not.toBeChecked();
   for (const [control, sync, remove] of [

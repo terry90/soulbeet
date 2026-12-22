@@ -1,4 +1,4 @@
-use crate::Auth;
+use crate::{Auth, OneStarDeletion};
 use api::{UpdateUserSettings, UserSettings};
 use dioxus::prelude::*;
 use futures::channel::{mpsc, oneshot};
@@ -9,6 +9,14 @@ enum History {
     Confirmed,
     Saving,
     AwaitingRefresh,
+}
+
+/// Whether the server answered the last time the settings were read.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum LastRead {
+    Pending,
+    Confirmed,
+    Failed,
 }
 
 type SaveResult = Result<UserSettings, ServerFnError>;
@@ -91,6 +99,9 @@ pub struct Settings {
     requests: Signal<Option<mpsc::UnboundedSender<Request>>>,
     fetch_generation: Signal<u64>,
     history: Signal<History>,
+    last_read: Signal<LastRead>,
+    /// A change of one-star deletion was sent and what the server made of it is not known yet.
+    deletion_in_doubt: Signal<bool>,
 }
 
 impl Settings {
@@ -104,6 +115,8 @@ impl Settings {
             requests: Signal::new(None),
             fetch_generation: Signal::new(0),
             history: Signal::new(History::Confirmed),
+            last_read: Signal::new(LastRead::Confirmed),
+            deletion_in_doubt: Signal::new(false),
         }
     }
 
@@ -134,6 +147,10 @@ impl Settings {
         if self.state.peek().is_none() {
             let mut loaded = self.loaded;
             loaded.set(false);
+        }
+        if *self.last_read.peek() == LastRead::Failed {
+            let mut last_read = self.last_read;
+            last_read.set(LastRead::Pending);
         }
         if let Some(requests) = self.requests.peek().as_ref() {
             let _ = requests.unbounded_send(Request::Refresh(self.invalidate_reads()));
@@ -176,6 +193,30 @@ impl Settings {
         !self.is_loaded()
     }
 
+    /// What the server last said about the deletion of songs rated one star.
+    pub fn one_star_deletion(&self) -> OneStarDeletion {
+        if !self.is_loaded() || *self.last_read.read() == LastRead::Pending {
+            return OneStarDeletion::Checking;
+        }
+        match self.state.read().as_ref() {
+            Some(s)
+                if s.supports_settings_preconditions
+                    && *self.last_read.read() == LastRead::Confirmed =>
+            {
+                OneStarDeletion::known(s.auto_delete_enabled)
+            }
+            _ => OneStarDeletion::Unknown,
+        }
+    }
+
+    /// The same for a song that is rated now, where a change on its way may already count.
+    pub fn deletion_for_rating(&self) -> OneStarDeletion {
+        if *self.deletion_in_doubt.read() {
+            return OneStarDeletion::Unknown;
+        }
+        self.one_star_deletion()
+    }
+
     /// Playback may use only the confirmed generation for this login.
     pub fn preview_history(&self) -> Option<i64> {
         if self.auth.is_none() || !self.is_loaded() || *self.history.read() != History::Confirmed {
@@ -211,6 +252,8 @@ impl Settings {
         if *self.history.peek() == History::AwaitingRefresh {
             self.history.set(History::Confirmed);
         }
+        self.last_read.set(LastRead::Confirmed);
+        self.deletion_in_doubt.set(false);
         settings.playlist_repairs.clear();
         if self.state.peek().as_ref() != Some(&settings) {
             self.state.set(Some(settings));
@@ -227,8 +270,9 @@ impl Settings {
             if !session.current(auth) || *self.fetch_generation.peek() != generation {
                 return;
             }
-            if let Ok(settings) = result {
-                let _ = self.install(&session, settings);
+            let read = result.and_then(|settings| self.install(&session, settings));
+            if read.is_err() {
+                self.last_read.set(LastRead::Failed);
             }
             if !*self.loaded.peek() {
                 self.loaded.set(true);
@@ -282,6 +326,9 @@ impl Settings {
         }
         self.invalidate_reads();
         let history = update.scrobble_discovery_previews;
+        if update.auto_delete_enabled.is_some() {
+            self.deletion_in_doubt.set(true);
+        }
         let saved = submit(update).await?;
         if history.is_some_and(|enabled| {
             !saved.supports_settings_preconditions
@@ -406,6 +453,8 @@ pub fn SettingsProvider(children: Element) -> Element {
         settings.state.set(None);
         settings.loaded.set(false);
         settings.history.set(History::Confirmed);
+        settings.last_read.set(LastRead::Confirmed);
+        settings.deletion_in_doubt.set(false);
         if let Some(user_id) = user_id {
             settings.start_session(auth, user_id, generation);
         }
@@ -573,6 +622,85 @@ mod tests {
                 .unwrap();
             assert_eq!(repeated, result);
             assert_eq!(*settings.fetch_generation.peek(), next_read);
+        });
+    }
+
+    #[test]
+    fn one_star_deletion_is_off_only_while_the_server_says_so() {
+        use OneStarDeletion::*;
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let (mut settings, _, session) = signed_in();
+            let user = |on| UserSettings {
+                auto_delete_enabled: on,
+                ..UserSettings::defaults("u1")
+            };
+            settings.loaded.set(false);
+            assert_eq!(settings.one_star_deletion(), Checking);
+            settings.loaded.set(true);
+            assert_eq!(settings.one_star_deletion(), Off);
+            settings.install(&session, user(true)).unwrap();
+            assert_eq!(settings.one_star_deletion(), On);
+
+            settings.install(&session, user(false)).unwrap();
+            settings.last_read.set(LastRead::Failed);
+            assert_eq!(settings.one_star_deletion(), Unknown, "a failed read");
+            settings.refresh_silently();
+            assert_eq!(settings.one_star_deletion(), Checking, "asked again");
+            settings.install(&session, user(false)).unwrap();
+            assert_eq!(settings.one_star_deletion(), Off);
+
+            let mut old = user(false);
+            old.supports_settings_preconditions = false;
+            settings.install(&session, old).unwrap();
+            assert_eq!(settings.one_star_deletion(), Unknown, "an old server");
+            settings.state.set(None);
+            assert_eq!(settings.one_star_deletion(), Unknown, "never read");
+        });
+    }
+
+    #[test]
+    fn a_song_rated_while_the_switch_is_saved_counts_with_both_answers() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let (mut settings, _, session) = signed_in();
+            let change = UpdateUserSettings {
+                auto_delete_enabled: Some(true),
+                ..Default::default()
+            };
+            let seen = settings;
+            let refused = futures::executor::block_on(settings.save(
+                &session,
+                change.clone(),
+                |sent| async move {
+                    assert_eq!(
+                        serde_json::to_value(&sent)
+                            .unwrap()
+                            .as_object()
+                            .unwrap()
+                            .iter()
+                            .filter(|(_, v)| !v.is_null())
+                            .map(|(k, _)| k.as_str())
+                            .collect::<Vec<_>>(),
+                        ["auto_delete_enabled"],
+                        "nothing else is written"
+                    );
+                    assert_eq!(seen.one_star_deletion(), OneStarDeletion::Off);
+                    assert_eq!(seen.deletion_for_rating(), OneStarDeletion::Unknown);
+                    Err(rejected())
+                },
+            ));
+            assert!(refused.is_err());
+            assert_eq!(settings.one_star_deletion(), OneStarDeletion::Off);
+            assert_eq!(
+                settings.deletion_for_rating(),
+                OneStarDeletion::Unknown,
+                "the server may have saved it before the connection was lost"
+            );
+            settings
+                .install(&session, UserSettings::defaults("u1"))
+                .unwrap();
+            assert_eq!(settings.deletion_for_rating(), OneStarDeletion::Off);
         });
     }
 

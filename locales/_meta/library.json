@@ -141,6 +141,24 @@
   "undo.drop_waiting": {
     "context": "The connection failed after the five seconds. Nothing is lost"
   },
+  "undo.one_star": {
+    "context": "Notice with Undo for five seconds after a song got one star while one-star deletion is on. The title may be shortened, the rest never",
+    "android": "app"
+  },
+  "undo.one_star_unknown": {
+    "context": "Same notice while the app could not check if one-star deletion is on",
+    "android": "app"
+  },
+  "undo.one_star_link": {
+    "slot": "button",
+    "max_chars": 28,
+    "context": "Link in the notice that opens the setting",
+    "android": "app"
+  },
+  "undo.rating_failed": {
+    "context": "The song has its earlier rating again",
+    "android": "app"
+  },
   "modal.ok": {
     "slot": "button",
     "max_chars": 10
@@ -1741,6 +1759,28 @@
     "slot": "button",
     "max_chars": 10,
     "context": "Beside an arrow in the button that turns the order",
+    "android": "app"
+  },
+  "dashboard.one_star_checking": {
+    "context": "Line under the rating chart while the setting is read",
+    "android": "app"
+  },
+  "dashboard.one_star_on": {
+    "context": "Line under the rating chart: songs rated one star may be deleted at a rating sync",
+    "android": "app"
+  },
+  "dashboard.one_star_off": {
+    "context": "Line under the rating chart",
+    "android": "app"
+  },
+  "dashboard.one_star_unknown": {
+    "context": "Line under the rating chart with Retry beside it",
+    "android": "app"
+  },
+  "dashboard.one_star_manage": {
+    "slot": "button",
+    "max_chars": 14,
+    "context": "Opens the setting for one-star deletion",
     "android": "app"
   }
 }

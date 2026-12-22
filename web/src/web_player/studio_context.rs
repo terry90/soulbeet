@@ -85,6 +85,7 @@ pub struct WebStudioContext {
     pub deleted_album_ids: Signal<Vec<String>>,
     pub playlist_modal: Signal<Option<PlaylistModalState>>,
     pub undo: ui::UndoHost,
+    pub ratings: ui::Ratings,
     pub share_modal: Signal<Option<ShareModalTarget>>,
     pub inspected_track: Signal<Option<PlayerTrack>>,
     pub drawer_tab: Signal<Option<DrawerTab>>,
@@ -587,6 +588,13 @@ impl WebStudioContext {
         if song_id.is_empty() {
             return false;
         }
+        if patch.dropped == Some(true) {
+            self.ratings.forget(song_id);
+        }
+        // One star that waits for Undo, or a rating on its way, is newer than its own echo.
+        let rating = patch
+            .rating
+            .filter(|rating| self.ratings.reported(song_id, (*rating).min(5)));
         let is_discovery = if patch.kept == Some(true) || patch.dropped == Some(true) {
             Some(false)
         } else {
@@ -595,7 +603,7 @@ impl WebStudioContext {
         self.record_curation_override_with_discovery(
             song_id,
             patch.starred,
-            patch.rating,
+            rating,
             is_discovery,
         );
 
@@ -623,7 +631,7 @@ impl WebStudioContext {
                     if let Some(s) = patch.starred {
                         t.starred = s;
                     }
-                    if let Some(r) = patch.rating {
+                    if let Some(r) = rating {
                         t.rating = r.min(5);
                     }
                     if is_discovery == Some(false) {

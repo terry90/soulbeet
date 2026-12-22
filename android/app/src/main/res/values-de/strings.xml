@@ -587,7 +587,9 @@
     <string name="android_settings_auto_controls">Schnellzugriff in Android Auto</string>
     <string name="android_settings_auto_controls_sub">Je nach Einstellung kann ein Stern deine Bewertung öffentlich machen oder den Titel löschen.</string>
     <string name="android_settings_auto_download">Automatische Downloads</string>
+    <string name="android_settings_auto_drop_warning">Bei einem neuen Tipp heißt diese Taste „Verwerfen“. Auch dort gibt es kein Rückgängig.</string>
     <string name="android_settings_auto_one_star">1★ &amp; Weiter</string>
+    <string name="android_settings_auto_one_star_warning">1★ &amp; Weiter kann den Titel löschen, wenn „Löschen bei einem Stern“ eingeschaltet ist. Im Auto und in der Benachrichtigung gibt es kein Rückgängig.</string>
     <string name="android_settings_auto_track_radio">Titel-Radio</string>
     <string name="android_settings_autopin_drive">Auto-Mix</string>
     <string name="android_settings_autopin_drive_sub">Hält deinen täglichen Auto-Mix offline bereit</string>
@@ -901,6 +903,11 @@
         <item quantity="one">Zu viele Versuche. Versuch es in %1$d Sekunde erneut.</item>
         <item quantity="other">Zu viele Versuche. Versuch es in %1$d Sekunden erneut.</item>
     </plurals>
+    <string name="dashboard_one_star_checking">Löschen bei einem Stern wird geprüft…</string>
+    <string name="dashboard_one_star_manage">Verwalten</string>
+    <string name="dashboard_one_star_off">Löschen bei einem Stern ist aus</string>
+    <string name="dashboard_one_star_on">Löschen bei einem Stern ist &lt;strong&gt;an&lt;/strong&gt;</string>
+    <string name="dashboard_one_star_unknown">Löscheinstellung ließ sich nicht prüfen</string>
     <string name="discover_preview_pending">Dieser Titel wird noch hinzugefügt. Er kann gleich abgespielt werden.</string>
     <string name="discover_saved_living_mix_toast">Dynamischer Mix „%1$s“ gespeichert</string>
     <string name="downloads_adding_to_library">Wird zur Mediathek hinzugefügt</string>
@@ -1349,6 +1356,8 @@
     <string name="settings_advanced_volume">Lautstärke</string>
     <string name="settings_common_copied">Kopiert</string>
     <string name="settings_common_copy">Kopieren</string>
+    <string name="settings_common_not_saved">Nicht gespeichert.</string>
+    <string name="settings_desktop_shares_offline_hint">Deaktiviere den Nur-Offline-Modus, um diese Einstellung zu ändern.</string>
     <string name="settings_discovery_expires_after_label">Tage zum Anhören</string>
     <string name="settings_discovery_invalid_name">Gib einen Playlist-Namen mit 1 bis 255 Zeichen ein.</string>
     <string name="settings_discovery_last_mix">Deaktiviere „Entdecken-Mixe“, um alle Mixe zu stoppen.</string>
@@ -1411,6 +1420,9 @@
     <string name="settings_save">Speichern</string>
     <string name="settings_scope_account">Dein Konto</string>
     <string name="settings_scope_device">Dieses Gerät</string>
+    <string name="settings_sharing_auto_delete_desc">Beim Abgleich der Bewertungen können Dateien endgültig gelöscht werden, auch von Titeln, die schon einen Stern von dir haben. Es kann auch deine eigenen Favoriten treffen.</string>
+    <string name="settings_sharing_auto_delete_protected">Ein Titel bleibt, solange ihn jemand anderes als Favorit oder in einer normalen Playlist hat oder mit mehr als einem Stern bewertet hat.</string>
+    <string name="settings_sharing_auto_delete_title">Titel aus meiner Mediathek löschen, die ich mit einem Stern bewerte</string>
     <string name="settings_tab_account">Konto</string>
     <string name="settings_tab_advanced">Erweitert</string>
     <string name="settings_tab_connections">Verbindungen</string>
@@ -1438,6 +1450,10 @@
     <string name="undo_deleting">„%1$s“ wird aus der Mediathek gelöscht</string>
     <string name="undo_dropped">„%1$s“ verworfen</string>
     <string name="undo_hiding">„%1$s“ wird aus deinen Mixen ausgeblendet</string>
+    <string name="undo_one_star">Ein Stern für %1$s. Die Datei kann beim Abgleich gelöscht werden.</string>
+    <string name="undo_one_star_link">Löschen bei einem Stern</string>
+    <string name="undo_one_star_unknown">Ein Stern für %1$s. Die Datei kann gelöscht werden, falls das Löschen bei einem Stern an ist.</string>
+    <string name="undo_rating_failed">„%1$s“ konnte nicht bewertet werden: %2$s</string>
     <string name="undo_restored">„%1$s“ wiederhergestellt</string>
     <string name="vibe_energy_and_up">Ab %1$s</string>
     <string name="vibe_energy_any">Jede Energie</string>

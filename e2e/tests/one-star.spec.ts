@@ -1,0 +1,287 @@
+// One star, for which a rating sync may delete the file: the switch, the line in Stats and the five
+// seconds in which it can be taken back. The songs are answered here, so no file is ever at stake.
+
+import { type BrowserContext, expect, type Page, type Route, test } from '@playwright/test';
+import { freshSession, loginViaUi, openLibraryTab, updateSettings } from '../helpers/app.js';
+
+const songs = [
+  { id: 'moth', title: 'Moth Lantern', artist: 'Hollow Pines', album: 'Night Garden', rating: 4 },
+  { id: 'kiln', title: 'Kiln Weather', artist: 'Marrow Choir', album: 'Copper Season', rating: 3 },
+];
+const stats = {
+  total_tracks: 2, rated_tracks: 2, unrated_tracks: 0, average_rating: 3.5, rating_distribution: [0, 0, 1, 1, 0],
+  total_albums: 2, total_artists: 2, genres: [['Folk', 2]], total_plays: 12, total_duration_secs: 400,
+  top_played_artists: Array.from({ length: 10 }, (_, n) => [`Artist ${n}`, 20 - n]),
+  top_played_tracks: Array.from({ length: 10 }, (_, n) => ({
+    song_id: `t${n}`, title: `Song ${n}`, artist: 'Hollow Pines', album: 'Night Garden', play_count: 20 - n, rating: null,
+  })),
+};
+
+type Ratings = { song_id: string; rating: number }[];
+
+/** A library of two songs. Everything the page rates or saves is listed. */
+async function open(context: BrowserContext, page: Page, deletes: boolean) {
+  const rated: Ratings = [];
+  const saved: unknown[] = [];
+  await page.route('**/api/auth/me', async (route) => {
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    return route.fulfill({ response, json: { ...(await response.json()), navidrome_status: 'Connected' } });
+  });
+  await page.route('**/api/client/bootstrap', async (route) => {
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    const navidrome = {
+      base_url: 'http://navidrome.invalid', username: 'ann', subsonic_salt: '', subsonic_token: '',
+      api_version: '1.16.1', client_name: 'soulbeet',
+    };
+    return route.fulfill({ response, json: { ...(await response.json()), navidrome } });
+  });
+  await page.route('**/api/navidrome/library-stats', (route) => route.fulfill({ json: stats }));
+  await page.route('**/api/navidrome/library-songs', (route) => route.fulfill({
+    json: { songs: songs.map((song) => ({ ...song, starred: false, duration: 200 })), total: 2, offset: 0, limit: 50 },
+  }));
+  await page.route('**/api/curation/rate', (route) => {
+    const { req } = route.request().postDataJSON() as { req: Ratings[number] };
+    rated.push({ song_id: req.song_id, rating: req.rating });
+    return route.fulfill({ json: {
+      song_id: req.song_id, action: 'rated', promoted_discovery: false, starred: false, rating: req.rating, deleted_from_disk: false,
+    } });
+  });
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/settings') saved.push(request.postDataJSON());
+  });
+  const { user } = await freshSession(context, page, 'one-star');
+  await updateSettings(context, { auto_delete_enabled: deletes });
+  return { rated, saved, user };
+}
+
+const switches = (page: Page) => page.getByRole('switch', { name: 'Delete library songs I rate one star' });
+const player = (page: Page) => page.getByLabel('Audio player');
+const notice = (page: Page) => page.locator('[data-undo]');
+const warning = (page: Page) => page.getByText(/^One star for/);
+
+/** Plays both songs, the first one now. */
+async function play(page: Page) {
+  await page.goto('/library?tab=tracks');
+  await page.getByRole('main').getByRole('button', { name: 'Play All', exact: true }).click();
+  await expect(player(page)).toContainText('Moth Lantern');
+}
+
+test('one star can be taken back for five seconds and nothing is sent', async ({ context, page }) => {
+  const { rated } = await open(context, page, true);
+  await play(page);
+  const before = await page.getByRole('main').boundingBox();
+  await page.keyboard.press('1');
+  await expect(warning(page)).toHaveText('One star for Moth Lantern. Its file may be deleted at sync.');
+  expect(await page.getByRole('main').boundingBox()).toEqual(before);
+  await page.waitForTimeout(3_500);
+  expect(rated).toEqual([]);
+  await notice(page).click();
+  await expect(notice(page)).toHaveCount(0);
+  await page.waitForTimeout(5_500);
+  expect(rated).toEqual([]);
+});
+
+test('after five seconds one rating is sent, and a newer one replaces it', async ({ context, page }) => {
+  const { rated } = await open(context, page, true);
+  await play(page);
+  await page.keyboard.press('1');
+  await page.keyboard.press('1');
+  await expect(notice(page)).toHaveCount(1);
+  await expect(notice(page)).toHaveCount(0, { timeout: 7_000 });
+  await expect.poll(() => rated).toEqual([{ song_id: 'moth', rating: 1 }]);
+
+  await page.keyboard.press('4');
+  await expect.poll(() => rated.length).toBe(2);
+  await page.keyboard.press('1');
+  await expect(warning(page)).toBeVisible();
+  await page.keyboard.press('3');
+  await expect(notice(page)).toHaveCount(0);
+  await page.waitForTimeout(5_500);
+  expect(rated.map(({ rating }) => rating)).toEqual([1, 4, 3]);
+});
+
+test('two songs keep their own five seconds in one notice', async ({ context, page }) => {
+  const { rated } = await open(context, page, true);
+  await play(page);
+  await page.keyboard.press('1');
+  await expect(warning(page)).toContainText('Moth Lantern');
+  await page.waitForTimeout(2_000);
+  await page.keyboard.press('Shift+ArrowRight');
+  await expect(player(page)).toContainText('Kiln Weather');
+  await page.keyboard.press('1');
+  await expect(warning(page)).toContainText('Kiln Weather');
+  await expect(notice(page)).toHaveCount(1);
+  await expect.poll(() => rated).toEqual([{ song_id: 'moth', rating: 1 }]);
+  await notice(page).click();
+  await page.waitForTimeout(5_500);
+  expect(rated).toEqual([{ song_id: 'moth', rating: 1 }]);
+});
+
+test('while one-star deletion is off one star is sent at once', async ({ context, page }) => {
+  const { rated } = await open(context, page, false);
+  await play(page);
+  await page.keyboard.press('1');
+  await expect.poll(() => rated).toEqual([{ song_id: 'moth', rating: 1 }]);
+  await expect(notice(page)).toHaveCount(0);
+});
+
+test('a page that cannot know the setting warns, and does not call it off', async ({ context, page }) => {
+  const { rated } = await open(context, page, false);
+  let answers = false;
+  await page.route('**/api/settings', (route) => (answers ? route.fallback() : route.fulfill({ status: 503 })));
+  await play(page);
+  await page.keyboard.press('1');
+  await expect(warning(page)).toHaveText('One star for Moth Lantern. Its file may be deleted if one-star deletion is on.');
+  await notice(page).click();
+
+  await page.goto('/library?tab=stats');
+  await expect(page.getByText('Couldn’t check deletion settings')).toBeVisible();
+  await expect(page.getByText('One-star deletion is off')).toHaveCount(0);
+  answers = true;
+  await page.getByRole('main').getByRole('button', { name: 'Retry' }).click();
+  await expect(page.getByRole('main').getByRole('status').filter({ hasText: 'One-star deletion is off' })).toBeVisible();
+  expect(rated).toEqual([]);
+});
+
+test('a rating that finds no connection goes back, and one is sent when there is one again', async ({ context, page }) => {
+  const { rated } = await open(context, page, true);
+  await play(page);
+  let tried = 0;
+  const offline = (route: Route) => {
+    tried += 1;
+    return route.abort('internetdisconnected');
+  };
+  await page.route('**/api/curation/rate', offline);
+  await page.keyboard.press('1');
+  await expect(warning(page)).toBeVisible();
+  expect(tried).toBe(0);
+  await expect(page.getByText('Couldn’t rate “Moth Lantern”')).toBeVisible({ timeout: 8_000 });
+  expect(tried).toBe(1);
+
+  await page.keyboard.press('1');
+  await expect(warning(page)).toBeVisible();
+  await page.unroute('**/api/curation/rate', offline);
+  await expect.poll(() => rated, { timeout: 8_000 }).toEqual([{ song_id: 'moth', rating: 1 }]);
+  await page.waitForTimeout(5_500);
+  expect(rated).toHaveLength(1);
+  expect(tried).toBe(1);
+});
+
+test('signing out forgets what was not sent, also for the one who signs in again', async ({ context, page }) => {
+  const { rated, user } = await open(context, page, true);
+  await play(page);
+  await page.keyboard.press('1');
+  await expect(notice(page)).toBeVisible();
+  await page.getByRole('button', { name: 'Sign out', exact: true }).first().click();
+  await expect(player(page)).toHaveCount(0);
+  await loginViaUi(page, user);
+  await page.waitForTimeout(5_500);
+  await expect(notice(page)).toHaveCount(0);
+  expect(rated).toEqual([]);
+});
+
+test('a page that is closed sends the one star that waits', async ({ context, page }) => {
+  await page.addInitScript(() => {
+    const send = navigator.sendBeacon.bind(navigator);
+    navigator.sendBeacon = (url, body) => {
+      if (String(url).endsWith('/api/curation/rate')) sessionStorage.setItem('sent', String(Number(sessionStorage.getItem('sent')) + 1));
+      return String(url).endsWith('/api/curation/rate') || send(url, body);
+    };
+  });
+  const { rated } = await open(context, page, true);
+  await play(page);
+  await page.keyboard.press('1');
+  await expect(notice(page)).toBeVisible();
+  await page.goto('/settings');
+  expect(await page.evaluate(() => sessionStorage.getItem('sent'))).toBe('1');
+  await page.waitForTimeout(5_500);
+  expect(rated).toEqual([]);
+});
+
+test('Manage leads to the switch without a change, and Back to the same place', async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  const { saved } = await open(context, page, true);
+  saved.length = 0;
+  await page.goto('/library?tab=stats');
+  const main = page.getByRole('main');
+  const manage = main.getByRole('button', { name: 'Manage' });
+  await expect(main.getByRole('status').filter({ hasText: 'One-star deletion is on' })).toBeVisible();
+  await manage.scrollIntoViewIfNeeded();
+  const top = await main.evaluate((el) => el.scrollTop);
+  await manage.click();
+
+  await expect(switches(page)).toBeFocused();
+  await expect(switches(page)).toBeChecked();
+  // In the middle, as far as the page is long enough for it.
+  await expect.poll(async () => {
+    const [row, pane] = [await switches(page).boundingBox(), await main.boundingBox()];
+    return row!.y > pane!.y + 60 && row!.y + row!.height < pane!.y + pane!.height - 60;
+  }).toBe(true);
+  expect(saved).toEqual([]);
+
+  await page.goBack();
+  await expect(manage).toBeVisible();
+  await expect.poll(() => main.evaluate((el) => el.scrollTop)).toBe(top);
+});
+
+test('a refused change shows what is saved, says so in its place and can be tried again', async ({ context, page }) => {
+  const { saved } = await open(context, page, false);
+  saved.length = 0;
+  await openLibraryTab(page);
+  const row = switches(page);
+  await expect(row).not.toBeChecked();
+  await expect(row).toHaveAccessibleDescription(/Rating sync can permanently delete files.*A song stays while/);
+  const place = async () => [await row.boundingBox(), await page.getByRole('heading', { name: 'Sharing and ratings' }).boundingBox()];
+  const before = await place();
+
+  let refuse: () => void = () => {};
+  await page.route('**/api/settings', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    await new Promise<void>((resolve) => { refuse = resolve; });
+    return route.fulfill({ status: 503 });
+  });
+  await row.click();
+  await expect(page.getByRole('status').filter({ hasText: 'Saving...' })).toHaveCount(1);
+  await expect(row).not.toBeChecked();
+  await row.click();
+  expect(await place()).toEqual(before);
+  refuse();
+  const alert = page.getByRole('alert').filter({ hasText: 'Couldn’t save.' });
+  await expect(alert).toBeVisible();
+  await expect(row).not.toBeChecked();
+  expect(await place()).toEqual(before);
+  expect(saved).toHaveLength(1);
+
+  await page.unroute('**/api/settings');
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await expect(row).toBeChecked();
+  await expect(alert).toHaveCount(0);
+  expect(saved).toHaveLength(2);
+  expect(saved[1]).toMatchObject({ update: { auto_delete_enabled: true } });
+});
+
+test.describe('on a phone', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  test('a touch on the first star is held back too, over the page and without moving it', async ({ context, page }) => {
+    const { rated } = await open(context, page, true);
+    await page.goto('/library?tab=tracks');
+    await page.getByRole('main').getByRole('button', { name: 'Play All', exact: true }).tap();
+    await player(page).getByText('Moth Lantern').first().tap();
+    const sheet = page.getByRole('dialog');
+    const star = sheet.getByRole('radio').first();
+    const place = await star.boundingBox();
+    await star.tap();
+    await expect(sheet.locator('[data-undo]')).toBeVisible();
+    expect(await star.boundingBox()).toEqual(place);
+    expect(rated).toEqual([]);
+    await sheet.getByRole('button', { name: 'One-star deletion' }).tap();
+    await expect(sheet).toHaveCount(0);
+    await expect(switches(page)).toBeFocused();
+    await notice(page).tap();
+    await page.waitForTimeout(5_500);
+    expect(rated).toEqual([]);
+  });
+});

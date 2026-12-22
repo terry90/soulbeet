@@ -574,7 +574,7 @@ test('the Christmas playlist is filled through every injected failure by followi
     await expect(pageA.getByRole('button', { name: 'Allow managing files', exact: true })).toBeVisible();
     await confirmIn(
       pageA,
-      'Let 127.0.0.1 manage library files (delete, move between folders, and re-tag)? Before deleting, moving or re-tagging tracks it has to ask you first. While this is on it can also run your rating sync, which deletes the songs you rated 1 star when auto-delete is on, and keep a discovery track, which replaces an earlier copy of the song. Deletions are limited to at most 100 tracks in any 24 hours, for all your connected apps together. Deleted files cannot be restored.',
+      'Let 127.0.0.1 manage library files (delete, move between folders, and re-tag)? Before deleting, moving or re-tagging tracks it has to ask you first. While this is on it can also run your rating sync, which deletes the songs you rated one star when one-star deletion is on, and keep a discovery track, which replaces an earlier copy of the song. Deletions are limited to at most 100 tracks in any 24 hours, for all your connected apps together. Deleted files cannot be restored.',
     );
     // The box is disabled while it saves and then shows the stored value.
     await expect(allow).toBeChecked();

@@ -623,7 +623,9 @@
     <string name="android_settings_auto_controls">Кнопка в Android Auto</string>
     <string name="android_settings_auto_controls_sub">В зависимости от настроек оценка в одну звезду может привести к публикации отзыва или удалению трека.</string>
     <string name="android_settings_auto_download">Автозагрузка</string>
+    <string name="android_settings_auto_drop_warning">Для нового трека из рекомендаций это кнопка «Убрать», и отменить её там тоже нельзя.</string>
     <string name="android_settings_auto_one_star">1★ и дальше</string>
+    <string name="android_settings_auto_one_star_warning">«1★ и дальше» может удалить трек, если включено удаление за одну звезду. Отменить это в машине или в уведомлении нельзя.</string>
     <string name="android_settings_auto_track_radio">Радио по треку</string>
     <string name="android_settings_autopin_drive">Микс в дорогу</string>
     <string name="android_settings_autopin_drive_sub">Держать дорожный микс готовым офлайн</string>
@@ -941,6 +943,11 @@
         <item quantity="many">Слишком много попыток. Повторите через %1$d секунд.</item>
         <item quantity="other">Слишком много попыток. Повторите через %1$d секунды.</item>
     </plurals>
+    <string name="dashboard_one_star_checking">Проверяем удаление за одну звезду…</string>
+    <string name="dashboard_one_star_manage">Настроить</string>
+    <string name="dashboard_one_star_off">Удаление за одну звезду выключено</string>
+    <string name="dashboard_one_star_on">Удаление за одну звезду &lt;strong&gt;включено&lt;/strong&gt;</string>
+    <string name="dashboard_one_star_unknown">Не удалось проверить удаление</string>
     <string name="discover_preview_pending">Этот трек ещё добавляется. Скоро его можно будет включить.</string>
     <string name="discover_saved_living_mix_toast">Живой микс «%1$s» сохранен</string>
     <string name="downloads_adding_to_library">Добавление в медиатеку</string>
@@ -1473,6 +1480,8 @@
     <string name="settings_advanced_volume">Громкость</string>
     <string name="settings_common_copied">Скопировано</string>
     <string name="settings_common_copy">Копировать</string>
+    <string name="settings_common_not_saved">Не сохранено.</string>
+    <string name="settings_desktop_shares_offline_hint">Чтобы изменить эту настройку, выключите режим «Только офлайн».</string>
     <string name="settings_discovery_expires_after_label">Дней на прослушивание</string>
     <string name="settings_discovery_invalid_name">Введите название плейлиста длиной от 1 до 255 символов.</string>
     <string name="settings_discovery_last_mix">Чтобы остановить все миксы, выключите «Миксы Обзора».</string>
@@ -1539,6 +1548,9 @@
     <string name="settings_save">Сохранить</string>
     <string name="settings_scope_account">Ваш аккаунт</string>
     <string name="settings_scope_device">Это устройство</string>
+    <string name="settings_sharing_auto_delete_desc">При синхронизации оценок файлы могут удаляться навсегда, в том числе у треков, которым вы уже поставили одну звезду. Это может коснуться и вашего избранного.</string>
+    <string name="settings_sharing_auto_delete_protected">Трек останется, пока он есть у другого слушателя в избранном или в обычном плейлисте либо оценён им выше одной звезды.</string>
+    <string name="settings_sharing_auto_delete_title">Удалять из медиатеки треки, которым я ставлю одну звезду</string>
     <string name="settings_tab_account">Аккаунт</string>
     <string name="settings_tab_advanced">Дополнительно</string>
     <string name="settings_tab_connections">Подключения</string>
@@ -1570,6 +1582,10 @@
     <string name="undo_deleting">Удаление «%1$s» из медиатеки</string>
     <string name="undo_dropped">Трек «%1$s» убран</string>
     <string name="undo_hiding">Скрытие «%1$s» из ваших миксов</string>
+    <string name="undo_one_star">Одна звезда для %1$s. Файл может быть удалён при синхронизации.</string>
+    <string name="undo_one_star_link">Удаление за одну звезду</string>
+    <string name="undo_one_star_unknown">Одна звезда для %1$s. Файл может быть удалён, если включено удаление за одну звезду.</string>
+    <string name="undo_rating_failed">Не удалось оценить «%1$s»: %2$s</string>
     <string name="undo_restored">Трек «%1$s» возвращён</string>
     <string name="vibe_energy_and_up">%1$s и выше</string>
     <string name="vibe_energy_any">Любая энергия</string>
