@@ -222,10 +222,24 @@
                transition-[color,background-color,border-color] duration-150 hover:bg-beet-leaf-solid hover:text-beet-leaf-ink cursor-pointer;
     }
 
-    /* For a scrolling box: fades its bottom edge so cut-off content reads as more to scroll.
-       Give the box bottom padding of the fade's height so its last line clears it. */
+    /* For a scrolling box: fades its bottom edge while more content is below it. */
     .fade-bottom {
-        mask-image: linear-gradient(to bottom, black calc(100% - 2.5rem), transparent);
+        mask-image: linear-gradient(to bottom, black calc(100% - var(--fade-bottom)), transparent);
+        animation: fade-bottom linear both;
+        animation-timeline: scroll(self);
+        animation-range: calc(100% - 2.5rem) 100%;
+    }
+
+    /* Free room is shared above and below the panel until its top is held; a panel
+       that needs more room than is left below it moves up. */
+    .modal-area::before {
+        content: "";
+        flex: var(--modal-room, 1) 9999 var(--modal-top, 0px);
+    }
+
+    .modal-area::after {
+        content: "";
+        flex: 1 1 0px;
     }
 
     /* Adaptive / ambient radial glow painted as a gradient with no filter: blur().
@@ -667,6 +681,17 @@ body {
 
 @media (prefers-reduced-motion: no-preference) {
     .beet-notice { animation: beet-notice-arrive 160ms ease-out; }
+}
+
+@property --fade-bottom {
+    syntax: "<length>";
+    inherits: false;
+    initial-value: 0px;
+}
+
+@keyframes fade-bottom {
+    from { --fade-bottom: 2.5rem; }
+    to { --fade-bottom: 0px; }
 }
 
 @keyframes beet-notice-arrive {

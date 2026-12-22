@@ -331,17 +331,17 @@ fn LinkDeviceModal(username: String, on_close: EventHandler<()>) -> Element {
             div { class: "flex flex-wrap items-center justify-between gap-2",
                 button {
                     r#type: "button",
+                    class: SECONDARY_BUTTON_CLASS,
+                    onclick: move |_| handle_close(),
+                    "{t.settings_cancel()}"
+                }
+                button {
+                    r#type: "button",
                     disabled: is_loading,
                     class: SECONDARY_BUTTON_CLASS,
                     onclick: move |_| start_pairing(),
                     IconRefreshCw { size: 15 }
                     span { "{t.settings_link_device_generate_new()}" }
-                }
-                button {
-                    r#type: "button",
-                    class: SECONDARY_BUTTON_CLASS,
-                    onclick: move |_| handle_close(),
-                    "{t.settings_cancel()}"
                 }
             }
         }
@@ -349,6 +349,7 @@ fn LinkDeviceModal(username: String, on_close: EventHandler<()>) -> Element {
 
     rsx! {
         Modal {
+            grows: true,
             on_close: move |_| handle_close(),
             max_width_class: Some("max-w-[560px]".to_string()),
             header,

@@ -1340,6 +1340,35 @@ fn SaveQueuePlaylistModal(song_ids: Vec<String>, on_close: EventHandler<()>) -> 
                     }
                 }
             },
+            footer: rsx! {
+                div { class: "flex justify-end gap-2.5",
+                    button {
+                        r#type: "button",
+                        class: "px-4 py-2 text-sm font-medium rounded-[10px] bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary transition-colors cursor-pointer",
+                        onclick: move |_| on_close.call(()),
+                        "{t.modal_cancel()}"
+                    }
+                    button {
+                        r#type: "button",
+                        disabled: !can_submit,
+                        class: "px-4 py-2 text-sm font-semibold rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none transition-[filter] cursor-pointer",
+                        onclick: move |_| {
+                            let trimmed = name().trim().to_string();
+                            if !trimmed.is_empty() {
+                                studio.create_playlist(
+                                    trimmed,
+                                    None,
+                                    Some(is_public()),
+                                    Some(song_ids.clone()),
+                                    false,
+                                    Some(on_close),
+                                );
+                            }
+                        },
+                        if mutating { "{t.modal_saving()}" } else { "{t.playlists_save_playlist_btn()}" }
+                    }
+                }
+            },
             div { class: "space-y-4",
                 if !has_server {
                     div { class: "p-3 rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 text-[12px] text-beet-crimson-text",
@@ -1372,34 +1401,6 @@ fn SaveQueuePlaylistModal(song_ids: Vec<String>, on_close: EventHandler<()>) -> 
                         onchange: move |evt| is_public.set(evt.checked()),
                     }
                     span { "{t.playlists_public_desktop_label()}" }
-                }
-
-                div { class: "flex justify-end gap-2.5 pt-2",
-                    button {
-                        r#type: "button",
-                        class: "px-4 py-2 text-sm font-medium rounded-[10px] bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary transition-colors cursor-pointer",
-                        onclick: move |_| on_close.call(()),
-                        "{t.modal_cancel()}"
-                    }
-                    button {
-                        r#type: "button",
-                        disabled: !can_submit,
-                        class: "px-4 py-2 text-sm font-semibold rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none transition-[filter] cursor-pointer",
-                        onclick: move |_| {
-                            let trimmed = name().trim().to_string();
-                            if !trimmed.is_empty() {
-                                studio.create_playlist(
-                                    trimmed,
-                                    None,
-                                    Some(is_public()),
-                                    Some(song_ids.clone()),
-                                    false,
-                                    Some(on_close),
-                                );
-                            }
-                        },
-                        if mutating { "{t.modal_saving()}" } else { "{t.playlists_save_playlist_btn()}" }
-                    }
                 }
             }
         }
@@ -1781,6 +1782,7 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
 
     rsx! {
         Modal {
+            grows: true,
             on_close: move |_| {
                 if !*sharing.peek() {
                     on_close.call(());

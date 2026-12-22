@@ -267,6 +267,7 @@ pub fn TrackRetagModal(
 
     rsx! {
         Modal {
+            grows: true,
             on_close: move |_| {
                 if !submitting() {
                     on_close.call(());

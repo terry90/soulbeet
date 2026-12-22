@@ -2088,6 +2088,38 @@ fn PlaylistEditorModal(
             header: rsx! {
                 h2 { class: "text-base font-semibold text-beet-text-primary", "{heading}" }
             },
+            footer: rsx! {
+                div { class: "flex justify-end gap-2.5",
+                    button {
+                        r#type: "button",
+                        class: "px-4 py-2 text-sm font-medium rounded-[10px] bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary transition-colors cursor-pointer",
+                        onclick: move |_| on_close.call(()),
+                        "{t.modal_cancel()}"
+                    }
+                    button {
+                        r#type: "button",
+                        disabled: !can_submit,
+                        class: "px-4 py-2 text-sm font-semibold rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none transition-[filter] cursor-pointer",
+                        onclick: move |_| {
+                            let trimmed = name().trim().to_string();
+                            if !trimmed.is_empty() {
+                                let public_val = if is_create_mode {
+                                    Some(is_public())
+                                } else {
+                                    edit_public_choice()
+                                };
+                                on_save.call((
+                                    mode_for_submit.clone(),
+                                    trimmed,
+                                    comment(),
+                                    public_val,
+                                ));
+                            }
+                        },
+                        if busy { "{t.modal_saving()}" } else { "{submit_label}" }
+                    }
+                }
+            },
             div { class: "space-y-4",
                 label { class: "block space-y-1.5",
                     span { class: "text-[12px] text-beet-text-secondary", "{t.playlists_name_label()}" }
@@ -2155,36 +2187,6 @@ fn PlaylistEditorModal(
                                 }
                             }
                         }
-                    }
-                }
-                div { class: "flex justify-end gap-2.5 pt-2",
-                    button {
-                        r#type: "button",
-                        class: "px-4 py-2 text-sm font-medium rounded-[10px] bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary transition-colors cursor-pointer",
-                        onclick: move |_| on_close.call(()),
-                        "{t.modal_cancel()}"
-                    }
-                    button {
-                        r#type: "button",
-                        disabled: !can_submit,
-                        class: "px-4 py-2 text-sm font-semibold rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none transition-[filter] cursor-pointer",
-                        onclick: move |_| {
-                            let trimmed = name().trim().to_string();
-                            if !trimmed.is_empty() {
-                                let public_val = if is_create_mode {
-                                    Some(is_public())
-                                } else {
-                                    edit_public_choice()
-                                };
-                                on_save.call((
-                                    mode_for_submit.clone(),
-                                    trimmed,
-                                    comment(),
-                                    public_val,
-                                ));
-                            }
-                        },
-                        if busy { "{t.modal_saving()}" } else { "{submit_label}" }
                     }
                 }
             }

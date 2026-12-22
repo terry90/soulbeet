@@ -371,6 +371,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
 
     rsx! {
         Modal {
+            grows: true,
             on_close: move |_| {
                 if !*sharing.peek() {
                     on_close.call(());
