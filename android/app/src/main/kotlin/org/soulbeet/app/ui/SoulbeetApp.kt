@@ -63,6 +63,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -108,6 +109,7 @@ import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.PlaybackOrigin
 import org.soulbeet.app.R
 import org.soulbeet.app.data.DiscoverStudioMode
+import org.soulbeet.app.withoutLeavingSongs
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -167,7 +169,8 @@ fun SoulbeetApp(
     onLaunchCustomTab: (String) -> Unit = {},
     onPromptNotificationPermissionOnce: () -> Unit = {},
 ) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val everything by viewModel.uiState.collectAsStateWithLifecycle()
+    val state by remember { derivedStateOf { everything.withoutLeavingSongs() } }
     val pairingState by viewModel.pairingState.collectAsStateWithLifecycle()
     val oidcState by viewModel.oidcState.collectAsStateWithLifecycle()
     val shareCaptureState by viewModel.shareCaptureState.collectAsStateWithLifecycle()

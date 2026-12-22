@@ -775,7 +775,7 @@ pub fn SearchView() -> Element {
                                     .map(|t| local_track_to_player_track(t, cached, disc))
                                     .collect();
                                 (
-                                    tracks,
+                                    studio.without_leaving(tracks),
                                     res.local_albums.clone(),
                                     res.local_artists.clone(),
                                     res.elapsed_ms,
@@ -1467,7 +1467,7 @@ fn LocalArtistDetailPanel(
     let artist_name = artist.name;
     let art_url = desktop_cover_art_url(artist.cover_art_id.as_deref());
     let explore_name = artist_name.clone();
-    let tracks = std::rc::Rc::new(tracks);
+    let tracks = std::rc::Rc::new(studio.without_leaving(tracks));
     let album_label = t.library_album_count_upper(albums.len() as u64);
     let track_label = t.library_track_count_upper(tracks.len() as u64);
     let play_tracks = tracks.clone();

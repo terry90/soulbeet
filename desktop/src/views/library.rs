@@ -576,7 +576,8 @@ pub fn LibraryView() -> Element {
                         // Right: Selected Playlist Detail & Tracks
                         div { class: "lg:col-span-2 space-y-3",
                             {
-                                let pl_tracks = playlist_tracks_res.read().clone().unwrap_or_default();
+                                let pl_tracks = studio
+                                    .without_leaving(playlist_tracks_res.read().clone().unwrap_or_default());
                                 if let Some(pl_item) = selected_playlist_item.clone() {
                                     let category = classify_local_playlist_category(
                                         &pl_item.playlist.kind,
@@ -1133,6 +1134,7 @@ pub fn LibraryView() -> Element {
                         {
                             let detail = artist_detail_res.read().clone().flatten();
                             if let Some((artist, artist_albums, artist_tracks)) = detail {
+                                let artist_tracks = studio.without_leaving(artist_tracks);
                                 let art = desktop_cover_art_url(artist.cover_art_id.as_deref());
                                 let play_tracks = artist_tracks.clone();
                                 let shuffle_tracks = artist_tracks.clone();
@@ -1364,7 +1366,9 @@ pub fn LibraryView() -> Element {
                     LibrarySongsPanel { list: tracks }
                 },
                 LibraryTab::Starred => {
-                    let starred_opt = starred_res.read().clone().flatten();
+                    let starred_opt = starred_res.read().clone().flatten().map(|starred| {
+                        std::rc::Rc::<[PlayerTrack]>::from(studio.without_leaving(starred.to_vec()))
+                    });
                     match starred_opt {
                         None => rsx! {
                             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-tertiary",

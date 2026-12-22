@@ -780,6 +780,8 @@ data class AppUiState(
     val albumDeletion: AlbumDeletionUi? = null,
     val albumDeleteInFlight: Boolean = false,
     val undoNotice: UndoNotice? = null,
+    /** Songs whose removal can still be taken back or is on its way. */
+    val removals: List<PendingDropAction> = emptyList(),
     val saveQueue: SaveQueueUi? = null,
     val shareSheet: ShareSheetUiState? = null,
     val shareHistory: ShareHistoryUiState = ShareHistoryUiState(),
@@ -6445,6 +6447,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .filter { it.isNotBlank() }
             .distinct()
         if (guardKeys.isEmpty() || guardKeys.any { it in inFlightTriageIds }) return
+        val action = PendingDropAction(trackId, title, discoveryTrackId, PendingDropMode.DropDiscovery)
+        if (waitsForUndo(action.ids)) return
         val hasTrackId = trackId.isNotBlank()
         val hasDiscoveryId = !discoveryTrackId.isNullOrBlank()
         hiddenTriageIds.update { it + guardKeys }
@@ -6456,12 +6460,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 },
             )
         }
-        removeWithUndo(PendingDropAction(trackId, title, discoveryTrackId, PendingDropMode.DropDiscovery))
+        removeWithUndo(action)
     }
+
+    /** The song can still be brought back, or its removal is on its way. */
+    private fun waitsForUndo(ids: Set<String>): Boolean =
+        _uiState.value.removals.any { waiting -> waiting.ids.any { it in ids } }
 
     /** Takes the song out of the queue now. The server hears of it when Undo is over. */
     private fun removeWithUndo(action: PendingDropAction) {
+        if (waitsForUndo(action.ids)) return
         val key = action.undoKey
+        _uiState.update { it.copy(removals = it.removals + action) }
         if (action.trackId.isNotBlank()) {
             // Registered first, so that Endless cannot pick the song again.
             mediaRepository.addPendingDropTrackId(action.trackId)
@@ -6481,8 +6491,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             UndoOffer(
                 key = key,
                 message = action.message,
-                group = UNDO_REMOVALS,
-                alone = true,
+                group = if (action.mode == PendingDropMode.DropDiscovery) UNDO_DROPS else UNDO_DELETIONS,
+                alone = action.mode == PendingDropMode.DropDiscovery,
                 onUndo = { undoRemoval(action) },
                 onCommit = {
                     queueCuts.forget(key)
@@ -6493,6 +6503,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun undoRemoval(action: PendingDropAction) {
+        _uiState.update { it.copy(removals = it.removals - action) }
         if (action.trackId.isNotBlank()) {
             mediaRepository.removePendingDropTrackId(action.trackId)
             queueCuts.restore(action.undoKey)
@@ -6642,6 +6653,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Opens the removal sheet at once. It offers nothing before the server has checked the song. */
     fun requestLibraryTrackRemoval(songId: String, title: String, artist: String) {
+        if (waitsForUndo(setOf(songId))) return
         val asked = SongRemovalUi(songId, title, artist)
         songGuardPreviewJob?.cancel()
         _uiState.update { it.copy(songRemoval = asked) }
@@ -6972,9 +6984,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 hiddenTriageIds.update { it - keysToRelease }
             }
         } finally {
-            if (action.trackId.isNotBlank() && !undoHost.isOpen(action.undoKey)) {
-                mediaRepository.removePendingDropTrackId(action.trackId)
-            }
+            _uiState.update { it.copy(removals = it.removals - action) }
+            if (action.trackId.isNotBlank()) mediaRepository.removePendingDropTrackId(action.trackId)
         }
     }
 
@@ -8475,12 +8486,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun playLibraryTrack(trackId: String) {
         val state = _uiState.value
         if (!state.libraryTracksSettled) return
-        val index = state.libraryTracks.indexOfFirst { it.id == trackId }
+        val tracks = state.staying(state.libraryTracks)
+        val index = tracks.indexOfFirst { it.id == trackId }
         val label = appContext.getString(R.string.android_library_cat_tracks)
-        if (index >= 0) playQueue(state.libraryTracks, startIndex = index, sourceLabel = label)
+        if (index >= 0) playQueue(tracks, startIndex = index, sourceLabel = label)
     }
 
-    private fun playLibraryTracks(tracks: List<FfiTrack>, queue: LibraryTracksQueue, cutShort: Boolean) {
+    private fun playLibraryTracks(collected: List<FfiTrack>, queue: LibraryTracksQueue, cutShort: Boolean) {
+        val tracks = _uiState.value.staying(collected)
+        if (tracks.isEmpty()) return
         if (cutShort) {
             val count = NumberFormat.getIntegerInstance().format(tracks.size)
             showNotice(appContext.resources.getQuantityString(R.plurals.library_queue_cut_short, tracks.size, count))
@@ -11279,7 +11293,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         private const val UNDO_QUEUE = "queue"
-        private const val UNDO_REMOVALS = "removals"
+        /** The next Drop sends the one before. */
+        private const val UNDO_DROPS = "drops"
+        /** Nothing shortens the five seconds of a deletion, so several can wait. */
+        private const val UNDO_DELETIONS = "deletions"
         private const val MAX_KNOWN_QUEUE_TRACKS = 4_000
         private const val CONFIRMATION_DURATION_MS = 1_800L
         private const val INFO_NOTICE_DURATION_MS = 3_000L

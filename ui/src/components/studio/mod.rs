@@ -54,4 +54,6 @@ pub use shell::{
     SidebarPlaylistItem, StudioMobileNav, StudioNavSection, StudioSidebar, StudioTopBar,
 };
 pub use shortcuts_modal::ShortcutsModal;
-pub use undo_queue::{PendingDropItem, PendingDropQueue, Removal, UNDO_REMOVALS};
+pub use undo_queue::{
+    withdraw_removals, PendingDropItem, PendingDropQueue, Removal, SongRemovals,
+};
