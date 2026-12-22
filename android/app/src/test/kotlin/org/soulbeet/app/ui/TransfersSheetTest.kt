@@ -4,7 +4,9 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.WindowManager
 import android.view.inspector.WindowInspector
+import androidx.activity.ComponentActivity
 import androidx.activity.ComponentDialog
+import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
@@ -19,7 +21,7 @@ import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.StateRestorationTester
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -99,7 +101,7 @@ internal val noTransferDetails = FfiTransferDetails(
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi")
 class TransfersSheetTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val state = mutableStateOf(AppUiState())
     private val asked = mutableListOf<String>()
@@ -994,6 +996,118 @@ class TransfersSheetTest {
         turned.emulateSavedInstanceStateRestore()
         compose.focusSheet()
         compose.onNodeWithText("Kiln Weather").assertExists()
+    }
+
+    @Test
+    fun detailsOpenNothingByThemselvesAfterThePhoneIsTurned() {
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        state.value = listing(quietAntenna, nightGarden)
+        val turned = StateRestorationTester(compose)
+        turned.setContent { Sheet() }
+        compose.focusSheet()
+        compose.onNodeWithText("Quiet Antenna").performClick()
+        compose.focusSheet()
+        turned.emulateSavedInstanceStateRestore()
+        compose.focusSheet()
+        compose.onNodeWithText("Details for Quiet Antenna").assertExists()
+
+        compose.runOnIdle { state.value = listing(nightGarden) }
+        turned.emulateSavedInstanceStateRestore()
+        compose.focusSheet()
+        compose.onNodeWithText("Details for Quiet Antenna").assertDoesNotExist()
+        compose.runOnIdle { state.value = listing(quietAntenna, nightGarden) }
+        compose.focusSheet()
+        compose.onNodeWithText("Details for Quiet Antenna").assertDoesNotExist()
+    }
+
+    /** In the same place each time, as the app does. What is saved is found by its place. */
+    private fun openInTheActivity() {
+        compose.runOnUiThread { compose.activity.setContent { Sheet() } }
+        compose.focusSheet()
+    }
+
+    /** To its side and back. The activity is made anew, as on a phone. */
+    private fun turnThePhone(check: () -> Unit) {
+        val scale = compose.activity.resources.configuration.fontScale
+        for (way in listOf("w844dp-h390dp-land", "w390dp-h844dp-port")) {
+            RuntimeEnvironment.setQualifiers("+$way")
+            compose.activityRule.scenario.recreate()
+            openInTheActivity()
+            assertEquals(scale, compose.activity.resources.configuration.fontScale)
+            check()
+        }
+    }
+
+    private fun assertTurningKeepsTheSheet() {
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        state.value = listing(nightGarden, hollowLake, copperSeason, quietAntenna, paperLanterns)
+        openInTheActivity()
+        compose.onNodeWithText("Copper Season").performScrollTo().performClick()
+        compose.onNodeWithText("Paper Lanterns").performScrollTo()
+        turnThePhone {
+            compose.onNodeWithText("Kiln Weather").assertExists()
+            compose.onNodeWithText("Paper Lanterns").performScrollTo().assertIsDisplayed()
+        }
+        compose.onNodeWithContentDescription("More options for Hollow Lake").performScrollTo().performClick()
+        compose.focusSheet()
+        compose.onNodeWithText("Details").performClick()
+        compose.focusSheet()
+        turnThePhone { compose.onNodeWithText("Details for Hollow Lake").assertExists() }
+        assertEquals(emptyList<String>(), asked.filterNot { it == "diagnose j1" })
+    }
+
+    @Test
+    fun theSheetStaysOpenWhenThePhoneIsTurned() = assertTurningKeepsTheSheet()
+
+    @Test
+    fun theSheetStaysOpenWhenThePhoneIsTurnedInLargeText() {
+        RuntimeEnvironment.setFontScale(2f)
+        assertTurningKeepsTheSheet()
+    }
+
+    /** A turned phone deletes nothing, and its red button waits as in a review that just opened. */
+    private fun assertTurningDeletesNothing() {
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        state.value = listing(nightGarden, hollowLake, copperSeason, quietAntenna, paperLanterns)
+        openInTheActivity()
+        review(DiscardStep.Review("s", files))
+        val red = compose.onNodeWithText("Delete 4 files")
+        turnThePhone {
+            compose.onNodeWithText(files.last()).assertExists()
+            compose.onNodeWithText("Keep files").assertIsFocused()
+            ShadowSystemClock.advanceBy(Duration.ofMillis(100))
+            red.performClick()
+            assertEquals(emptyList<String>(), asked)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(600))
+            red.performClick()
+            assertEquals(listOf("confirm"), asked)
+            asked.clear()
+        }
+        review(DiscardStep.Deleting(files))
+        turnThePhone {
+            compose.onNodeWithText("Keep files").assertIsNotEnabled()
+            red.assertDoesNotExist()
+        }
+        review(DiscardStep.Left(3, files.take(1)))
+        turnThePhone {
+            ShadowSystemClock.advanceBy(Duration.ofMillis(100))
+            compose.onNodeWithText("Close").performClick()
+            assertEquals(emptyList<String>(), asked)
+        }
+        ShadowSystemClock.advanceBy(Duration.ofMillis(600))
+        compose.onNodeWithText("Close").performClick()
+        compose.focusSheet()
+        compose.onNodeWithText("Night Garden").assertExists()
+        assertEquals(listOf("keep"), asked)
+    }
+
+    @Test
+    fun turningThePhoneDeletesNothing() = assertTurningDeletesNothing()
+
+    @Test
+    fun turningThePhoneDeletesNothingInLargeText() {
+        RuntimeEnvironment.setFontScale(2f)
+        assertTurningDeletesNothing()
     }
 
     /** With letters of twice their size, every word keeps to the lines of the list. */

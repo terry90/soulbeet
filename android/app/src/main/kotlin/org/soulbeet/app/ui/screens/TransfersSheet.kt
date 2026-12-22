@@ -98,11 +98,15 @@ fun TransfersSheet(
     // Kept here, as the list goes while the connection is down.
     var openAlbums by rememberSaveable { mutableStateOf(emptySet<String>()) }
 
-    // They stay, as they were last known, until they are closed.
+    // They stay, as they were last known, until they are closed. After a rotation only a download
+    // that is still listed is known, and one that comes back later opens nothing by itself.
     var detailedId by rememberSaveable { mutableStateOf<String?>(null) }
     var lastDetailed by remember { mutableStateOf<FfiTransferGroup?>(null) }
     val detailed = groups.find { it.groupId == detailedId } ?: lastDetailed?.takeIf { it.groupId == detailedId }
-    SideEffect { lastDetailed = detailed }
+    SideEffect {
+        lastDetailed = detailed
+        if (detailed == null) detailedId = null
+    }
 
     // A discarded import leaves the list with the button that opened its review.
     var reviewed by remember { mutableIntStateOf(-1) }
