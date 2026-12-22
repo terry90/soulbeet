@@ -77,7 +77,7 @@ function downloadButton(page: Page, title: string) {
   return page
     .locator('li')
     .filter({ has: page.getByText(title, { exact: true }) })
-    .getByRole('button', { name: 'Download' });
+    .getByRole('button', { name: 'Download', exact: true });
 }
 
 function trackRow(page: Page, title: string) {

@@ -84,9 +84,17 @@ fn is_lossless(group: &DownloadableGroup) -> bool {
 pub(super) fn quality(group: &DownloadableGroup) -> String {
     let labels: Vec<String> = group.items.iter().map(song_quality).collect();
     let uses = |label: &String| labels.iter().filter(|other| *other == label).count();
-    (labels.iter().rev().max_by_key(|label| uses(label)))
-        .cloned()
-        .unwrap_or_else(|| group.quality.to_uppercase())
+    let most = labels.iter().rev().max_by_key(|label| uses(label));
+    named_quality(most.unwrap_or(&group.quality))
+}
+
+/// Empty when a service could not say what its files are.
+pub fn named_quality(quality: &str) -> String {
+    let quality = quality.trim().to_uppercase();
+    match quality.as_str() {
+        "UNKNOWN" => String::new(),
+        _ => quality,
+    }
 }
 
 /// The format of a song and how good it is.

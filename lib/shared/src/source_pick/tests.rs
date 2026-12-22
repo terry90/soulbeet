@@ -746,6 +746,13 @@ fn the_quality_line_reads_the_files_facts() {
         }),
         "OPUS ~130"
     );
+    assert_eq!(
+        label(&|item| {
+            item.facts.extension = None;
+            item.quality = "unknown".into();
+        }),
+        ""
+    );
 }
 
 #[test]

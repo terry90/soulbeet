@@ -31,7 +31,7 @@ const YOUTUBE = 'YouTube Music';
 async function autoDownload(page: Page, title: string): Promise<void> {
   await performSearch(page, title, 'ALBUM');
   const card = page.locator('li').filter({ hasText: title }).first();
-  await card.getByRole('button', { name: 'Download' }).click();
+  await card.getByRole('button', { name: 'Download', exact: true }).click();
 }
 
 // A failed run must not leave the backend on.

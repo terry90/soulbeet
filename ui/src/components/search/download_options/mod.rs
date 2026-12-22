@@ -73,6 +73,8 @@ pub fn DownloadOptions(
     let mut wide = use_signal(|| false);
     let mut unavailable_open = use_signal(|| false);
     let mut details = use_signal(|| None::<RowDetails>);
+    // The song to go back to with the page, else its title.
+    let mut return_to = use_signal(|| None::<String>);
 
     let mut seen = use_hook(|| CopyValue::new(pick.answers()));
     use_effect(move || {
@@ -91,8 +93,10 @@ pub fn DownloadOptions(
     let is_other = view.other_source.is_some();
     let back = move |()| match is_other {
         true => {
-            if let Some(song) = pick.leave_other_source() {
-                focus_song(&song);
+            let song = pick.leave_other_source();
+            match song {
+                Some(song) if embedded => focus_song(&song),
+                song => return_to.set(song),
             }
         }
         false => pick.close(),
@@ -126,6 +130,10 @@ pub fn DownloadOptions(
             if !embedded || is_other {
                 Head { key: "{title}", title,
                     on_back: back,
+                    on_shown: move |()| match return_to.take() {
+                        Some(song) => focus_song(&song),
+                        None => focus_id(TITLE_ID),
+                    },
                     if has_filters && !is_wide {
                         FilterButton { pick, filters: view.filters.clone(), title }
                     }
@@ -220,7 +228,12 @@ pub fn DownloadOptions(
 
 /// `children` stand at its right end.
 #[component]
-fn Head(title: &'static str, on_back: EventHandler, children: Element) -> Element {
+fn Head(
+    title: &'static str,
+    on_back: EventHandler,
+    on_shown: EventHandler,
+    children: Element,
+) -> Element {
     let t = use_i18n();
     rsx! {
         div { class: "relative flex items-center min-h-[44px]",
@@ -235,7 +248,7 @@ fn Head(title: &'static str, on_back: EventHandler, children: Element) -> Elemen
                 id: TITLE_ID,
                 tabindex: "-1",
                 class: "min-w-0 flex-1 outline-none text-[20px] font-bold font-display leading-[1.2] tracking-[-0.015em] text-beet-text-primary [overflow-wrap:anywhere]",
-                onmounted: move |_| focus_id(TITLE_ID),
+                onmounted: move |_| on_shown.call(()),
                 "{title}"
             }
             {children}

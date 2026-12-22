@@ -100,7 +100,7 @@ test('auto-download fetches an album only Direct Connect peers have and imports 
 
   await performSearch(page, semaphoreGardens.title, 'ALBUM');
   const card = page.locator('li').filter({ hasText: semaphoreGardens.title }).first();
-  await card.getByRole('button', { name: 'Download' }).click();
+  await card.getByRole('button', { name: 'Download', exact: true }).click();
 
   await openDownloadsPanel(page);
   await revealTransferRow(page, lighthousePeer.files[0]!.path, 90_000);
@@ -167,7 +167,7 @@ test('cancelling a Direct Connect download removes its bundle and keeps the fini
 
   await performSearch(page, atticSignals.title, 'ALBUM');
   const card = page.locator('li').filter({ hasText: atticSignals.title }).first();
-  await card.getByRole('button', { name: 'Download' }).click();
+  await card.getByRole('button', { name: 'Download', exact: true }).click();
 
   await openDownloadsPanel(page);
   const stalledPath = atticPeer.files[1]!.path;

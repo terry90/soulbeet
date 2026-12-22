@@ -6,10 +6,11 @@ use shared::source_pick::{
     answer_for_song, AllQueued, Doubt, Heading, HeadingKind, LeftOut, Missing, PickCard,
     PickResult, PickView, Reason, ReasonKind, RefusalReason, SongAnswer, SourceSort,
 };
-use soulbeet_i18n::format::{format_bytes, format_duration};
+use soulbeet_i18n::format::format_bytes;
 use soulbeet_i18n::Translator;
 
 use crate::components::downloads::{problem_text, RowDetails, SourceFile};
+use crate::components::track_row::format_duration;
 use crate::failure_code_message;
 
 pub(super) fn sort_name(t: Translator, sort: SourceSort) -> &'static str {
@@ -110,8 +111,7 @@ pub(super) fn details(t: Translator, card: &PickCard) -> RowDetails {
             .map(|song| SourceFile {
                 name: song.file.clone().unwrap_or_else(|| song.title.clone()),
                 about: joined([
-                    (song.seconds.filter(|&seconds| seconds > 0))
-                        .map(|seconds| format_duration(t.0, u64::from(seconds))),
+                    (song.seconds.filter(|&seconds| seconds > 0)).map(format_duration),
                     size(t, song.bytes.unwrap_or(0)),
                 ])
                 .unwrap_or_default(),

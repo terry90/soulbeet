@@ -51,7 +51,7 @@ test('a broken config is visible and refuses downloads', async ({ context, page 
   await performSearch(page, maritime.title, 'TRACK');
   const row = page.locator('li').filter({ hasText: maritime.title }).first();
   await downloadTrackRow(row);
-  await expect(row.getByRole('button', { name: 'Download' })).toHaveAttribute('title', BROKEN);
+  await expect(row.getByRole('button', { name: 'Download', exact: true })).toHaveAttribute('title', BROKEN);
 
   // A hand-picked source: the queue request is refused and the reason shown.
   await searchTrackSources(row);

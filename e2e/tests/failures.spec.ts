@@ -37,7 +37,7 @@ test('falls back to manual source picking when no source scores high enough', as
   await performSearch(page, driftwoodCodes.title, 'ALBUM');
 
   const card = page.locator('li').filter({ hasText: driftwoodCodes.title }).first();
-  await card.getByRole('button', { name: 'Download' }).click();
+  await card.getByRole('button', { name: 'Download', exact: true }).click();
 
   await expect(page.getByText(`No confident match for ${driftwoodCodes.title}.`)).toBeVisible({
     timeout: 60_000,

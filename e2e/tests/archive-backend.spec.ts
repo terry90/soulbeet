@@ -60,7 +60,7 @@ test('auto-download fetches an album only the archive has and imports it', async
 
   await performSearch(page, wirelessOrchards.title, 'ALBUM');
   const card = page.locator('li').filter({ hasText: wirelessOrchards.title }).first();
-  await card.getByRole('button', { name: 'Download' }).click();
+  await card.getByRole('button', { name: 'Download', exact: true }).click();
 
   await openDownloadsPanel(page);
   const first = wirelessOrchardsItem.files[0]!;
@@ -86,7 +86,7 @@ test('a source picked by hand names the archive and links its page', async ({
 
   await performSearch(page, driftwoodCodes.title, 'ALBUM');
   const card = page.locator('li').filter({ hasText: driftwoodCodes.title }).first();
-  await card.getByRole('button', { name: 'Download' }).click();
+  await card.getByRole('button', { name: 'Download', exact: true }).click();
 
   // The archive's low bitrate WMA scores under the automatic pick, as the Soulseek one does.
   await expect(page.getByText(`No confident match for ${driftwoodCodes.title}.`)).toBeVisible({

@@ -20,7 +20,7 @@ mod services;
 mod view;
 
 pub use answer::{Doubt, Help, Refusal, RefusalReason, SongAnswer};
-pub use facts::{song_quality, SourceSort};
+pub use facts::{named_quality, song_quality, SourceSort};
 pub use result::{answer_for_song, Heading, HeadingKind, PickResult, Reason, ReasonKind};
 pub use services::{services_to_ask, Asked, LeftOut};
 pub use view::{
