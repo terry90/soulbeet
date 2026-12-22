@@ -584,7 +584,7 @@ pub(crate) async fn index_round(
         let navi = match navidrome.navidrome_of(&user).await {
             Err(NavidromeLookupError::NotLinked | NavidromeLookupError::NoServer) => {
                 for import in imports {
-                    end(db, ledger, runner, &user, import, Ending::Unlinked).await;
+                    end(db, ledger, runner, &user, import, Ending::Unlinked, now).await;
                 }
                 continue;
             }
@@ -733,7 +733,7 @@ async fn advance(
         let (songs, error) = listed(db, navi, &import).await;
         let (found, others) = import.split(&songs);
         if let Some(found) = found {
-            end(db, ledger, runner, user, found, Ending::Listed(songs)).await;
+            end(db, ledger, runner, user, found, Ending::Listed(songs), now).await;
         }
         import = others?;
         if let Some(e) = error {
@@ -782,16 +782,8 @@ async fn advance(
                     });
                 }
             }
-            let looked_at = Some(now);
-            end(
-                db,
-                ledger,
-                runner,
-                user,
-                import,
-                Ending::Failed(f, looked_at),
-            )
-            .await;
+            let failed = Ending::Failed(f, Some(now));
+            end(db, ledger, runner, user, import, failed, now).await;
         }
         Step::StartScan(started) => {
             return Some(ScanAsk {
@@ -827,7 +819,7 @@ async fn start_scan(
             for ask in asks {
                 if started == ScanStart::NoAccount && ask.import.asked_for() {
                     let failed = Ending::Failed(nobody_may_scan(), Some(now));
-                    end(db, ledger, runner, user, ask.import, failed).await;
+                    end(db, ledger, runner, user, ask.import, failed, now).await;
                 } else {
                     keep(ledger, runner, ask.import, ask.started);
                 }
@@ -867,7 +859,7 @@ async fn give_up_after(
         // It may have looked before Navidrome stopped answering.
         let looked_at = wait.checked.map(|_| now);
         let failed = Ending::Failed(failure.clone(), looked_at);
-        end(db, ledger, runner, user, import, failed).await;
+        end(db, ledger, runner, user, import, failed, now).await;
     } else {
         keep(ledger, runner, import, wait);
     }
@@ -901,7 +893,7 @@ enum Ending {
     Unlinked,
 }
 
-/// Ends the import's slots as `ending` says and sends the user their rows.
+/// Ends the import's slots at `now` as `ending` says and sends the user their rows.
 async fn end(
     db: &SqlitePool,
     ledger: &Ledger,
@@ -909,6 +901,7 @@ async fn end(
     user: &UserId,
     import: Import,
     ending: Ending,
+    now: i64,
 ) {
     for slot in import.slots() {
         runner.waits.insert(
@@ -937,6 +930,7 @@ async fn end(
             rows
         }
         Ending::Failed(failure, at) => {
+            ledger.note_missed(import.slots(), now);
             let missed = LibraryCheck::Missed {
                 at: import.looked(at),
             };
@@ -2235,6 +2229,34 @@ mod tests {
         assert_eq!(store::job_state(&db, "j1").await, Some(JobState::Failed));
         let missed = LibraryCheck::Missed { at: Some(2_001) };
         assert_eq!(checks(&mut rx), [AGAIN, (true, Some(missed))]);
+    }
+
+    #[tokio::test]
+    async fn a_song_missed_a_moment_ago_is_not_looked_for_so_soon_again() {
+        let library = tempfile::tempdir().unwrap();
+        let (ledger, db, mut rx, user) = asked_for_again(library.path()).await;
+        let navi = NavidromeStub::start();
+        navi.answer("/rest/getScanStatus", &[IDLE]);
+        navi.answer("/api/song", &["[]"]);
+        navi.answer("/rest/getUser", &[&user_body(false)]);
+        let navidrome = NavidromeFor(Ok(navi.client()));
+        index_round(&db, &ledger, &navidrome, &mut IndexRunner::default(), 2_001).await;
+        ledger.settled().await;
+        checks(&mut rx);
+        let ask = |now| {
+            let look = LibraryLook {
+                job_id: "j1".into(),
+                item: "01.mp3".into(),
+            };
+            look_again(&ledger, &user, vec![look], now)
+        };
+        let missed = Some(LibraryCheck::Missed { at: Some(2_001) });
+        let answer = ask(2_001 + 5).await.unwrap();
+        assert_eq!(answer.rows[0].library_check, missed);
+        assert_eq!(store::job_state(&db, "j1").await, Some(JobState::Failed));
+        assert!(checks(&mut rx).is_empty());
+        ask(2_001 + 6).await.unwrap();
+        assert_eq!(store::job_state(&db, "j1").await, Some(JobState::Indexing));
     }
 
     #[tokio::test]

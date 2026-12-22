@@ -740,6 +740,14 @@ pub enum Transitioned {
     NoOptions,
 }
 
+/// How long a song is left alone after a look at Navidrome that did not find it.
+const LOOK_PAUSE_SECS: i64 = 5;
+
+/// Whether LOOK_PAUSE_SECS are not over at `now`, both cut to whole seconds.
+fn is_just_missed(at: i64, now: i64) -> bool {
+    (0..=LOOK_PAUSE_SECS).contains(&(now - at))
+}
+
 /// What `look_again` did.
 #[derive(Debug, Default)]
 pub struct LookedAgain {
@@ -804,6 +812,8 @@ pub struct Ledger {
     /// The jobs whose failure the database kept refusing, or that their runner could not read
     /// (`strand`), in memory only.
     stranded: Arc<Mutex<HashSet<String>>>,
+    /// When the wait for Navidrome failed of the songs it failed for a moment ago.
+    missed: Arc<Mutex<HashMap<JobSlot, i64>>>,
     /// No writer reads `writes`: requests are answered at once, events wait for `Recorded`.
     #[cfg(test)]
     recording: bool,
@@ -822,6 +832,7 @@ impl Ledger {
             live: live.clone(),
             db: None,
             stranded: Arc::default(),
+            missed: Arc::default(),
             #[cfg(test)]
             recording: false,
         };
@@ -1022,8 +1033,17 @@ impl Ledger {
         Ok(changed)
     }
 
-    /// The songs of `looks` as they stand. One of `user`'s whose wait for Navidrome failed waits
-    /// again from `now`; nothing else changes, so asking twice is asking once.
+    /// Notes that the wait of `slots` for Navidrome failed at `now`, so that `look_again` leaves
+    /// them alone for a moment.
+    pub fn note_missed(&self, slots: Vec<JobSlot>, now: i64) {
+        let mut missed = (self.missed.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        missed.retain(|_, at| is_just_missed(*at, now));
+        missed.extend(slots.into_iter().map(|slot| (slot, now)));
+    }
+
+    /// The songs of `looks` as they stand. One of `user`'s whose wait for Navidrome failed more
+    /// than LOOK_PAUSE_SECS ago waits again from `now`; nothing else changes, so asking twice is
+    /// asking once.
     pub async fn look_again(
         &self,
         user: &UserId,
@@ -1031,9 +1051,16 @@ impl Ledger {
         now: i64,
     ) -> Result<LookedAgain, LedgerError> {
         let user = user.clone();
+        let just_missed = (self.missed.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(_, at)| is_just_missed(**at, now))
+            .map(|(slot, _)| slot.clone())
+            .collect();
         self.write(|reply| Write::LookAgain {
             user,
             looks,
+            just_missed,
             now,
             reply,
         })

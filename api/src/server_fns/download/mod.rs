@@ -9,7 +9,7 @@ use shared::download::{
 #[cfg(feature = "server")]
 use dioxus::logger::tracing::{info, warn};
 #[cfg(feature = "server")]
-use shared::download::DownloadProgress;
+use shared::download::{DownloadProgress, MAX_LIBRARY_LOOKS};
 #[cfg(feature = "server")]
 use tokio::sync::broadcast;
 
@@ -17,7 +17,8 @@ use tokio::sync::broadcast;
 use crate::{
     base_url::{BaseUrl, BaseUrlError},
     server_fns::{
-        failure_error, forbidden_error, import_refusal_error, refusal_error, server_error,
+        bad_request_error, failure_error, forbidden_error, import_refusal_error, refusal_error,
+        server_error,
     },
     AuthSession,
 };
@@ -440,10 +441,24 @@ pub async fn retry_import(item: String, choice: ImportChoice) -> Result<(), Serv
 /// is searched, downloaded or imported, and no file changes.
 #[post("/api/downloads/check-library", auth: AuthSession)]
 pub async fn check_library(looks: Vec<LibraryLook>) -> Result<LibraryLookAnswer, ServerFnError> {
+    let looks = each_song_once(looks)?;
     let now = chrono::Utc::now().timestamp();
     crate::core::index::look_again(&crate::ledger::LEDGER, &auth.0.id(), looks, now)
         .await
         .map_err(server_error)
+}
+
+/// The one ledger writer goes through `looks` song by song while everybody else waits.
+#[cfg(feature = "server")]
+fn each_song_once(mut looks: Vec<LibraryLook>) -> Result<Vec<LibraryLook>, ServerFnError> {
+    let mut seen = std::collections::HashSet::new();
+    looks.retain(|look| seen.insert(look.clone()));
+    match looks.len() {
+        0..=MAX_LIBRARY_LOOKS => Ok(looks),
+        songs => Err(bad_request_error(format!(
+            "{songs} songs in one request, {MAX_LIBRARY_LOOKS} are the most"
+        ))),
+    }
 }
 
 /// The matches a skipped row can be imported with.
@@ -498,6 +513,25 @@ pub async fn forget_import_retries(items: Vec<String>) -> Result<(), ServerFnErr
 #[cfg(all(test, feature = "server"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_to_look_again_has_every_song_once_and_an_end() {
+        let songs = |count: usize| -> Vec<LibraryLook> {
+            (0..count)
+                .map(|song| LibraryLook {
+                    job_id: "j1".into(),
+                    item: format!("{song}.flac"),
+                })
+                .collect()
+        };
+        let most = songs(MAX_LIBRARY_LOOKS);
+        let twice = [most.clone(), most.clone()].concat();
+        assert_eq!(each_song_once(twice).unwrap(), most);
+        assert!(matches!(
+            each_song_once(songs(MAX_LIBRARY_LOOKS + 1)),
+            Err(ServerFnError::ServerError { code: 400, .. })
+        ));
+    }
 
     #[test]
     fn a_socket_opens_with_the_build_then_the_unfinished_rows_as_its_client_asked() {

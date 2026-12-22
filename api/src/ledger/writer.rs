@@ -65,6 +65,8 @@ pub(super) enum Write {
     LookAgain {
         user: UserId,
         looks: Vec<LibraryLook>,
+        /// The songs that are not looked for so soon again.
+        just_missed: HashSet<JobSlot>,
         now: i64,
         reply: Reply<LookedAgain>,
     },
@@ -398,10 +400,11 @@ impl Writer {
             Write::LookAgain {
                 user,
                 looks,
+                just_missed,
                 now,
                 reply,
             } => {
-                let looked = self.look_again(&user, &looks, now).await;
+                let looked = self.look_again(&user, &looks, &just_missed, now).await;
                 self.finish(reply, "wait for Navidrome again", looked)
             }
             Write::RecordSearch { search, reply } => {
@@ -1662,6 +1665,7 @@ impl Writer {
         &mut self,
         user: &UserId,
         looks: &[LibraryLook],
+        just_missed: &HashSet<JobSlot>,
         now: i64,
     ) -> Result<LookedAgain, LedgerError> {
         let mut tx = begin(&self.db).await?;
@@ -1695,7 +1699,8 @@ impl Writer {
                 looked.answer.gone.push(look.item.clone());
                 continue;
             };
-            if state != JobState::Failed.as_str() || !row.is_missed() {
+            if state != JobState::Failed.as_str() || !row.is_missed() || just_missed.contains(&slot)
+            {
                 looked.answer.rows.push(row);
                 continue;
             }

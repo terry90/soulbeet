@@ -790,8 +790,11 @@ pub fn undo_import(
     }
 }
 
+/// How many songs a server looks for in the library again for one request.
+pub const MAX_LIBRARY_LOOKS: usize = 500;
+
 /// One song to look for in the library again.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct LibraryLook {
     pub job_id: String,
     pub item: String,
@@ -804,6 +807,14 @@ pub struct LibraryLookAnswer {
     pub rows: Vec<DownloadProgress>,
     /// The items it knows nothing of any more.
     pub gone: Vec<String>,
+}
+
+impl LibraryLookAnswer {
+    /// Adds the answer to another part of the same looks.
+    pub fn join(&mut self, part: Self) {
+        self.rows.extend(part.rows);
+        self.gone.extend(part.gone);
+    }
 }
 
 /// Notes that the songs of `items` which the server can look for again are asked for, and returns
