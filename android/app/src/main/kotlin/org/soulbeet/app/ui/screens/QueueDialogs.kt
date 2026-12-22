@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -58,13 +57,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import org.soulbeet.app.R
 import org.soulbeet.app.SaveQueueUi
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ChangingWords
+import org.soulbeet.app.ui.components.TextFieldDialogProperties
+import org.soulbeet.app.ui.components.requestFocusIfPresent
+import org.soulbeet.app.ui.components.textFieldDialogWidth
 
 /** Both dialogs start and end their words here. */
 private val DialogMargin = 20.dp
@@ -79,14 +80,12 @@ private val IconInset = 3.dp
 private fun QueueDialog(onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     Dialog(
         onDismissRequest = onClose,
-        // With the platform's width Android measures a dialog twice, and a text field then asks for
-        // another layout in every frame.
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = TextFieldDialogProperties,
     ) {
         Surface(
             color = LocalSoulbeetColors.current.surfaceHigh,
             shape = SoulbeetShapes.lg,
-            modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 400.dp).fillMaxWidth(),
+            modifier = Modifier.textFieldDialogWidth().fillMaxWidth(),
         ) {
             Column(content = content)
         }
@@ -213,6 +212,7 @@ internal fun SaveQueueDialog(dialog: SaveQueueUi, onSave: (name: String) -> Unit
     val proposed = stringResource(R.string.playlists_queue_playlist_default)
     var name by rememberSaveable { mutableStateOf(proposed) }
     val field = remember { FocusRequester() }
+    var hadFocus by rememberSaveable { mutableStateOf(false) }
     val ready = dialog.blocked == null && name.isNotBlank()
     val save = { if (ready && !dialog.saving) onSave(name) }
     val close = { if (!dialog.saving) onClose() }
@@ -253,7 +253,8 @@ internal fun SaveQueueDialog(dialog: SaveQueueUi, onSave: (name: String) -> Unit
                     .focusRequester(field)
                     .semantics { contentDescription = label },
             )
-            LaunchedEffect(Unit) { field.requestFocus() }
+            // Not again after the phone was turned.
+            LaunchedEffect(Unit) { if (!hadFocus) hadFocus = field.requestFocusIfPresent() }
             Text(
                 text = (dialog.error ?: dialog.blocked)?.let { stringResource(it) }.orEmpty(),
                 style = type.bodySm,

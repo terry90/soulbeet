@@ -77,6 +77,7 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.TrackArtwork
+import org.soulbeet.app.ui.components.reachesOver
 import org.soulbeet.media.ENDLESS_FEEL_ADVENTUROUS
 import org.soulbeet.media.ENDLESS_FEEL_BALANCED
 import org.soulbeet.media.ENDLESS_FEEL_TIGHT

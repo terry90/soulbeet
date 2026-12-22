@@ -71,6 +71,7 @@ import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.ListMessage
 import org.soulbeet.app.ui.components.UndoNoticeBar
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 
 /** An index is the place in the queue itself. [onMove] alone counts in the order the songs play. */
 class QueueActions(
@@ -247,7 +248,7 @@ private class QueueFocus {
         onRemove = before.onRemove
         key = before.find(sections)
         withFrameNanos {}
-        runCatching { (if (key == null) edit else requester).requestFocus() }
+        (if (key == null) edit else requester).requestFocusIfPresent()
     }
 
     fun onRow(row: QueueRow) = if (key == row.key && !onRemove) Modifier.focusRequester(requester) else Modifier

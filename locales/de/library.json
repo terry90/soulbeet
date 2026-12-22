@@ -21,7 +21,6 @@
   "modal.saving": "Speichern...",
   "modal.loading": "Wird geladen...",
   "modal.loading_more": "Weitere werden geladen...",
-  "modal.updating": "Wird aktualisiert...",
   "modal.deleting": "Wird gelöscht...",
   "modal.removing": "Wird entfernt...",
   "modal.retrying": "Erneuter Versuch...",
@@ -153,6 +152,7 @@
   "guard.checking_file_body": "Dateistatus und Playlists werden geprüft...",
   "guard.checking_album": "Albumdateien werden geprüft...",
   "guard.checking_album_body": "Titel auf der Festplatte und in Playlists werden geprüft...",
+  "guard.check_failed": "Das Album konnte nicht geprüft werden. Es wurde nichts gelöscht.",
   "guard.inspecting_protection": "Haushaltsschutz wird geprüft...",
   "guard.verifying_protection": "Haushaltsschutz wird überprüft...",
   "track_row.ambiguous_match": "Bester Treffer war mehrdeutig: Quelle wählen",
@@ -344,12 +344,12 @@
   "share.sharing": "Wird geteilt...",
   "share.share_btn": "Teilen",
   "share.share_with_n": {
-    "one": "Mit {count} Benutzer teilen",
-    "other": "Mit {count} Benutzern teilen"
+    "one": "Teilen ({count})",
+    "other": "Teilen ({count})"
   },
   "share.shared_pill": "{count} geteilt",
-  "share.checking_recipients": "Mediathek und Empfänger werden geprüft...",
   "share.loading_recipients": "Empfänger werden geladen...",
+  "share.recipients_failed": "Empfänger konnten nicht geladen werden",
   "share.cannot_share_album": "Dieses Album kann nicht geteilt werden",
   "share.cannot_share_track": "Dieser Titel kann nicht geteilt werden",
   "share.not_eligible": "Dieses Element kann nicht aus deiner persönlichen Mediathek geteilt werden.",
@@ -396,6 +396,7 @@
   "share.capture_looking_up": "Geteilter Link wird geprüft...",
   "share.capture_error_title": "Link konnte nicht geöffnet werden",
   "share.capture_search_soulbeet": "In Soulbeet suchen",
+  "share.capture_edit_link": "Link ändern",
   "share.capture_cover_alt": "Cover von {title}",
   "share.capture_in_library": "In deiner Mediathek",
   "share.capture_not_in_library": "Nicht in der Mediathek",
@@ -410,21 +411,6 @@
   "share.capture_added_up_next": "„{title}“ zu Als Nächstes hinzugefügt",
   "share.capture_preparing_track": "Titel wird vorbereitet...",
   "share.capture_add_library": "Zur Mediathek hinzufügen",
-  "share.capture_album": "Album",
-  "share.capture_counts": "{owned} bereits in Mediathek · {missing} zum Laden",
-  "share.capture_playlist_name": "Playlist-Name",
-  "share.capture_playlist_placeholder": "Meine importierte Playlist",
-  "share.capture_owned_badge": "Vorhanden",
-  "share.capture_queue_badge": "Warteschlange",
-  "share.capture_more_tracks": {
-    "one": "+ {count} weiterer Titel",
-    "other": "+ {count} weitere Titel"
-  },
-  "share.capture_enter_name": "Gib einen Namen für diese Playlist ein.",
-  "share.capture_no_tracks": "Dieser Link enthielt keine importierbaren Titel.",
-  "share.capture_created_toast": "Playlist „{name}“ erstellt ({in_lib} in Mediathek, {queued} werden geladen)",
-  "share.capture_importing_btn": "Playlist wird importiert...",
-  "share.capture_import_btn": "Als Playlist importieren",
   "share.opening": "Geteilte Musik wird geöffnet...",
   "share.your_household": "deinem Haushalt",
   "share.list_pair": "{a} und {b}",
@@ -478,48 +464,98 @@
   "share.open_album": "Album öffnen",
   "playlists.enter_name": "Gib einen Namen für die Playlist ein.",
   "playlists.please_enter_name": "Bitte gib einen Playlist-Namen ein.",
-  "playlists.folder_load_err": "Mediathek-Ordner konnte nicht geladen werden: {err}",
-  "playlists.folder_missing_import": "Lege deinen Musikordner in den Einstellungen fest, bevor du Playlists importierst.",
   "playlists.select_one_track": "Wähle mindestens einen Titel zum Importieren aus.",
   "playlists.import_title": "Playlist importieren",
   "playlists.import_subtitle_url": "Link einfügen, um eine Playlist in deine Mediathek zu holen",
-  "playlists.import_subtitle_preview": {
-    "one": "{platform} · {count} Titel gefunden",
-    "other": "{platform} · {count} Titel gefunden"
-  },
-  "playlists.import_started": "Playlist-Import gestartet",
   "playlists.checking_library": "Mediathek wird geprüft...",
   "playlists.preview_btn": "Vorschau",
   "playlists.importing": "Importiere...",
-  "playlists.import_n_btn": "Playlist importieren ({count})",
   "playlists.view_activity": "Aktivität anzeigen",
-  "playlists.steps_aria": "Schritte für den Playlist-Import",
-  "playlists.step_1": "1. Playlist-Link",
-  "playlists.step_2": "2. Titel prüfen",
+  "playlists.review_songs": {
+    "one": "{count} Titel",
+    "other": "{count} Titel"
+  },
+  "playlists.review_first_songs": {
+    "one": "Nur der erste Titel",
+    "other": "Nur die ersten {count} Titel"
+  },
+  "playlists.review_selected": {
+    "one": "{count} ausgewählt",
+    "other": "{count} ausgewählt"
+  },
+  "playlists.review_clear": "Auswahl aufheben",
+  "playlists.review_select_all": "Alle auswählen",
+  "playlists.review_state_library": "In Mediathek",
+  "playlists.review_state_download": "Wird geladen",
+  "playlists.review_state_match": "Version prüfen",
+  "playlists.review_state_unchecked": "Nicht geprüft",
+  "playlists.review_match_note": "Am ähnlichsten in der Mediathek: {label}. Der Import lädt vielleicht eine andere Version.",
+  "playlists.review_total_library": "{count} in Mediathek",
+  "playlists.review_total_download": "{count} zum Laden",
+  "playlists.review_total_possible": {
+    "one": "{count} mögliche Übereinstimmung",
+    "other": "{count} mögliche Übereinstimmungen"
+  },
+  "playlists.review_total_unchecked": "{count} nicht geprüft",
+  "playlists.review_import": {
+    "one": "{count} Titel importieren",
+    "other": "{count} Titel importieren"
+  },
+  "playlists.review_import_none": "Titel importieren",
+  "playlists.review_name_taken": "Du hast schon eine Playlist mit diesem Namen. Wähle einen anderen Namen.",
+  "playlists.review_offline": "„Nur offline“ ist an. Schalte es zum Importieren aus.",
+  "playlists.review_library_away": "Soulbeet konnte deine Mediathek nicht prüfen.",
+  "playlists.review_check_again": "Erneut prüfen",
+  "playlists.review_no_answer": "Keine Antwort vom Server. Der Import läuft vielleicht schon. Erneut prüfen importiert nie doppelt.",
+  "playlists.review_failed": "Der Import konnte nicht starten. Versuche es erneut.",
+  "playlists.review_started": {
+    "one": "{started} von {count} Titel hinzugefügt oder eingereiht",
+    "other": "{started} von {count} Titeln hinzugefügt oder eingereiht"
+  },
+  "playlists.review_none_started": "Kein Titel konnte starten",
+  "playlists.review_fact_library": "{count} in deiner Mediathek",
+  "playlists.review_fact_queued": "{count} eingereiht",
+  "playlists.review_fact_running": "{count} im Download",
+  "playlists.review_refused": {
+    "one": "{count} Titel konnte nicht starten",
+    "other": "{count} Titel konnten nicht starten"
+  },
+  "playlists.review_refused_hint": {
+    "one": "Prüfe den Titel, bevor du es erneut versuchst.",
+    "other": "Prüfe die Titel, bevor du es erneut versuchst."
+  },
+  "playlists.review_others_continue": "Die anderen laufen weiter.",
+  "playlists.review_open_refused": {
+    "one": "Titel prüfen",
+    "other": "Titel prüfen"
+  },
+  "playlists.review_reason_limit": "Du hast zu viele offene Downloads. Versuche es erneut, wenn einige fertig sind.",
+  "playlists.review_reason_library": "Deine Mediathek hat für diesen Titel nicht geantwortet.",
+  "playlists.review_reason_other": "Soulbeet konnte diesen Titel nicht starten.",
+  "playlists.review_retry": {
+    "one": "{count} Titel erneut laden",
+    "other": "{count} Titel erneut laden"
+  },
+  "playlists.review_retry_none": "Titel erneut laden",
+  "playlists.review_retrying": "Neuer Versuch...",
+  "playlists.review_retry_note": "Jeder Titel behält seinen Platz in der Playlist.",
+  "playlists.review_retry_gone": "Dieser Import ist nicht mehr gespeichert. Suche die Titel, um sie hinzuzufügen.",
+  "playlists.review_retry_failed": "Das hat nicht geklappt. Versuche es erneut.",
+  "playlists.review_link_unusable": "Dieser Link lässt sich nicht öffnen. Prüfe, ob er vollständig und öffentlich ist.",
+  "playlists.review_link_away": "Der Musikdienst antwortet nicht. Versuche es gleich noch einmal.",
+  "playlists.review_toast_refused": {
+    "one": "„{name}“ importiert. {count} Titel konnte nicht starten.",
+    "other": "„{name}“ importiert. {count} Titel konnten nicht starten."
+  },
+  "playlists.review_toast_failed": "„{name}“ konnte nicht importiert werden. Versuche es erneut.",
+  "playlists.review_toast_unknown": "Keine Antwort zu „{name}“. Sieh in deinen Playlists nach, bevor du sie erneut importierst.",
   "playlists.url_label": "Playlist-URL",
   "playlists.url_placeholder": "Playlist-Link von Spotify, YouTube Music, Deezer oder ListenBrainz einfügen",
   "playlists.public_only_hint": "Nur öffentliche Playlists. Vorhandene Titel werden sofort hinzugefügt und fehlende automatisch eingereiht.",
   "playlists.name_label": "Playlist-Name",
   "playlists.name_placeholder": "Meine Playlist",
   "playlists.folder_missing_banner": "Wähle vor dem Import unter Einstellungen > Meine Mediathek einen Musikordner aus.",
-  "playlists.already_in_lib_count": "{count} bereits in Mediathek",
-  "playlists.to_download_count": "{count} zum Laden",
-  "playlists.fuzzy_included": {
-    "one": "{count} ungefähre Übereinstimmung im Download",
-    "other": "{count} ungefähre Übereinstimmungen im Download"
-  },
-  "playlists.selected_of_total": "{selected} von {total} ausgewählt",
-  "playlists.badge_in_library": "In Mediathek",
-  "playlists.badge_fuzzy": "Ungefähr",
   "playlists.badge_download": "Download",
-  "playlists.closest_in_lib": "Ähnlichster in Mediathek: {label}",
-  "playlists.created_syncing": "Erstellt, Titel werden in Reihenfolge synchronisiert.",
-  "playlists.added_from_lib": "{count} aus Mediathek hinzugefügt",
-  "playlists.queued_download": "{count} zum Download eingereiht",
-  "playlists.already_downloading": "{count} bereits im Download",
-  "playlists.could_not_queue": "{count} konnten nicht eingereiht werden",
-  "playlists.refused_hint": "Einige Titel konnten nicht eingereiht werden (z. B. weil das Download-Limit erreicht wurde). Warte, bis aktive Aufträge fertig sind, und versuche es erneut.",
-  "playlists.follow_activity_hint": "Fehlende Titel erscheinen automatisch in deiner Playlist, sobald jeder Download fertig ist. Verfolge den Fortschritt unter Aktivität.",
   "playlists.edit_title": "Playlist bearbeiten",
   "playlists.save_as_title": "Als Playlist speichern",
   "playlists.new_title": "Neue Playlist",
@@ -584,7 +620,7 @@
   "care.backfill_desc": "Ergänze fehlende Albumcover und Liedtexte sanft im Hintergrund ohne Dateien zu verschieben.",
   "care.previewing": "Vorschau...",
   "care.preview_changes": "Änderungen prüfen",
-  "care.starting": "Startet...",
+  "care.starting": "Startet…",
   "care.fill_missing_btn": "Fehlende Cover & Texte laden",
   "care.choose_art_or_lyrics": "Wähle Cover, synchronisierte Liedtexte oder beides.",
   "care.started_backfill_toast": "Ergänzung fehlender Cover und Liedtexte gestartet.",
@@ -817,9 +853,9 @@
   "dashboard.deletion_loading": "Löschverlauf wird geladen...",
   "dashboard.deletion_error": "Löschverlauf konnte nicht geladen werden",
   "dashboard.deletion_empty": "Noch kein Löschverlauf",
+  "dashboard.deletion_offline_hint": "Schalte diesen Modus aus, um den Löschverlauf von deinem Server zu laden.",
   "downloads.pick_source": "Quelle wählen",
   "downloads.none_active": "Keine aktiven Transfers",
-  "downloads.active_transfers": "Aktive Transfers",
   "downloads.close_aria": "Downloads schließen",
   "downloads.loading_active": "Aktive Transfers werden geladen...",
   "downloads.empty_drawer_hint": "Gestartete Downloads erscheinen hier mit Live-Fortschritt.",
@@ -832,6 +868,7 @@
   "downloads.needs_match_hint": "Wähle die richtige Veröffentlichung, um diese Titel zu deiner Mediathek hinzuzufügen.",
   "downloads.choose_match": "Treffer wählen",
   "downloads.finding_matches": "Treffer werden gesucht…",
+  "downloads.importing": "Wird importiert…",
   "downloads.hide_matches": "Treffer ausblenden",
   "downloads.try_again": "Erneut versuchen",
   "downloads.match_again": "Abgleich wiederholen",
@@ -854,11 +891,13 @@
   "downloads.problem_not_listed": "Gespeichert, aber deine Mediathek zeigt es noch nicht",
   "downloads.problem_added_with_problem": "Zur Mediathek hinzugefügt, aber nicht alles hat geklappt",
   "downloads.problem_already_owned": "Bereits in deiner Mediathek",
+  "downloads.problem_not_found": "Keine Quelle hat diesen Titel",
   "downloads.refused_moved_on": "Dieser Download ist vielleicht schon fertig oder wurde auf einem anderen Gerät erledigt.",
   "downloads.refused_files_gone": "Die heruntergeladenen Dateien fehlen oder wurden geändert. Lade die Musik erneut herunter.",
   "downloads.refused_match": "Diese Veröffentlichung passt nicht. Wähle einen anderen Treffer.",
   "downloads.refused_link": "Dieser Link passt nicht. Ein Titel braucht eine MusicBrainz-Aufnahme, ein Album eine Veröffentlichung.",
   "downloads.refused_input": "Prüfe deine Eingabe und versuche es erneut.",
+  "downloads.refused_source_gone": "Diese Quelle ist nicht mehr verfügbar. Suche erneut.",
   "downloads.label_result": "Ergebnis",
   "downloads.label_size": "Größe",
   "downloads.label_speed": "Geschwindigkeit",
@@ -1012,20 +1051,6 @@
   "downloads.picker_title_req": "Titel (erforderlich)",
   "downloads.picker_album_opt": "Album (optional)",
   "search.sources_btn": "Quellen suchen",
-  "search.direct_escape_toggle": "Nicht gefunden? Quellen direkt durchsuchen",
-  "search.direct_escape_heading": "Download-Quellen direkt durchsuchen",
-  "search.direct_artist_aria": "Künstler für Direktsuche",
-  "search.track_title_placeholder": "Titelname",
-  "search.direct_title_aria": "Titel für Direktsuche",
-  "search.showing_releases": {
-    "one": "Zeige {count} Veröffentlichung.",
-    "other": "Zeige {count} Veröffentlichungen."
-  },
-  "search.left_out_albums": " Füge einen Titel hinzu, um übrige Alben und EPs zu suchen.",
-  "search.left_out_singles": " Für übrige Singles suche deren Songs als Titel.",
-  "search.show_albums_by_aria": "Alben von {artist} anzeigen",
-  "search.albums_by": "Alben von {artist}",
-  "search.other_artists_as": "Weitere Künstler namens {name}:",
   "search.other_artists_named": "Weitere Künstler namens {name}",
   "search.other_matching_artists": "Weitere passende Künstler",
   "search.download_aria": "Herunterladen",
@@ -1040,30 +1065,105 @@
     "one": "{found}/{count} Titel",
     "other": "{found}/{count} Titel"
   },
-  "search.coverage_incomplete": {
-    "one": "{found}/{count} Titel · Unvollständig",
-    "other": "{found}/{count} Titel · Unvollständig"
-  },
   "search.best_match": "Bester Treffer",
   "search.free_slot": "Freier Slot",
   "search.queue_pos": "Warteschlange: {pos}",
   "search.source_page": "Quellseite",
   "search.lossy_from": "Verlustbehaftet, von {name}",
-  "search.all_results_n": "Alle Ergebnisse ({count})",
-  "search.all_sources_n": "Alle Quellen ({count})",
   "search.download_options": "Download-Optionen",
+  "search.filters": "Filter",
+  "search.filters_active": "Filter, {n} aktiv",
+  "search.sources_unavailable": {
+    "one": "{names} ist nicht erreichbar",
+    "other": "{names} sind nicht erreichbar"
+  },
+  "search.source_no_answer": "Keine Antwort",
+  "search.state_not_shared": "Nicht mehr geteilt",
+  "search.state_busy": "Ausgelastet",
+  "search.state_not_sent": "Nicht gesendet",
+  "search.state_not_confirmed": "Nicht bestätigt",
+  "search.state_already_downloading": "Lädt bereits",
+  "search.choose_other_source": "Andere Quelle wählen",
+  "search.retry_n": "Erneut senden ({n})",
+  "search.result_needs_source": {
+    "one": "{queued} eingereiht, {count} braucht eine Quelle",
+    "other": "{queued} eingereiht, {count} brauchen eine Quelle"
+  },
+  "search.result_only_needs_source": {
+    "one": "{count} braucht eine Quelle",
+    "other": "{count} brauchen eine Quelle"
+  },
+  "search.result_not_sent": {
+    "one": "{queued} eingereiht, {count} nicht gesendet",
+    "other": "{queued} eingereiht, {count} nicht gesendet"
+  },
+  "search.result_only_not_sent": {
+    "one": "{count} nicht gesendet",
+    "other": "{count} nicht gesendet"
+  },
+  "search.result_not_confirmed": {
+    "one": "{queued} eingereiht, {count} nicht bestätigt",
+    "other": "{queued} eingereiht, {count} nicht bestätigt"
+  },
+  "search.result_only_not_confirmed": {
+    "one": "{count} nicht bestätigt",
+    "other": "{count} nicht bestätigt"
+  },
+  "search.result_nothing_queued": "Nichts wurde eingereiht",
+  "search.reason_not_shared": "{title} wird nicht mehr geteilt.",
+  "search.reason_not_shared_n": {
+    "one": "{count} Titel wird nicht mehr geteilt.",
+    "other": "Diese {count} Titel werden nicht mehr geteilt."
+  },
+  "search.reason_busy": "Die Quelle von {title} ist ausgelastet.",
+  "search.reason_busy_n": {
+    "one": "Die Quelle von {count} Titel ist ausgelastet.",
+    "other": "Die Quelle dieser {count} Titel ist ausgelastet."
+  },
+  "search.reason_wait_seconds": {
+    "one": "Versuche es in {count} Sekunde erneut.",
+    "other": "Versuche es in {count} Sekunden erneut."
+  },
+  "search.reason_wait_minutes": {
+    "one": "Versuche es in {count} Minute erneut.",
+    "other": "Versuche es in {count} Minuten erneut."
+  },
+  "search.reason_on_its_way": "{title} ist vielleicht schon unterwegs. Sieh bei den Transfers nach, bevor du den Titel erneut sendest.",
+  "search.reason_on_its_way_n": {
+    "one": "{count} Titel ist vielleicht schon unterwegs. Sieh bei den Transfers nach, bevor du ihn erneut sendest.",
+    "other": "Diese {count} Titel sind vielleicht schon unterwegs. Sieh bei den Transfers nach, bevor du sie erneut sendest."
+  },
+  "search.reason_not_in_transfers": "{title} ist nicht bei den Transfers. Du kannst den Titel erneut senden.",
+  "search.reason_not_in_transfers_n": {
+    "one": "{count} Titel ist nicht bei den Transfers. Du kannst ihn erneut senden.",
+    "other": "Diese {count} Titel sind nicht bei den Transfers. Du kannst sie erneut senden."
+  },
+  "search.reason_other": "{title}: {message}.",
+  "search.reason_other_n": {
+    "one": "{count} Titel: {message}.",
+    "other": "{count} Titel: {message}."
+  },
+  "search.for_song": "Für {title}",
+  "search.for_songs": {
+    "one": "Für {count} Titel",
+    "other": "Für {count} Titel"
+  },
+  "search.no_other_source_song": "Keine andere Quelle hat diesen Titel",
+  "search.no_other_source_songs": "Keine andere Quelle hat diese Titel",
+  "search.others_queued": {
+    "one": "Der andere Titel ist eingereiht.",
+    "other": "Die anderen {count} Titel sind eingereiht."
+  },
   "search.sort_sources_aria": "Quellen sortieren",
   "search.sort_label": "Sortieren",
   "search.no_folder_download": "Wähle vor dem Download unter Einstellungen > Meine Mediathek einen Musikordner aus.",
-  "search.searching_sources": "Durchsuche aktive Quellen... Ergebnisse erscheinen, sobald jede Quelle antwortet.",
+  "search.searching_sources": "Quellen werden durchsucht…",
   "search.no_results_found": "Keine Ergebnisse gefunden",
   "search.n_sources": {
     "one": "{count} Quelle",
     "other": "{count} Quellen"
   },
-  "search.start_download": "Download starten",
   "search.download_n": "Herunterladen ({count})",
-  "search.no_tracks_album": "Keine Titel für dieses Album gefunden.",
   "search.no_direct_source": "Keine aktive Download-Quelle unterstützt die Direktsuche.",
   "search.lossy_hidden_note": "Die unter Einstellungen > Meine Mediathek gewählte Downloadqualität blendet Quellen aus, die nur Standardqualität anbieten.",
   "search.already_downloading": {
@@ -1078,42 +1178,7 @@
     "one": "„{title}“ ({count} Titel) zum Download eingereiht",
     "other": "„{title}“ ({count} Titel) zum Download eingereiht"
   },
-  "search.queued_partial_fail": {
-    "one": "{count} Titel eingereiht, aber fehlgeschlagen bei {failures}",
-    "other": "{count} Titel eingereiht, aber fehlgeschlagen bei {failures}"
-  },
-  "search.running_partial_fail": {
-    "one": "{count} Titel lädt bereits, aber fehlgeschlagen bei {failures}",
-    "other": "{count} Titel laden bereits, aber fehlgeschlagen bei {failures}"
-  },
-  "search.no_tracks_queued": "Keine Titel wurden zum Download eingereiht",
-  "search.transfer_in_flight": "Transfer läuft bereits im Download-Backend",
-  "search.enqueue_failed": "Download-Einreihung fehlgeschlagen",
-  "search.backend_unanswered": {
-    "one": "Backend bestätigte das Einreihen für {count} Titel nicht",
-    "other": "Backend bestätigte das Einreihen für {count} Titel nicht"
-  },
-  "search.msg_n_tracks": {
-    "one": "{msg} ({count} Titel)",
-    "other": "{msg} ({count} Titel)"
-  },
-  "search.no_releases_mb": "Keine Alben, EPs oder Singles von {artist} auf MusicBrainz.",
-  "search.no_artist_mb": "Kein Künstler namens „{name}“ auf MusicBrainz.",
-  "search.no_signals": "Keine Treffer gefunden.",
-  "search.results_heading": "Suchergebnisse",
-  "search.bar_albums_placeholder": "Alben suchen",
-  "search.bar_tracks_placeholder": "Titel suchen",
-  "search.bar_album_opt": "Albumtitel (optional)",
-  "search.bar_track_opt": "Titelname (optional)",
   "search.bar_aria": "Musik suchen",
-  "search.bar_searching": "Suche läuft",
-  "search.bar_by": "von",
-  "search.bar_artist_name": "Künstlername",
-  "search.bar_remove_artist": "Künstlerfilter entfernen",
-  "search.bar_add_artist": "Künstlerfilter hinzufügen",
-  "search.type_legend": "Suchen nach",
-  "search.type_album": "Album",
-  "search.type_track": "Titel",
   "search.toast_no_match": "Kein sicherer Treffer für {name}.",
   "search.toast_lossy_only": "Nur {backend} hat {name}, und die Dateien sind verlustbehaftet.",
   "search.toast_incomplete": {
@@ -1122,7 +1187,6 @@
   },
   "search.dismiss_notice": "Hinweis schließen",
   "search.dismiss_error": "Fehlerhinweis schließen",
-  "search.inspect_album_for": "Album für {title} ansehen",
   "search.pick_a_source": "Quelle wählen",
   "search.retry_acquire_play": "Laden & Spielen wiederholen",
   "search.fans_count": {
@@ -1210,7 +1274,6 @@
   "search.pick_source_title_case": "Quelle wählen",
   "search.view_transfers": "Transfers anzeigen",
   "search.more_options_for": "Weitere Optionen für {title}",
-  "search.more_options": "Weitere Optionen",
   "search.download_to_library": "In Mediathek herunterladen",
   "search.configure_folder_direct_dl": "Konfiguriere deinen Musikordner in den Einstellungen für direkte Downloads.",
   "search.acquire_short": "Laden",
@@ -1423,17 +1486,15 @@
     "one": "{count} ALBUM IN MEDIATHEK",
     "other": "{count} ALBEN IN MEDIATHEK"
   },
-  "library.empty_tracks_offline": "Nur-Offline-Modus ist aktiv. Schalte ihn aus, um Titel von Navidrome zu durchsuchen.",
-  "library.empty_tracks_connect": "Verbinde Navidrome in den Einstellungen, um deine Titel zu durchsuchen.",
-  "library.empty_tracks_query": "Keine Titel passen zu „{query}“.",
-  "library.empty_tracks_none": "Keine Titel in deiner Navidrome-Mediathek gefunden.",
+  "library.empty_tracks_offline": "Schalte den Modus aus, um Titel von Navidrome zu durchsuchen.",
+  "library.empty_tracks_connect": "Verbinde Navidrome in den Einstellungen, um deine Titel zu durchsuchen",
+  "library.empty_tracks_query": "Keine Titel passen zu „{query}“",
+  "library.empty_tracks_none": "Keine Titel in deiner Navidrome-Mediathek gefunden",
   "library.empty_albums_offline": "Nur-Offline-Modus ist aktiv. Schalte ihn aus, um Alben von Navidrome zu durchsuchen.",
   "library.empty_albums_connect": "Verbinde Navidrome in den Einstellungen, um deine Alben zu durchsuchen.",
   "library.empty_albums_recent": "Noch keine kürzlich gehörten Alben. Spiele ein Album ab oder wechsle zu A-Z.",
   "library.empty_albums_frequent": "Noch keine abgespielten Alben. Wechsle zu A-Z oder Neueste.",
   "library.empty_albums_none": "Keine Alben in Navidrome gefunden.",
-  "library.err_load_more_tracks": "Weitere Titel konnten nicht geladen werden: {err}",
-  "library.err_partial_load_tracks": "{count} Titel geladen vor einem Fehler: {err}",
   "library.offline_album_stream": "Nur-Offline-Modus aktiv: Album-Streaming nicht verfügbar.",
   "library.no_playable_in": "Keine abspielbaren Titel in {name} gefunden",
   "library.offline_playlist_stream": "Nur-Offline-Modus aktiv: Playlist-Streaming nicht verfügbar.",
@@ -1450,7 +1511,6 @@
   "library.loading_albums": "Alben werden geladen...",
   "library.err_load_albums": "Alben konnten nicht von Navidrome geladen werden: {err}",
   "library.no_albums_match": "Keine geladenen Alben passen zu „{query}“.",
-  "library.options_for": "Optionen für {name}",
   "library.play_album": "Album abspielen",
   "library.load_more_albums": "Weitere Alben laden",
   "library.filter_artists_placeholder": "Künstler filtern...",
@@ -1464,10 +1524,22 @@
   "library.play_all_matching": "Alle passenden Titel abspielen",
   "library.shuffle_up_to_matching": "Bis zu {cap} passende Titel zufällig abspielen",
   "library.shuffle_all_matching": "Alle passenden Titel zufällig abspielen",
-  "library.filter_tracks_placeholder": "Titel nach Name, Künstler oder Album filtern...",
+  "library.filter_tracks_placeholder": "Titel, Künstler, Album",
   "library.filter_tracks_aria": "Titel nach Name, Künstler oder Album filtern",
   "library.clear_track_filter": "Titelfilter leeren",
   "library.clear_filter": "Filter leeren",
+  "library.searching_for": "Suche nach „{query}“…",
+  "library.sorting_tracks": "Wird sortiert…",
+  "library.loading_all_tracks": "Alle Titel werden geladen…",
+  "library.search_failed": "Suche nach „{query}“ fehlgeschlagen",
+  "library.sort_failed": "Titel konnten nicht sortiert werden",
+  "library.load_tracks_failed": "Titel konnten nicht geladen werden",
+  "library.refresh_failed": "Nicht aktualisiert. Stand: {time}",
+  "library.load_more_failed": "Weitere Titel konnten nicht geladen werden",
+  "library.queue_cut_short": {
+    "one": "{formatted} Titel wird abgespielt. Der Rest konnte nicht geladen werden.",
+    "other": "{formatted} Titel werden abgespielt. Der Rest konnte nicht geladen werden."
+  },
   "library.sort_tracks_aria": "Mediathek-Titel sortieren",
   "library.sort_asc_aria": "Aufsteigend sortiert, klicken für absteigend",
   "library.sort_desc_aria": "Absteigend sortiert, klicken für aufsteigend",
@@ -1475,14 +1547,11 @@
   "library.sort_desc_title": "Absteigend (klicken zum Umkehren)",
   "library.sort_asc_short": "Aufst.",
   "library.sort_desc_short": "Abst.",
-  "library.shuffling": "Mischt...",
   "library.refresh_tracks": "Titel aktualisieren",
-  "library.showing_count_parens": "({count} angezeigt)",
   "library.loading_tracks_aria": "Titel werden geladen",
-  "library.err_load_tracks": "Titel konnten nicht geladen werden: {err}",
   "library.tracks_aria": "Mediathek-Titel",
+  "library.previous_tracks_aria": "Titel der vorherigen Suche",
   "library.load_more_tracks_of": "Weitere Titel laden ({shown} von {total})",
-  "library.load_more_tracks": "Weitere Titel laden",
   "library.loading_starred_aria": "Favoriten werden geladen",
   "library.no_starred_yet": "Noch keine Favoriten. Drücke S bei einem laufenden Titel, um ihn zu favorisieren.",
   "library.starred_tracks_aria": "Favorisierte Titel",
@@ -1516,7 +1585,6 @@
   "library.sort_duration": "Dauer",
   "library.go_back_aria": "Zurückgehen",
   "library.back_to_aria": "Zurück zu {target}",
-  "library.loading_details_aria": "Details werden geladen",
   "library.err_server_config": "Serverkonfiguration konnte nicht geladen werden. Bitte aktualisieren.",
   "library.connect_view_playlists": "Verbinde Navidrome in den Einstellungen, um Playlists anzusehen.",
   "library.connect_view_albums": "Verbinde Navidrome in den Einstellungen, um Alben anzusehen.",
@@ -1540,9 +1608,7 @@
   "library.artist_upper": "KÜNSTLER",
   "library.public_upper": "ÖFFENTLICH",
   "library.playlist_actions": "Playlist-Aktionen",
-  "library.playlist_options": "Playlist-Optionen",
   "library.album_actions": "Album-Aktionen",
-  "library.album_options": "Album-Optionen",
   "library.copy_suffix": "{name} (Kopie)",
   "library.duplicated_toast": "Dupliziert als „{name}“",
   "library.duplicate_failed": "Duplizieren fehlgeschlagen: {err}",
@@ -1550,7 +1616,6 @@
   "library.playlist_empty_hint": "Diese Playlist hat noch keine Titel. Nutze das ...-Menü eines Titels, um Songs hinzuzufügen.",
   "library.playlist_tracks_aria": "Playlist-Titel",
   "library.album_tracks_aria": "Albumtitel",
-  "library.browse_editions_aria": "Albumausgaben ansehen",
   "library.selected_edition_upper": "GEWÄHLTE AUSGABE",
   "library.download_failed": "Download fehlgeschlagen: {err}",
   "library.download_edition": "Ausgabe herunterladen",
@@ -1601,7 +1666,6 @@
   "library.desktop_sync_now": "Jetzt synchronisieren",
   "library.desktop_connect_create_pl": "Verbinde in den Einstellungen einen Soulbeet-Server, um Playlists zu erstellen",
   "library.desktop_offline_create_pl": "Deaktiviere den Nur-Offline-Modus, um Playlists zu erstellen",
-  "library.desktop_create_pl_tip": "Neue Playlist erstellen",
   "library.desktop_no_playlists": "Noch keine Playlists synchronisiert. Klicke auf Jetzt synchronisieren oder erstelle oben eine.",
   "library.desktop_prep_upper": "VORBEREITUNG",
   "library.desktop_queued_prep_upper": "ZUR VORBEREITUNG EINGEREIHT",
@@ -1633,6 +1697,11 @@
   "library.desktop_unpin_album": "Album lösen",
   "library.desktop_pin_album": "Album offline anheften",
   "library.desktop_unpin_offline": "Offline lösen",
+  "library.offline_keep": "Offline behalten",
+  "library.offline_waiting": "Download stoppen (wartet)",
+  "library.offline_loading": "Download stoppen ({done} von {total})",
+  "library.offline_incomplete": "Rest herunterladen ({done} von {total})",
+  "library.offline_remove": "Offline-Kopie entfernen",
   "library.desktop_pin_pl_offline": "Playlist offline anheften",
   "library.desktop_pinned_short": "Angeheftet",
   "library.desktop_pin_short": "Anheften",
@@ -1647,14 +1716,10 @@
   "library.desktop_albums_n": "Alben ({count})",
   "library.desktop_tracks_n": "Titel ({count})",
   "library.desktop_artists_n": "Künstler ({count})",
-  "library.desktop_offline_suffix": " · NUR OFFLINE",
-  "library.desktop_no_offline_tracks": "Noch keine offline zwischengespeicherten Titel. Hefte online eine Playlist oder ein Album an.",
-  "library.desktop_no_tracks_mirrored": "Noch keine Titel synchronisiert. Klicke auf Jetzt synchronisieren.",
-  "library.desktop_showing_tracks_of": {
-    "one": "Zeige {shown} / {total} Titel",
-    "other": "Zeige {shown} / {total} Titel"
-  },
-  "library.desktop_load_more_tracks": "Weitere Titel laden",
+  "library.desktop_no_offline_tracks": "Noch keine Offline-Titel",
+  "library.desktop_no_offline_tracks_hint": "Hefte online eine Playlist oder ein Album an, um offline zu hören.",
+  "library.desktop_no_tracks_mirrored": "Noch keine Titel synchronisiert",
+  "library.desktop_no_tracks_mirrored_hint": "Klicke auf Jetzt synchronisieren, um deine Mediathek zu laden.",
   "library.desktop_confirm_delete_pl": "Playlist „{name}“ löschen? Deine Mediathek-Titel bleiben erhalten.",
   "library.desktop_volume_badge": "Lautstärke: {mode}",
   "library.desktop_volume_tooltip": "Lautstärkeeinstellungen öffnen",

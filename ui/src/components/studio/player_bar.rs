@@ -9,14 +9,17 @@ use shared::client::{ConnectDevice, DevicePlatform};
 use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
-    format_duration, use_player, IconCar, IconCheck, IconChevronDown, IconDiscover, IconHeart,
-    IconInfo, IconLaptop, IconListMusic, IconLoader, IconMic2, IconMonitor, IconMusic, IconPause,
-    IconPencil, IconPictureInPicture2, IconPlay, IconRadio, IconRepeat, IconRepeatOne, IconShare2,
-    IconShuffle, IconSkipBack, IconSkipForward, IconSmartphone, IconStar, IconThumbsDown,
-    IconTrash2, IconVolume1, IconVolume2, IconVolumeX, IconX, PlayerTrack, RepeatMode, StarStrip,
-    StarStripSize, UndoNotices, UndoPlace,
+    format_duration, use_player, FailureAction, IconCar, IconCheck, IconChevronDown, IconDiscover,
+    IconHeart, IconInfo, IconLaptop, IconListMusic, IconMic2, IconMonitor, IconMusic, IconPencil,
+    IconPictureInPicture2, IconPlay, IconRadio, IconRepeat, IconRepeatOne, IconShare2, IconShuffle,
+    IconSkipBack, IconSkipForward, IconSmartphone, IconStar, IconThumbsDown, IconTrash2,
+    IconVolume1, IconVolume2, IconVolumeX, IconX, PlaybackNotice, PlayerTrack, RepeatMode,
+    StarStrip, StarStripSize, UndoNotices, UndoPlace,
 };
 
+use super::playback_failure::{
+    PlayButton, PlaybackActionPill, PlaybackFailureAnnouncer, PlaybackNoticeLine,
+};
 use super::DrawerTab;
 
 fn repeat_aria_label(mode: RepeatMode, t: Translator) -> &'static str {
@@ -900,6 +903,7 @@ pub fn StudioPlayerBar(
     #[props(default)] controlled_device_id: Option<String>,
     #[props(default)] on_control_device: Option<EventHandler<Option<String>>>,
     #[props(default)] on_rename_device: Option<EventHandler<String>>,
+    #[props(default)] on_open_settings: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
     let player = use_player();
@@ -946,10 +950,6 @@ pub fn StudioPlayerBar(
     let is_playing = state.status.is_playing();
     let show_autoplay_resume = state.autoplay_blocked && has_track && !is_playing;
     let is_busy = state.status.is_busy() || acquiring_in_flight;
-    let error_msg = match &state.status {
-        crate::PlaybackStatus::Error(msg) => Some(msg.clone()),
-        _ => None,
-    };
 
     let show_art = current
         .as_ref()
@@ -992,6 +992,33 @@ pub fn StudioPlayerBar(
     };
 
     let is_remote_mode = remote_banner_info.is_some();
+    let notice = state.playback_notice().filter(|_| !is_remote_mode);
+    let song_tools = !notice.is_some_and(PlaybackNotice::hides_song_tools);
+    let action_beside_song = notice.is_some_and(PlaybackNotice::has_action);
+    let song_title = current.as_ref().map(|t| t.title.clone()).unwrap_or_default();
+    let recover = use_callback(move |action: FailureAction| {
+        player.recover_playback(action);
+        if action == FailureAction::OpenSettings {
+            now_playing_open.set(false);
+            on_open_settings.call(());
+        }
+    });
+
+    // The wide bar takes its Retry away once the song plays: the keyboard goes on to Pause.
+    let mut wide_play = use_signal(|| None::<Rc<MountedData>>);
+    let mut action_focused = use_signal(|| false);
+    use_effect(move || {
+        let waiting = player.state_signal().read().playback_notice().is_some();
+        if waiting || !*action_focused.peek() {
+            return;
+        }
+        action_focused.set(false);
+        if let Some(play) = wide_play.peek().clone() {
+            spawn(async move {
+                let _ = play.set_focus(true).await;
+            });
+        }
+    });
     let preview_hint = super::i18n::discovery_preview_badge_tooltip(
         t,
         preview_can_count
@@ -1011,7 +1038,10 @@ pub fn StudioPlayerBar(
     rsx! {
         footer {
             aria_label: "{t.player_audio_player_aria()}",
+            "data-bottom-bar": "",
             class: "relative shrink-0 bg-beet-surface-low border-t border-beet-border-subtle flex flex-col z-30",
+
+            PlaybackFailureAnnouncer { notice, song: song_title.clone() }
 
             // Integrated Remote Control Mint Banner along the top of StudioPlayerBar
             if let Some((ref rname, rplatform, rplaying)) = remote_banner_info {
@@ -1108,24 +1138,21 @@ pub fn StudioPlayerBar(
                             p { class: "text-[14px] font-semibold text-beet-text-primary truncate leading-tight",
                                 "{track.title}"
                             }
-                            div { class: "flex items-center gap-1.5 min-w-0 mt-0.5",
-                                p { class: "text-[12px] text-beet-text-secondary truncate leading-tight min-w-0",
-                                    "{track.artist}"
-                                }
-                                if track.is_discovery {
-                                    span {
-                                        class: "hidden min-[380px]:inline-flex items-center gap-0.5 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0",
-                                        role: "img",
-                                        title: "{preview_hint}",
-                                        aria_label: "{preview_hint}",
-                                        IconDiscover { size: 10 }
-                                        "{t.player_preview_badge()}"
+                            PlaybackNoticeLine { notice, class: "text-[12px] leading-tight",
+                                div { class: "flex items-center gap-1.5 min-w-0 mt-0.5",
+                                    p { class: "text-[12px] text-beet-text-secondary truncate leading-tight min-w-0",
+                                        "{track.artist}"
                                     }
-                                }
-                            }
-                            if let Some(ref err) = error_msg {
-                                p { class: "text-[11px] text-beet-crimson-text truncate mt-0.5",
-                                    "{err}"
+                                    if track.is_discovery {
+                                        span {
+                                            class: "hidden min-[380px]:inline-flex items-center gap-0.5 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0",
+                                            role: "img",
+                                            title: "{preview_hint}",
+                                            aria_label: "{preview_hint}",
+                                            IconDiscover { size: 10 }
+                                            "{t.player_preview_badge()}"
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1168,7 +1195,7 @@ pub fn StudioPlayerBar(
                         }
                     }
 
-                    if let Some(track) = current.clone() {
+                    if let Some(track) = current.clone().filter(|_| song_tools) {
                         {
                             let t_drop = track.clone();
                             let t_keep = track.clone();
@@ -1213,20 +1240,16 @@ pub fn StudioPlayerBar(
                         }
                     }
 
-                    button {
-                        r#type: "button",
-                        aria_label: if is_playing { t.player_pause() } else { t.player_play() },
-                        title: "{t.player_play_pause_title()}",
+                    PlayButton {
+                        status: state.status.clone(),
+                        notice,
+                        song: song_title.clone(),
+                        icon: 18,
+                        tooltip: t.player_play_pause_title(),
                         disabled: !has_track && state.queue.is_empty(),
                         class: "ml-1 min-w-[44px] min-h-[44px] w-11 h-11 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]",
-                        onclick: move |_| player.toggle_play_pause(),
-                        if state.status.is_busy() {
-                            IconLoader { size: 18 }
-                        } else if is_playing {
-                            IconPause { size: 18, filled: true }
-                        } else {
-                            IconPlay { size: 18, filled: true, class: "ml-0.5".to_string() }
-                        }
+                        on_toggle: move |_| player.toggle_play_pause(),
+                        on_action: recover,
                     }
                 }
             }
@@ -1361,8 +1384,14 @@ pub fn StudioPlayerBar(
                         let rating_open = rating_popover_open();
 
                         rsx! {
-                            div { class: "min-w-0 flex-1",
-                                div { class: "flex items-center gap-1.5 min-w-0",
+                            // The message claims its width first, the title takes what is there.
+                            div { class: if action_beside_song { "min-w-0 flex-auto" } else { "min-w-0 flex-1" },
+                                div {
+                                    class: if action_beside_song {
+                                        "flex items-center gap-1.5 w-0 min-w-full"
+                                    } else {
+                                        "flex items-center gap-1.5 min-w-0"
+                                    },
                                     p { class: "text-[14px] font-semibold text-beet-text-primary truncate leading-tight",
                                         "{track.title}"
                                     }
@@ -1428,64 +1457,78 @@ pub fn StudioPlayerBar(
                                         }
                                     }
                                 }
-                                div { class: "flex items-center gap-1.5 min-w-0 mt-0.5 text-[12px] text-beet-text-secondary",
-                                    if let Some(artist_cb) = on_artist_click {
-                                        button {
-                                            r#type: "button",
-                                            class: "min-w-0 truncate text-left hover:text-beet-text-primary hover:underline cursor-pointer",
-                                            onclick: move |_| artist_cb.call(artist_for_click.clone()),
-                                            "{track.artist}"
-                                        }
-                                    } else {
-                                        span { class: "min-w-0 truncate",
-                                            "{track.artist}"
-                                        }
-                                    }
-                                    if track.is_discovery {
-                                        {
-                                            let disc_label = format_discovery_badge_localized(track.days_remaining, t);
-                                            rsx! {
-                                                span {
-                                                    role: "img",
-                                                    title: "{preview_hint}",
-                                                    aria_label: "{preview_hint}",
-                                                    class: "inline-flex items-center gap-1 max-w-[110px] truncate px-1.5 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0 leading-none",
-                                                    IconDiscover { size: 10 }
-                                                    span { class: "min-w-0 truncate", "{disc_label}" }
-                                                }
+                                PlaybackNoticeLine { notice, class: "text-[13px] leading-[18px]",
+                                    div { class: "flex items-center gap-1.5 min-w-0 mt-0.5 text-[12px] text-beet-text-secondary",
+                                        if let Some(artist_cb) = on_artist_click {
+                                            button {
+                                                r#type: "button",
+                                                class: "min-w-0 truncate text-left hover:text-beet-text-primary hover:underline cursor-pointer",
+                                                onclick: move |_| artist_cb.call(artist_for_click.clone()),
+                                                "{track.artist}"
+                                            }
+                                        } else {
+                                            span { class: "min-w-0 truncate",
+                                                "{track.artist}"
                                             }
                                         }
-                                    } else if let Some(alb) = track.album.as_deref().filter(|a| !a.trim().is_empty()) {
-                                        span { class: "hidden xl:inline text-beet-text-disabled shrink-0", "·" }
-                                        if let Some(album_cb) = on_album_click {
+                                        if track.is_discovery {
                                             {
-                                                let alb_for_click = alb.to_string();
+                                                let disc_label = format_discovery_badge_localized(track.days_remaining, t);
                                                 rsx! {
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "hidden xl:inline min-w-0 truncate text-left text-beet-text-tertiary hover:text-beet-text-primary hover:underline cursor-pointer",
-                                                        onclick: move |_| album_cb.call(alb_for_click.clone()),
-                                                        "{alb}"
+                                                    span {
+                                                        role: "img",
+                                                        title: "{preview_hint}",
+                                                        aria_label: "{preview_hint}",
+                                                        class: "inline-flex items-center gap-1 max-w-[110px] truncate px-1.5 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0 leading-none",
+                                                        IconDiscover { size: 10 }
+                                                        span { class: "min-w-0 truncate", "{disc_label}" }
                                                     }
                                                 }
                                             }
-                                        } else {
-                                            span { class: "hidden xl:inline min-w-0 truncate text-beet-text-tertiary",
-                                                "{alb}"
+                                        } else if let Some(alb) = track.album.as_deref().filter(|a| !a.trim().is_empty()) {
+                                            span { class: "hidden xl:inline text-beet-text-disabled shrink-0", "·" }
+                                            if let Some(album_cb) = on_album_click {
+                                                {
+                                                    let alb_for_click = alb.to_string();
+                                                    rsx! {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "hidden xl:inline min-w-0 truncate text-left text-beet-text-tertiary hover:text-beet-text-primary hover:underline cursor-pointer",
+                                                            onclick: move |_| album_cb.call(alb_for_click.clone()),
+                                                            "{alb}"
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                span { class: "hidden xl:inline min-w-0 truncate text-beet-text-tertiary",
+                                                    "{alb}"
+                                                }
                                             }
                                         }
                                     }
                                 }
-                                if let Some(ref err) = error_msg {
-                                    p { class: "text-[11px] text-beet-crimson-text truncate mt-0.5",
-                                        "{err}"
-                                    }
+                            }
+
+                            if let Some(notice) = notice.filter(|_| action_beside_song) {
+                                PlaybackActionPill {
+                                    notice,
+                                    song: track.title.clone(),
+                                    on_action: recover,
+                                    onfocus: move |_| action_focused.set(true),
+                                    onblur: move |_| {
+                                        // The browser also reports the focus of a removed button as lost.
+                                        if player.state_signal().peek().playback_notice().is_some() {
+                                            action_focused.set(false);
+                                        }
+                                    },
                                 }
                             }
 
                             // Context-Aware Quick Curation (calm & compact so title never crushes)
                             div {
-                                class: if track.is_discovery {
+                                class: if !song_tools {
+                                    "hidden"
+                                } else if track.is_discovery {
                                     "hidden sm:flex items-center gap-3 shrink-0"
                                 } else {
                                     "hidden sm:flex items-center gap-1.5 shrink-0"
@@ -1593,20 +1636,22 @@ pub fn StudioPlayerBar(
                         IconSkipBack { size: 16 }
                     }
 
-                    button {
-                        r#type: "button",
-                        aria_label: if is_playing { t.player_pause() } else { t.player_play() },
-                        title: "{t.player_play_pause_shortcut()}",
+                    // While the action stands beside the song this place stays, empty.
+                    PlayButton {
+                        status: state.status.clone(),
+                        notice: notice.filter(|_| !action_beside_song),
+                        song: song_title.clone(),
+                        icon: 17,
+                        tooltip: t.player_play_pause_shortcut(),
                         disabled: !has_track && state.queue.is_empty(),
-                        class: "min-w-[40px] min-h-[40px] w-10 h-10 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]",
-                        onclick: move |_| player.toggle_play_pause(),
-                        if state.status.is_busy() {
-                            IconLoader { size: 17 }
-                        } else if is_playing {
-                            IconPause { size: 17, filled: true }
+                        class: if action_beside_song {
+                            "min-w-[40px] min-h-[40px] w-10 h-10 invisible"
                         } else {
-                            IconPlay { size: 17, filled: true, class: "ml-0.5".to_string() }
-                        }
+                            "min-w-[40px] min-h-[40px] w-10 h-10 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]"
+                        },
+                        onmounted: move |evt: MountedEvent| wide_play.set(Some(evt.data())),
+                        on_toggle: move |_| player.toggle_play_pause(),
+                        on_action: recover,
                     }
 
                     button {
@@ -1954,44 +1999,43 @@ pub fn StudioPlayerBar(
                                                 }
                                             }
                                         }
-                                        div { class: "flex items-center gap-1.5 text-[13px] text-beet-text-secondary min-w-0",
-                                            if let Some(artist_cb) = on_artist_click {
-                                                button {
-                                                    r#type: "button",
-                                                    class: "truncate text-left hover:text-beet-text-primary hover:underline cursor-pointer",
-                                                    onclick: move |_| {
-                                                        now_playing_open.set(false);
-                                                        artist_cb.call(artist_for_sheet.clone());
-                                                    },
-                                                    "{track.artist}"
-                                                }
-                                            } else {
-                                                span { class: "truncate", "{track.artist}" }
-                                            }
-                                            if let Some(alb) = album_for_sheet.as_deref().filter(|a| !a.trim().is_empty()) {
-                                                span { class: "text-beet-text-disabled shrink-0", "·" }
-                                                if let Some(album_cb) = on_album_click {
-                                                    {
-                                                        let alb_click = alb.to_string();
-                                                        rsx! {
-                                                            button {
-                                                                r#type: "button",
-                                                                class: "truncate text-left text-beet-text-tertiary hover:text-beet-text-primary hover:underline cursor-pointer",
-                                                                onclick: move |_| {
-                                                                    now_playing_open.set(false);
-                                                                    album_cb.call(alb_click.clone());
-                                                                },
-                                                                "{alb}"
-                                                            }
-                                                        }
+                                        PlaybackNoticeLine { notice, class: "text-[13px]",
+                                            div { class: "flex items-center gap-1.5 text-[13px] text-beet-text-secondary min-w-0",
+                                                if let Some(artist_cb) = on_artist_click {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "truncate text-left hover:text-beet-text-primary hover:underline cursor-pointer",
+                                                        onclick: move |_| {
+                                                            now_playing_open.set(false);
+                                                            artist_cb.call(artist_for_sheet.clone());
+                                                        },
+                                                        "{track.artist}"
                                                     }
                                                 } else {
-                                                    span { class: "truncate text-beet-text-tertiary", "{alb}" }
+                                                    span { class: "truncate", "{track.artist}" }
+                                                }
+                                                if let Some(alb) = album_for_sheet.as_deref().filter(|a| !a.trim().is_empty()) {
+                                                    span { class: "text-beet-text-disabled shrink-0", "·" }
+                                                    if let Some(album_cb) = on_album_click {
+                                                        {
+                                                            let alb_click = alb.to_string();
+                                                            rsx! {
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "truncate text-left text-beet-text-tertiary hover:text-beet-text-primary hover:underline cursor-pointer",
+                                                                    onclick: move |_| {
+                                                                        now_playing_open.set(false);
+                                                                        album_cb.call(alb_click.clone());
+                                                                    },
+                                                                    "{alb}"
+                                                                }
+                                                            }
+                                                        }
+                                                    } else {
+                                                        span { class: "truncate text-beet-text-tertiary", "{alb}" }
+                                                    }
                                                 }
                                             }
-                                        }
-                                        if let Some(ref err) = error_msg {
-                                            p { class: "text-[12px] text-beet-crimson-text pt-0.5 truncate", "{err}" }
                                         }
                                     }
                                 }
@@ -2037,19 +2081,15 @@ pub fn StudioPlayerBar(
                                 IconSkipBack { size: 22 }
                             }
 
-                            button {
-                                r#type: "button",
-                                aria_label: if is_playing { t.player_pause() } else { t.player_play() },
+                            PlayButton {
+                                status: state.status.clone(),
+                                notice,
+                                song: song_title.clone(),
+                                icon: 24,
                                 disabled: !has_track && state.queue.is_empty(),
                                 class: "min-w-[60px] min-h-[60px] w-[60px] h-[60px] rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink shadow-xl hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-[filter,transform]",
-                                onclick: move |_| player.toggle_play_pause(),
-                                if state.status.is_busy() {
-                                    IconLoader { size: 24 }
-                                } else if is_playing {
-                                    IconPause { size: 24, filled: true }
-                                } else {
-                                    IconPlay { size: 24, filled: true, class: "ml-0.5".to_string() }
-                                }
+                                on_toggle: move |_| player.toggle_play_pause(),
+                                on_action: recover,
                             }
 
                             button {

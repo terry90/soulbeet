@@ -12,11 +12,40 @@ Android and desktop can connect to reverse proxies that require TLS 1.3 with the
 
 If the connection fails before sign-in, check the proxy's TLS log for a shared key exchange group and use the full hostname on the certificate. A browser can offer different groups from the app. Browser sign-in also requires a browser compatible with the proxy.
 
+## When a sign-in fails
+
+The web page, the desktop app and Android say why right above the button you pressed, and that button becomes **Try again**. If the server turned the sign-in down, the password is emptied. If no server answered, the address is wrong or the server has a problem of its own, it stays. Everything else always stays as you typed it, except a pairing code that was refused. An unknown username and a wrong password give the same message. After too many attempts, the message says how long to wait.
+
+If the other ways to sign in could not load, choose **Retry options**. It only asks for them again. You can sign in with your password meanwhile.
+
+## Tracks
+
+**Library > Tracks** lists every song. The filter searches while you type, and the line above the songs says how many it found. Until the answer is there, the songs of the search before stay visible but dimmed. **Play All**, **Shuffle** and the songs themselves wait for it, so they never play something you did not ask for. If a search or a refresh fails, the songs stay and the same line offers **Retry**. **Play All** and **Shuffle** take up to 500 songs on the website and 5,000 in the desktop and Android apps. If you start something else while they are still collecting songs, your newer choice keeps playing.
+
 ## Starred songs
 
 Open **Library > Starred** to see your most recently starred songs first. **Play All** starts at the top and turns off shuffle. **Shuffle** picks a random starting song. Both use the full list of playable songs, even when only the first page is visible. Rating a song keeps it in place.
 
 Desktop Home shows the ten latest stars. Choose a song or a playback action there to load the full queue, or open Starred to browse the rest.
+
+## When a song does not play
+
+The message takes the place of the artist name, and one button takes the place of Play or the song tools. Each cause has its own way out. Hover the message, or open the Track Inspector on web and desktop, for the whole sentence.
+
+| Message | What it means | Button |
+|---|---|---|
+| **Trying again…** | The player asks for the song again by itself. The browser asks for an MP3 version once. Desktop and Android try twice, after one and two seconds, when the connection or the music server failed. | Pause |
+| **Couldn't load this song** | The server answered, but the song did not arrive or cannot be played. | **Retry** |
+| **You're offline** | This device has no connection. | **Retry** |
+| **Server not answering** | Navidrome, or the proxy in front of it, does not answer. | **Retry** |
+| **Not saved here** | **Offline Only** is on and the song has no saved copy. | **Go online** turns **Offline Only** off and plays the song. |
+| **No server connected** | No account is linked, or its sign-in ran out. | **Open Settings** |
+| **Removed from library** | Navidrome no longer has the song. | None |
+| **Not in your library yet** | The song is still on its way. | None |
+
+**Retry** starts the same song once, at the position where it stopped. Another song, a pause, signing out or a switch to another player ends an attempt that is waiting. The queue does not move on by itself, except on Android: when a song cannot be reached, the app continues with the next saved song and names the one it left out. While you control another player, this device keeps its own failures to itself.
+
+On Android the notification, the lock screen and Android Auto show the message in the artist line, and their Play button tries again. The Home Screen widget shows **Retry** beside Next.
 
 ## Jump Back In
 
@@ -64,8 +93,18 @@ The web player uses the connection details returned by `/api/client/bootstrap` t
 - **Unified Transfers drawer & Activity hub:** Track live downloads, 1-tap Acquire & Play stages, library imports, archival FLAC upgrades, and history in one place.
 - **Inline star rating & fast curation:** Rate tracks inline or with `1` to `5`, favorite with `S`, triage pending Discovery tracks with `P` (Keep) and `X` (Drop with 5-second undo), and inspect or retag tracks in place from **Library > Library Care**.
 - **Discover Studio:** Switch between **For You**, **Play a Mood**, **Living Mixes**, and **Your Sound**, or open any track's **Sound Profile & Similar** (`Sounds Like This` / `Drift From Here`). See [Discovery](discovery.md).
-- **Web PWA Share Target:** When installed as a PWA (`manifest.webmanifest`), Soulbeet registers `/share-capture` as an OS share target so links shared from Spotify, YouTube Music, Deezer, or ListenBrainz open straight into Soulbeet for instant playback or library acquisition.
+- **Web PWA Share Target:** When installed as a PWA (`manifest.webmanifest`), Soulbeet registers `/share-capture` as an OS share target so links shared from Spotify, YouTube Music, Deezer, or ListenBrainz open straight into Soulbeet for instant playback or library acquisition. A playlist or album opens in the [review](#reviewing-a-playlist-before-importing-it). If you are signed out, the link is still there after you sign in.
 - **Shared music** appears in the Notifications drawer. Choose **Allow alerts** under **Settings > General** to enable [browser notifications](configuration.md#browser-notifications-web-push). Opening a notification or `/shared/:batch_id` lets you preview, play or queue the music. Opening the notification leaves playback alone.
+
+### Reviewing a playlist before importing it
+
+**Import Playlist** stands beside **New Playlist** in Library on the web, desktop and Android. Paste a link and press **Preview**.
+
+- Every song starts selected. Each row says what importing does: **In library**, **Download**, or **Check match** when your library only has a similar recording. A song Soulbeet could not look up says **Not checked** and is looked up again during the import.
+- If something is in the way, such as a missing name, a name you already use or a server you cannot reach, the line above the button says so. Your selection stays.
+- Each import runs once, even if you press the button twice or the connection drops. If no answer arrives, press **Check again**.
+- You can close the window while an import runs. It goes on, and a notice tells you how it ended.
+- When some songs could not start, press **Review song** to see why and try them again. They go to their original place in the playlist. Do this before you close the result: afterwards **Activity > Imports** shows the import, but no longer offers these songs.
 
 ### Navidrome URL, built-in proxy, and CORS
 
@@ -141,9 +180,29 @@ From Studio Search, clicking play on a track you do not yet own runs the 1-tap A
 3. Live stage events (`Acquiring -> Importing -> Indexing -> Ready`) stream over the user WebSocket, and playback starts automatically once Navidrome indexes the file.
 4. New accounts automatically look for better copies of eligible downloads. In **Settings > My Library > Download quality**, you can limit replacements to favorites and kept songs or turn them off. Music imported with **Leave files untouched** is excluded. See [automatic quality upgrades](discovery.md#automatic-quality-upgrades).
 
+### Albums, playlists and mixes
+
+Every album, playlist and mix has **Play**, **Shuffle** and three dots for everything else. Desktop and Android add a round button that keeps the music on that device:
+
+| Button | What it means | What it does |
+|---|---|---|
+| Arrow | Nothing is kept here. | Keeps every song offline. |
+| Clock | Another download comes first. | Stops the download. |
+| Ring | Songs are downloading. The ring shows how many are done. | Stops the download. |
+| Warning sign | Some songs could not be downloaded. | Downloads the rest. |
+| Green cloud with a check | Every song is kept. | Removes the offline copy. Your library keeps the music. |
+
+- **Album:** add it to the queue or a playlist, share it, look at its other **Editions** or delete it. In a wide browser window, **Editions** has a button of its own. Sharing, editions and deletion need the server.
+- **Playlist:** edit, duplicate or delete it. Smart playlists can only be duplicated.
+- **Mix:** refresh it or save it as a playlist.
+
+When the window is too short for the menu, it opens as a sheet.
+
 ### Multi-Listener Deletion Guard
 
 On shared Navidrome servers, deleting or dropping a library track runs the Multi-Listener Deletion Guard before touching disk. Any track starred, rated above 1 star, or kept in a playlist by another household listener is protected. When a track is protected or cannot be verified safely, the UI opens a guard preview modal explaining which listeners or checks blocked deletion.
+
+**Delete Album** opens this check first. You cannot confirm anything until the server has answered. If the check fails, nothing is deleted.
 
 When you choose **Hide from my mixes**, the music stays in the library for everyone. Soulbeet removes the song from your favorites and sets your rating to one star. If you hide an album, this applies to every song on it.
 
@@ -167,7 +226,7 @@ In Search, click a library album title to see its tracks without changing the qu
 
 In **Offline Only** mode, album and artist playback skips missing or incomplete downloads. If a track is missing, reconnect and finish downloading it. The lyrics panel follows the current song when you seek or change position on a connected device.
 
-After you reconnect, **Activity** shows the changes still waiting to sync. While the player waits for your Navidrome sign-in details, it keeps your listening history queued without using up its retries. Turning **Offline Only** back on pauses further submissions.
+After you reconnect, **Activity > Offline changes** in the desktop app shows the changes still waiting to sync. While the player waits for your Navidrome sign-in details, it keeps your listening history queued without using up its retries. Turning **Offline Only** back on pauses further submissions.
 
 When Discovery is off for your account, **Discover** explains why **Refresh Discovery** is unavailable. Reconnect to a compatible Soulbeet server and turn on **Settings > Discovery > Discovery mixes**.
 
@@ -176,7 +235,7 @@ When Discovery is off for your account, **Discover** explains why **Refresh Disc
 You can connect the desktop player in three ways.
 
 1. **Browser Sign-In (native loopback SSO):** Opens your system browser to your server's OIDC login flow and listens on an ephemeral IPv4 loopback socket (`http://127.0.0.1:<port>/callback`) with S256 PKCE verification and single-use handoff code exchange. Requires **zero** additional redirect URIs in your identity provider (see [sso.md](sso.md#native-browser-sso-and-qr-device-pairing)).
-2. For a **pairing code**, open **Settings > Account > Link a Device** in a signed-in browser. On desktop, paste the complete pairing link or enter the server address and the eight-character code.
+2. For a **pairing code**, open **Settings > Account > Link a Device** on any device that is already signed in: a browser, the desktop app or the Android app. On desktop, paste the complete pairing link or enter the server address and the eight-character code.
 3. **Password:** Sign in with your Soulbeet or Navidrome username and password (or paste a session token).
 
 Desktop saves credentials in its configuration directory with `0600` permissions on Unix. Pin music to keep it on this device. Pinned songs count toward the [audio limit](#offline-storage-limits).
@@ -248,9 +307,9 @@ On first play, Navidrome can send audio before it knows the byte length. Android
 
 ### Zero-friction sign-in & OS Share-Sheet capture
 
-- To **pair a phone**, open **Settings > Account > Link a Device** in your browser. Scan the QR code during Android setup or enter the short code. The built-in CameraX and ZXing scanner works without Google Play Services.
+- To **pair a phone**, open **Settings > Account > Link a Device** in your browser or in an app that is already signed in. Scan the QR code during Android setup or enter the short code. The built-in CameraX and ZXing scanner works without Google Play Services.
 - **Native Browser SSO:** Tap **Sign in with Browser** to authenticate via Chrome Custom Tabs and return straight to `soulbeet://auth/callback` with a single-use PKCE handoff code. Requires zero extra redirect URIs in your OIDC provider (see [sso.md](sso.md#native-browser-sso-and-qr-device-pairing)).
-- **OS Share-Sheet capture (`ACTION_SEND`):** Share any track, album, or playlist link from Spotify, YouTube Music, Deezer, or ListenBrainz directly to Soulbeet from Android's system share sheet. Owned tracks play or queue immediately; missing music can be added to your library in one tap.
+- **OS Share-Sheet capture (`ACTION_SEND`):** Share any track, album, or playlist link from Spotify, YouTube Music, Deezer, or ListenBrainz directly to Soulbeet from Android's system share sheet. Owned tracks play or queue immediately; missing music can be added to your library in one tap. A playlist or album opens in the same [review](#reviewing-a-playlist-before-importing-it) as **Import Playlist** in Library.
 - **Shared music alerts** are on by default for new installs. Android may ask for notification permission after sign-in. Change alerts in **Settings > General** on this phone. Turning them off still lets you receive songs. The app checks your own server over a live connection and through a periodic background check without Firebase Cloud Messaging. Tap an alert to open the shared music without interrupting playback. Once a shared song is ready, tap **Add to Playlist** to choose one of your playlists or create a new one. For a shared album, open the menu next to the song you want.
 
 ### Mobile listening ergonomics & Discover studio
@@ -272,7 +331,7 @@ On first play, Navidrome can send audio before it knows the byte length. Android
 
 ### Android TV
 
-Install the same Android APK on Android TV or Google TV. Open Soulbeet from the TV launcher and enter the server address you use in your browser, including any path after the hostname. In a signed-in browser, open **Settings > Account > Link a Device**. Enter the eight characters on the TV within 90 seconds and select **Link TV**. You can get a new code without typing the address again.
+Install the same Android APK on Android TV or Google TV. Open Soulbeet from the TV launcher and enter the server address you use in your browser, including any path after the hostname. On a phone or computer that is already signed in, open **Settings > Account > Link a Device**. Enter the eight characters on the TV within 90 seconds and select **Link TV**. You can get a new code without typing the address again.
 
 Use the arrow keys to browse playlists and mixes. Press **OK** to play one. In **Now Playing**, use Previous, Play or Pause, and Next. Press **Back** to return to the same selection while the music continues. Select **Now Playing** or the playing card to reopen the player without restarting the music.
 
@@ -287,6 +346,7 @@ Android Auto exposes a 4-tab media browser (`For You`, `Playlists`, `Library`, `
 - **For You:** Pending Discovery triage shortcut, active Moment Mixes, and Seasonal Packs.
 - **Playlists:** **Starred** followed by synced Navidrome playlists. Open Starred for **Play All**, **Shuffle** and your latest stars first. Longer lists use ranges to fit car displays. Offline playback includes only downloaded songs.
 - **Library:** Offline tracks, Recent albums, and A-Z artist buckets (`A-D`, `E-H`, `I-L`, `M-P`, `Q-T`, `U-Z / #`).
+- **Quick moods (on Radio):** Library Shuffle and the same four moods as **Play a Mood** (`Late Night Calm`, `Upbeat & Sunny`, `Focus Instrumental`, `Deep Cuts`), with the same pictures. One tap plays, and there are no filters in the car. They are chosen on the phone from measured energy and pace, loudness, genres and play history, so they also work offline. `Focus Instrumental` appears when the library has music in genres without vocals.
 - **Radio:** Quick-launch unified Start Radio stations powered by the online server engine or synced local neighbor graph and SQLite metadata when offline.
 
 Voice search resolves against the local FTS5 index, and the last playback session is persisted in SQLite for automatic resumption on car ignition. `SoulbeetMediaLibraryService` runs **headless Endless continuation** directly inside the media service (no phone UI required), querying `/api/endless/next` with a 1.5-second timeout and seamlessly falling back to the local `track_sonic_neighbors` table or local metadata when offline.

@@ -1,8 +1,8 @@
 use dioxus::prelude::*;
 use shared::download::{ImportChoice, MatchChoices};
 use shared::playlist_import::{
-    CommitPlaylistImportRequest, CommitPlaylistImportResponse, ImportJobSummary,
-    PlaylistImportPreview,
+    CommitPlaylistImportRequest, CommitPlaylistImportResponse, ImportJobSummary, ImportOutcome,
+    PlaylistImportPreview, RetryPlaylistImportRequest,
 };
 
 #[cfg(feature = "server")]
@@ -22,18 +22,45 @@ pub async fn preview_playlist_import(url: String) -> Result<PlaylistImportPrevie
 }
 
 /// Creates or appends to a Navidrome playlist with already-owned tracks and queues missing
-/// tracks across enabled download backends.
+/// tracks across enabled download backends. Goes on when the browser disconnects; the same
+/// request with the same `request_id` gets the answer of the first.
 #[post("/api/playlists/import/commit", auth: AuthSession)]
 pub async fn commit_playlist_import(
     req: CommitPlaylistImportRequest,
 ) -> Result<CommitPlaylistImportResponse, ServerFnError> {
-    crate::core::playlists::import::commit_playlist_import(
-        &crate::core::jobs::runner::ACQUIRE,
-        &crate::core::index::ServerNavidrome,
-        &auth.0,
-        req,
-    )
+    let ctx = auth.0.clone();
+    crate::core::playlists::import_outcomes::commit_once(&auth.0, req, |req| async move {
+        crate::core::playlists::import::commit_playlist_import(
+            &crate::core::jobs::runner::ACQUIRE,
+            &crate::core::index::ServerNavidrome,
+            &ctx,
+            req,
+        )
+        .await
+    })
     .await
+    .map_err(crate::server_fns::server_error)?
+    .map_err(failure_error)
+}
+
+/// Asks again for refused tracks of an import, each at the place it had in the playlist, and
+/// answers one outcome per position.
+#[post("/api/playlists/import/retry-refused", auth: AuthSession)]
+pub async fn retry_refused_imports(
+    req: RetryPlaylistImportRequest,
+) -> Result<Vec<ImportOutcome>, ServerFnError> {
+    let ctx = auth.0.clone();
+    tokio::spawn(async move {
+        crate::core::playlists::import_outcomes::retry_refused(
+            &crate::core::jobs::runner::ACQUIRE,
+            &crate::core::index::ServerNavidrome,
+            &ctx,
+            req,
+        )
+        .await
+    })
+    .await
+    .map_err(crate::server_fns::server_error)?
     .map_err(failure_error)
 }
 

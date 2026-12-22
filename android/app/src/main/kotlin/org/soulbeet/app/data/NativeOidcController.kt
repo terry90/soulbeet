@@ -14,9 +14,10 @@ data class NativeOidcUiState(
     val probedServerUrl: String = "",
     val ssoProviderName: String? = null,
     val isProbingOptions: Boolean = false,
+    /** The server did not say which other ways to sign in it has. */
+    val optionsFailed: Boolean = false,
     val isAwaitingBrowser: Boolean = false,
     val isExchanging: Boolean = false,
-    val error: String? = null,
 )
 
 /**
@@ -36,7 +37,8 @@ class NativeOidcController(
     private val _state = MutableStateFlow(NativeOidcUiState())
     val state: StateFlow<NativeOidcUiState> = _state.asStateFlow()
 
-    suspend fun probeServerOptions(rawServerUrl: String) {
+    /** Asks a server once which ways to sign in it has, and again only when [retry] is asked for. */
+    suspend fun probeServerOptions(rawServerUrl: String, retry: Boolean = false) {
         val normalized = runCatching { SoulbeetApiClient.normalizeBaseUrl(rawServerUrl) }.getOrNull()
         if (normalized.isNullOrBlank()) {
             _state.update {
@@ -44,17 +46,20 @@ class NativeOidcController(
                     probedServerUrl = "",
                     ssoProviderName = null,
                     isProbingOptions = false,
+                    optionsFailed = false,
                 )
             }
             return
         }
-        if (_state.value.probedServerUrl == normalized && !_state.value.isProbingOptions) {
-            return
-        }
+        val known = _state.value
+        if (known.probedServerUrl == normalized && (known.isProbingOptions || !retry)) return
         _state.update {
             it.copy(
                 probedServerUrl = normalized,
+                ssoProviderName = null,
                 isProbingOptions = true,
+                // Stays through a retry, so that the row keeps its button.
+                optionsFailed = it.optionsFailed && it.probedServerUrl == normalized,
             )
         }
         val result = apiClient.getLoginOptions(normalized)
@@ -66,19 +71,16 @@ class NativeOidcController(
                 cur.copy(
                     ssoProviderName = provider,
                     isProbingOptions = false,
+                    optionsFailed = result.isFailure,
                 )
             }
         }
     }
 
-    suspend fun startSignIn(
-        rawServerUrl: String,
-    ): Result<String> {
+    /** [open] opens the address in a browser and says whether one came. */
+    suspend fun startSignIn(rawServerUrl: String, open: (String) -> Boolean): Result<Unit> {
         val normalized = runCatching { SoulbeetApiClient.normalizeBaseUrl(rawServerUrl) }
-            .getOrElse { err ->
-                _state.update { it.copy(error = err.localizedMessage ?: "Enter your Soulbeet server address first.") }
-                return Result.failure(err)
-            }
+            .getOrElse { return Result.failure(SignInException(SignInFailure.Address)) }
 
         val verifier = generateCodeVerifier()
         val challenge = computeS256Challenge(verifier)
@@ -98,14 +100,17 @@ class NativeOidcController(
             codeChallenge = challenge,
             clientState = clientState,
         )
-        _state.update {
-            it.copy(
-                isAwaitingBrowser = true,
-                isExchanging = false,
-                error = null,
-            )
-        }
-        return Result.success(loginUrl)
+        _state.update { it.copy(isAwaitingBrowser = true, isExchanging = false) }
+        if (open(loginUrl)) return Result.success(Unit)
+        clearPendingFlow()
+        _state.update { it.copy(isAwaitingBrowser = false) }
+        return Result.failure(SignInException(SignInFailure.BrowserStopped))
+    }
+
+    /** Somebody signed in another way, so what the browser may still bring counts no more. */
+    suspend fun giveUp() {
+        clearPendingFlow()
+        _state.update { it.copy(isAwaitingBrowser = false, isExchanging = false) }
     }
 
     fun onResumedWithoutCallback() {
@@ -114,73 +119,37 @@ class NativeOidcController(
         }
     }
 
-    fun clearError() {
-        _state.update { it.copy(error = null) }
-    }
-
     suspend fun handleCallback(
         code: String?,
         error: String?,
         returnedState: String?,
         deviceName: String,
     ): Result<Pair<String, NativeAuthExchangeResult>> {
+        fun stopped(failure: SignInFailure): Result<Pair<String, NativeAuthExchangeResult>> {
+            _state.update { it.copy(isAwaitingBrowser = false, isExchanging = false) }
+            return Result.failure(SignInException(failure))
+        }
+
         val pending = readPendingFlow()
         clearPendingFlow()
-
-        if (pending == null) {
-            val msg = "That sign-in session is no longer active. Tap Sign in with Browser to try again."
-            _state.update { it.copy(isAwaitingBrowser = false, isExchanging = false, error = msg) }
-            return Result.failure(IllegalStateException(msg))
+        if (pending == null || nowMs() - pending.createdAtMs !in 0L..FLOW_TTL_MS) {
+            return stopped(SignInFailure.BrowserStopped)
         }
-
-        val ageMs = nowMs() - pending.createdAtMs
-        if (ageMs < 0L || ageMs > FLOW_TTL_MS) {
-            val msg = "Sign-in took too long and expired. Try signing in again."
-            _state.update { it.copy(isAwaitingBrowser = false, isExchanging = false, error = msg) }
-            return Result.failure(IllegalStateException(msg))
-        }
-
         if (returnedState.isNullOrBlank() || !constantTimeEquals(pending.clientState, returnedState)) {
-            val msg = "Sign-in could not be verified. Please start sign-in again from the app."
-            _state.update { it.copy(isAwaitingBrowser = false, isExchanging = false, error = msg) }
-            return Result.failure(SecurityException(msg))
+            return stopped(SignInFailure.BrowserStopped)
         }
+        if (!error.isNullOrBlank()) return stopped(SignInFailure.ofSsoCode(error))
+        if (code.isNullOrBlank()) return stopped(SignInFailure.BrowserStopped)
 
-        if (!error.isNullOrBlank()) {
-            val friendly = friendlySsoErrorMessage(error)
-            _state.update { it.copy(isAwaitingBrowser = false, isExchanging = false, error = friendly) }
-            return Result.failure(IllegalStateException(friendly))
-        }
-
-        if (code.isNullOrBlank()) {
-            val msg = "Sign-in did not return a completion code. Try again."
-            _state.update { it.copy(isAwaitingBrowser = false, isExchanging = false, error = msg) }
-            return Result.failure(IllegalStateException(msg))
-        }
-
-        _state.update { it.copy(isAwaitingBrowser = false, isExchanging = true, error = null) }
+        _state.update { it.copy(isAwaitingBrowser = false, isExchanging = true) }
         val result = apiClient.exchangeNativeHandoff(
             baseUrl = pending.serverUrl,
             code = code,
             codeVerifier = pending.codeVerifier,
             deviceName = deviceName,
         )
-        return result.fold(
-            onSuccess = { exchange ->
-                _state.update { it.copy(isAwaitingBrowser = false, isExchanging = false, error = null) }
-                Result.success(pending.serverUrl to exchange)
-            },
-            onFailure = { err ->
-                _state.update {
-                    it.copy(
-                        isAwaitingBrowser = false,
-                        isExchanging = false,
-                        error = err.localizedMessage ?: "Could not finish sign-in. Please try again.",
-                    )
-                }
-                Result.failure(err)
-            },
-        )
+        _state.update { it.copy(isExchanging = false) }
+        return result.map { pending.serverUrl to it }
     }
 
     companion object {
@@ -227,15 +196,5 @@ class NativeOidcController(
                 a.toByteArray(StandardCharsets.UTF_8),
                 b.toByteArray(StandardCharsets.UTF_8),
             )
-
-        fun friendlySsoErrorMessage(errorCode: String): String = when (errorCode.trim().lowercase()) {
-            "denied", "access_denied" -> "Sign-in was canceled before completion."
-            "not_registered" -> "Your account is not set up on this Soulbeet server yet. Ask the server owner to add you."
-            "account_exists" -> "An account with that email already exists. Sign in with password once and link browser sign-in in web Settings."
-            "disabled" -> "Browser sign-in is not enabled on this server."
-            "expired" -> "That sign-in attempt expired. Please try again."
-            "password_change_required" -> "Sign in on the web first to replace the temporary password."
-            else -> "Browser sign-in could not complete. Please try again."
-        }
     }
 }

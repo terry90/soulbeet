@@ -109,8 +109,13 @@ impl PendingDropQueue {
             .any(|(other, _)| other.ids().any(|id| item.ids().any(|own| own == id)))
     }
 
+    /// The hidden song with this library or Discovery ID.
+    pub fn find(&self, id: &str) -> Option<&PendingDropItem> {
+        self.0.iter().map(|(item, _)| item).find(|item| item.ids().any(|own| own == id))
+    }
+
     pub fn is_hidden(&self, id: &str) -> bool {
-        self.hidden_ids().any(|hidden| hidden == id)
+        self.find(id).is_some()
     }
 
     pub fn hidden_ids(&self) -> impl Iterator<Item = &str> {

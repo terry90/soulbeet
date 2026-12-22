@@ -16,6 +16,8 @@ pub use settings_context::*;
 mod connect_edits;
 pub use connect_edits::*;
 
+mod playback_recovery;
+pub use playback_recovery::*;
 mod player_context;
 pub use player_context::*;
 pub mod resume;

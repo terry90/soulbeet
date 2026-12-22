@@ -29,6 +29,7 @@ import org.soulbeet.app.R
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 
+/** @param waiting the list is being asked something else. A pull stays down and refreshes then. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LibraryRefreshBox(
@@ -36,14 +37,15 @@ internal fun LibraryRefreshBox(
     libraryOpenFailed: Boolean,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
+    waiting: Boolean = false,
     errorBottomPadding: Dp = 24.dp,
     pullState: PullToRefreshState = rememberPullToRefreshState(),
     content: @Composable () -> Unit,
 ) {
     // Material 3 needs to observe a refresh even when the request finishes in the same frame.
     var requested by remember { mutableStateOf(false) }
-    LaunchedEffect(requested) {
-        if (requested) {
+    LaunchedEffect(requested, waiting) {
+        if (requested && !waiting) {
             onRefresh()
             requested = false
         }
@@ -76,7 +78,7 @@ internal fun LibraryRefreshBox(
                     enabled = !isRefreshing,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text(stringResource(R.string.android_common_retry), color = colors.leafText)
+                    Text(stringResource(R.string.modal_retry), color = colors.leafText)
                 }
             }
         } else {

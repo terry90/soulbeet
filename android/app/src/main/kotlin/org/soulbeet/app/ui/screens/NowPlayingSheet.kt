@@ -49,8 +49,6 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lyrics
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
@@ -83,9 +81,11 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -126,7 +126,9 @@ import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.DiscoveryCurationRow
 import org.soulbeet.app.ui.components.EqualWidthActions
+import org.soulbeet.app.ui.components.PlayControlIcon
 import org.soulbeet.app.ui.components.PlaybackDeviceLabel
+import org.soulbeet.app.ui.components.PlaybackNoticeLine
 import org.soulbeet.app.ui.components.PlaybackSeekBar
 import org.soulbeet.app.ui.components.devicePlatformIcon
 import org.soulbeet.app.ui.components.FloatingNotice
@@ -137,9 +139,12 @@ import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.UndoNoticeBar
 import org.soulbeet.app.ui.components.UndoPlace
 import org.soulbeet.app.ui.components.overContent
+import org.soulbeet.app.ui.components.playControl
+import org.soulbeet.app.ui.components.standsBehind
 import org.soulbeet.app.ui.components.undoNoticeAt
 import org.soulbeet.app.ui.previewHintResource
 import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.media.FailureAction
 import kotlin.math.roundToInt
 
 @Composable
@@ -292,6 +297,7 @@ fun NowPlayingSheet(
     artAuthority: String,
     onDismiss: () -> Unit,
     onTogglePlayPause: () -> Unit,
+    onRecover: (FailureAction) -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
     onSeekTo: (Long) -> Unit,
@@ -345,7 +351,7 @@ fun NowPlayingSheet(
             if (state.notice != null) onDismissNotice()
         }
     }
-    var showSleepTimerSheet by remember { mutableStateOf(false) }
+    var showSleepTimerSheet by rememberSaveable { mutableStateOf(false) }
     val sleepTimer = state.playback.sleepTimer
 
     val activeTrackId = pb.currentTrackId
@@ -762,7 +768,7 @@ fun NowPlayingSheet(
                             overflow = TextOverflow.Ellipsis,
                             modifier = albumModifier
                                 .clip(SoulbeetShapes.xs)
-                                .clickable(enabled = pb.currentTrackId != null, onClick = onClickTitleOrAlbum),
+                                .clickable(enabled = pb.currentTrackId != null && pb.notice == null, onClick = onClickTitleOrAlbum),
                         )
                     }
                 }
@@ -784,60 +790,69 @@ fun NowPlayingSheet(
                                 .clip(SoulbeetShapes.xs)
                                 .clickable(enabled = pb.currentTrackId != null, onClick = onClickTitleOrAlbum),
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        val artistStyle = if (shortPlayer) type.bodySm else type.body
+                        PlaybackNoticeLine(
+                            notice = pb.notice,
+                            song = pb.title,
+                            style = if (detailsUnderCover) artistStyle.copy(textAlign = TextAlign.Center) else artistStyle,
+                            maxLines = if (!inlineAlbum && pb.album.isNotBlank()) 2 else 1,
                         ) {
-                            Text(
-                                text = pb.artist.ifBlank {
-                                    stringResource(if (activeTrackId == null) R.string.android_player_pick_track else R.string.android_common_unknown_artist)
-                                },
-                                style = if (shortPlayer) type.bodySm else type.body,
-                                color = colors.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .weight(1f, fill = false)
-                                    .clip(SoulbeetShapes.xs)
-                                    .clickable(enabled = pb.artist.isNotBlank(), onClick = onClickArtist),
-                            )
-                            if (inlineAlbum) {
-                                Text("·", style = type.bodySm, color = colors.textMuted)
-                                album(Modifier.weight(1f, fill = false))
-                            }
-                            if (pb.isPendingDiscovery && state.showLyricsPanel) {
-                                Surface(
-                                    onClick = togglePreviewInfo,
-                                    color = colors.accentSurface,
-                                    shape = SoulbeetShapes.full,
-                                    border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.45f)),
-                                    modifier = Modifier.semantics {
-                                        contentDescription = previewHint
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = pb.artist.ifBlank {
+                                        stringResource(if (activeTrackId == null) R.string.android_player_pick_track else R.string.android_common_unknown_artist)
                                     },
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.android_player_preview).uppercase(),
-                                        style = type.monoXs,
-                                        color = colors.accentText,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                    )
+                                    style = artistStyle,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .clip(SoulbeetShapes.xs)
+                                        .clickable(enabled = pb.artist.isNotBlank() && pb.notice == null, onClick = onClickArtist),
+                                )
+                                if (inlineAlbum) {
+                                    Text("·", style = type.bodySm, color = colors.textMuted)
+                                    album(Modifier.weight(1f, fill = false))
                                 }
-                            }
-                            if (pb.isOfflineCached) {
-                                Surface(
-                                    color = colors.leafSurface,
-                                    shape = SoulbeetShapes.full,
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.android_player_cached_upper),
-                                        style = type.monoXs,
-                                        color = colors.leafText,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                    )
+                                if (pb.isPendingDiscovery && state.showLyricsPanel) {
+                                    Surface(
+                                        onClick = togglePreviewInfo,
+                                        enabled = pb.notice == null,
+                                        color = colors.accentSurface,
+                                        shape = SoulbeetShapes.full,
+                                        border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.45f)),
+                                        modifier = Modifier.semantics {
+                                            contentDescription = previewHint
+                                        },
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.android_player_preview).uppercase(),
+                                            style = type.monoXs,
+                                            color = colors.accentText,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                                if (pb.isOfflineCached) {
+                                    Surface(
+                                        color = colors.leafSurface,
+                                        shape = SoulbeetShapes.full,
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.android_player_cached_upper),
+                                            style = type.monoXs,
+                                            color = colors.leafText,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
-                        if (!inlineAlbum) album(Modifier)
+                        if (!inlineAlbum) album(Modifier.standsBehind(pb.notice))
                         if (!reasonPill.isNullOrBlank()) {
                             Text(
                                 text = reasonPill.uppercase(),
@@ -1037,15 +1052,17 @@ fun NowPlayingSheet(
                             )
                         }
                         val showPause = pb.isPlaying || (!isRemote && pb.playWhenReady && (pb.isBuffering || pb.isSeekPending))
-                        val showBufferingRing = !isRemote && (pb.isBuffering || pb.isSeekPending)
+                        val play = playControl(pb.notice, pb.title, showPause)
+                        val showBufferingRing = !isRemote && !play.waiting && (pb.isBuffering || pb.isSeekPending)
                         Surface(
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onTogglePlayPause()
+                                play.press(onTogglePlayPause, onRecover)
                             },
+                            enabled = play.enabled,
                             color = if (activeTrackId == null && pb.queueTrackIds.isEmpty()) colors.surfaceHighest else colors.leafSolid,
                             shape = CircleShape,
-                            modifier = Modifier.size(playButtonSize),
+                            modifier = Modifier.size(playButtonSize).alpha(play.alpha),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 if (showBufferingRing) {
@@ -1056,13 +1073,10 @@ fun NowPlayingSheet(
                                         modifier = Modifier.size(playButtonSize - 8.dp),
                                     )
                                 }
-                                Icon(
-                                    imageVector = if (showPause) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                    contentDescription = stringResource(
-                                        if (showPause) R.string.android_player_pause_cd else R.string.android_player_play_cd,
-                                    ),
+                                PlayControlIcon(
+                                    control = play,
                                     tint = if (activeTrackId == null && pb.queueTrackIds.isEmpty()) colors.textSecondary else colors.leafInk,
-                                    modifier = Modifier.size(playIconSize),
+                                    size = playIconSize,
                                 )
                             }
                         }
@@ -1724,8 +1738,8 @@ fun ConnectDevicesSheet(
     val hasOtherActive = connect?.activeDeviceId != null && connect.activeDeviceId != selfId
     val shortScreen = LocalConfiguration.current.screenHeightDp < 360
 
-    var editingSelfName by remember { mutableStateOf(false) }
-    var draftDeviceName by remember(state.config.deviceName) { mutableStateOf(state.config.deviceName) }
+    var editingSelfName by rememberSaveable { mutableStateOf(false) }
+    var draftDeviceName by rememberSaveable(state.config.deviceName) { mutableStateOf(state.config.deviceName) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,

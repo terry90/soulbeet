@@ -1,8 +1,11 @@
 package org.soulbeet.media
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
@@ -101,7 +104,7 @@ data class MediaPlaybackUiState(
     val endlessTriggerRemaining: Int = DEFAULT_ENDLESS_TRIGGER_REMAINING,
     val endlessIncludeDiscovery: Boolean = false,
     val isRemoteControlling: Boolean = false,
-    val lastError: String? = null,
+    val notice: PlaybackNotice? = null,
     val activePlay: FfiActiveDiscoveryPlay? = null,
 ) {
     val previewCanCount: Boolean
@@ -138,6 +141,11 @@ class SoulbeetMediaRepository {
 
     private val _mixesSyncVersion = MutableStateFlow(0L)
     val mixesSyncVersion: StateFlow<Long> = _mixesSyncVersion.asStateFlow()
+
+    // Only an open app can show it, so a late reader gets nothing.
+    private val _skippedToSaved = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    /** The title of a song that was left for a saved one. */
+    val skippedToSaved: SharedFlow<String> = _skippedToSaved.asSharedFlow()
 
     private val _localeVersion = MutableStateFlow(0L)
     val localeVersion: StateFlow<Long> = _localeVersion.asStateFlow()
@@ -261,7 +269,7 @@ class SoulbeetMediaRepository {
                 userRating = userRating,
                 isOfflineCached = isOfflineCached,
                 sourceLabel = sourceLabel ?: prev.sourceLabel,
-                lastError = null,
+                notice = null,
             )
         }
     }
@@ -434,7 +442,12 @@ class SoulbeetMediaRepository {
     }
 
     fun setRemoteControlling(remoteControlling: Boolean) {
-        _playbackState.update { it.copy(isRemoteControlling = remoteControlling) }
+        _playbackState.update {
+            it.copy(
+                isRemoteControlling = remoteControlling,
+                notice = it.notice.takeUnless { remoteControlling },
+            )
+        }
     }
 
     fun setLibrarySecondaryAction(action: LibrarySecondaryAction) {
@@ -480,8 +493,13 @@ class SoulbeetMediaRepository {
         _playbackState.update { it.copy(offlineOnly = offlineOnly) }
     }
 
-    fun setLastError(error: String?) {
-        _playbackState.update { it.copy(lastError = error) }
+    fun reportSkippedToSaved(title: String) {
+        _skippedToSaved.tryEmit(title)
+    }
+
+    /** While another device plays, a failure from here is not shown. */
+    fun setNotice(notice: PlaybackNotice?) {
+        _playbackState.update { if (it.isRemoteControlling) it else it.copy(notice = notice) }
     }
 
     /**
@@ -518,7 +536,7 @@ class SoulbeetMediaRepository {
                 isOfflineCached = false,
                 sourceLabel = null,
                 endlessLoading = false,
-                lastError = null,
+                notice = null,
             )
         }
     }

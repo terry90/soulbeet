@@ -913,7 +913,7 @@ fn needs_attention_counts_skipped_failed_and_manual_choice() {
     for d in [a1, a2, already, f1, ok] {
         downloads.insert(d.item.clone(), d);
     }
-    assert_eq!(shared::transfers::attention_count(downloads.values()), 2);
+    assert_eq!(shared::transfers::attention_count(&shared::transfers::transfer_cards(downloads.values())), 2);
 
     let mut acquires = HashMap::new();
     for (key, badge) in [

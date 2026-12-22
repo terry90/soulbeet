@@ -23,23 +23,25 @@ use shared::recommendation::{
 use shared::replaygain::ReplayGainInfo;
 use shared::vibe::{SimilarLibraryTrack, TrackSoundProfile, VibeFilter};
 use ui::{
-    format_candidate_reason, friendly_error, web_cover_art_url, Auth,
-    ConnectHubStatus, DrawerTab, PendingDropQueue, PlayerContext, PlayerState, PlayerTrack,
+    format_candidate_reason, friendly_error, transfer_refusal, web_cover_art_url, AlbumDeletion,
+    Auth, ConnectHubStatus, DrawerTab, PendingDropQueue, PlayerContext, PlayerState, PlayerTrack,
     ShareModalTarget,
 };
 
 use crate::navidrome_web::{SubsonicAlbumSummary, SubsonicPlaylistSummary};
+use crate::views::active_translator;
 
 use super::connect::save_device_name;
 #[cfg(target_arch = "wasm32")]
 use super::mix_context::LIVE_WEATHER_LOCATION_KEY;
 use super::mix_context::{local_browser_hour, local_browser_weekday};
 use super::sync_ws::{apply_acquire_response, AcquireEffect};
+use super::triage::{triage_press, TriagePress};
 use super::types::{
     acquire_key, count_acquire_needs_attention, discovery_track_days_remaining,
-    is_player_track_hidden_by_pending_drop, AcquireTrackState, AlbumGuardLoading,
-    AlbumGuardModalState, ConnectUiAction, GuardModalState, LiveNotificationToastState,
-    ManualChoiceModalState, PlaylistModalState, SharedBatchModalRequest, TrackCurationOverride,
+    is_player_track_hidden_by_pending_drop, AcquireTrackState, ConnectUiAction,
+    GuardModalState, LiveNotificationToastState, ManualChoiceModalState, PlaylistModalState,
+    SharedBatchModalRequest, TrackCurationOverride,
 };
 
 /// Shared reactive Studio state & actions provided to every view inside the authenticated shell.
@@ -78,9 +80,7 @@ pub struct WebStudioContext {
     pub in_flight_triage: Signal<HashSet<String>>,
     pub optimistic_kept: Signal<HashSet<String>>,
     pub guard_modal: Signal<Option<GuardModalState>>,
-    pub guard_modal_loading: Signal<Option<PlayerTrack>>,
-    pub album_guard_modal: Signal<Option<AlbumGuardModalState>>,
-    pub album_guard_modal_loading: Signal<Option<AlbumGuardLoading>>,
+    pub album_guard_modal: Signal<Option<AlbumDeletion>>,
     pub deleted_song_ids: Signal<Vec<String>>,
     pub deleted_album_ids: Signal<Vec<String>>,
     pub playlist_modal: Signal<Option<PlaylistModalState>>,
@@ -711,12 +711,10 @@ impl WebStudioContext {
         count_acquire_needs_attention(self.acquire_states.read().values())
     }
 
-    /// Count of grouped downloads and Acquire & Play requests currently awaiting user
-    /// action (`ImportSkipped` excluding `AlreadyInLibrary`, `Failed`, `NeedsManualChoice`,
-    /// or failed Acquire & Play requests).
+    /// How many downloads and Instant Play requests wait for their listener.
     pub fn needs_attention_count(&self) -> usize {
-        let dl_count = shared::transfers::attention_count(self.downloads.read().values());
-        dl_count + self.acquire_needs_attention_count()
+        let cards = shared::transfers::transfer_cards(self.downloads.read().values());
+        shared::transfers::attention_count(&cards) + self.acquire_needs_attention_count()
     }
 
     /// Pending rolling discovery tracks for core Triage surfaces, excluding seasonal pack tracks
@@ -889,6 +887,19 @@ impl WebStudioContext {
                 t.discovery_track_id = None;
                 t.days_remaining = None;
             }
+        }
+    }
+
+    /// A dropped pick leaves the details panel, where it could be decided on once more.
+    pub(super) fn close_inspected_pick(&mut self, song_id: &str, discovery_track_id: Option<&str>) {
+        let shown = self.inspected_track.peek().as_ref().is_some_and(|track| {
+            (!song_id.is_empty() && track.id == song_id)
+                || discovery_track_id
+                    .filter(|id| !id.is_empty())
+                    .is_some_and(|id| track.discovery_track_id.as_deref() == Some(id))
+        });
+        if shown {
+            self.inspected_track.set(None);
         }
     }
 
@@ -1242,40 +1253,20 @@ impl WebStudioContext {
         selected: &PlayerTrack,
         allow_toggle_pause: bool,
     ) {
-        if selected.id.is_empty() {
-            player.play_track(selected.clone());
-            return;
-        }
         let queue = self.triage_queue_tracks(visible);
-        if allow_toggle_pause {
-            if player.is_track_playing(&selected.id) {
-                player.toggle_play_pause();
-                return;
+        let press = {
+            let state = player.state_signal();
+            let state = state.read();
+            triage_press(&state, &queue, selected, allow_toggle_pause)
+        };
+        match press {
+            TriagePress::NotReady => {
+                let mut studio = *self;
+                studio.show_toast(ui::i18n::active_translator().discover_preview_pending());
             }
-            let is_paused_in_triage_queue = {
-                let st_sig = player.state_signal();
-                let st = st_sig.read();
-                st.current_track
-                    .as_ref()
-                    .is_some_and(|t| t.id == selected.id)
-                    && st.queue_index.is_some_and(|idx| {
-                        let upcoming = st.queue.get(idx..).unwrap_or(&[]);
-                        let all_upcoming_in_triage = !upcoming.is_empty()
-                            && upcoming
-                                .iter()
-                                .all(|q| queue.iter().any(|tq| tq.id == q.id));
-                        all_upcoming_in_triage && (st.queue.len() > 1 || queue.len() <= 1)
-                    })
-            };
-            if is_paused_in_triage_queue {
-                player.toggle_play_pause();
-                return;
-            }
-        }
-        if let Some(start_index) = queue.iter().position(|t| t.id == selected.id) {
-            player.play_queue(queue, start_index);
-        } else {
-            player.play_track(selected.clone());
+            TriagePress::Toggle => player.toggle_play_pause(),
+            TriagePress::Queue(start) => player.play_queue(queue, start),
+            TriagePress::Alone => player.play_track(selected.clone()),
         }
     }
 
@@ -1897,7 +1888,7 @@ impl WebStudioContext {
             let response = auth
                 .call(api::acquire_and_play((*request).clone()))
                 .await
-                .map_err(|error| friendly_error(&error));
+                .map_err(|error| transfer_refusal(&error, active_translator()));
             let effect = apply_acquire_response(
                 &mut studio.acquire_states.write(),
                 &key,

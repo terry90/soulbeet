@@ -1,0 +1,359 @@
+import { expect, test, type APIRequestContext, type Page, type Route } from '@playwright/test';
+import { loginViaApi, registerUser, uniqueUser, type TestUser } from '../helpers/app.js';
+
+const createPath = '**/api/auth/pairing/create';
+const statusPath = '**/api/auth/pairing/status*';
+const revokePath = '**/api/auth/pairing/revoke';
+
+let user: TestUser;
+
+test.beforeEach(async ({ context, page }) => {
+  user = uniqueUser('link');
+  await registerUser(context.request, user);
+  await loginViaApi(context, user);
+  await page.clock.install();
+  await page.goto('/settings?tab=account');
+});
+
+const dialogOf = (page: Page) => page.getByRole('dialog');
+const codeOf = (page: Page) => dialogOf(page).getByTestId('link-device-code');
+const button = (page: Page, name: string) => dialogOf(page).getByRole('button', { name, exact: true });
+/** Words that are read on the screen, neither kept for their size nor only spoken. */
+const seen = (page: Page, words: string | RegExp) =>
+  dialogOf(page).locator('p:not([role="status"]), span').and(dialogOf(page).getByText(words)).filter({ visible: true });
+const title = (page: Page, name: string) => dialogOf(page).getByRole('heading', { name, exact: true });
+
+async function openDialog(page: Page) {
+  await page.getByRole('button', { name: 'Link a Device', exact: true }).click();
+  await expect(title(page, 'Link a Device')).toBeVisible();
+}
+
+async function openCode(page: Page): Promise<string> {
+  await openDialog(page);
+  await expect(codeOf(page)).toBeVisible();
+  return (await codeOf(page).textContent())!.trim();
+}
+
+/** Signs in as an app or a TV does, which knows nothing but the code. */
+const redeem = (request: APIRequestContext, code: string, name: string) =>
+  request.post('/api/auth/pairing/redeem', {
+    data: { manual_code: code, device_name: name, platform: 'android' },
+  });
+
+/** Ids of the codes the page gave back. */
+function revokedIn(page: Page): string[] {
+  const ids: string[] = [];
+  page.on('request', (request) => {
+    if (request.url().endsWith('/api/auth/pairing/revoke')) ids.push(request.postDataJSON().pairing_id);
+  });
+  return ids;
+}
+
+const expectNoCode = async (page: Page) => {
+  await expect(codeOf(page)).toHaveCount(0);
+  await expect(dialogOf(page).getByRole('img')).toHaveCount(0);
+};
+
+test('a code signs one device in and the dialog says which', async ({ page, playwright, baseURL }) => {
+  const device = await playwright.request.newContext({ baseURL });
+  const code = await openCode(page);
+  await expect(dialogOf(page).getByRole('img', { name: 'Device pairing QR code' })).toBeVisible();
+
+  const linked = await redeem(device, code, 'Living Room TV');
+  expect(linked.status()).toBe(200);
+  const session = await linked.json();
+  expect(session.username).toBe(user.username);
+  expect((await redeem(device, code, 'Another TV')).status()).toBe(409);
+
+  await expect(title(page, 'Device linked')).toBeVisible();
+  await expect(seen(page, 'Connected to Living Room TV')).toBeVisible();
+  await expectNoCode(page);
+
+  // The device can link the next one, with the checks of every session.
+  const headers = { Authorization: `Bearer ${session.auth_token}` };
+  const created = await device.post('/api/auth/pairing/create', { headers });
+  expect(created.status()).toBe(200);
+  const { pairing_id: id } = await created.json();
+  const status = await device.get(`/api/auth/pairing/status?id=${id}`, { headers });
+  expect(await status.json()).toMatchObject({ state: 'pending', expires_in_secs: expect.any(Number) });
+
+  expect((await device.post('/api/auth/pairing/create')).status()).toBe(401);
+  expect((await device.get(`/api/auth/pairing/status?id=${id}`)).status()).toBe(401);
+  const stranger = uniqueUser('stranger');
+  await registerUser(device, stranger);
+  expect((await device.post('/api/auth/login', { data: stranger })).status()).toBe(200);
+  expect((await device.get(`/api/auth/pairing/status?id=${id}`)).status()).toBe(409);
+  await device.post('/api/auth/pairing/revoke', { data: { pairing_id: id } });
+  const still = await page.request.get(`/api/auth/pairing/status?id=${id}`);
+  expect(await still.json()).toMatchObject({ state: 'pending' });
+  await device.dispose();
+
+  await page.waitForTimeout(700);
+  await button(page, 'Done').click();
+  await expect(dialogOf(page)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Link a Device', exact: true })).toBeFocused();
+});
+
+test('a code is gone when its time is over and a new one takes its place', async ({ page }) => {
+  const revoked = revokedIn(page);
+  const first = await openCode(page);
+  await button(page, 'Copy').focus();
+  await page.clock.runFor(58_500);
+  await expect(dialogOf(page).getByRole('status')).toHaveText('The code expires in 30 seconds.');
+  await page.clock.runFor(31_000);
+
+  await expect(title(page, 'Pairing code expired')).toBeVisible();
+  await expectNoCode(page);
+  await expect(dialogOf(page).getByRole('status')).toHaveText('Pairing code expired');
+  // Copy went away with the focus on it.
+  await expect(button(page, 'Generate new code')).toBeFocused();
+  // Only this page's time went by, so the server still knew the code.
+  await expect.poll(() => revoked.length).toBeGreaterThan(0);
+  expect(new Set(revoked).size).toBe(1);
+  expect((await redeem(page.request, first, 'Late TV')).status()).toBe(409);
+
+  await page.clock.runFor(700);
+  await button(page, 'Generate new code').click();
+  await expect(codeOf(page)).toBeVisible();
+  await expect(codeOf(page)).not.toHaveText(first);
+  await expect(title(page, 'Link a Device')).toBeVisible();
+});
+
+test('a press on its way when the code ends does nothing', async ({ page }) => {
+  await openCode(page);
+  let created = 0;
+  page.on('request', (request) => {
+    if (request.url().endsWith('/api/auth/pairing/create')) created += 1;
+  });
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
+  await page.clock.runFor(86_000);
+  await expect(codeOf(page)).toBeVisible();
+  await expect(async () => {
+    await page.clock.runFor(100);
+    expect(await title(page, 'Pairing code expired').isVisible()).toBe(true);
+  }).toPass({ intervals: [50] });
+  await button(page, 'Generate new code').click();
+  await page.clock.runFor(16);
+  await expect(title(page, 'Pairing code expired')).toBeVisible();
+  expect(created).toBe(0);
+  await page.clock.runFor(700);
+  await button(page, 'Generate new code').click();
+  await expect.poll(() => created).toBe(1);
+});
+
+test('after sleep or a clock change the code is hidden until the server knows it', async ({ page }) => {
+  let hold = false;
+  const held: Route[] = [];
+  await page.route(statusPath, (route) => {
+    if (hold) held.push(route);
+    else void route.continue();
+  });
+  const code = await openCode(page);
+  const now = () => page.evaluate(() => Date.now());
+
+  // Only the clock on the wall moves: a computer that slept, or one whose clock was set.
+  for (const away of [20 * 60_000, -60 * 60_000]) {
+    hold = true;
+    await page.clock.setSystemTime((await now()) + away);
+    await expectNoCode(page);
+    await expect(title(page, 'Link a Device')).toBeVisible();
+    hold = false;
+    await expect.poll(() => held.length).toBeGreaterThan(0);
+    for (const route of held.splice(0)) await route.continue();
+    await expect(codeOf(page)).toHaveText(code);
+  }
+
+  // The same, but the code was used up meanwhile.
+  await redeem(page.request, code, 'Kitchen phone');
+  await page.clock.setSystemTime((await now()) + 20 * 60_000);
+  await expect(seen(page, 'Connected to Kitchen phone')).toBeVisible();
+  await expectNoCode(page);
+});
+
+test('a lid that was closed for an hour never shows an old code', async ({ page }) => {
+  await openCode(page);
+  await page.route(statusPath, (route) => route.abort());
+  await page.clock.fastForward('01:00:00');
+  await expect(title(page, 'Pairing code expired')).toBeVisible();
+  await expectNoCode(page);
+});
+
+test('a code that cannot be checked stays until its time is over and is revoked on closing', async ({ page }) => {
+  const revoked = revokedIn(page);
+  await openCode(page);
+  let answers = false;
+  await page.route(statusPath, (route) => (answers ? route.continue() : route.abort()));
+  await expect(seen(page, "Couldn't check this code.")).toBeVisible({ timeout: 15_000 });
+  await expect(codeOf(page)).toBeVisible();
+  answers = true;
+  await button(page, 'Check again').click();
+  await expect(button(page, 'Check again')).toHaveCount(0);
+  await expect(codeOf(page)).toBeVisible();
+
+  expect(revoked).toHaveLength(0);
+  await button(page, 'Cancel').click();
+  await expect(dialogOf(page)).toHaveCount(0);
+  await expect.poll(() => revoked.length).toBe(1);
+  const status = await page.request.get(`/api/auth/pairing/status?id=${revoked[0]}`);
+  expect(await status.json()).toEqual({ state: 'revoked' });
+});
+
+test('a code that arrives after closing is revoked and not shown', async ({ page }) => {
+  let release = () => {};
+  const closed = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(createPath, async (route) => {
+    const response = await route.fetch();
+    await closed;
+    await route.fulfill({ response });
+  });
+  const revoked = page.waitForResponse(revokePath);
+  await openDialog(page);
+  await expect(button(page, 'Generate new code')).toHaveAttribute('aria-disabled', 'true');
+  await page.keyboard.press('Escape');
+  await expect(dialogOf(page)).toHaveCount(0);
+  release();
+  expect((await revoked).status()).toBe(200);
+  await expect(dialogOf(page)).toHaveCount(0);
+});
+
+test('a code made on a second page ends the first one, which says so', async ({ context, page }) => {
+  const first = await openCode(page);
+  const other = await context.newPage();
+  await other.goto('/settings?tab=account');
+  const second = await openCode(other);
+  await expect(title(page, 'Pairing code cancelled')).toBeVisible();
+  await expectNoCode(page);
+  expect((await redeem(page.request, first, 'Late TV')).status()).toBe(409);
+  expect((await redeem(page.request, second, 'Hallway tablet')).status()).toBe(200);
+  await expect(seen(other, 'Connected to Hallway tablet')).toBeVisible();
+});
+
+test('too many codes say when the next one is possible', async ({ page }) => {
+  for (let made = 0; made < 15; made += 1) {
+    expect((await page.request.post('/api/auth/pairing/create')).status()).toBe(200);
+  }
+  await page.getByRole('button', { name: 'Link a Device', exact: true }).click();
+  await expect(title(page, "Couldn't create a code")).toBeVisible();
+  await expect(seen(page, /^Too many codes in a short time\. You can try again in [01]:\d\d\.$/)).toBeVisible();
+  await expect(button(page, 'Try again')).toHaveAttribute('aria-disabled', 'true');
+  await page.clock.runFor(61_000);
+  await expect(seen(page, 'Too many codes in a short time. You can try again now.')).toBeVisible();
+  await expect(button(page, 'Try again')).not.toHaveAttribute('aria-disabled', 'true');
+});
+
+test('a clipboard that says no leaves the code to select', async ({ page }) => {
+  const code = await openCode(page);
+  await page.evaluate(() => {
+    const refuse = () => Promise.reject(new Error('denied'));
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: refuse } });
+  });
+  // The older way still works over plain http, also inside the dialog.
+  await button(page, 'Copy').click();
+  await expect(button(page, 'Copied')).toBeVisible();
+
+  await page.evaluate(() => { document.execCommand = () => false; });
+  await expect(button(page, 'Copy')).toBeVisible();
+  await button(page, 'Copy').click();
+  await expect(seen(page, 'Select and copy the code manually.')).toBeVisible();
+  await expect(button(page, 'Copy')).toBeFocused();
+  await expect(codeOf(page)).toHaveText(code);
+});
+
+const languages = {
+  en: { open: 'Link a Device', cancel: 'Cancel', next: 'Generate new code', expired: 'Pairing code expired', retry: 'Try again' },
+  de: { open: 'Gerät verknüpfen', cancel: 'Abbrechen', next: 'Neuen Code erstellen', expired: 'Code abgelaufen', retry: 'Erneut versuchen' },
+  fr: { open: 'Associer un appareil', cancel: 'Annuler', next: 'Générer un nouveau code', expired: 'Code expiré', retry: 'Réessayer' },
+};
+
+/** Where the window, its title and its three buttons are. */
+const places = (page: Page) =>
+  dialogOf(page).evaluate((dialog) => {
+    const of = (element: Element | null | undefined) => {
+      const box = element!.getBoundingClientRect();
+      return [box.x, box.y, box.width, box.height].map((n) => Math.round(n * 10) / 10);
+    };
+    const buttons = Array.from(dialog.querySelectorAll('button'));
+    return {
+      window: of(dialog.querySelector('h2')!.closest('.shadow-2xl')),
+      title: of(dialog.querySelector('h2')).slice(0, 2),
+      close: of(buttons[0]),
+      cancel: of(buttons.at(-2)),
+      next: of(buttons.at(-1)),
+    };
+  });
+
+/** What reaches over the window or hides a part of itself. */
+const cut = (page: Page) =>
+  dialogOf(page).evaluate((dialog) => {
+    const right = dialog.querySelector('h2')!.closest('.shadow-2xl')!.getBoundingClientRect().right;
+    return Array.from(dialog.querySelectorAll('h2, p:not([role="status"]), span, button, img'))
+      .filter((it) => it.getBoundingClientRect().right > right || (getComputedStyle(it).overflowX !== 'visible' && it.scrollWidth > it.clientWidth + 1))
+      .map((it) => it.textContent);
+  });
+
+for (const [locale, words] of Object.entries(languages)) {
+  test.describe(`nothing moves in ${locale}`, () => {
+    test.use({ locale });
+    for (const width of [320, 390, 1280]) {
+      test(`from the first moment to the end of a code at ${width}`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 844 });
+        let release = () => {};
+        const hold = new Promise<void>((resolve) => { release = resolve; });
+        await page.route(createPath, async (route) => {
+          await hold;
+          await route.continue();
+        });
+        await page.getByRole('button', { name: words.open, exact: true }).click();
+        await expect(button(page, words.next)).toBeVisible();
+        const waiting = await places(page);
+        release();
+        await expect(codeOf(page)).toBeVisible();
+        expect(await places(page)).toEqual(waiting);
+        expect(await cut(page)).toEqual([]);
+
+        await page.clock.runFor(90_000);
+        await expect(title(page, words.expired)).toBeVisible();
+        expect(await places(page)).toEqual(waiting);
+
+        await page.unroute(createPath);
+        await page.route(createPath, (route) => route.abort());
+        await page.clock.runFor(700);
+        await button(page, words.next).click();
+        await expect(button(page, words.retry)).toBeVisible();
+        expect(await places(page)).toEqual(waiting);
+        await expect(button(page, words.cancel)).toBeVisible();
+      });
+    }
+  });
+}
+
+test.describe('narrow phone in ru', () => {
+  test.use({ locale: 'ru' });
+  test('a button never breaks a word in two', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    const broken = () =>
+      dialogOf(page).locator('button').evaluateAll((buttons) =>
+        buttons.flatMap((it) => {
+          const walker = document.createTreeWalker(it, NodeFilter.SHOW_TEXT);
+          const found: string[] = [];
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            for (const word of node.textContent!.matchAll(/\S+/g)) {
+              const range = document.createRange();
+              range.setStart(node, word.index);
+              range.setEnd(node, word.index + word[0].length);
+              if (range.getClientRects().length > 1) found.push(word[0]);
+            }
+          }
+          return found;
+        }),
+      );
+    await page.getByRole('button', { name: 'Привязать устройство', exact: true }).click();
+    const code = (await codeOf(page).textContent())!.trim();
+    expect(await broken()).toEqual([]);
+
+    await redeem(page.request, code, 'TV');
+    await expect(title(page, 'Устройство привязано')).toBeVisible();
+    expect(await broken()).toEqual([]);
+    expect(await cut(page)).toEqual([]);
+  });
+});

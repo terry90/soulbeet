@@ -5,9 +5,9 @@ use soulbeet_i18n::format::{format_duration as format_localized_duration, format
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 
 use crate::{
-    friendly_error, Auth, IconActivity, IconAlertTriangle, IconClock, IconDisc3, IconDiscover,
-    IconLibrary, IconMusic, IconPlay, IconRefreshCw, IconStar, IconTrash2, ListMessage,
-    TasteDnaBar,
+    friendly_error, use_player, Auth, IconActivity, IconAlertTriangle, IconClock, IconCloudOff,
+    IconDisc3, IconDiscover, IconLibrary, IconMusic, IconPlay, IconRefreshCw, IconStar, IconTrash2,
+    ListHint, ListMessage, TasteDnaBar,
 };
 
 #[derive(PartialEq, Clone, Copy, Default)]
@@ -783,18 +783,28 @@ fn format_deletion_timestamp(raw: &str) -> String {
     trimmed.to_string()
 }
 
+const DELETIONS_HEADING: &str = "deletion-history";
+
 #[component]
 pub fn DeletionHistoryTab() -> Element {
     let t = use_i18n();
     let auth_ctx = try_use_context::<Auth>();
-    let mut history = use_resource(move || async move {
-        match auth_ctx {
-            Some(auth) => auth.call(api::get_deletion_history()).await,
-            None => api::get_deletion_history().await,
+    let player = use_player();
+    let offline_only = player.offline_only();
+    let mut history = use_resource(move || {
+        let offline_only = player.offline_only();
+        async move {
+            if offline_only {
+                return None;
+            }
+            Some(match auth_ctx {
+                Some(auth) => auth.call(api::get_deletion_history()).await,
+                None => api::get_deletion_history().await,
+            })
         }
     });
 
-    let state = history.read().clone();
+    let state = history.read().clone().flatten().filter(|_| !offline_only);
     let item_count = match &state {
         Some(Ok(items)) => items.len(),
         _ => 0,
@@ -806,7 +816,10 @@ pub fn DeletionHistoryTab() -> Element {
             class: "space-y-3",
             div { class: "space-y-1",
                 div { class: "flex items-center gap-2",
-                    h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary",
+                    h2 {
+                        id: DELETIONS_HEADING,
+                        tabindex: "-1",
+                        class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary outline-none",
                         "{t.dashboard_deletion_history()}"
                     }
                     if item_count > 0 {
@@ -882,9 +895,11 @@ pub fn DeletionHistoryTab() -> Element {
                 },
                 other => rsx! {
                     NoDeletions {
-                        loading: *history.state().read() == UseResourceState::Pending,
+                        offline_only,
+                        loading: *history.state().read() == UseResourceState::Pending || other.is_none(),
                         failure: other.and_then(|loaded| loaded.err()).map(|err| friendly_error(&err)),
                         on_retry: move |_| history.restart(),
+                        on_go_online: move |_| player.set_offline_only(false),
                     }
                 },
             }
@@ -894,10 +909,19 @@ pub fn DeletionHistoryTab() -> Element {
 
 /// Stands in the place of the deletion history while there is none to show.
 #[component]
-fn NoDeletions(loading: bool, failure: Option<String>, on_retry: EventHandler<()>) -> Element {
+fn NoDeletions(
+    /// Nothing is loaded in this mode.
+    offline_only: bool,
+    loading: bool,
+    failure: Option<String>,
+    on_retry: EventHandler<()>,
+    on_go_online: EventHandler<()>,
+) -> Element {
     let t = use_i18n();
     let failed = failure.is_some();
-    let title = if failed {
+    let title = if offline_only {
+        t.modal_offline_only()
+    } else if failed {
         t.dashboard_deletion_error()
     } else if loading {
         t.dashboard_deletion_loading()
@@ -906,19 +930,33 @@ fn NoDeletions(loading: bool, failure: Option<String>, on_retry: EventHandler<()
     };
     let icon = if failed {
         rsx! { IconAlertTriangle { size: 28 } }
+    } else if offline_only {
+        rsx! { IconCloudOff { size: 28 } }
     } else {
         rsx! { IconTrash2 { size: 28 } }
+    };
+    let hint = t.dashboard_deletion_offline_hint();
+    let action = match (offline_only, failed) {
+        (true, _) => Some(t.player_go_online().to_string()),
+        (false, true) => Some(t.modal_retry().to_string()),
+        (false, false) => None,
     };
     rsx! {
         ListMessage {
             icon,
             title,
-            line: failure,
-            action: failed.then(|| t.modal_retry().to_string()),
-            on_action: on_retry,
-            busy: loading,
+            line: if offline_only { Some(hint.to_string()) } else { failure },
+            action,
+            on_action: move |_| if offline_only { on_go_online.call(()) } else { on_retry.call(()) },
+            busy: loading && !offline_only,
             failed,
             room_for: t.dashboard_deletion_error(),
+            room_for_hints: vec![ListHint {
+                title: t.modal_offline_only().to_string(),
+                line: hint.to_string(),
+                has_button: true,
+            }],
+            then_focus: DELETIONS_HEADING,
         }
     }
 }
@@ -960,31 +998,41 @@ mod tests {
     }
 
     #[test]
-    fn no_deletions_says_why_and_offers_retry_only_after_a_failure() {
-        let html = |loading: bool, failure: Option<&str>| {
+    fn no_deletions_says_why_and_offers_what_helps() {
+        let html = |offline_only: bool, loading: bool, failure: Option<&str>| {
             let mut dom = VirtualDom::new_with_props(
-                |(loading, failure): (bool, Option<String>)| {
+                |(offline_only, loading, failure): (bool, bool, Option<String>)| {
                     rsx! {
-                        NoDeletions { loading, failure, on_retry: |_| {} }
+                        NoDeletions {
+                            offline_only,
+                            loading,
+                            failure,
+                            on_retry: |_| {},
+                            on_go_online: |_| {},
+                        }
                     }
                 },
-                (loading, failure.map(str::to_string)),
+                (offline_only, loading, failure.map(str::to_string)),
             );
             dom.rebuild_in_place();
-            dioxus_ssr::render(&dom)
+            crate::seen(&dioxus_ssr::render(&dom))
         };
-        let loading = html(true, None);
+        let loading = html(false, true, None);
         assert!(loading.contains("Loading deletion history...</p>"));
-        let empty = html(false, None);
+        let empty = html(false, false, None);
         assert!(empty.contains("No deletion history yet</p>"), "{empty}");
         for calm in [loading, empty] {
             assert!(!calm.contains("<button"), "{calm}");
         }
         for trying in [false, true] {
-            let failed = html(trying, Some("Timed out"));
+            let failed = html(false, trying, Some("Timed out"));
             assert!(failed.contains("Timed out</p>"), "{failed}");
             assert!(failed.contains("Retry</button>"), "{failed}");
         }
+        let offline = html(true, true, None);
+        assert!(offline.contains("Turn this mode off to load deletion history"));
+        assert!(offline.contains("Go online</button>"), "{offline}");
+        assert!(!offline.contains("animate-spin"), "{offline}");
     }
 
     #[test]

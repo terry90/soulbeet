@@ -469,8 +469,8 @@ class LocalizationOverflowComposeTest {
             LocalizedViewport(localeTag = activeLocale, fontScale = activeScale) {
                 OnboardingScreen(
                     initialServerUrl = "https://music.example.com",
-                    isConnecting = false,
-                    errorMessage = null,
+                    connecting = null,
+                    failed = null,
                     onConnectPassword = { _, _, _ -> },
                     onConnectToken = { _, _, _ -> },
                 )

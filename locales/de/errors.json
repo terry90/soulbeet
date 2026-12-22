@@ -12,7 +12,7 @@
   "errors.server_status": "Serverfehler ({code}). Versuch es erneut.",
   "errors.server_unreachable": "Der Server ist nicht erreichbar. Prüfe deine Verbindung.",
   "errors.invalid_credentials": "Ungültiger Benutzername oder falsches Passwort",
-  "errors.sso_failed": "Single Sign-On fehlgeschlagen. Versuch es erneut oder melde dich mit deinem Passwort an.",
+  "errors.sso_failed": "Single Sign-On hat nicht geklappt. Versuch es erneut oder mit Passwort.",
   "errors.oauth.unknown_app": "Soulbeet kennt diese App nicht. Starte die Verbindung in der App erneut.",
   "errors.oauth.unregistered_redirect": "Diese App hat eine Rückleitungsadresse angefordert, die nicht registriert ist.",
   "errors.oauth.session_ended": "Deine Soulbeet-Sitzung ist beendet. Starte die Verbindung in der App erneut.",

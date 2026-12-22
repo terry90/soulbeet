@@ -53,7 +53,8 @@
     "slot": "compact_pill",
     "max_chars": 18,
     "context": "Audio quality badge for lossless playback",
-    "protected_terms": ["Lossless"]
+    "protected_terms": ["Lossless"],
+    "android": "app"
   },
   "player.play": {
     "slot": "player_control",
@@ -254,6 +255,118 @@
     "slot": "tooltip",
     "max_chars": 64,
     "context": "Playback history notice for a Discovery pick"
+  },
+  "player.failed_load": {
+    "slot": "player_message",
+    "max_chars": 24,
+    "context": "Replaces the artist in the player bar, 136 px wide at 12 px, when the server answers but the song does not arrive or play",
+    "android": "media"
+  },
+  "player.failed_load_detail": {
+    "slot": "player_message_detail",
+    "max_chars": 96,
+    "context": "Full sentence, tooltip and spoken text when the server answers but the song does not arrive or play",
+    "android": "media"
+  },
+  "player.failed_offline": {
+    "slot": "player_message",
+    "max_chars": 24,
+    "context": "Replaces the artist in the player bar, 136 px wide at 12 px, when this device has no connection",
+    "android": "media"
+  },
+  "player.failed_offline_detail": {
+    "slot": "player_message_detail",
+    "max_chars": 96,
+    "context": "Full sentence, tooltip and spoken text when this device has no connection",
+    "android": "media"
+  },
+  "player.failed_server": {
+    "slot": "player_message",
+    "max_chars": 24,
+    "context": "Replaces the artist in the player bar, 136 px wide at 12 px, when the music server does not answer",
+    "android": "media"
+  },
+  "player.failed_server_detail": {
+    "slot": "player_message_detail",
+    "max_chars": 96,
+    "context": "Full sentence, tooltip and spoken text when the music server does not answer",
+    "android": "media"
+  },
+  "player.failed_offline_only": {
+    "slot": "player_message",
+    "max_chars": 24,
+    "context": "Replaces the artist in the player bar, 136 px wide at 12 px, when Offline Only is on and the song is not saved on this device",
+    "android": "media"
+  },
+  "player.failed_offline_only_detail": {
+    "slot": "player_message_detail",
+    "max_chars": 96,
+    "context": "Full sentence, tooltip and spoken text when Offline Only is on and the song is not saved on this device",
+    "android": "media"
+  },
+  "player.failed_no_server": {
+    "slot": "player_message",
+    "max_chars": 24,
+    "context": "Replaces the artist in the player bar, 136 px wide at 12 px, when no music server is connected or its sign-in ran out",
+    "android": "media"
+  },
+  "player.failed_no_server_detail": {
+    "slot": "player_message_detail",
+    "max_chars": 96,
+    "context": "Full sentence, tooltip and spoken text when no music server is connected or its sign-in ran out",
+    "android": "media"
+  },
+  "player.failed_missing": {
+    "slot": "player_message",
+    "max_chars": 24,
+    "context": "Replaces the artist in the player bar, 136 px wide at 12 px, when the song was removed from the library",
+    "android": "media"
+  },
+  "player.failed_missing_detail": {
+    "slot": "player_message_detail",
+    "max_chars": 96,
+    "context": "Full sentence, tooltip and spoken text when the song was removed from the library",
+    "android": "media"
+  },
+  "player.failed_not_ready": {
+    "slot": "player_message",
+    "max_chars": 24,
+    "context": "Replaces the artist in the player bar, 136 px wide at 12 px, when the song is not imported yet"
+  },
+  "player.failed_not_ready_detail": {
+    "slot": "player_message_detail",
+    "max_chars": 96,
+    "context": "Full sentence, tooltip and spoken text when the song is not imported yet"
+  },
+  "player.trying_again": {
+    "slot": "player_message",
+    "max_chars": 24,
+    "context": "Replaces the artist while the player starts a failed song again by itself",
+    "android": "media"
+  },
+  "player.retrying": {
+    "slot": "player_message",
+    "max_chars": 24,
+    "context": "Replaces the artist after the listener pressed Retry",
+    "android": "media"
+  },
+  "player.retry_song": {
+    "slot": "aria_label",
+    "max_chars": 32,
+    "context": "Spoken name of the Retry button in the player, with the song title",
+    "android": "media"
+  },
+  "player.go_online": {
+    "slot": "button",
+    "max_chars": 20,
+    "context": "Turns Offline Only off",
+    "android": "media"
+  },
+  "player.skipped_to_saved": {
+    "slot": "error_toast",
+    "max_chars": 96,
+    "context": "The player went on to a downloaded song because this one is not on the device",
+    "android": "media"
   },
   "player.clear_up_next": {
     "slot": "button",

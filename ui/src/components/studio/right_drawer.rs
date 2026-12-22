@@ -236,6 +236,10 @@ pub fn StudioRightDrawer(
                         InspectorTabBody {
                             track: target_track,
                             is_currently_playing,
+                            failure: state
+                                .playback_notice()
+                                .filter(|_| is_currently_playing)
+                                .and_then(crate::PlaybackNotice::failure),
                             guard_preview,
                             guard_loading,
                             on_refresh_guard,
@@ -275,6 +279,7 @@ pub fn StudioRightDrawer(
 fn InspectorTabBody(
     track: Option<PlayerTrack>,
     #[props(default)] is_currently_playing: bool,
+    #[props(default)] failure: Option<crate::PlaybackFailure>,
     guard_preview: Option<DeleteGuardPreview>,
     guard_loading: bool,
     on_refresh_guard: EventHandler<String>,
@@ -390,6 +395,12 @@ fn InspectorTabBody(
                                 }
                             }
                         }
+                    }
+                }
+
+                if let Some(failure) = failure {
+                    p { class: "text-[13px] leading-snug text-beet-crimson-text",
+                        "{super::playback_failure_detail(t, failure)}"
                     }
                 }
 

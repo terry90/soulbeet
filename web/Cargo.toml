@@ -18,6 +18,7 @@ web-sys = { version = "0.3.91", features = [
     "AbortSignal",
     "Blob",
     "BlobPropertyBag",
+    "Headers",
     "RequestInit",
     "Storage",
     "Window",

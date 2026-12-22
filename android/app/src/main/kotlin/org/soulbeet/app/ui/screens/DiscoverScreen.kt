@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -68,6 +69,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -125,12 +127,14 @@ import org.soulbeet.app.ui.components.PreparingStatusChip
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.SheetContent
 import org.soulbeet.app.ui.components.SlimSeasonalHeroStrip
+import org.soulbeet.app.ui.components.TextFieldDialogProperties
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.mixSleeveSpecFor
 import org.soulbeet.app.ui.components.normalizeMixSlug
 import org.soulbeet.app.ui.components.tabListPadding
+import org.soulbeet.app.ui.components.textFieldDialogWidth
 import org.soulbeet.app.ui.localizedDiscoverUpdatedLabel
 import org.soulbeet.app.ui.localizedDiscoveryProfileLabel
 import org.soulbeet.app.ui.localizedLabel
@@ -182,9 +186,7 @@ fun DiscoverScreen(
     onQuickPlayMoodPreset: (VibePresetUi) -> Unit = {},
     onUpdateMoodFilter: (VibeFilterUi) -> Unit = {},
     onResetMoodFilter: () -> Unit = {},
-    onPlayCurrentMoodNow: () -> Unit = {},
     onPlayMoodPreviewTrack: (ContextualMixTrackUi) -> Unit = {},
-    onOpenSaveLivingMix: () -> Unit = {},
     onClearTuningLivingMix: () -> Unit = {},
     onDismissLivingMixEditor: () -> Unit = {},
     onSaveVibeAsLivingMix: (SaveVibeMixRequestUi) -> Unit = {},
@@ -207,7 +209,6 @@ fun DiscoverScreen(
     onJumpYourSoundEra: (FavoriteEraPortraitUi) -> Unit = {},
     onJumpYourSoundStyle: (String) -> Unit = {},
     onClickRisingArtist: (RisingArtistPortraitUi) -> Unit = {},
-    onRetryVibeCapabilities: () -> Unit = {},
     onRetryLivingMixDefinitions: () -> Unit = {},
     onRetryYourSoundPortrait: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -275,7 +276,9 @@ fun DiscoverScreen(
         }
     }
 
+    val listState = rememberLazyListState()
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxSize(),
         contentPadding = bottomContentPadding.tabListPadding(),
         verticalArrangement = Arrangement.spacedBy(24.dp),
@@ -417,17 +420,15 @@ fun DiscoverScreen(
             item(key = "discover_play_a_mood") {
                 PlayAMoodView(
                     vibeState = vibeState,
-                    isOfflineOnly = state.config.offlineOnly,
+                    online = state.config.isConfigured && !state.config.offlineOnly,
                     artAuthority = artAuthority,
                     onApplyPreset = onApplyMoodPreset,
-                    onQuickPlayPreset = onQuickPlayMoodPreset,
+                    onPlayPreset = onQuickPlayMoodPreset,
                     onUpdateFilter = onUpdateMoodFilter,
                     onResetFilter = onResetMoodFilter,
-                    onPlayNow = onPlayCurrentMoodNow,
-                    onPlayPreviewTrack = onPlayMoodPreviewTrack,
-                    onOpenSaveMix = onOpenSaveLivingMix,
-                    onClearTuningMix = onClearTuningLivingMix,
-                    onRetryLoad = onRetryVibeCapabilities,
+                    onPlaySample = onPlayMoodPreviewTrack,
+                    onSaveAsNew = onClearTuningLivingMix,
+                    onRowAboveClosed = { height -> listState.dispatchRawDelta(-height.toFloat()) },
                     modifier = Modifier.animateItem(),
                 )
             }
@@ -866,11 +867,11 @@ fun DiscoverScreen(
     if (vibeState.showSaveMixSheet || vibeState.editingMix != null) {
         SaveLivingMixSheet(
             editingMix = vibeState.editingMix,
-            defaultTitle = vibeState.preview?.generatedTitle?.takeIf { it.isNotBlank() }
+            defaultTitle = vibeState.moodPreview.response?.generatedTitle?.takeIf { it.isNotBlank() }
                 ?: vibeState.filter.suggestedTitle(),
             activeFilter = vibeState.filter,
             isSaving = vibeState.saveMixInFlight,
-            errorMessage = vibeState.saveMixError,
+            errorMessage = if (vibeState.saveMixFailed) stringResource(R.string.vibe_mood_save_failed) else null,
             onDismiss = onDismissLivingMixEditor,
             onSaveNew = onSaveVibeAsLivingMix,
             onUpdateExisting = onUpdateExistingLivingMix,
@@ -2388,9 +2389,9 @@ private fun TasteAndWeatherDialog(
         return
     }
 
-    var country by remember(profile.homeCountry) { mutableStateOf(profile.homeCountry ?: "") }
-    var weatherCity by remember(profile.weatherCity) { mutableStateOf(profile.weatherCity ?: "") }
-    var ratio by remember(profile.localCultureRatio) {
+    var country by rememberSaveable(profile.homeCountry) { mutableStateOf(profile.homeCountry ?: "") }
+    var weatherCity by rememberSaveable(profile.weatherCity) { mutableStateOf(profile.weatherCity ?: "") }
+    var ratio by rememberSaveable(profile.localCultureRatio) {
         mutableFloatStateOf(profile.localCultureRatio)
     }
     val weights = profile.inferredAreaWeights
@@ -2406,6 +2407,8 @@ private fun TasteAndWeatherDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = TextFieldDialogProperties,
+        modifier = Modifier.textFieldDialogWidth(),
         containerColor = colors.surfaceHigh,
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {

@@ -1,11 +1,14 @@
 package org.soulbeet.app.ui
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.view.WindowManager.LayoutParams
 import android.view.inspector.WindowInspector
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import java.io.File
 
 /** Robolectric creates the dialog without the focus event Android sends to the foreground window. */
 internal fun ComposeTestRule.focusSheet() {
@@ -24,4 +27,37 @@ internal fun ComposeTestRule.assertNoticeAbove(target: SemanticsNodeInteraction,
         val bottom = params.y + popup.height
         assertTrue("Popup ends at $bottom, target starts at $targetTop", popup.height > 0 && bottom <= targetTop)
     }
+}
+
+/** What is on the screen, with every window where Android puts it. Robolectric gives all of them the origin. */
+internal fun ComposeTestRule.drawScreen(): Bitmap {
+    waitForIdle()
+    return runOnIdle {
+        val views = WindowInspector.getGlobalWindowViews()
+        val screen = views.maxBy { it.height }
+        val bitmap = Bitmap.createBitmap(screen.width, screen.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        for (view in views) {
+            val params = view.layoutParams as LayoutParams
+            val isDialog = params.type == LayoutParams.TYPE_APPLICATION && view.height < screen.height
+            if (isDialog) canvas.drawColor(0x99000000.toInt())
+            canvas.save()
+            if (isDialog) {
+                canvas.translate((screen.width - view.width) / 2f, (screen.height - view.height) / 2f)
+            } else {
+                canvas.translate(params.x.toFloat(), params.y.toFloat())
+            }
+            view.draw(canvas)
+            canvas.restore()
+        }
+        bitmap
+    }
+}
+
+/** Saves [drawScreen] as android-[name].png when SOULBEET_SCREENSHOT_DIR is set. */
+internal fun ComposeTestRule.saveScreen(name: String) {
+    val dir = System.getenv("SOULBEET_SCREENSHOT_DIR") ?: return
+    val bitmap = drawScreen()
+    File(dir).mkdirs()
+    File(dir, "android-$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
 }

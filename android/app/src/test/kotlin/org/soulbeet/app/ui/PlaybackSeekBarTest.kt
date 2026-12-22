@@ -165,6 +165,7 @@ class PlaybackSeekBarTest {
                     onExpand = { actions.add("expand") },
                     onOpenConnect = { actions.add("connect") },
                     onTogglePlayPause = { actions.add("play") },
+                    onRecover = {},
                     onSkipNext = { actions.add("next") },
                     onSkipPrevious = { actions.add("previous") },
                     onSeekTo = { seeks.add(it) },
@@ -219,7 +220,7 @@ class PlaybackSeekBarTest {
                                 playbackPositionMs = position,
                                 artAuthority = "test",
                                 onArtworkTint = onArtworkTint,
-                                onExpand = {}, onOpenConnect = {}, onTogglePlayPause = {},
+                                onExpand = {}, onOpenConnect = {}, onTogglePlayPause = {}, onRecover = {},
                                 onSeekTo = { seeks.add(it) },
                                 onSkipNext = {}, onSkipPrevious = {}, onContextAction = {},
                             )
@@ -311,7 +312,7 @@ class PlaybackSeekBarTest {
                     bottomBar = {
                         StudioBottomPanel(AppTab.LIBRARY, {}, "test", null, true) { tint ->
                             MiniPlayer(
-                                state, position, "test", onExpand = {}, onOpenConnect = {}, onTogglePlayPause = {},
+                                state, position, "test", onExpand = {}, onOpenConnect = {}, onTogglePlayPause = {}, onRecover = {},
                                 onSeekTo = {}, onSkipNext = {}, onSkipPrevious = {}, onContextAction = {}, onArtworkTint = tint,
                             )
                         }
@@ -464,8 +465,8 @@ class PlaybackSeekBarTest {
             val y = art.center.y
             assertTrue(lit(art.left - 6 * dp, y))
             assertTrue(lit(title.right + 20 * dp, y))
-            assertTrue(lit(play.right + 2 * dp, y))
-            assertTrue(!lit(play.right + 6 * dp, y))
+            assertTrue(lit(play.right + 1 * dp, y))
+            assertTrue(!lit(play.right + 4 * dp, y))
             assertTrue(!lit(art.left - 7 * dp, art.top - 5 * dp))
             assertTrue(!lit(rail.center.x, rail.center.y - 5 * dp))
         }

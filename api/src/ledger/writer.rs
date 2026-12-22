@@ -1352,8 +1352,10 @@ impl Writer {
             self.insert_job(&mut tx, job, &batch.id, keys).await?;
             admitted.push(Admitted::Created);
         }
-        let waits = (admitted.iter()).any(|a| matches!(a, Admitted::AlreadyRunning { .. }));
-        if !written && batch.for_playlist && waits {
+        // An import's batch keeps the places of its refused tracks too.
+        let follows = batch.origin == BatchOrigin::Import
+            || (admitted.iter()).any(|a| matches!(a, Admitted::AlreadyRunning { .. }));
+        if !written && batch.for_playlist && follows {
             insert_batch(&mut tx, &batch).await?;
         }
         if written && batch.label.is_none() {

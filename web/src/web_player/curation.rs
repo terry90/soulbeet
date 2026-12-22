@@ -1,21 +1,23 @@
 //! Track and album curation mutations (`keep_track`, `star_track`, `rate_track`,
 //! `drop_track`, delete guard modals, and pending-drop queue operations) on `WebStudioContext`.
 
+use dioxus::logger::tracing::warn;
 use dioxus::prelude::*;
 use shared::client::{
     CurationAction, DropAlbumRequest, DropTrackRequest, KeepTrackRequest, RateTrackRequest,
     StarTrackRequest,
 };
+use soulbeet_i18n::Translator;
 use ui::{
     classify_album_guard_mode, classify_guard_mode, current_translator, failure_reason,
-    friendly_error, not_removed_notice, still_in_library, AlbumGuardModalMode, Auth, GuardModalMode,
-    Notices, PendingDropItem, PlayerContext, PlayerTrack, QueueCut, Removal, SongRemovals,
+    friendly_error, not_removed_notice, still_in_library, AlbumDeletion, AlbumGuardModalMode, Auth,
+    GuardModalMode, Notices, PendingDropItem, PlayerContext, PlayerTrack, QueueCut, Removal,
+    SongRemovals,
 };
 
 use super::studio_context::WebStudioContext;
-use super::types::{
-    triage_guard_keys, AlbumGuardLoading, AlbumGuardModalState, GuardModalState,
-};
+use super::triage::{drop_standing, DropStanding};
+use super::types::{triage_guard_keys, GuardModalState};
 use super::waiting_removals;
 
 fn drop_request(item: &PendingDropItem, removal: Removal) -> DropTrackRequest {
@@ -52,6 +54,11 @@ fn may_still_arrive(error: &ServerFnError) -> bool {
 
 impl WebStudioContext {
     pub fn keep_track(&mut self, auth: Auth, player: PlayerContext, track: PlayerTrack) {
+        match self.drop_standing(&track) {
+            DropStanding::None => {}
+            DropStanding::Undoable(key) if self.undo.undo(&key) => {}
+            DropStanding::Undoable(_) | DropStanding::Sent => return,
+        }
         let mut studio = *self;
         let title = track.title.clone();
         let disc_id = track.discovery_track_id.clone();
@@ -615,6 +622,10 @@ impl WebStudioContext {
         });
     }
 
+    fn drop_standing(&self, track: &PlayerTrack) -> DropStanding {
+        drop_standing(&self.pending_drops.peek(), |key| self.undo.is_open(key), track)
+    }
+
     /// A Discovery song leaves at once and can be brought back for five seconds. For a library
     /// song the delete guard asks first.
     pub fn drop_track(&mut self, auth: Auth, player: PlayerContext, track: PlayerTrack) {
@@ -628,34 +639,29 @@ impl WebStudioContext {
         }
         let mut studio = *self;
         let song_id = track.id.clone();
-        studio.guard_modal.set(None);
-        studio.guard_modal_loading.set(Some(track.clone()));
+        studio.guard_modal.set(Some(GuardModalState {
+            track,
+            preview: None,
+        }));
         spawn(async move {
-            match auth.call(api::curation_guard_preview(song_id)).await {
+            let checked = auth.call(api::curation_guard_preview(song_id.clone())).await;
+            // Cancelled, or another song is asked for by now.
+            if !studio
+                .guard_modal
+                .peek()
+                .as_ref()
+                .is_some_and(|asked| asked.track.id == song_id && asked.preview.is_none())
+            {
+                return;
+            }
+            match checked {
                 Ok(preview) => {
-                    // Respect user cancelling the loading modal before preview returned.
-                    if studio
-                        .guard_modal_loading
-                        .peek()
-                        .as_ref()
-                        .is_some_and(|t| t.id == track.id)
-                    {
-                        studio.guard_modal_loading.set(None);
-                        studio.guard_modal.set(Some(GuardModalState {
-                            track,
-                            preview,
-                        }));
+                    if let Some(asked) = studio.guard_modal.write().as_mut() {
+                        asked.preview = Some(preview);
                     }
                 }
                 Err(e) => {
-                    if studio
-                        .guard_modal_loading
-                        .peek()
-                        .as_ref()
-                        .is_some_and(|t| t.id == track.id)
-                    {
-                        studio.guard_modal_loading.set(None);
-                    }
+                    studio.guard_modal.set(None);
                     studio.show_toast(format!("Guard check failed: {}", friendly_error(&e)));
                 }
             }
@@ -787,6 +793,9 @@ impl WebStudioContext {
                     }
                 }
                 self.notify_mix_drop_committed(&item.song_id, item.discovery_track_id.as_deref());
+                if removal == Removal::Drop {
+                    self.close_inspected_pick(&item.song_id, item.discovery_track_id.as_deref());
+                }
                 self.pending_drops.write().show(&item);
             }
             Err(e) => {
@@ -938,19 +947,24 @@ impl WebStudioContext {
     /// Carries out what the delete guard found for the song. Songs other listeners keep are only
     /// lowered for this one, so nothing can reach the file.
     pub fn confirm_guard_modal(&mut self, auth: Auth, player: PlayerContext) {
-        let Some(mut modal) = self.guard_modal.write().take() else {
+        // Nothing can be confirmed before the check has answered.
+        let Some(asked) = self.guard_modal.peek().clone() else {
             return;
         };
-        let removal = match classify_guard_mode(&modal.preview) {
+        let (mut track, Some(preview)) = (asked.track, asked.preview) else {
+            return;
+        };
+        self.guard_modal.set(None);
+        let removal = match classify_guard_mode(&preview) {
             GuardModalMode::HardBlocked => return,
             GuardModalMode::ListenerProtected => Removal::Hide,
             GuardModalMode::PermanentDelete => Removal::Delete,
             GuardModalMode::PendingDiscovery => Removal::Drop,
         };
-        if modal.track.discovery_track_id.is_none() {
-            modal.track.discovery_track_id = modal.preview.discovery_track_id;
+        if track.discovery_track_id.is_none() {
+            track.discovery_track_id = preview.discovery_track_id;
         }
-        self.remove_with_undo(auth, player, modal.track, removal);
+        self.remove_with_undo(auth, player, track, removal);
     }
 
     pub fn mark_song_deleted(&mut self, song_id: &str) {
@@ -987,6 +1001,7 @@ impl WebStudioContext {
     /// the global `AlbumDeleteGuardModal` for confirmation.
     pub fn drop_album(
         &mut self,
+        t: Translator,
         auth: Auth,
         album_id: String,
         album_name: String,
@@ -996,39 +1011,36 @@ impl WebStudioContext {
             return;
         }
         let mut studio = *self;
-        let loading_id = album_id.clone();
-        studio.album_guard_modal.set(None);
-        studio.album_guard_modal_loading.set(Some(AlbumGuardLoading {
+        studio.album_guard_modal.set(Some(AlbumDeletion {
             album_id: album_id.clone(),
             album_name,
             artist,
+            preview: None,
+            busy: false,
         }));
         spawn(async move {
-            match auth.call(api::curation_album_guard_preview(album_id)).await {
+            let checked = auth
+                .call(api::curation_album_guard_preview(album_id.clone()))
+                .await;
+            // Cancelled, or another album is asked for by now.
+            if !studio
+                .album_guard_modal
+                .peek()
+                .as_ref()
+                .is_some_and(|asked| asked.album_id == album_id && asked.preview.is_none())
+            {
+                return;
+            }
+            match checked {
                 Ok(preview) => {
-                    if studio
-                        .album_guard_modal_loading
-                        .peek()
-                        .as_ref()
-                        .is_some_and(|l| l.album_id == loading_id)
-                    {
-                        studio.album_guard_modal_loading.set(None);
-                        studio.album_guard_modal.set(Some(AlbumGuardModalState {
-                            preview,
-                            busy: false,
-                        }));
+                    if let Some(asked) = studio.album_guard_modal.write().as_mut() {
+                        asked.preview = Some(preview);
                     }
                 }
                 Err(e) => {
-                    if studio
-                        .album_guard_modal_loading
-                        .peek()
-                        .as_ref()
-                        .is_some_and(|l| l.album_id == loading_id)
-                    {
-                        studio.album_guard_modal_loading.set(None);
-                        studio.show_toast(format!("Guard check failed: {}", friendly_error(&e)));
-                    }
+                    warn!("album check failed: {e}");
+                    studio.album_guard_modal.set(None);
+                    studio.show_toast(t.guard_check_failed());
                 }
             }
         });
@@ -1039,10 +1051,10 @@ impl WebStudioContext {
         let Some(current_modal) = self.album_guard_modal.peek().clone() else {
             return;
         };
-        if current_modal.busy {
+        let Some(preview) = current_modal.preview.filter(|_| !current_modal.busy) else {
             return;
-        }
-        let mode = classify_album_guard_mode(&current_modal.preview);
+        };
+        let mode = classify_album_guard_mode(&preview);
         if mode == AlbumGuardModalMode::HardBlocked {
             self.album_guard_modal.set(None);
             return;
@@ -1053,7 +1065,7 @@ impl WebStudioContext {
         }
 
         let mut studio = *self;
-        let album_id = current_modal.preview.album_id.clone();
+        let album_id = preview.album_id;
         let protect_only = mode == AlbumGuardModalMode::ProtectAll;
         spawn(async move {
             let req = DropAlbumRequest {

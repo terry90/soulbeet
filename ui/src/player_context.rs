@@ -1,3 +1,4 @@
+use crate::{FailureAction, PlaybackFailure, PlaybackNotice, Recovery};
 use dioxus::prelude::*;
 use shared::endless::{EndlessFeel, QueueItemOrigin};
 use shared::replaygain::{sanitize_preamp_db, ReplayGainInfo, ReplayGainMode};
@@ -17,7 +18,9 @@ pub enum PlaybackStatus {
     Playing,
     Paused,
     Buffering,
-    Error(String),
+    /// The same song is being loaded again after it failed.
+    Recovering(Recovery),
+    Error(PlaybackFailure),
 }
 
 impl PlaybackStatus {
@@ -26,11 +29,16 @@ impl PlaybackStatus {
     }
 
     pub fn is_active(&self) -> bool {
-        matches!(self, Self::Playing | Self::Loading | Self::Buffering)
+        self.is_playing() || self.is_busy()
     }
 
     pub fn is_busy(&self) -> bool {
-        matches!(self, Self::Loading | Self::Buffering)
+        matches!(self, Self::Loading | Self::Buffering | Self::Recovering(_))
+    }
+
+    /// The listener asked for sound and the song still has to be loaded.
+    pub fn is_starting(&self) -> bool {
+        matches!(self, Self::Loading | Self::Recovering(Recovery::Retry))
     }
 }
 
@@ -217,6 +225,29 @@ pub enum PlayerCommand {
     PromoteToManual(usize),
     SetEndlessLoading(bool),
 }
+
+impl PlayerCommand {
+    /// The listener decides what plays from now on, or that nothing does.
+    fn chooses_music(&self) -> bool {
+        matches!(
+            self,
+            Self::PlayTrack(_)
+                | Self::PlayQueue { .. }
+                | Self::LoadQueue { .. }
+                | Self::PlayCollection { .. }
+                | Self::SelectQueueIndex(_)
+                | Self::TogglePlayPause
+                | Self::Next
+                | Self::Previous
+                | Self::ClearQueue
+                | Self::ClearUpNext
+                | Self::SetOfflineOnly(_)
+        )
+    }
+}
+
+/// How often the listener chose what plays, on this device or on the one it controls.
+static MUSIC_CHOICES: GlobalSignal<u64> = Signal::global(|| 0);
 
 /// Reactive playback state shared across navigation shells, player bars, queues,
 /// and track rows.
@@ -941,15 +972,20 @@ impl PlayerState {
                 self.autoplay_blocked = false;
                 match self.status {
                     PlaybackStatus::Playing => self.status = PlaybackStatus::Paused,
-                    PlaybackStatus::Loading | PlaybackStatus::Buffering => {
+                    PlaybackStatus::Loading
+                    | PlaybackStatus::Buffering
+                    | PlaybackStatus::Recovering(_) => {
                         if self.current_track.is_some() {
                             self.status = PlaybackStatus::Paused;
                         }
                     }
                     PlaybackStatus::Paused => self.status = PlaybackStatus::Playing,
-                    PlaybackStatus::Error(_) => {
-                        if self.current_track.is_some() {
-                            self.status = PlaybackStatus::Loading;
+                    PlaybackStatus::Error(failure) => {
+                        let arrived = self.current_track.as_ref().is_some_and(|track| {
+                            failure == PlaybackFailure::NotReady && !track.id.trim().is_empty()
+                        });
+                        if self.current_track.is_some() && (failure.action().is_some() || arrived) {
+                            self.status = PlaybackStatus::Recovering(Recovery::Retry);
                         }
                     }
                     PlaybackStatus::Idle => {
@@ -2316,7 +2352,22 @@ impl PlayerContext {
     }
 
     pub fn dispatch(&self, command: PlayerCommand) {
+        if command.chooses_music() {
+            self.music_chosen();
+        }
         self.dispatcher.call(command);
+    }
+
+    /// Something else plays from now on. Every start passes here: through `dispatch`, or directly
+    /// where a device takes over a queue that another one sent.
+    pub fn music_chosen(&self) {
+        *MUSIC_CHOICES.write() += 1;
+    }
+
+    /// Changes with every choice of the listener and with the device that plays. Songs that are
+    /// still being collected for a press are void once it differs.
+    pub fn music_choice(&self) -> (u64, Option<String>) {
+        (MUSIC_CHOICES(), self.remote_device_id())
     }
 
     pub fn play_track(&self, track: PlayerTrack) {
@@ -2385,6 +2436,24 @@ impl PlayerContext {
 
     pub fn toggle_play_pause(&self) {
         self.dispatch(PlayerCommand::TogglePlayPause);
+    }
+
+    /// Runs the button of a failed song. A press that comes too late, because the song already
+    /// plays again or another one was chosen, does nothing.
+    pub fn recover_playback(&self, action: FailureAction) {
+        let offered = self
+            .state
+            .peek()
+            .playback_notice()
+            .and_then(PlaybackNotice::failure)
+            .and_then(PlaybackFailure::action);
+        if offered != Some(action) || action == FailureAction::OpenSettings {
+            return;
+        }
+        if action == FailureAction::GoOnline {
+            self.set_offline_only(false);
+        }
+        self.toggle_play_pause();
     }
 
     pub fn next(&self) {
@@ -2879,11 +2948,13 @@ mod tests {
         let mut unindexed = track("", 120);
         unindexed.is_discovery = true;
         state.apply_local_command(&PlayerCommand::PlayTrack(unindexed), &mut pos, &mut dur);
-        state.status = PlaybackStatus::Error("network".into());
+        state.status = PlaybackStatus::Error(PlaybackFailure::Load);
 
-        // Retrying errored track transitions cleanly back to Loading
+        // A failed song starts again as a retry, a second press pauses it.
         state.apply_local_command(&PlayerCommand::TogglePlayPause, &mut pos, &mut dur);
-        assert_eq!(state.status, PlaybackStatus::Loading);
+        assert_eq!(state.status, PlaybackStatus::Recovering(Recovery::Retry));
+        state.apply_local_command(&PlayerCommand::TogglePlayPause, &mut pos, &mut dur);
+        assert_eq!(state.status, PlaybackStatus::Paused);
 
         // Empty song_id never mutates unindexed tracks
         state.apply_curation_update("", Some(true), Some(5), true);
@@ -3071,7 +3142,7 @@ mod tests {
             &mut pos,
             &mut dur,
         );
-        state.status = PlaybackStatus::Error("stream failed".into());
+        state.status = PlaybackStatus::Error(PlaybackFailure::Load);
         state.apply_local_command(&PlayerCommand::RemoveFromQueue(0), &mut pos, &mut dur);
         assert_eq!(state.current_track.as_ref().map(|t| t.id.as_str()), Some("y"));
         assert_eq!(state.status, PlaybackStatus::Paused);

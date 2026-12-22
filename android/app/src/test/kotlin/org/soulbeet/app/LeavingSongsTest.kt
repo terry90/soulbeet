@@ -55,6 +55,14 @@ class LeavingSongsTest {
     }
 
     @Test
+    fun aLeavingSongDoesNotStartToPlay() {
+        fun playing(mode: PendingDropMode) =
+            AppUiState(removals = listOf(PendingDropAction("frame", "Frame", null, mode))).staying(songs).map { it.title }
+        assertEquals(listOf("Lantern", "Wisteria"), playing(PendingDropMode.DeleteFromLibrary))
+        assertEquals(listOf("Lantern", "Frame", "Wisteria"), playing(PendingDropMode.UnstarAndHide))
+    }
+
+    @Test
     fun aSongThatIsOnlyHiddenStays() {
         val state = showing(PendingDropAction("frame", "Frame", null, PendingDropMode.UnstarAndHide))
         assertEquals(listOf(listOf("Lantern", "Frame", "Wisteria")), lists(state))

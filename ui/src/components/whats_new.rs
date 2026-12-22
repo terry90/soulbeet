@@ -26,6 +26,7 @@ pub fn WhatsNew(props: WhatsNewProps) -> Element {
 
     rsx! {
         Modal {
+            grows: true,
             on_close: move |_| on_close.call(()),
             header: rsx! {
                 h2 { class: "text-sm font-semibold text-beet-text-primary font-display", "{t.whats_new_title()}" }

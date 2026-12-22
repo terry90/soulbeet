@@ -15,8 +15,11 @@ data class ParsedPairingUri(
 
 data class DevicePairingUiState(
     val isSheetOpen: Boolean = false,
+    /** From the code until its session is set up. */
     val isRedeeming: Boolean = false,
-    val error: String? = null,
+    val failure: SignInFailure? = null,
+    /** The code went through, so it is used up whatever becomes of its session. */
+    val codeSpent: Boolean = false,
     val pendingCleartextConfirm: ParsedPairingUri? = null,
 )
 
@@ -30,28 +33,43 @@ class DevicePairingController(
     private val _state = MutableStateFlow(DevicePairingUiState())
     val state: StateFlow<DevicePairingUiState> = _state.asStateFlow()
 
+    /** The code sent last, and the one the sheet tells about: none once it was closed. */
+    private var latest = 0
+    private var shown = 0
+
     fun openSheet() {
+        shown = 0
+        _state.value = DevicePairingUiState(isSheetOpen = true)
+    }
+
+    fun closeSheet() {
+        shown = 0
+        _state.value = DevicePairingUiState()
+    }
+
+    fun dismissCleartextConfirm() {
+        _state.update { it.copy(pendingCleartextConfirm = null) }
+    }
+
+    /** What the failure was about has been changed. */
+    fun forgetFailure() {
+        _state.update { it.copy(failure = null, codeSpent = false) }
+    }
+
+    /** Another sign-in is running, so this one ends here. A code that was not sent yet still works. */
+    fun refuseWhileBusy() {
         _state.update {
             it.copy(
-                isSheetOpen = true,
-                error = null,
+                isRedeeming = false,
+                failure = SignInFailure.Unavailable,
                 pendingCleartextConfirm = null,
             )
         }
     }
 
-    fun closeSheet() {
-        _state.update {
-            DevicePairingUiState(isSheetOpen = false)
-        }
-    }
-
-    fun clearError() {
-        _state.update { it.copy(error = null) }
-    }
-
-    fun dismissCleartextConfirm() {
-        _state.update { it.copy(pendingCleartextConfirm = null) }
+    /** The code went through, but its session could not be set up. */
+    fun sessionFailed(failure: SignInFailure) {
+        _state.update { it.copy(isRedeeming = false, failure = failure) }
     }
 
     suspend fun handleScannedQrPayload(
@@ -59,13 +77,10 @@ class DevicePairingController(
         deviceName: String,
         allowCleartext: Boolean = false,
     ): Result<Pair<String, NativeAuthExchangeResult>>? {
+        if (_state.value.isRedeeming) return null
         val parsed = parsePairingUri(rawQr)
         if (parsed == null) {
-            _state.update {
-                it.copy(
-                    error = "That QR code is not a Soulbeet pairing code.",
-                )
-            }
+            _state.update { it.copy(failure = SignInFailure.CodeUnreadable) }
             return null
         }
         if (!allowCleartext && isCleartextNonPrivateUrl(parsed.serverUrl)) {
@@ -73,12 +88,12 @@ class DevicePairingController(
                 it.copy(
                     isSheetOpen = true,
                     pendingCleartextConfirm = parsed,
-                    error = null,
+                    failure = null,
                 )
             }
             return null
         }
-        return redeemParsedUri(parsed, deviceName)
+        return redeem(parsed.serverUrl, token = parsed.token, deviceName = deviceName)
     }
 
     suspend fun confirmCleartextRedemption(
@@ -86,35 +101,7 @@ class DevicePairingController(
     ): Result<Pair<String, NativeAuthExchangeResult>>? {
         val pending = _state.value.pendingCleartextConfirm ?: return null
         _state.update { it.copy(pendingCleartextConfirm = null) }
-        return redeemParsedUri(pending, deviceName)
-    }
-
-    private suspend fun redeemParsedUri(
-        parsed: ParsedPairingUri,
-        deviceName: String,
-    ): Result<Pair<String, NativeAuthExchangeResult>> {
-        _state.update { it.copy(isRedeeming = true, error = null) }
-        val result = apiClient.redeemPairingCode(
-            baseUrl = parsed.serverUrl,
-            token = parsed.token,
-            manualCode = null,
-            deviceName = deviceName,
-        )
-        return result.fold(
-            onSuccess = { exchange ->
-                _state.value = DevicePairingUiState(isSheetOpen = false)
-                Result.success(parsed.serverUrl to exchange)
-            },
-            onFailure = { err ->
-                _state.update {
-                    it.copy(
-                        isRedeeming = false,
-                        error = err.localizedMessage ?: "This pairing code is invalid or expired. Generate a fresh code and try again.",
-                    )
-                }
-                Result.failure(err)
-            },
-        )
+        return redeem(pending.serverUrl, token = pending.token, deviceName = deviceName)
     }
 
     suspend fun redeemManualCode(
@@ -122,37 +109,46 @@ class DevicePairingController(
         rawCode: String,
         deviceName: String,
     ): Result<Pair<String, NativeAuthExchangeResult>> {
+        if (_state.value.isRedeeming) return Result.failure(SignInException(SignInFailure.Unavailable))
         val normalizedUrl = runCatching { SoulbeetApiClient.normalizeBaseUrl(serverUrl) }
-            .getOrElse { err ->
-                _state.update { it.copy(error = err.localizedMessage ?: "Enter a valid server address.") }
-                return Result.failure(err)
-            }
+            .getOrElse { return turnedDown(SignInFailure.Address) }
         val normalizedCode = normalizeManualCode(rawCode)
-        if (normalizedCode == null) {
-            val msg = "Enter the 8-character pairing code shown on your computer (for example K7P4-M9X2)."
-            _state.update { it.copy(error = msg) }
-            return Result.failure(IllegalArgumentException(msg))
-        }
-        _state.update { it.copy(isRedeeming = true, error = null) }
-        val result = apiClient.redeemPairingCode(
-            baseUrl = normalizedUrl,
-            token = null,
-            manualCode = formatManualCode(normalizedCode),
+            ?: return turnedDown(SignInFailure.CodeIncomplete)
+        return redeem(normalizedUrl, manualCode = formatManualCode(normalizedCode), deviceName = deviceName)
+    }
+
+    private fun <T> turnedDown(failure: SignInFailure): Result<T> {
+        _state.update { it.copy(isRedeeming = false, failure = failure, codeSpent = false) }
+        return Result.failure(SignInException(failure))
+    }
+
+    private suspend fun redeem(
+        serverUrl: String,
+        token: String? = null,
+        manualCode: String? = null,
+        deviceName: String,
+    ): Result<Pair<String, NativeAuthExchangeResult>> {
+        val mine = ++latest
+        shown = mine
+        _state.update { it.copy(isRedeeming = true, failure = null, codeSpent = false) }
+        return apiClient.redeemPairingCode(
+            baseUrl = serverUrl,
+            token = token,
+            manualCode = manualCode,
             deviceName = deviceName,
-        )
-        return result.fold(
-            onSuccess = { exchange ->
-                _state.value = DevicePairingUiState(isSheetOpen = false)
-                Result.success(normalizedUrl to exchange)
-            },
-            onFailure = { err ->
-                _state.update {
-                    it.copy(
-                        isRedeeming = false,
-                        error = err.localizedMessage ?: "Could not pair with that code. Check the code or generate a new one.",
-                    )
+        ).fold(
+            // Another code was sent meanwhile, so that one decides.
+            onSuccess = {
+                if (mine == shown) _state.update { it.copy(codeSpent = true) }
+                if (mine == latest) {
+                    Result.success(serverUrl to it)
+                } else {
+                    Result.failure(SignInException(SignInFailure.Unavailable))
                 }
-                Result.failure(err)
+            },
+            onFailure = {
+                val failure = SignInFailure.of(it)
+                if (mine == shown) turnedDown(failure) else Result.failure(SignInException(failure))
             },
         )
     }

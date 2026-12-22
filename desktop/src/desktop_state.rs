@@ -35,8 +35,8 @@ use shared::client::{
 };
 use shared::download::{
     AcquireAndPlayEvent, AcquireAndPlayInitialStatus, AcquireAndPlayRequest,
-    AcquireAndPlayResponse, AcquireAndPlayStage, CurationPatch, DiscardReply, DownloadProgress,
-    ImportChoice, MatchChoices, StateDomain,
+    AcquireAndPlayResponse, AcquireAndPlayStage, CurationPatch, DiscardReply,
+    ImportChoice, JobDiagnostics, MatchChoices, StateDomain,
 };
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessTrack, QueueItemOrigin};
 use shared::navidrome::{DiscoveryProgress, GenerationStatus, ProfilePhase};
@@ -47,9 +47,9 @@ use tokio::sync::{broadcast, mpsc, watch};
 use ui::{
     classify_guard_mode, classify_local_playlist_category, discovery_days_remaining,
     percent_encode_param, withdraw_removals, AcquireStageBadge, DrawerTab, GuardModalMode,
-    PendingDropItem, PendingDropQueue, PlaybackStatus, PlayerCommand, PlayerContext, PlayerState,
-    PlayerTrack, QueueCut, Removal, RepeatMode, ShareModalTarget, SidebarPlaylistItem, SongRemovals,
-    StudioNavSection,
+    PendingDropItem, PendingDropQueue, PlaybackFailure, PlaybackStatus, PlayerCommand,
+    PlayerContext, PlayerState, PlayerTrack, QueueCut, Removal, RepeatMode, ShareModalTarget,
+    SidebarPlaylistItem, SignInFailure, SongRemovals, StudioNavSection,
 };
 use uuid::Uuid;
 
@@ -57,16 +57,27 @@ use crate::audio_mpv::{
     ensure_c_numeric_locale, AudioTelemetry, MpvCommand, MpvEngine, MpvEvent, MpvPlaybackSource,
     MpvPlaybackState, ReplayGainMode,
 };
+use crate::auth_handoff::{
+    normalize_server_url, sign_in_client, turned_down, unanswered, unreadable,
+};
 use crate::media_controls::{
     extract_windows_hwnd, MediaControlsBridge, MediaKeyAction, MediaTrackMeta, OsMediaCommand,
 };
 use crate::mini_player::open_mini_player_window;
+use crate::views::ActivityTab;
 use crate::waiting_removals::RemovalFile;
 
+mod collections;
 mod history;
 pub(crate) mod lyrics;
+mod playlist_imports;
+mod recovery;
+mod silent_sync;
 
+pub use collections::{Collections, OfflineCopy, PlaylistAddition};
+use collections::OfflineWork;
 use history::ScrobbleTracker;
+pub use playlist_imports::use_import_service;
 
 /// Authentication scheme persisted for Soulbeet server calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -110,13 +121,6 @@ pub fn extract_auth_cookie_from_header(set_cookie: &str) -> Option<String> {
     }
 }
 
-/// Result of authenticating with `POST {base}/api/auth/login`.
-#[derive(Debug, Clone)]
-pub struct PasswordLoginResult {
-    pub session_cookie: String,
-    pub password_change_required: bool,
-}
-
 /// Builds a configured HTTP client with strict connect (10s) and request (20s) timeouts
 /// so unreachable hosts never hang desktop interactions indefinitely.
 pub fn try_build_desktop_http_client() -> Result<reqwest::Client, reqwest::Error> {
@@ -146,34 +150,19 @@ pub async fn login_with_password(
     base_url: &str,
     username: &str,
     password: &str,
-) -> Result<PasswordLoginResult, String> {
-    let base = base_url.trim().trim_end_matches('/');
-    if base.is_empty() {
-        return Err("Enter the Soulbeet server URL first.".to_string());
-    }
-    let client =
-        try_build_desktop_http_client().map_err(|e| format!("HTTP client error: {e}"))?;
-
-    let url = format!("{base}/api/auth/login");
-    let resp = client
-        .post(&url)
+) -> Result<String, SignInFailure> {
+    let base = normalize_server_url(base_url)?;
+    let resp = sign_in_client()?
+        .post(format!("{base}/api/auth/login"))
         .json(&serde_json::json!({
             "username": username.trim(),
             "password": password,
         }))
         .send()
         .await
-        .map_err(|e| format!("Could not reach Soulbeet server: {e}"))?;
-
-    let status = resp.status();
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        let detail = body.trim();
-        return Err(if detail.is_empty() {
-            format!("Sign-in failed (HTTP {})", status.as_u16())
-        } else {
-            format!("Sign-in failed (HTTP {}): {detail}", status.as_u16())
-        });
+        .map_err(unanswered)?;
+    if !resp.status().is_success() {
+        return Err(turned_down(resp).await);
     }
 
     let cookie = resp
@@ -183,61 +172,47 @@ pub async fn login_with_password(
         .filter_map(|v| v.to_str().ok())
         .find_map(extract_auth_cookie_from_header)
         .ok_or_else(|| {
-            "Server succeeded but did not issue an auth_token session cookie.".to_string()
+            tracing::warn!("The server at this address did not issue a session cookie");
+            SignInFailure::Unavailable
         })?;
 
-    #[derive(Deserialize)]
+    #[derive(Default, Deserialize)]
     struct LoginBody {
         #[serde(default)]
         password_change_required: bool,
     }
-    let body: LoginBody = resp.json().await.unwrap_or(LoginBody {
-        password_change_required: false,
-    });
-
-    Ok(PasswordLoginResult {
-        session_cookie: cookie,
-        password_change_required: body.password_change_required,
-    })
+    let body: LoginBody = resp.json().await.unwrap_or_default();
+    if body.password_change_required {
+        return Err(SignInFailure::DefaultPassword);
+    }
+    Ok(cookie)
 }
 
 /// Verifies a candidate [`DesktopConfig`] against Soulbeet (`/api/client/bootstrap`) and/or
 /// Navidrome (`/rest/ping`) BEFORE persisting `config.json`.
 pub async fn verify_desktop_config(
     cfg: &DesktopConfig,
-) -> Result<Option<ClientBootstrap>, String> {
-    let client =
-        try_build_desktop_http_client().map_err(|e| format!("HTTP client error: {e}"))?;
-
+) -> Result<Option<ClientBootstrap>, SignInFailure> {
     if let Some(base) = cfg
         .soulbeet_base_url
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let url = format!("{}/api/client/bootstrap", base.trim_end_matches('/'));
-        let mut req = client.get(&url);
+        let url = format!("{}/api/client/bootstrap", normalize_server_url(base)?);
+        let mut req = sign_in_client()?.get(&url);
         if let Some(auth) = cfg.soulbeet_auth() {
             let (k, v) = auth.header_name_and_value();
             req = req.header(k, v);
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| format!("Could not reach Soulbeet server: {e}"))?;
-        let status = resp.status();
-        if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            return Err(format!(
-                "Soulbeet rejected credentials (HTTP {}): {}",
-                status.as_u16(),
-                body.trim()
-            ));
+        let resp = req.send().await.map_err(unanswered)?;
+        if !resp.status().is_success() {
+            return Err(match resp.status().as_u16() {
+                401 | 403 => SignInFailure::Key,
+                _ => turned_down(resp).await,
+            });
         }
-        let mut bootstrap: ClientBootstrap = resp.json().await.map_err(|e| {
-            tracing::warn!("Invalid bootstrap response from Soulbeet: {e}");
-            "Received an unexpected response from your Soulbeet server.".to_string()
-        })?;
+        let mut bootstrap: ClientBootstrap = resp.json().await.map_err(unreadable)?;
         if let Some(ref mut nav) = bootstrap.navidrome {
             nav.base_url =
                 client_core::models::resolve_navidrome_base_url(&nav.base_url, Some(base));
@@ -249,7 +224,7 @@ pub async fn verify_desktop_config(
         let mut url = url::Url::parse(&format!("{}/rest/ping", nav.normalized_base_url()))
             .map_err(|e| {
                 tracing::warn!("Invalid music server URL: {e}");
-                "Please enter a valid music server URL.".to_string()
+                SignInFailure::MusicServerNoAnswer
             })?;
         url.query_pairs_mut()
             .append_pair("u", &nav.username)
@@ -258,22 +233,22 @@ pub async fn verify_desktop_config(
             .append_pair("v", &nav.api_version)
             .append_pair("c", &nav.client_name)
             .append_pair("f", "json");
-        let client = client_core::subsonic::build_http_client(None)
-            .map_err(|e| format!("HTTP client error: {e}"))?;
+        let client = client_core::subsonic::build_http_client(None).map_err(|e| {
+            tracing::warn!("Cannot build the HTTP client: {e}");
+            SignInFailure::Unavailable
+        })?;
         let resp = client.get(url).send().await.map_err(|e| {
             tracing::warn!("Could not reach music server: {}", e.without_url());
-            "Could not reach your music server.".to_string()
+            SignInFailure::MusicServerNoAnswer
         })?;
         if !resp.status().is_success() {
             let code = resp.status().as_u16();
             tracing::warn!("Music server returned HTTP {code}");
-            return Err(
-                "Could not connect to your music server. Check the URL and try again.".to_string(),
-            );
+            return Err(SignInFailure::MusicServerNoAnswer);
         }
         let val: serde_json::Value = resp.json().await.map_err(|e| {
-            tracing::warn!("Invalid music server ping JSON: {e}");
-            "Received an unexpected response from your music server.".to_string()
+            tracing::warn!("Invalid music server ping JSON: {}", e.without_url());
+            SignInFailure::MusicServerNoAnswer
         })?;
         let ok = val
             .pointer("/subsonic-response/status")
@@ -283,16 +258,14 @@ pub async fn verify_desktop_config(
             let msg = val
                 .pointer("/subsonic-response/error/message")
                 .and_then(|v| v.as_str())
-                .unwrap_or("Music server sign-in failed. Check your username and credentials.");
+                .unwrap_or("no reason given");
             tracing::warn!("Music server rejected credentials: {msg}");
-            return Err(
-                "Music server sign-in failed. Check your username and credentials.".to_string(),
-            );
+            return Err(SignInFailure::MusicServerRefused);
         }
         return Ok(None);
     }
 
-    Err("Enter your Soulbeet server or direct music server details.".to_string())
+    Err(SignInFailure::DetailsMissing)
 }
 
 /// Persistent desktop preferences & server credentials stored in platform config dir
@@ -665,18 +638,18 @@ fn collection_queue(
     offline_only: bool,
     start_index: usize,
 ) -> (Vec<PlayerTrack>, usize) {
-    let index = if offline_only {
-        tracks
-            .iter()
-            .take(start_index)
-            .filter(|track| track.is_offline_cached)
-            .count()
-    } else {
-        start_index
+    let playable = |track: &&PlayerTrack| {
+        has_song(track) && (!offline_only || track.is_offline_cached)
     };
-    let playable = filter_tracks_for_offline_play(tracks, offline_only);
-    let index = index.min(playable.len().saturating_sub(1));
-    (playable, index)
+    let index = tracks.iter().take(start_index).filter(playable).count();
+    let queue: Vec<_> = tracks.iter().filter(playable).cloned().collect();
+    let index = index.min(queue.len().saturating_sub(1));
+    (queue, index)
+}
+
+/// A New pick without a song yet only carries the id of the pick itself.
+fn has_song(track: &PlayerTrack) -> bool {
+    !track.id.is_empty() && track.discovery_track_id.as_deref() != Some(track.id.as_str())
 }
 
 /// Live reactive snapshot pushed from the main Studio window to the `360×110` Mini-Player.
@@ -685,6 +658,7 @@ pub struct MiniPlayerSnapshot {
     pub preview_can_count: Option<bool>,
     pub current_track: Option<PlayerTrack>,
     pub status: PlaybackStatus,
+    pub notice: Option<ui::PlaybackNotice>,
     pub position_secs: f64,
     pub duration_secs: f64,
     pub oled_mode: bool,
@@ -696,6 +670,7 @@ pub struct MiniPlayerSnapshot {
 #[derive(Debug, Clone, PartialEq)]
 pub enum MiniPlayerAction {
     TogglePlayPause,
+    Recover(ui::FailureAction),
     Next,
     Previous,
     Seek(f64),
@@ -1114,11 +1089,13 @@ fn desktop_playback_status(state: MpvPlaybackState) -> PlaybackStatus {
 fn apply_mpv_status_update(
     player_state: &mut Signal<PlayerState>,
     mapped: &PlaybackStatus,
+    same_load: bool,
 ) -> bool {
-    if player_state.peek().status == *mapped {
+    let next = recovery::merge_mpv_status(&player_state.peek().status, mapped, same_load);
+    let Some(next) = next else {
         return false;
-    }
-    player_state.write().status = mapped.clone();
+    };
+    player_state.write().status = next;
     true
 }
 
@@ -1409,90 +1386,37 @@ pub struct DesktopTrackPage {
     pub total_count: u64,
 }
 
-/// Result of loading a multi-chunk window of local library tracks (reusing cached/discovery lookups once).
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct DesktopTrackWindow {
-    pub tracks: Vec<PlayerTrack>,
-    pub total_count: u64,
-    pub next_offset: u32,
-    pub has_more: bool,
+/// The songs that are downloaded or still wait in Discovery.
+#[derive(Default)]
+pub struct TrackMarks {
+    cached_ids: HashSet<String>,
+    disc_map: HashMap<String, LocalDiscoveryTrack>,
+}
+
+impl TrackMarks {
+    pub async fn read(core: &SoulbeetCore) -> Self {
+        Self {
+            cached_ids: load_cached_track_ids(core).await,
+            disc_map: load_pending_discovery_map(core).await,
+        }
+    }
 }
 
 pub async fn load_library_tracks_page(
     core: &SoulbeetCore,
     query: &TrackListQuery,
+    marks: &TrackMarks,
 ) -> Result<DesktopTrackPage, String> {
     let page = core.list_tracks(query).await.map_err(|e| e.to_string())?;
-    let cached_ids = load_cached_track_ids(core).await;
-    let disc_map = load_pending_discovery_map(core).await;
     let tracks = page
         .tracks
         .iter()
-        .map(|t| local_track_to_player_track(t, &cached_ids, &disc_map))
+        .map(|t| local_track_to_player_track(t, &marks.cached_ids, &marks.disc_map))
         .collect();
     Ok(DesktopTrackPage {
         tracks,
         total_count: page.total_count,
     })
-}
-
-/// Reloads up to `target_count` tracks in 500-row chunks while querying `offline_downloads` and
-/// `discovery_tracks` only once for the entire refresh.
-pub async fn load_library_tracks_window(
-    core: &SoulbeetCore,
-    base_query: &TrackListQuery,
-    target_count: usize,
-) -> Result<DesktopTrackWindow, String> {
-    let cached_ids = load_cached_track_ids(core).await;
-    let disc_map = load_pending_discovery_map(core).await;
-    let desired = target_count.max(1);
-    let mut collected: Vec<PlayerTrack> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut total_count = 0u64;
-    let mut offset: u32 = 0;
-    let mut last_fetched: u32 = 0;
-
-    while (offset as usize) < desired {
-        let remaining = desired - (offset as usize);
-        let page_limit = remaining.min(500) as u32;
-        let req = TrackListQuery {
-            limit: page_limit,
-            offset,
-            ..base_query.clone()
-        };
-        let page = core.list_tracks(&req).await.map_err(|e| e.to_string())?;
-        total_count = page.total_count;
-        last_fetched = page.tracks.len() as u32;
-        for t in &page.tracks {
-            if seen.insert(t.id.clone()) {
-                collected.push(local_track_to_player_track(t, &cached_ids, &disc_map));
-            }
-        }
-        offset = offset.saturating_add(last_fetched);
-        if last_fetched == 0 || (offset as u64) >= total_count || last_fetched < page_limit {
-            break;
-        }
-    }
-
-    let has_more = last_fetched > 0 && (offset as u64) < total_count;
-    Ok(DesktopTrackWindow {
-        tracks: collected,
-        total_count,
-        next_offset: offset,
-        has_more,
-    })
-}
-
-/// Fetches all matching local library tracks in chunks (up to `max_tracks`) for Play All / Shuffle.
-pub async fn load_all_matching_library_tracks(
-    core: &SoulbeetCore,
-    base_query: &TrackListQuery,
-    max_tracks: usize,
-) -> Vec<PlayerTrack> {
-    load_library_tracks_window(core, base_query, max_tracks)
-        .await
-        .map(|w| w.tracks)
-        .unwrap_or_default()
 }
 
 pub async fn load_tracks_for_album(core: &SoulbeetCore, album_id: &str) -> Vec<PlayerTrack> {
@@ -2213,7 +2137,7 @@ pub fn connect_devices_visibly_equal(a: &[ConnectDevice], b: &[ConnectDevice]) -
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteAlbumDownloadState {
     Downloading,
-    Queued { batch_id: String },
+    Queued { since: Instant },
     Failed(String),
 }
 
@@ -2450,6 +2374,7 @@ impl PinDownloads {
         &self,
         core: &SoulbeetCore,
         target: &PinTarget,
+        mut left: impl FnMut(usize),
     ) -> Result<Option<(usize, usize)>, CoreError> {
         {
             let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
@@ -2460,6 +2385,7 @@ impl PinDownloads {
         let (_, source) = target.as_db_pair();
         let mut completed = 0;
         for id in &missing {
+            left(missing.len() - completed);
             if self.cancelled.load(Ordering::Relaxed) || core.is_offline_only() {
                 return Ok(None);
             }
@@ -2564,9 +2490,11 @@ pub struct DesktopStudio {
     pub bootstrap: Signal<Option<ClientBootstrap>>,
     pub core: Signal<Option<Arc<SoulbeetCore>>>,
     account_tasks: Signal<AccountTasks>,
-    pub core_error: Signal<Option<String>>,
+    /// This device could not save the sign-in or open its music cache.
+    pub local_files_failed: Signal<bool>,
     pub http_client: Signal<reqwest::Client>,
     pub active_section: Signal<StudioNavSection>,
+    pub activity_tab: Signal<ActivityTab>,
     pub requested_library_tab: Signal<Option<DesktopLibraryTab>>,
     pub discover_panel: Signal<ui::DiscoverSubPanel>,
     pub vibe_initial_filter: Signal<Option<shared::vibe::VibeFilter>>,
@@ -2574,7 +2502,7 @@ pub struct DesktopStudio {
     pub selected_playlist_id: Signal<Option<String>>,
     pub selected_album_id: Signal<Option<String>>,
     pub selected_artist_id: Signal<Option<String>>,
-    pub add_to_playlist_track: Signal<Option<PlayerTrack>>,
+    pub collections: Collections,
     pub share_modal: Signal<Option<ShareModalTarget>>,
     pub share_submitting: Signal<bool>,
     pub playlist_mutating: Signal<bool>,
@@ -2650,6 +2578,9 @@ pub struct DesktopStudio {
     pub mini_action_tx: Signal<mpsc::UnboundedSender<MiniPlayerAction>>,
     pub media_controls: Signal<Arc<Mutex<MediaControlsBridge>>>,
     scrobbler: Signal<ScrobbleTracker>,
+    /// The load whose source mpv holds, `None` once that source failed.
+    live_source_gen: Signal<Option<u64>>,
+    automatic_attempts: Signal<ui::AutomaticAttempts>,
     pub discovery_history: Signal<Option<client_core::DiscoveryHistory>>,
     pub history_saving: Signal<bool>,
     pub history_loaded: Signal<bool>,
@@ -2762,20 +2693,22 @@ pub(crate) fn transfer_refusal(
     notices: ui::Notices,
     error: &CoreError,
 ) -> String {
+    let reason = refusal_reason(t, error);
+    if matches!(error, CoreError::TransferRefused { gone: true, .. }) {
+        notices.show(reason.clone());
+    }
+    reason
+}
+
+fn refusal_reason(t: ui::Translator, error: &CoreError) -> String {
     match error {
-        CoreError::TransferRefused { reason, gone } => {
-            let reason = ui::refusal_text(t, *reason);
-            if *gone {
-                notices.show(reason.into());
-            }
-            reason.into()
-        }
+        CoreError::TransferRefused { reason, .. } => ui::refusal_text(t, *reason).into(),
         CoreError::ServerHttp { status: 401, .. } => t.errors_session_expired().into(),
         _ => discard_error(t, error),
     }
 }
 
-fn discard_error(t: ui::Translator, error: &CoreError) -> String {
+pub(crate) fn discard_error(t: ui::Translator, error: &CoreError) -> String {
     match error {
         CoreError::Http(_) | CoreError::Offline(_) => t.errors_server_unreachable().into(),
         _ => t.errors_try_again().into(),
@@ -3228,11 +3161,6 @@ impl DesktopStudio {
         });
     }
 
-    pub fn open_add_to_playlist(&mut self, track: PlayerTrack) {
-        self.notices.clear_confirmation();
-        self.add_to_playlist_track.set(Some(track));
-    }
-
     pub fn show_notice(&mut self, message: impl Into<String>) {
         self.notices.show(message.into());
     }
@@ -3569,6 +3497,26 @@ impl DesktopStudio {
         player.set_playback_source(mix_slug, playlist_id);
     }
 
+    /// Plays New picks from the pressed one, or all of them. What plays now goes on when the
+    /// pressed one has no song yet.
+    pub fn play_picks(
+        &mut self,
+        player: PlayerContext,
+        picks: Vec<PlayerTrack>,
+        pressed: Option<usize>,
+    ) {
+        let t = ui::i18n::active_translator();
+        let ready = match pressed {
+            Some(index) => picks.get(index).is_some_and(has_song),
+            None => picks.iter().any(has_song),
+        };
+        if ready {
+            self.play_collection(player, picks, pressed.unwrap_or(0), t.discover_new_picks_heading());
+        } else {
+            self.notices.show(t.discover_preview_pending().to_string());
+        }
+    }
+
     /// Shuffles `tracks` (respecting `player.offline_only()`) and starts playback from the top.
     pub fn shuffle_collection(
         &mut self,
@@ -3621,6 +3569,7 @@ impl DesktopStudio {
             },
             current_track: st.current_track.clone(),
             status: st.status.clone(),
+            notice: st.playback_notice(),
             position_secs: pos,
             duration_secs: dur,
             oled_mode,
@@ -3712,6 +3661,7 @@ impl DesktopStudio {
         start_paused: bool,
         start_position_secs: Option<f64>,
     ) {
+        self.automatic_attempts.set(Default::default());
         self.load_track(player, track, start_paused, start_position_secs, false, None);
     }
 
@@ -3726,8 +3676,7 @@ impl DesktopStudio {
     ) {
         let Some(core) = self.core.peek().clone() else {
             let mut st = player.state_signal();
-            st.write().status =
-                PlaybackStatus::Error("Configure Soulbeet or Navidrome first".into());
+            st.write().status = PlaybackStatus::Error(PlaybackFailure::NoServer);
             return;
         };
         self.prefetch_cancel.peek().store(true, Ordering::SeqCst);
@@ -3767,6 +3716,8 @@ impl DesktopStudio {
                     );
                     let mpv_src = playback_source_to_mpv(&core, source);
                     if let Some(tx) = mpv_tx {
+                        let mut live = studio.live_source_gen;
+                        live.set(Some(my_gen));
                         let _ = tx.try_send(MpvCommand::LoadTrack {
                             load_gen: my_gen,
                             source: mpv_src,
@@ -3804,7 +3755,11 @@ impl DesktopStudio {
                         );
                     }
                     studio.schedule_gapless_prefetch(player);
-                    if start_paused || player.state_signal().peek().status != PlaybackStatus::Loading
+                    if start_paused
+                        || !matches!(
+                            player.state_signal().peek().status,
+                            PlaybackStatus::Loading | PlaybackStatus::Recovering(_)
+                        )
                     {
                         studio.publish_connect_snapshot(player);
                     }
@@ -3814,10 +3769,13 @@ impl DesktopStudio {
                         return;
                     }
                     tracing::warn!("Could not resolve playback source for {}: {err}", track.id);
-                    let mut st = player.state_signal();
-                    st.write().status = PlaybackStatus::Error(err.to_string());
-                    studio.push_mini_snapshot(player);
-                    studio.publish_connect_snapshot(player);
+                    let failure = if track.id.trim().is_empty() {
+                        PlaybackFailure::NotReady
+                    } else {
+                        crate::playback_cause::from_core_error(&err)
+                    };
+                    let mut studio = studio;
+                    studio.playback_failed(player, my_gen, failure);
                 }
             }
         });
@@ -4398,21 +4356,25 @@ impl DesktopStudio {
                         }
                     }
                     PlaybackStatus::Playing => {
-                        self.send_mpv(MpvCommand::Play);
+                        if self.has_live_source() {
+                            self.send_mpv(MpvCommand::Play);
+                        } else {
+                            self.automatic_attempts.set(Default::default());
+                            self.reload_current_track(player);
+                        }
                         if let Ok(mut mc) = self.media_controls.peek().lock() {
                             mc.update_playback(&PlaybackStatus::Playing, pos);
                         }
                         self.maybe_trigger_endless_refill(player);
                     }
+                    PlaybackStatus::Recovering(_) => {
+                        self.automatic_attempts.set(Default::default());
+                        self.reload_current_track(player);
+                        self.maybe_trigger_endless_refill(player);
+                    }
                     PlaybackStatus::Loading => {
                         if let Some(track) = next_track {
-                            let retry = matches!(prev_status, PlaybackStatus::Error(_));
-                            let prior = self.scrobbler.peek().active_for(Some(&track.id));
-                            if retry && prior.is_some() {
-                                self.load_track(player, track, false, None, true, prior);
-                            } else {
-                                self.load_current_track_in_mpv(player, track, false, None);
-                            }
+                            self.load_current_track_in_mpv(player, track, false, None);
                             self.maybe_trigger_endless_refill(player);
                         }
                     }
@@ -5018,6 +4980,7 @@ impl DesktopStudio {
     fn handle_gapless_advance(&mut self, player: PlayerContext, state: MpvPlaybackState) {
         let status = desktop_playback_status(state);
         let current = Self::advance_gapless_track(player, status.clone());
+        self.automatic_attempts.set(Default::default());
         if let Some(track) = current {
             let load_gen = self.load_gen.peek().load(Ordering::SeqCst);
             self.scrobbler.write().prepare(&track, load_gen, false, None);
@@ -5430,10 +5393,12 @@ impl DesktopStudio {
                     {
                         return;
                     }
-                    if core_sync.sync_now(false).await.is_ok()
-                        && gen_arc_sync.load(Ordering::SeqCst) == my_gen
-                        && !core_sync.is_offline_only()
-                    {
+                    let current = || {
+                        gen_arc_sync.load(Ordering::SeqCst) == my_gen
+                            && !core_sync.is_offline_only()
+                    };
+                    let status = studio_sync.sync_status;
+                    if silent_sync::sync_silently(&core_sync, status, current).await {
                         studio_sync.adopt_history(&core_sync);
                         studio_sync.sync_locale_from_core(&core_sync, Some(player));
                         studio_sync.refresh_cache_and_playlists().await;
@@ -5725,28 +5690,8 @@ impl DesktopStudio {
     /// Stops the downloads of these items. The error says why the server refused one of them.
     pub async fn cancel_server_transfers(self, items: Vec<String>) -> Result<(), String> {
         let core = self.transfers_core()?;
-        let mut stopped = Ok(());
-        for item in items {
-            // It can end while the songs before it are stopped.
-            let Some(row) = self.stoppable_transfer(&item) else {
-                continue;
-            };
-            let answer = core.cancel_download(&row.id, &row.source, row.backend.as_deref());
-            if let Err(e) = answer.await {
-                stopped = Err(transfer_refusal(
-                    self.settings_translator(),
-                    self.notices,
-                    &e,
-                ));
-            }
-        }
-        stopped
-    }
-
-    fn stoppable_transfer(&self, item: &str) -> Option<DownloadProgress> {
-        let snapshot = self.transfers_snapshot.peek();
-        let mut stoppable = snapshot.cards.iter().flat_map(|card| card.stoppable());
-        stoppable.find(|row| row.item == item).cloned()
+        let stopped = core.stop_downloads(&items).await;
+        stopped.map_err(|e| transfer_refusal(self.settings_translator(), self.notices, &e))
     }
 
     pub async fn fetch_transfer_match_choices(self, item: String) -> Result<MatchChoices, String> {
@@ -5763,6 +5708,13 @@ impl DesktopStudio {
         let core = self.transfers_core()?;
         let accepted = core.resolve_import_choice(&item, choice).await;
         accepted.map_err(|e| transfer_refusal(self.settings_translator(), self.notices, &e))
+    }
+
+    /// What the server recorded about a download.
+    pub async fn job_diagnostics(self, job_id: String) -> Result<JobDiagnostics, String> {
+        let core = self.transfers_core()?;
+        let recorded = core.job_diagnostics(&job_id).await;
+        recorded.map_err(|e| transfer_refusal(self.settings_translator(), self.notices, &e))
     }
 
     /// Takes finished songs off the list of transfers. The server is not asked.
@@ -6684,13 +6636,7 @@ impl DesktopStudio {
                             studio.show_notice("No matching library tracks found for radio seed.");
                         } else {
                             let count = radio.len();
-                            studio.handle_player_command(
-                                player,
-                                PlayerCommand::PlayQueue {
-                                    tracks: radio,
-                                    start_index: 0,
-                                },
-                            );
+                            player.play_queue(radio, 0);
                             if studio.controlled_device_id.peek().is_none() {
                                 studio.show_notice(format!(
                                     "Started Track Radio from \"{}\" ({count} tracks)",
@@ -6746,6 +6692,7 @@ impl DesktopStudio {
         let core_opt = self.core.peek().clone();
         let client = self.http_client();
         let mut studio = *self;
+        let t = self.settings_translator();
 
         spawn(async move {
             let url = format!("{}/api/acquire-and-play", base.trim_end_matches('/'));
@@ -6887,10 +6834,11 @@ impl DesktopStudio {
                             }
                         },
                         Err(err) => {
+                            tracing::warn!("Instant Play got no usable answer: {err}");
                             studio.acquiring_tracks.write().insert(
                                 row_key,
                                 AcquireStageBadge::Failed {
-                                    message: Some(format!("Invalid response: {err}")),
+                                    message: Some(t.errors_try_again().into()),
                                 },
                             );
                         }
@@ -6899,18 +6847,20 @@ impl DesktopStudio {
                 Ok(resp) => {
                     let code = resp.status().as_u16();
                     let body = resp.text().await.unwrap_or_default();
+                    tracing::warn!("Instant Play was refused: HTTP {code}: {}", body.trim());
                     studio.acquiring_tracks.write().insert(
                         row_key,
                         AcquireStageBadge::Failed {
-                            message: Some(format!("HTTP {code}: {}", body.trim())),
+                            message: Some(t.errors_try_again().into()),
                         },
                     );
                 }
                 Err(err) => {
+                    tracing::warn!("Instant Play did not reach the server: {}", err.without_url());
                     studio.acquiring_tracks.write().insert(
                         row_key,
                         AcquireStageBadge::Failed {
-                            message: Some(err.to_string()),
+                            message: Some(t.errors_server_unreachable().into()),
                         },
                     );
                 }
@@ -6956,21 +6906,12 @@ impl DesktopStudio {
                 return;
             }
             match result {
-                Ok(batch_id) => {
-                    let queued_state = RemoteAlbumDownloadState::Queued { batch_id };
-                    studio
-                        .downloading_albums
-                        .write()
-                        .insert(album_key.clone(), queued_state.clone());
+                Ok(_) => {
+                    studio.show_album_queued(&album);
                     studio.notices.show(format!(
                         "Queued \"{}\" in Activity",
                         album.title
                     ));
-                    tokio::time::sleep(Duration::from_secs(6)).await;
-                    let mut map = studio.downloading_albums.write();
-                    if map.get(&album_key) == Some(&queued_state) {
-                        map.remove(&album_key);
-                    }
                 }
                 Err(err) => {
                     let msg = err.to_string();
@@ -6980,6 +6921,25 @@ impl DesktopStudio {
                     );
                     studio.notices.show(format!("Album download failed: {msg}"));
                 }
+            }
+        });
+    }
+
+    /// The button of the album says for a moment that it is queued.
+    pub fn show_album_queued(&mut self, album: &RemoteCatalogAlbum) {
+        let album_key = remote_album_download_key(album);
+        let queued = RemoteAlbumDownloadState::Queued {
+            since: Instant::now(),
+        };
+        let mut downloading_albums = self.downloading_albums;
+        downloading_albums
+            .write()
+            .insert(album_key.clone(), queued.clone());
+        spawn_studio_task(downloading_albums, async move {
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            let mut albums = downloading_albums.write();
+            if albums.get(&album_key) == Some(&queued) {
+                albums.remove(&album_key);
             }
         });
     }
@@ -7334,6 +7294,11 @@ impl DesktopStudio {
         });
     }
 
+    pub fn open_activity(&mut self, tab: ActivityTab) {
+        self.activity_tab.set(tab);
+        self.active_section.set(StudioNavSection::Activity);
+    }
+
     pub fn drain_outbox_bg(&mut self) {
         let Some(core) = self.core.peek().clone() else {
             return;
@@ -7387,15 +7352,37 @@ impl DesktopStudio {
                     }
                 },
             };
+            if !studio.is_current_core(&core) {
+                return;
+            }
+            let work = studio.collections;
+            for target in &targets {
+                work.set_offline_work(target, Some(OfflineWork::Waiting));
+            }
             let mut changed = false;
-            for target in targets {
+            let mut open = targets.into_iter();
+            while let Some(target) = open.next() {
                 let _guard = downloads.serial.lock().await;
-                if core.is_offline_only() || !studio.is_current_core(&core) {
+                if !studio.is_current_core(&core) {
                     return;
                 }
+                if core.is_offline_only() {
+                    work.set_offline_work(&target, None);
+                    continue;
+                }
+                let progress = |left| {
+                    if studio.is_current_core(&core) {
+                        work.set_offline_work(&target, Some(OfflineWork::Loading { left }));
+                    }
+                };
                 let (completed, remaining) =
-                    match downloads.download_pinned_tracks(&core, &target).await {
-                        Ok(None) => continue,
+                    match downloads.download_pinned_tracks(&core, &target, progress).await {
+                        Ok(None) => {
+                            if studio.is_current_core(&core) {
+                                work.set_offline_work(&target, None);
+                            }
+                            continue;
+                        }
                         Ok(Some(result)) => result,
                         Err(CoreError::AudioStorageFull) => {
                             if !studio.is_current_core(&core) {
@@ -7405,12 +7392,18 @@ impl DesktopStudio {
                                 let t = studio.settings_translator();
                                 studio.show_notice(t.settings_desktop_storage_full());
                             }
+                            for target in std::iter::once(target).chain(open) {
+                                work.set_offline_work(&target, Some(OfflineWork::Failed));
+                            }
                             // The batch can have finished earlier songs before reaching the limit.
                             changed = true;
                             break;
                         }
                         Err(err) => {
                             tracing::warn!("Failed to check offline pin: {err}");
+                            if studio.is_current_core(&core) {
+                                work.set_offline_work(&target, Some(OfflineWork::Failed));
+                            }
                             continue;
                         }
                     };
@@ -7418,6 +7411,14 @@ impl DesktopStudio {
                     return;
                 }
                 changed |= completed > 0;
+                work.set_offline_work(
+                    &target,
+                    Some(if remaining > 0 {
+                        OfflineWork::Failed
+                    } else {
+                        OfflineWork::Loading { left: 0 }
+                    }),
+                );
                 if let Some((_, label)) = &requested {
                     if remaining > 0 {
                         studio.show_notice(format!(
@@ -7436,6 +7437,7 @@ impl DesktopStudio {
         let Some(core) = self.core.peek().clone() else {
             return;
         };
+        self.collections.set_offline_work(&target, Some(OfflineWork::Waiting));
         let mut studio = *self;
         spawn_studio_task(self.pin_downloads, async move {
             if !studio.is_current_core(&core) {
@@ -7527,7 +7529,7 @@ impl DesktopStudio {
             "Inspecting household listener protection…".into(),
         )));
         let mut studio = *self;
-        spawn(async move {
+        spawn_studio_task(self.guard_loading, async move {
             let encoded_id = percent_encode_param(&song_id);
             let url = format!(
                 "{}/api/curation/guard-preview/{encoded_id}",
@@ -8326,7 +8328,8 @@ impl DesktopStudio {
         player: PlayerContext,
     ) {
         if let Err(err) = next_config.save_to_disk() {
-            self.core_error.set(Some(err));
+            tracing::warn!("Could not save the sign-in: {err}");
+            self.local_files_failed.set(true);
             return;
         }
         self.prefetch_cancel.peek().store(true, Ordering::SeqCst);
@@ -8345,7 +8348,7 @@ impl DesktopStudio {
         if initial_bootstrap.is_some() {
             self.bootstrap.set(initial_bootstrap);
         }
-        self.core_error.set(None);
+        self.local_files_failed.set(false);
         self.acquiring_tracks.write().clear();
         self.downloading_albums.write().clear();
         let mut studio = *self;
@@ -8358,6 +8361,7 @@ impl DesktopStudio {
                 Ok(core) => {
                     let core = Arc::new(core);
                     studio.pin_downloads.peek().cancel(None);
+                    studio.collections.clear();
                     studio.in_flight_triage.write().clear();
                     studio.optimistic_kept.write().clear();
                     withdraw_removals(studio.undo);
@@ -8466,9 +8470,8 @@ impl DesktopStudio {
                     }
                 }
                 Err(err) => {
-                    studio
-                        .core_error
-                        .set(Some(format!("Could not open local music cache: {err}")));
+                    tracing::warn!("Could not open local music cache: {err}");
+                    studio.local_files_failed.set(true);
                 }
             }
         });
@@ -8564,7 +8567,7 @@ impl DesktopStudio {
         self.selected_playlist_id.set(None);
         self.selected_album_id.set(None);
         self.selected_artist_id.set(None);
-        self.add_to_playlist_track.set(None);
+        self.collections.clear();
         self.share_modal.set(None);
         self.share_submitting.set(false);
         self.playlist_mutating.set(false);
@@ -8599,12 +8602,14 @@ impl DesktopStudio {
     }
 
     /// Creates a new static playlist via `POST /api/playlists/create` and syncs the local mirror.
+    #[allow(clippy::too_many_arguments)]
     pub fn create_playlist(
         &mut self,
         name: String,
         comment: Option<String>,
         public: Option<bool>,
         song_ids: Option<Vec<String>>,
+        open_it: bool,
         on_success: Option<EventHandler<()>>,
         // Gets the reason for a failure in place of a notice.
         on_failure: Option<EventHandler<String>>,
@@ -8622,8 +8627,6 @@ impl DesktopStudio {
         };
         let core_opt = self.core.peek().clone();
         self.playlist_mutating.set(true);
-        // Without songs it is opened, to be filled.
-        let open_it = song_ids.is_none();
         let mut studio = *self;
         let t = studio.settings_translator();
         let failed = move |reason: String| match on_failure {
@@ -9208,20 +9211,15 @@ async fn handle_desktop_acquire_event(
                 remote.title
             ));
         }
-        AcquireAndPlayStage::Failed { ref failure } => {
-            studio
-                .active_acquire_requests
-                .write()
-                .remove(&event.request_id);
-            studio.acquiring_tracks.write().insert(
-                row_key,
-                AcquireStageBadge::Failed {
-                    message: Some(failure.message.clone()),
-                },
-            );
-        }
-        ref in_progress => {
-            if let Some(badge) = AcquireStageBadge::from_stage(in_progress) {
+        ref stage => {
+            if matches!(stage, AcquireAndPlayStage::Failed { .. }) {
+                studio
+                    .active_acquire_requests
+                    .write()
+                    .remove(&event.request_id);
+            }
+            let t = studio.settings_translator();
+            if let Some(badge) = AcquireStageBadge::from_stage_localized(stage, t) {
                 studio.acquiring_tracks.write().insert(row_key, badge);
             }
         }
@@ -9636,6 +9634,22 @@ fn apply_hydrated_connect_edits(
     player.set_progress(pos, dur);
 }
 
+/// Another device decides what plays here, so what was still being prepared here is void.
+fn note_connect_choice(player: PlayerContext, cmd: &ConnectCommandDto) {
+    if matches!(
+        cmd,
+        ConnectCommandDto::Play
+            | ConnectCommandDto::TogglePlay
+            | ConnectCommandDto::Next
+            | ConnectCommandDto::Previous
+            | ConnectCommandDto::JumpToQueueIndex { .. }
+            | ConnectCommandDto::LoadQueue { .. }
+            | ConnectCommandDto::TransferPlayback { .. }
+    ) {
+        player.music_chosen();
+    }
+}
+
 fn apply_connect_command(
     mut studio: DesktopStudio,
     mut player: PlayerContext,
@@ -9678,10 +9692,12 @@ fn apply_connect_command(
                 }
             }
         } else if player.state_signal().peek().status.is_active() {
+            player.music_chosen();
             studio.apply_local_player_command(player, PlayerCommand::TogglePlayPause);
         }
         return;
     }
+    note_connect_choice(player, &cmd);
 
     // Commands that require async SQLite/HTTP hydration are spawned out of `start_supervised_connect`'s
     // `tokio::select!` loop with a generation guard and mid-await Remote Control Mode check.
@@ -10083,14 +10099,14 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let bootstrap = use_signal(|| None::<ClientBootstrap>);
     let core = use_signal(|| None::<Arc<SoulbeetCore>>);
     let account_tasks = use_signal(AccountTasks::default);
-    let core_error = use_signal(|| None::<String>);
+    let local_files_failed = use_signal(|| false);
     let http_client = use_signal(build_desktop_http_client);
     let active_section = use_signal(|| StudioNavSection::Home);
     let requested_library_tab = use_signal(|| None::<DesktopLibraryTab>);
     let selected_playlist_id = use_signal(|| None::<String>);
     let selected_album_id = use_signal(|| None::<String>);
     let selected_artist_id = use_signal(|| None::<String>);
-    let add_to_playlist_track = use_signal(|| None::<PlayerTrack>);
+    let collections = collections::use_collections();
     let share_modal = use_signal(|| None::<ShareModalTarget>);
     let share_submitting = use_signal(|| false);
     let playlist_mutating = use_signal(|| false);
@@ -10156,6 +10172,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let endless_sync = use_signal(|| EndlessSync::Loading);
     let endless_settings_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
     let radio_req_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
+    let activity_tab = use_signal(ActivityTab::default);
     let discover_panel = use_signal(|| ui::DiscoverSubPanel::ForYou);
     let vibe_initial_filter = use_signal(|| None::<shared::vibe::VibeFilter>);
     let vibe_editing_mix =
@@ -10206,6 +10223,8 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     });
     let os_media_rx_slot = os_media_pair.1.clone();
     let scrobbler = use_signal(ScrobbleTracker::default);
+    let live_source_gen = use_signal(|| None);
+    let automatic_attempts = use_signal(ui::AutomaticAttempts::default);
     let discovery_history = use_signal(|| None);
     let history_saving = use_signal(|| false);
     let history_loaded = use_signal(|| false);
@@ -10261,9 +10280,10 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         bootstrap,
         core,
         account_tasks,
-        core_error,
+        local_files_failed,
         http_client,
         active_section,
+        activity_tab,
         requested_library_tab,
         discover_panel,
         vibe_initial_filter,
@@ -10271,7 +10291,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         selected_playlist_id,
         selected_album_id,
         selected_artist_id,
-        add_to_playlist_track,
+        collections,
         share_modal,
         share_submitting,
         playlist_mutating,
@@ -10347,6 +10367,8 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         mini_action_tx,
         media_controls,
         scrobbler,
+        live_source_gen,
+        automatic_attempts,
         discovery_history,
         history_saving,
         history_loaded,
@@ -10447,6 +10469,10 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                         position_secs: pos,
                         duration_secs: dur,
                     } => {
+                        // The place where a song failed is where Retry starts it again.
+                        if st.live_source_gen.peek().is_none() {
+                            continue;
+                        }
                         if in_remote_mode {
                             if let Some(ref mut saved) = *st.saved_local_player.write() {
                                 saved.position_secs = pos;
@@ -10506,7 +10532,9 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                         let dur = *duration_secs.peek();
                         let just_paused = mapped == PlaybackStatus::Paused
                             && player_state.peek().status.is_playing();
-                        let status_changed = apply_mpv_status_update(&mut player_state, &mapped);
+                        let same_load = load_gen == st.load_gen.peek().load(Ordering::SeqCst);
+                        let status_changed =
+                            apply_mpv_status_update(&mut player_state, &mapped, same_load);
                         st.playback_state(p_ctx, load_gen, mapped.is_playing(), dur);
                         if just_paused {
                             st.checkpoint_session(p_ctx, false);
@@ -10555,16 +10583,8 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                             }
                         }
                     }
-                    MpvEvent::Error(msg) => {
-                        if in_remote_mode {
-                            continue;
-                        }
-                        st.tick_play(p_ctx, false, 0.0);
-                        let err_status = PlaybackStatus::Error(msg);
-                        if apply_mpv_status_update(&mut player_state, &err_status) {
-                            st.push_mini_snapshot(p_ctx);
-                            st.publish_connect_snapshot(p_ctx);
-                        }
+                    MpvEvent::Failed { load_gen, failure } => {
+                        st.playback_failed(p_ctx, load_gen, failure);
                     }
                 }
             }
@@ -10584,34 +10604,31 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                 match action {
                     MediaKeyAction::Play => {
                         if !player_state.peek().status.is_playing() {
-                            st.handle_player_command(p_ctx, PlayerCommand::TogglePlayPause);
+                            p_ctx.dispatch(PlayerCommand::TogglePlayPause);
                         }
                     }
                     MediaKeyAction::Pause => {
                         if player_state.peek().status.is_playing() {
-                            st.handle_player_command(p_ctx, PlayerCommand::TogglePlayPause);
+                            p_ctx.dispatch(PlayerCommand::TogglePlayPause);
                         }
                     }
                     MediaKeyAction::Toggle => {
-                        st.handle_player_command(p_ctx, PlayerCommand::TogglePlayPause);
+                        p_ctx.dispatch(PlayerCommand::TogglePlayPause);
                     }
                     MediaKeyAction::Other(OsMediaCommand::Player(cmd)) => {
-                        st.handle_player_command(p_ctx, *cmd);
+                        p_ctx.dispatch(*cmd);
                     }
                     MediaKeyAction::Other(OsMediaCommand::SetShuffle(target)) => {
                         if player_state.peek().shuffle != target {
-                            st.handle_player_command(p_ctx, PlayerCommand::ToggleShuffle);
+                            p_ctx.dispatch(PlayerCommand::ToggleShuffle);
                         }
                     }
                     MediaKeyAction::Other(OsMediaCommand::SeekRelative(delta)) => {
                         let cur = *position_secs.peek();
-                        st.handle_player_command(
-                            p_ctx,
-                            PlayerCommand::Seek((cur + delta).max(0.0)),
-                        );
+                        p_ctx.dispatch(PlayerCommand::Seek((cur + delta).max(0.0)));
                     }
                     MediaKeyAction::Other(OsMediaCommand::Stop) => {
-                        st.handle_player_command(p_ctx, PlayerCommand::ClearQueue);
+                        p_ctx.dispatch(PlayerCommand::ClearQueue);
                     }
                     MediaKeyAction::Other(OsMediaCommand::RaiseWindow) => {
                         dioxus_desktop::window().set_focus();
@@ -10634,16 +10651,24 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
             while let Some(action) = rx.recv().await {
                 match action {
                     MiniPlayerAction::TogglePlayPause => {
-                        st.handle_player_command(p_ctx, PlayerCommand::TogglePlayPause);
+                        p_ctx.dispatch(PlayerCommand::TogglePlayPause);
+                    }
+                    MiniPlayerAction::Recover(action) => {
+                        p_ctx.recover_playback(action);
+                        if action == ui::FailureAction::OpenSettings {
+                            st.active_section.set(StudioNavSection::Settings);
+                            st.close_mini_player();
+                            dioxus_desktop::window().set_focus();
+                        }
                     }
                     MiniPlayerAction::Next => {
-                        st.handle_player_command(p_ctx, PlayerCommand::Next);
+                        p_ctx.dispatch(PlayerCommand::Next);
                     }
                     MiniPlayerAction::Previous => {
-                        st.handle_player_command(p_ctx, PlayerCommand::Previous);
+                        p_ctx.dispatch(PlayerCommand::Previous);
                     }
                     MiniPlayerAction::Seek(pos) => {
-                        st.handle_player_command(p_ctx, PlayerCommand::Seek(pos));
+                        p_ctx.dispatch(PlayerCommand::Seek(pos));
                     }
                     MiniPlayerAction::Star(track, starred) => {
                         st.star_track(p_ctx, track, starred);
@@ -10797,6 +10822,44 @@ pub fn remote_album_download_key(album: &RemoteCatalogAlbum) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_download_request_is_told_in_plain_words() {
+        use shared::transfers::TransferRefusal;
+        let t = ui::Translator(ui::Locale::En);
+        let refused = |reason| CoreError::TransferRefused {
+            reason,
+            gone: false,
+        };
+        let http = |status| CoreError::ServerHttp {
+            status,
+            body: "raw words of a server".into(),
+        };
+        for (error, said) in [
+            (
+                refused(TransferRefusal::MovedOn),
+                t.downloads_refused_moved_on(),
+            ),
+            (
+                refused(TransferRefusal::FilesGone),
+                t.downloads_refused_files_gone(),
+            ),
+            (
+                refused(TransferRefusal::LinkUnusable),
+                t.downloads_refused_link(),
+            ),
+            (refused(TransferRefusal::Other), t.errors_try_again()),
+            (http(401), t.errors_session_expired()),
+            (http(403), t.errors_try_again()),
+            (http(500), t.errors_try_again()),
+            (
+                CoreError::Offline("no route to host".into()),
+                t.errors_server_unreachable(),
+            ),
+        ] {
+            assert_eq!(refusal_reason(t, &error), said, "{error}");
+        }
+    }
 
     #[test]
     fn account_tasks_survive_setup_and_shell_unmounts_and_serialize_relogin() {
@@ -12836,7 +12899,7 @@ mod tests {
             let downloads = PinDownloads::default();
             let _guard = downloads.serial.lock().await;
             let (result, ()) = tokio::join!(
-                downloads.download_pinned_tracks(&core, &album),
+                downloads.download_pinned_tracks(&core, &album, |_| {}),
                 serve_download(&listener, || {
                     downloads.cancel((!account_switch).then_some(&album));
                 })
@@ -12855,7 +12918,7 @@ mod tests {
         policy.max_bytes = 4;
         core.set_cache_policy(policy.clone()).await.unwrap();
         let (first, ()) = tokio::join!(
-            downloads.download_pinned_tracks(&core, &album),
+            downloads.download_pinned_tracks(&core, &album, |_| {}),
             serve_download(&listener, || {})
         );
         assert!(matches!(first, Err(CoreError::AudioStorageFull)));
@@ -12863,7 +12926,7 @@ mod tests {
         policy.max_bytes = 8;
         core.set_cache_policy(policy).await.unwrap();
         let (resumed, ()) = tokio::join!(
-            downloads.download_pinned_tracks(&core, &album),
+            downloads.download_pinned_tracks(&core, &album, |_| {}),
             serve_download(&listener, || {})
         );
         assert_eq!(resumed.unwrap(), Some((1, 0)));
@@ -12880,11 +12943,13 @@ mod tests {
         });
         let downloads = PinDownloads::default();
         let _guard = downloads.serial.lock().await;
+        let mut lefts = Vec::new();
         let result = downloads
-            .download_pinned_tracks(&core, &album)
+            .download_pinned_tracks(&core, &album, |left| lefts.push(left))
             .await
             .unwrap();
         assert_eq!(result, Some((2, 0)));
+        assert_eq!(lefts, [2, 1]);
         server.await.unwrap();
         core.pin(&PinTarget::Track("b".into())).await.unwrap();
         core.unpin(&album).await.unwrap();
@@ -12911,6 +12976,22 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(remaining, ["b"]);
+    }
+
+    #[test]
+    fn picks_without_a_song_never_reach_the_player() {
+        let pick = |song: &str, own: &str| PlayerTrack {
+            id: song.to_string(),
+            discovery_track_id: Some(own.to_string()),
+            is_discovery: true,
+            ..Default::default()
+        };
+        let picks = vec![pick("dt-1", "dt-1"), pick("song-2", "dt-2"), pick("", "dt-3"), pick("song-4", "dt-4")];
+        let ready = vec![picks[1].clone(), picks[3].clone()];
+
+        assert_eq!(picks.iter().map(has_song).collect::<Vec<_>>(), [false, true, false, true]);
+        assert_eq!(collection_queue(picks.clone(), false, 3), (ready.clone(), 1));
+        assert_eq!(collection_queue(picks, false, 0), (ready, 0));
     }
 
     #[tokio::test]
@@ -13254,6 +13335,48 @@ mod tests {
     }
 
     #[test]
+    fn what_another_device_starts_here_counts_as_a_choice_of_music() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let player = PlayerContext::new(
+                Signal::new(PlayerState::default()),
+                Signal::new(0.0),
+                Signal::new(0.0),
+                Memo::new(|| false),
+                Callback::new(|_| ()),
+            );
+            let mut seen = player.music_choice();
+            let mut chosen = |act: &dyn Fn()| {
+                act();
+                let before = std::mem::replace(&mut seen, player.music_choice());
+                before != seen
+            };
+            let song_ids = vec!["moth".to_string()];
+            for cmd in [
+                ConnectCommandDto::LoadQueue {
+                    song_ids: song_ids.clone(),
+                    start_index: 0,
+                    start_position_ms: 0,
+                    autoplay: true,
+                },
+                ConnectCommandDto::JumpToQueueIndex { index: 2 },
+                ConnectCommandDto::Next,
+            ] {
+                assert!(chosen(&|| note_connect_choice(player, &cmd)), "{cmd:?}");
+            }
+            for cmd in [
+                ConnectCommandDto::SetVolume { volume: 0.4 },
+                ConnectCommandDto::EnqueueLast { song_ids },
+            ] {
+                assert!(!chosen(&|| note_connect_choice(player, &cmd)), "{cmd:?}");
+            }
+            // The command goes to the device under control and changes nothing here.
+            assert!(chosen(&|| player.play_queue(vec![song("moth")], 0)));
+            assert!(chosen(&|| player.set_offline_only(true)));
+        });
+    }
+
+    #[test]
     fn hydrated_connect_edits_drain_before_checkpoint_refill_and_snapshot() {
         let dom = VirtualDom::new(|| rsx! {});
         dom.in_scope(ScopeId::ROOT, || {
@@ -13453,19 +13576,19 @@ mod tests {
 
         // Status guard skips identical PlaybackStatus updates and writes only on transitions.
         assert!(!dom.in_scope(ScopeId::ROOT, || {
-            apply_mpv_status_update(&mut player_state, &PlaybackStatus::Playing)
+            apply_mpv_status_update(&mut player_state, &PlaybackStatus::Playing, true)
         }));
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
         assert_eq!(renders.get(), 5);
 
         assert!(dom.in_scope(ScopeId::ROOT, || {
-            apply_mpv_status_update(&mut player_state, &PlaybackStatus::Paused)
+            apply_mpv_status_update(&mut player_state, &PlaybackStatus::Paused, true)
         }));
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
         assert_eq!(renders.get(), 6);
 
         assert!(!dom.in_scope(ScopeId::ROOT, || {
-            apply_mpv_status_update(&mut player_state, &PlaybackStatus::Paused)
+            apply_mpv_status_update(&mut player_state, &PlaybackStatus::Paused, true)
         }));
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
         assert_eq!(renders.get(), 6);

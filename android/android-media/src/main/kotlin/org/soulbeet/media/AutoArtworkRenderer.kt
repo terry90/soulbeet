@@ -108,8 +108,6 @@ object AutoArtworkRenderer {
         "starred",
         "offline",
         "shuffle",
-        "mood:upbeat",
-        "mood:chill",
         "fallback",
     )
 
@@ -487,8 +485,6 @@ object AutoArtworkRenderer {
             "starred" -> drawStarred(canvas, vb, p)
             "offline" -> drawOffline(canvas, vb, p)
             "shuffle" -> drawShuffle(canvas, vb, p)
-            "mood_upbeat" -> drawMoodUpbeat(canvas, vb, p)
-            "mood_chill" -> drawMoodChill(canvas, vb, p)
             "genre" -> drawGenre(canvas, vb, p, slug)
             "fallback_artist" -> drawFallbackArtist(canvas, vb, p)
             "fallback_album", "fallback_track" -> drawFallbackVinyl(canvas, vb, p)
@@ -2655,67 +2651,6 @@ object AutoArtworkRenderer {
         canvas.drawCircle(vb.x(174f), vb.y(136f), vb.s(6.2f), fillPaint(withAlpha(p.accent, 0xF0)))
     }
 
-    private fun drawMoodUpbeat(canvas: Canvas, vb: SquareViewBox, p: SleevePalette) {
-        val heights = floatArrayOf(46f, 88f, 120f, 74f, 96f)
-        val barW = 16f
-        val gap = 11f
-        val totalW = heights.size * barW + (heights.size - 1) * gap
-        var vx = 100f - totalW / 2f
-        for (h in heights) {
-            val top = 100f - h / 2f
-            val rect = vb.rect(vx, top, vx + barW, top + h)
-            val paint = fillPaint(Color.WHITE).apply {
-                shader = LinearGradient(
-                    0f,
-                    rect.top,
-                    0f,
-                    rect.bottom,
-                    intArrayOf(withAlpha(p.accentSoft, 0xE6), withAlpha(p.accent, 0xD8)),
-                    floatArrayOf(0f, 1f),
-                    Shader.TileMode.CLAMP,
-                )
-            }
-            val cr = vb.s(barW / 2f)
-            canvas.drawRoundRect(rect, cr, cr, paint)
-            vx += barW + gap
-        }
-    }
-
-    private fun drawMoodChill(canvas: Canvas, vb: SquareViewBox, p: SleevePalette) {
-        for (layer in -1..1) {
-            val path = Path()
-            val baseY = 100f + layer * 26f
-            val amp = 12f
-            val startX = 18f
-            val endX = 182f
-            val steps = 36
-            for (i in 0..steps) {
-                val t = i.toFloat() / steps
-                val vx = startX + (endX - startX) * t
-                val vy = baseY + (sin(t * 2.0 * PI + layer * 0.9) * amp).toFloat()
-                if (i == 0) path.moveTo(vb.x(vx), vb.y(vy)) else path.lineTo(vb.x(vx), vb.y(vy))
-            }
-            val isMid = layer == 0
-            val paint = strokePaint(Color.WHITE, vb.s(if (isMid) 3.6f else 2.2f)).apply {
-                shader = LinearGradient(
-                    vb.x(startX),
-                    0f,
-                    vb.x(endX),
-                    0f,
-                    intArrayOf(
-                        withAlpha(p.accent, 0x00),
-                        withAlpha(if (isMid) p.accent else p.accentSoft, if (isMid) 0xDC else 0x84),
-                        withAlpha(if (isMid) p.accent else p.accentSoft, if (isMid) 0xDC else 0x84),
-                        withAlpha(p.accent, 0x00),
-                    ),
-                    floatArrayOf(0f, 0.18f, 0.82f, 1f),
-                    Shader.TileMode.CLAMP,
-                )
-            }
-            canvas.drawPath(path, paint)
-        }
-    }
-
     private fun drawGenre(canvas: Canvas, vb: SquareViewBox, p: SleevePalette, slug: String) {
         val cx = vb.x(100f)
         val cy = vb.y(100f)
@@ -2899,8 +2834,6 @@ object AutoArtworkRenderer {
         "starred" -> SleevePalette(0xFF2E1E14.toInt(), 0xFF1E102C.toInt(), 0xFF110720.toInt(), 0.56f, 0xFFFFD166.toInt(), 0xFFFDBA74.toInt(), "starred")
         "offline" -> SleevePalette(0xFF0E2924.toInt(), 0xFF14112C.toInt(), 0xFF0D071B.toInt(), 0.58f, 0xFF33FFB0.toInt(), 0xFF6EE7B7.toInt(), "offline")
         "shuffle" -> SleevePalette(0xFF2A1042.toInt(), 0xFF181134.toInt(), 0xFF0E1B28.toInt(), 0.54f, 0xFFC084FC.toInt(), 0xFF33FFB0.toInt(), "shuffle")
-        "mood:upbeat" -> SleevePalette(0xFF381236.toInt(), 0xFF221034.toInt(), 0xFF120820.toInt(), 0.55f, 0xFFF472F4.toInt(), 0xFFFBBF24.toInt(), "mood_upbeat")
-        "mood:chill" -> SleevePalette(0xFF0F2436.toInt(), 0xFF161332.toInt(), 0xFF100820.toInt(), 0.56f, 0xFF5EEAD4.toInt(), 0xFF93C5FD.toInt(), "mood_chill")
         else -> SleevePalette(0xFF24103A.toInt(), 0xFF190C2E.toInt(), 0xFF110720.toInt(), 0.56f, 0xFFF472F4.toInt(), 0xFFD8C2F5.toInt(), "curated_mix")
     }
 

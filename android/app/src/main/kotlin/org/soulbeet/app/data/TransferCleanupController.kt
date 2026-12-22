@@ -48,32 +48,33 @@ class TransferCleanupController(
     private val updateState: ((AppUiState) -> AppUiState) -> Unit,
     private val coreProvider: () -> CoreClient?,
     private val onDiscarded: (title: String, deleted: Int) -> Unit,
-    private val onStopFailed: (error: Throwable) -> Unit,
+    private val text: (Int) -> String,
+    /** Told why, when the row that asked is out of sight. */
+    private val onStopRefused: (reason: String) -> Unit,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    private val stopping = mutableSetOf<String>()
-
     fun stop(items: List<FfiTransferItem>) {
         val core = coreProvider() ?: return
-        val asked = items.filter { stopping.add(it.item) }
+        val asked = items.map { it.item } - readState().stoppingTransfers
         if (asked.isEmpty()) return
-        scope.launch {
-            val refused = withContext(ioDispatcher) {
-                asked.mapNotNull { stop ->
-                    current(stop)?.let {
-                        runCatching { core.cancelDownload(it.id, it.source, it.backend) }.exceptionOrNull()
-                    }
-                }
-            }
-            stopping -= asked.map { it.item }.toSet()
-            refused.firstOrNull()?.let(onStopFailed)
+        updateState {
+            it.copy(
+                stoppingTransfers = it.stoppingTransfers + asked,
+                transferRefusals = it.transferRefusals - asked.toSet(),
+            )
         }
-    }
-
-    /** As it is once those before it are stopped, or null when it ended meanwhile. */
-    private fun current(asked: FfiTransferItem): FfiTransferItem? {
-        val items = readState().transferSnapshot?.items ?: return asked
-        return items.find { it.item == asked.item && it.canCancel }
+        scope.launch {
+            val refused = withContext(ioDispatcher) { runCatching { core.stopDownloads(asked) }.exceptionOrNull() }
+            val refusal = refused?.let { TransferRefusal(TransferRequest.STOP, transferRefusal(it, text)) }
+            updateState { state ->
+                state.copy(
+                    stoppingTransfers = state.stoppingTransfers - asked.toSet(),
+                    transferRefusals = refusal?.let { state.transferRefusals + asked.associateWith { _ -> it } }
+                        ?: state.transferRefusals,
+                )
+            }
+            if (refusal != null && !readState().showTransfersSheet) onStopRefused(refusal.reason)
+        }
     }
 
     fun clearHistory(items: List<String>) {

@@ -12,4 +12,23 @@
     <string name="auto_browse_starred_favorites">Избранное</string>
     <string name="auto_continue_listening">Продолжить</string>
     <string name="auto_radio_no_similar">Похожие треки не найдены. Попробуйте другой трек.</string>
+    <string name="errors_retry">Повторить</string>
+    <string name="player_failed_load">Не удалось загрузить</string>
+    <string name="player_failed_load_detail">Не удалось загрузить этот трек.</string>
+    <string name="player_failed_missing">Трек удалён</string>
+    <string name="player_failed_missing_detail">Этого трека больше нет в вашей медиатеке.</string>
+    <string name="player_failed_no_server">Сервер не подключён</string>
+    <string name="player_failed_no_server_detail">Подключите музыкальный сервер в настройках, чтобы слушать этот трек.</string>
+    <string name="player_failed_offline">Нет соединения</string>
+    <string name="player_failed_offline_detail">У этого устройства нет соединения.</string>
+    <string name="player_failed_offline_only">Не сохранено здесь</string>
+    <string name="player_failed_offline_only_detail">Включён режим «Только офлайн», а этот трек не сохранён на устройстве.</string>
+    <string name="player_failed_server">Сервер не отвечает</string>
+    <string name="player_failed_server_detail">Ваш музыкальный сервер не отвечает.</string>
+    <string name="player_go_online">Выйти в сеть</string>
+    <string name="player_retry_song">Повторить: %1$s</string>
+    <string name="player_retrying">Загружаем снова…</string>
+    <string name="player_skipped_to_saved">%1$s: не сохранено здесь. Играет сохранённый трек.</string>
+    <string name="player_trying_again">Пробуем снова…</string>
+    <string name="search_open_settings">Открыть настройки</string>
 </resources>

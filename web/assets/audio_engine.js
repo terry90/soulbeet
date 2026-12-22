@@ -201,6 +201,7 @@
     let destroyed = false;
     let internalGen = 0;
     let mediaAttemptSeq = 0;
+    let failedAttemptSeq = -1;
 
     // Active and pre-resolved next track state.
     let currentTrack = null;
@@ -1166,7 +1167,13 @@
           ? () => {
               // Start/resume audio directly inside the MediaSession gesture (applying
               // pending seek and gain) so iOS never hands Now Playing back to Apple Music.
-              if (!remoteControlled && currentTrack && activeDeck.paused && activeDeck.src) {
+              if (
+                !remoteControlled &&
+                currentTrack &&
+                activeDeck.paused &&
+                activeDeck.src &&
+                !activeDeck.error
+              ) {
                 api.play(true);
               }
               emit({ type: "mediaAction", action: "play" });
@@ -1278,7 +1285,8 @@
     // PLAYBACK TRANSPORT & SYNCHRONOUS TRACK TRANSITIONS
     // =========================================================================
 
-    function tryFallbackTranscode(triggerGen, reason) {
+    // One second try per song, with the format every browser plays.
+    function tryFallbackTranscode(triggerGen, reason, playRequested) {
       if (
         destroyed ||
         remoteControlled ||
@@ -1291,14 +1299,14 @@
         return false;
       }
 
+      // A paused song stays paused, even when its source has to be replaced.
       const shouldResumePlayback =
-        currentTrack.autoplay || hasPlayedCurrent || !activeDeck.paused;
+        playRequested || !activeDeck.paused || (currentTrack.autoplay && !hasPlayedCurrent);
 
       pauseScrobbleClock(0);
       mediaAttemptSeq += 1;
       currentTrack.usingFallback = true;
       currentTrack.activeUrl = currentTrack.fallbackUrl;
-      rememberFallbackTrackId(currentTrack.trackId);
 
       if (
         pendingSeekSecs === null &&
@@ -1322,6 +1330,10 @@
           "reason:",
           reason
         );
+      }
+
+      if (shouldResumePlayback || pendingAutoplayGen === internalGen) {
+        emit({ type: "recovering", gen: internalGen, trackId: currentTrack.trackId });
       }
 
       const prevSrc = activeDeck.getAttribute("src") || "";
@@ -1385,6 +1397,38 @@
       return true;
     }
 
+    // The rejection of play() and the error event tell the same failure, in an order that
+    // depends on the browser.
+    function reportFailedStream() {
+      bufferingActive = false;
+      pendingSeekSecs = null;
+      pendingAutoplayGen = null;
+      pauseScrobbleClock(0);
+      pushMediaPlaybackState("none", false);
+      if (failedAttemptSeq === mediaAttemptSeq) return;
+      failedAttemptSeq = mediaAttemptSeq;
+      emit({
+        type: "error",
+        gen: internalGen,
+        trackId: currentTrack.trackId,
+      });
+    }
+
+    function reportRejectedPlay(err) {
+      if (currentTrack && isNotSupportedError(err)) {
+        reportFailedStream();
+        return;
+      }
+      emit({
+        type: "playRejected",
+        gen: internalGen,
+        trackId: currentTrack ? currentTrack.trackId : "",
+        notAllowed: isNotAllowedError(err),
+        name: (err && err.name) || "Error",
+        message: (err && err.message) || String(err),
+      });
+    }
+
     function playWithRejectionTracking(expectedGen, playOpts) {
       const deck = activeDeck;
       const attempt = mediaAttemptSeq;
@@ -1414,11 +1458,10 @@
           }
           if (
             isNotSupportedError(err) &&
-            tryFallbackTranscode(expectedGen, "play_not_supported_sync")
+            tryFallbackTranscode(expectedGen, "play_not_supported_sync", true)
           ) {
             return;
           }
-          const trackId = currentTrack ? currentTrack.trackId : "";
           // Defer synchronous rejection by a microtask so Rust finishes storing
           // `load_gen = load_track(...)` before evaluating the event generation.
           scheduleMicrotask(() => {
@@ -1430,14 +1473,7 @@
             ) {
               return;
             }
-            emit({
-              type: "playRejected",
-              gen: expectedGen,
-              trackId,
-              notAllowed: isNotAllowedError(err),
-              name: (err && err.name) || "Error",
-              message: (err && err.message) || String(err),
-            });
+            reportRejectedPlay(err);
           });
         }
         return;
@@ -1471,18 +1507,11 @@
             }
             if (
               isNotSupportedError(err) &&
-              tryFallbackTranscode(expectedGen, "play_not_supported")
+              tryFallbackTranscode(expectedGen, "play_not_supported", true)
             ) {
               return;
             }
-            emit({
-              type: "playRejected",
-              gen: expectedGen,
-              trackId: currentTrack ? currentTrack.trackId : "",
-              notAllowed: isNotAllowedError(err),
-              name: (err && err.name) || "Error",
-              message: (err && err.message) || String(err),
-            });
+            reportRejectedPlay(err);
           }
         );
       } else if (!destroyed) {
@@ -1987,21 +2016,11 @@
       const code = activeDeck.error.code || 0;
       if (
         (code === 3 || code === 4) &&
-        tryFallbackTranscode(internalGen, "media_error_" + code)
+        tryFallbackTranscode(internalGen, "media_error_" + code, false)
       ) {
         return;
       }
-      bufferingActive = false;
-      pendingSeekSecs = null;
-      pendingAutoplayGen = null;
-      pauseScrobbleClock(0);
-      pushMediaPlaybackState("none", false);
-      emit({
-        type: "error",
-        gen: internalGen,
-        trackId: currentTrack.trackId,
-        code,
-      });
+      reportFailedStream();
     }
 
     function onVisibilityChange() {
