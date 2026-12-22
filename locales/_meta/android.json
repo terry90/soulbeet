@@ -117,11 +117,6 @@
     "max_chars": 24,
     "context": "Android Auto For You section header for resuming the last session"
   },
-  "auto_group_quick_stations": {
-    "slot": "android_auto_group",
-    "max_chars": 24,
-    "context": "Android Auto Radio section header for shuffle and mood stations"
-  },
   "auto_group_genres": {
     "slot": "android_auto_group",
     "max_chars": 24,
@@ -198,35 +193,25 @@
     "context": "Android Auto playlist entry for starred favorite tracks",
     "android": "media"
   },
-  "auto_browse_mood_upbeat": {
-    "slot": "android_auto_item",
-    "max_chars": 20,
-    "context": "Android Auto upbeat mood radio station title"
-  },
-  "auto_browse_mood_upbeat_sub": {
+  "auto_browse_mood_late_night_calm_sub": {
     "slot": "android_auto_subtitle",
     "max_chars": 32,
-    "context": "Android Auto upbeat mood radio station subtitle"
+    "context": "Android Auto line under the quick mood Late Night Calm"
   },
-  "auto_browse_mood_chill": {
-    "slot": "android_auto_item",
-    "max_chars": 20,
-    "context": "Android Auto chill mood radio station title"
-  },
-  "auto_browse_mood_chill_sub": {
+  "auto_browse_mood_upbeat_sunny_sub": {
     "slot": "android_auto_subtitle",
     "max_chars": 32,
-    "context": "Android Auto chill mood radio station subtitle"
+    "context": "Android Auto line under the quick mood Upbeat & Sunny"
   },
-  "auto_browse_mood_late_night": {
-    "slot": "android_auto_item",
-    "max_chars": 20,
-    "context": "Android Auto late night mood radio station title"
-  },
-  "auto_browse_mood_late_night_sub": {
+  "auto_browse_mood_focus_instrumental_sub": {
     "slot": "android_auto_subtitle",
     "max_chars": 32,
-    "context": "Android Auto late night mood radio station subtitle"
+    "context": "Android Auto line under the quick mood Focus Instrumental"
+  },
+  "auto_browse_mood_deep_cuts_sub": {
+    "slot": "android_auto_subtitle",
+    "max_chars": 32,
+    "context": "Android Auto line under the quick mood Deep Cuts"
   },
   "auto_browse_genre_radio": {
     "slot": "android_auto_item",

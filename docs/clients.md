@@ -284,6 +284,7 @@ Android Auto exposes a 4-tab media browser (`For You`, `Playlists`, `Library`, `
 - **For You:** Pending Discovery triage shortcut, active Moment Mixes, and Seasonal Packs.
 - **Playlists:** **Starred** followed by synced Navidrome playlists. Open Starred for **Play All**, **Shuffle** and your latest stars first. Longer lists use ranges to fit car displays. Offline playback includes only downloaded songs.
 - **Library:** Offline tracks, Recent albums, and A-Z artist buckets (`A-D`, `E-H`, `I-L`, `M-P`, `Q-T`, `U-Z / #`).
+- **Quick moods (on Radio):** Library Shuffle and the same four moods as **Play a Mood** (`Late Night Calm`, `Upbeat & Sunny`, `Focus Instrumental`, `Deep Cuts`), with the same pictures. One tap plays, and there are no filters in the car. They are chosen on the phone from measured energy and pace, loudness, genres and play history, so they also work offline. `Focus Instrumental` appears when the library has music in genres without vocals.
 - **Radio:** Quick-launch unified Start Radio stations powered by the online server engine or synced local neighbor graph and SQLite metadata when offline.
 
 Voice search resolves against the local FTS5 index, and the last playback session is persisted in SQLite for automatic resumption on car ignition. `SoulbeetMediaLibraryService` runs **headless Endless continuation** directly inside the media service (no phone UI required), querying `/api/endless/next` with a 1.5-second timeout and seamlessly falling back to the local `track_sonic_neighbors` table or local metadata when offline.
