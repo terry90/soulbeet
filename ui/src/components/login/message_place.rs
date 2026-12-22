@@ -1,6 +1,6 @@
 use dioxus::prelude::*;
 
-use crate::{IconAlertCircle, IconAlertTriangle, IconInfo, IconLoader};
+use crate::{ChangingWords, IconAlertCircle, IconAlertTriangle, IconInfo, IconLoader};
 
 /// What stands above a sign-in button.
 #[derive(Clone, Debug, PartialEq)]
@@ -23,25 +23,6 @@ const BOX: &str =
     "flex items-start gap-[8px] px-[11px] py-[7px] rounded-[8px] border text-[13px] leading-[18px]";
 
 impl SignInMessage {
-    /// Takes the room of the message without its words being in the page.
-    fn ghost(&self) -> Element {
-        let (class, lines) = match self {
-            Self::Failure(text) | Self::Notice(text) | Self::Warning(text) => (
-                "pl-[35px] pr-[11px] py-[7px] border border-transparent",
-                vec![text],
-            ),
-            Self::Hint(text) => ("", vec![text]),
-            Self::Waiting { title, text } => ("", vec![title, text]),
-        };
-        rsx! {
-            div { class: "[grid-area:1/1] invisible {class}", aria_hidden: "true",
-                for line in lines {
-                    div { "data-words": "{line}", class: "{TEXT} before:content-[attr(data-words)]" }
-                }
-            }
-        }
-    }
-
     fn shown(&self) -> Element {
         match self {
             Self::Failure(text) => rsx! {
@@ -78,6 +59,37 @@ impl SignInMessage {
     }
 }
 
+/// Keeps the height the longest of `messages` needs, without showing any.
+fn room_of(messages: impl IntoIterator<Item = SignInMessage>) -> Element {
+    let (mut boxed, mut hints, mut waiting) = (Vec::new(), Vec::new(), Vec::new());
+    for message in messages {
+        match message {
+            SignInMessage::Failure(text)
+            | SignInMessage::Notice(text)
+            | SignInMessage::Warning(text) => boxed.push(text),
+            SignInMessage::Hint(text) => hints.push(text),
+            SignInMessage::Waiting { title, text } => waiting.push((title, text)),
+        }
+    }
+    rsx! {
+        // The icon and the sides of the box count too.
+        div { class: "[grid-area:1/1] pl-[36px] pr-[12px] py-[8px] {TEXT}",
+            ChangingWords { words: boxed, showing: "", align: "justify-items-start" }
+        }
+        div { class: "[grid-area:1/1] {TEXT}",
+            ChangingWords { words: hints, showing: "", align: "justify-items-start" }
+        }
+        for (title, text) in waiting {
+            div { class: "[grid-area:1/1] {TEXT}",
+                div { class: "font-semibold",
+                    ChangingWords { words: vec![], showing: "", working: title, align: "justify-items-start" }
+                }
+                ChangingWords { words: vec![text], showing: "", align: "justify-items-start" }
+            }
+        }
+    }
+}
+
 /// The place above a sign-in button, always as high as the longest message of
 /// `room`: nothing moves when one comes or goes.
 #[component]
@@ -88,12 +100,13 @@ pub fn SignInMessagePlace(
     #[props(default)]
     pending: Option<String>,
 ) -> Element {
+    let others = room
+        .into_iter()
+        .filter(|other| Some(other) != shown.as_ref());
     rsx! {
         div { class: "grid items-end my-[8px] min-h-[52px]",
-            for message in room {
-                {message.ghost()}
-            }
-            if let Some(message) = shown {
+            {room_of(others)}
+            if let Some(message) = &shown {
                 {message.shown()}
             }
             span { role: "status", class: "sr-only", {pending.unwrap_or_default()} }

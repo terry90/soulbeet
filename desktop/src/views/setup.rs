@@ -687,6 +687,7 @@ pub fn SetupView() -> Element {
                             r#type: "button",
                             class: "shrink-0 min-h-[44px] inline-flex items-center gap-[8px] text-[13px] font-medium text-beet-text-primary hover:text-beet-leaf-text aria-busy:pointer-events-none transition-colors cursor-pointer",
                             aria_busy: if loading_again { "true" } else { "false" },
+                            aria_disabled: if loading_again { "true" } else { "false" },
                             onclick: move |_| {
                                 if !loading_again {
                                     asked_again.set(true);

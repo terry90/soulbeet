@@ -74,7 +74,11 @@ mod tests {
     }
 
     /// Answers every question after `delay` and counts them.
-    async fn server(delay: Duration, status: &'static str, body: &'static str) -> (String, Arc<AtomicUsize>) {
+    async fn server(
+        delay: Duration,
+        status: &'static str,
+        body: &'static str,
+    ) -> (String, Arc<AtomicUsize>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let asked = Arc::new(AtomicUsize::new(0));
@@ -126,8 +130,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_slow_server_never_speaks_for_the_one_typed_after_it() {
-        let (slow, slow_asked) =
-            server(Duration::from_millis(900), "200 OK", r#"{"sso_provider":"First"}"#).await;
+        let (slow, slow_asked) = server(
+            Duration::from_millis(900),
+            "200 OK",
+            r#"{"sso_provider":"First"}"#,
+        )
+        .await;
         let (quick, _) = server(Duration::ZERO, "200 OK", r#"{"sso_provider":"Second"}"#).await;
         let mut dom = VirtualDom::new(Harness);
         dom.rebuild_in_place();
@@ -145,8 +153,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_question_is_asked_again_once_per_press() {
-        let (base, asked) =
-            server(Duration::ZERO, "503 Service Unavailable", "<html>").await;
+        let (base, asked) = server(Duration::ZERO, "503 Service Unavailable", "<html>").await;
         let mut dom = VirtualDom::new(Harness);
         dom.rebuild_in_place();
         assert_eq!(last(), ServerProbe::Idle);

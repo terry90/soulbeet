@@ -1,9 +1,9 @@
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
-use crate::{IconLoader, Logo};
+use crate::{ChangingWords, IconLoader, Logo};
 
-const BUTTON_CLASS: &str = "group w-full min-h-[44px] px-[16px] py-[8px] rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink font-semibold text-[14px] leading-[20px] tracking-wide flex justify-center items-center gap-[8px] hover:brightness-105 active:scale-[0.98] aria-busy:pointer-events-none disabled:opacity-60 disabled:pointer-events-none transition-[color,background-color,border-color,filter,transform] cursor-pointer";
+const BUTTON_CLASS: &str = "group w-full min-h-[44px] px-[16px] py-[8px] rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink font-semibold text-[14px] leading-[20px] tracking-wide grid place-items-center hover:brightness-105 active:scale-[0.98] aria-busy:pointer-events-none disabled:opacity-60 disabled:pointer-events-none transition-[color,background-color,border-color,filter,transform] cursor-pointer";
 
 /// The card a listener meets before signing in. Its top stays where the
 /// password form at rest is centred, so whatever comes later only grows down.
@@ -54,6 +54,12 @@ pub fn SignInButton(
     onclick: Option<EventHandler<()>>,
 ) -> Element {
     let t = use_i18n();
+    // Try again is the shortest and never needs a second line.
+    let others = match (working, failed) {
+        (true, _) => vec![label.clone()],
+        (false, true) => vec![label.clone(), working_label.clone()],
+        (false, false) => vec![working_label.clone()],
+    };
     rsx! {
         button {
             id,
@@ -61,21 +67,79 @@ pub fn SignInButton(
             class: BUTTON_CLASS,
             disabled,
             aria_busy: if working { "true" } else { "false" },
+            aria_disabled: if working { "true" } else { "false" },
             onclick: move |_| {
                 if let (Some(onclick), false) = (onclick, working) {
                     onclick.call(());
                 }
             },
-            if working {
-                IconLoader { size: 16 }
-                span { "{working_label}" }
-            } else if failed {
-                span { "{t.auth_try_again()}" }
-            } else {
-                {leading}
-                span { "{label}" }
-                {trailing}
+            // As wide as the words are beside their icon.
+            span { class: "[grid-area:1/1] pl-[24px]",
+                ChangingWords { words: others, showing: "" }
+            }
+            span { class: "[grid-area:1/1] flex justify-center items-center gap-[8px]",
+                if working {
+                    IconLoader { size: 16 }
+                    span { "{working_label}" }
+                } else if failed {
+                    span { "{t.auth_try_again()}" }
+                } else {
+                    {leading}
+                    span { "{label}" }
+                    {trailing}
+                }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn render(working: bool, failed: bool) -> String {
+        let mut dom = VirtualDom::new_with_props(
+            SignInButton,
+            SignInButtonProps {
+                id: None,
+                label: "Sign in with a long provider name".into(),
+                working_label: "Signing in...".into(),
+                working,
+                failed,
+                disabled: false,
+                leading: None,
+                trailing: None,
+                onclick: None,
+            },
+        );
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn the_button_keeps_the_room_of_all_its_words() {
+        for (working, failed, seen) in [
+            (false, false, "Sign in with a long provider name"),
+            (true, false, "Signing in..."),
+            (false, true, "Try again"),
+        ] {
+            let html = render(working, failed);
+            for word in ["Sign in with a long provider name", "Signing in..."] {
+                assert_eq!(html.matches(word).count(), 1, "{word} in {html}");
+                let end = html.find(&format!("{word}</span>")).unwrap();
+                let tag = &html[html[..end].rfind("<span").unwrap()..end];
+                assert_eq!(tag.contains("aria-hidden"), word != seen, "{html}");
+            }
+            assert!(html.contains(&format!("{seen}</span>")), "{html}");
+        }
+    }
+
+    #[test]
+    fn a_working_button_says_so_and_keeps_the_focus() {
+        let html = render(true, false);
+        assert!(html.contains("aria-busy=\"true\""), "{html}");
+        assert!(html.contains("aria-disabled=\"true\""), "{html}");
+        assert!(!html.contains(" disabled=true"), "{html}");
+        assert!(!render(false, false).contains("aria-disabled=\"true\""));
     }
 }

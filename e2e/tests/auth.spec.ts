@@ -200,7 +200,7 @@ test('a sign-in never leads to another site', async ({ page }) => {
   await registerUser(page.context().request, user);
   for (const target of ['https://evil.example/', '//evil.example/oauth/authorize', '/\\evil.example']) {
     await page.goto('/login/return?return_to=' + encodeURIComponent(target));
-    await expect(page.getByText('Sign in to continue')).toHaveCount(0);
+    await expect(page.getByRole('status').getByText('Sign in to continue')).toHaveCount(0);
     await username(page).fill(user.username);
     await password(page).fill(user.password);
     await password(page).press('Enter');
@@ -215,7 +215,7 @@ test('only a session that ended by itself asks to sign in to continue', async ({
   await loginViaUi(page, user);
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page).toHaveURL(/\/login$/);
-  await expect(page.getByText('Sign in to continue')).toHaveCount(0);
+  await expect(page.getByRole('status').getByText('Sign in to continue')).toHaveCount(0);
 
   await loginViaUi(page, user);
   await page.context().clearCookies();

@@ -5,8 +5,8 @@ use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
 use crate::{
-    submitted_text, Autofill, FieldKind, FieldLook, IconArrowRight, IconEye, IconEyeOff,
-    IconLoader, IconRefreshCw, TextInput,
+    submitted_text, Autofill, ChangingWords, FieldKind, FieldLook, IconArrowRight, IconEye,
+    IconEyeOff, IconLoader, IconRefreshCw, TextInput,
 };
 
 mod card;
@@ -253,6 +253,7 @@ pub fn Login(props: Props) -> Element {
                 class: OTHER_WAY_CLASS,
                 "type": "button",
                 aria_busy: if failed { "false" } else { "true" },
+                aria_disabled: if failed { "false" } else { "true" },
                 onclick: move |_| {
                     if failed {
                         retried.set(true);
@@ -281,13 +282,13 @@ pub fn Login(props: Props) -> Element {
                   "type": "button",
                   disabled: is_submitting(),
                   aria_busy: if proxy_busy { "true" } else { "false" },
+                  aria_disabled: if proxy_busy { "true" } else { "false" },
                   onclick: handle_proxy_login,
                   onmounted: take_over_focus,
-                  if proxy_busy {
-                    IconLoader { size: 16 }
-                    span { "{t.auth_sso_proxy_signing_in()}" }
-                  } else {
-                    "{t.auth_sso_proxy_button()}"
+                  ChangingWords {
+                    words: vec![t.auth_sso_proxy_button().to_string()],
+                    showing: if proxy_busy { t.auth_sso_proxy_signing_in() } else { t.auth_sso_proxy_button() },
+                    working: t.auth_sso_proxy_signing_in(),
                   }
                 }
               }
@@ -446,7 +447,32 @@ mod tests {
         dioxus_ssr::render(&dom)
     }
 
-    /// The words a listener sees or hears, without the room kept for others.
+    /// The page without the words that only keep their room.
+    fn seen(html: &str) -> String {
+        let (mut page, mut rest) = (String::new(), html);
+        while let Some(at) = rest.find("invisible\" aria-hidden=\"true\">") {
+            page.push_str(&rest[..rest[..at].rfind("<span").unwrap()]);
+            rest = &rest[at..];
+            // A spinner's room is a span inside it.
+            let mut open = 1;
+            while open > 0 {
+                let close = rest.find("</span>").unwrap();
+                match rest.find("<span") {
+                    Some(inner) if inner < close => {
+                        open += 1;
+                        rest = &rest[inner + "<span".len()..];
+                    }
+                    _ => {
+                        open -= 1;
+                        rest = &rest[close + "</span>".len()..];
+                    }
+                }
+            }
+        }
+        page + rest
+    }
+
+    /// The words of every failure a listener sees or hears.
     fn alerts(html: &str) -> Vec<&str> {
         html.split("role=\"alert\"")
             .skip(1)
@@ -571,13 +597,13 @@ mod tests {
             ..page()
         });
         let (submits, clicks) = handlers(&mut dom);
-        let before = dioxus_ssr::render(&dom);
+        let before = seen(&dioxus_ssr::render(&dom));
         assert!(!before.contains("Signing in..."), "{before}");
 
         let form = &[(USERNAME, "ann"), (PASSWORD, "pw")];
         crate::submit_form(&mut dom, submits[0], form);
-        let during = dioxus_ssr::render(&dom);
-        assert!(during.contains("Signing in..."), "{during}");
+        let during = seen(&dioxus_ssr::render(&dom));
+        assert!(during.contains("Signing in...</span>"), "{during}");
         let button = tag(&during, "id=\"login-submit\"");
         assert!(button.contains("aria-busy=\"true\""), "{button}");
         assert!(!button.contains("disabled=true"), "{button}");
@@ -636,7 +662,7 @@ mod tests {
             ["The sign-in was cancelled or refused by the provider."]
         );
         // No password was sent yet, so there is nothing to try again.
-        assert!(first.contains("Sign in</span>"), "{first}");
+        assert!(seen(&first).contains("Sign in</span>"), "{first}");
         crate::submit_form(&mut dom, submits[0], &[(USERNAME, "ann"), (PASSWORD, "pw")]);
         assert_eq!(
             alerts(&dioxus_ssr::render(&dom)),
@@ -647,18 +673,22 @@ mod tests {
     #[test]
     fn a_listener_on_the_way_somewhere_is_asked_calmly() {
         let shown = "Sign in to continue</span>";
-        assert!(!render(page()).contains(shown));
-        let html = render(Page {
+        assert!(!seen(&render(page())).contains(shown));
+        let html = seen(&render(Page {
             to_continue: true,
             ..page()
-        });
+        }));
         assert!(html.contains(shown), "{html}");
         assert!(alerts(&html).is_empty());
     }
 
     #[test]
     fn every_state_keeps_the_same_room_for_a_message() {
-        let room = |html: &str| html.matches("data-words=").count();
+        let place = |html: &str| {
+            let start = html.find("min-h-[52px]").unwrap();
+            html[start..html.find("id=\"login-submit\"").unwrap()].to_string()
+        };
+        let room = |html: &str| place(html).matches("invisible\" aria-hidden").count();
         let rest = render(page());
         assert_eq!(room(&rest), SignInFailure::ON_THE_WEB.len() + 1);
         let mut dom = open(Page {
@@ -676,6 +706,34 @@ mod tests {
     }
 
     #[test]
+    fn a_button_keeps_the_room_of_all_its_words() {
+        let words = [
+            "Sign in with Single Sign-On",
+            "Signing in with Single Sign-On...",
+        ];
+        for proxy_attempting in [false, true] {
+            let html = render(Page {
+                proxy: true,
+                proxy_attempting,
+                ..page()
+            });
+            let ways = &html[html.find("id=\"login-other-ways\"").unwrap()..];
+            for word in words {
+                assert_eq!(ways.matches(word).count(), 1, "{word} in {ways}");
+            }
+            let seen = seen(ways);
+            assert!(
+                seen.contains(words[usize::from(proxy_attempting)]),
+                "{seen}"
+            );
+            assert!(
+                !seen.contains(words[usize::from(!proxy_attempting)]),
+                "{seen}"
+            );
+        }
+    }
+
+    #[test]
     fn the_reverse_proxy_button_is_there_only_when_enabled() {
         let proxied = |proxy_attempting: bool, sso_provider: Option<&str>| {
             render(Page {
@@ -687,16 +745,16 @@ mod tests {
         };
         assert!(!render(page()).contains("Sign in with Single Sign-On"));
 
-        let enabled = proxied(false, None);
+        let enabled = seen(&proxied(false, None));
         assert!(enabled.contains("Sign in with Single Sign-On"));
         assert!(!enabled.contains(api::auth::OIDC_LOGIN_PATH));
 
-        let busy = proxied(true, None);
+        let busy = seen(&proxied(true, None));
         assert!(busy.contains("Signing in with Single Sign-On..."));
         // The password form waits for it.
         assert!(tag(&busy, "id=\"login-submit\"").contains("disabled=true"));
 
-        let both = proxied(false, Some("Authelia"));
+        let both = seen(&proxied(false, Some("Authelia")));
         assert!(both.contains("Sign in with Single Sign-On"));
         assert!(both.contains("Sign in with Authelia"));
     }

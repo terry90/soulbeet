@@ -48,7 +48,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -61,9 +60,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.constrainHeight
-import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.collectLatest
 import org.soulbeet.app.R
@@ -86,14 +82,23 @@ sealed interface SignInMessage {
  */
 @Composable
 fun SignInMessagePlace(shown: SignInMessage?, room: List<SignInMessage>, modifier: Modifier = Modifier) {
-    OneCell(
-        others = { (room - setOfNotNull(shown)).forEach { MessageBox(it) } },
+    Box(
         contentAlignment = Alignment.BottomCenter,
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 8.dp)
             .heightIn(min = 52.dp),
     ) {
+        val style = LocalSoulbeetTypography.current.bodySm
+        val (hints, boxed) = (room - setOfNotNull(shown)).partition { it is SignInMessage.Hint }
+        // The icon and the sides of the box count too.
+        ChangingWords(
+            words = boxed.map { it.text },
+            showing = "",
+            modifier = Modifier.clearAndSetSemantics {}.padding(start = 36.dp, top = 8.dp, end = 12.dp, bottom = 8.dp),
+            style = style,
+        )
+        ChangingWords(words = hints.map { it.text }, showing = "", modifier = Modifier.clearAndSetSemantics {}, style = style)
         if (shown != null) {
             Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) { MessageBox(shown) }
         }
@@ -193,14 +198,12 @@ fun SignInButton(
             .fillMaxWidth()
             .heightIn(min = 52.dp),
     ) {
-        OneCell(
-            others = {
-                if (working != null || failed) ButtonWords(label, ink, lead = icon?.let { {} })
-                if (workingLabels.isNotEmpty() && (working != null || !failed)) ButtonWords(again, ink)
-                (workingLabels - setOfNotNull(working)).forEach { ButtonWords(it, ink, lead = {}) }
-            },
-            contentAlignment = Alignment.Center,
-        ) {
+        Box(contentAlignment = Alignment.Center) {
+            val style = LocalSoulbeetTypography.current.body
+            val (besideIcon, alone) = (workingLabels + label + again - (working ?: if (failed) again else label))
+                .partition { it in workingLabels || (it == label && icon != null) }
+            ChangingWords(besideIcon, "", Modifier.clearAndSetSemantics {}.padding(start = 26.dp), style = style)
+            ChangingWords(alone, "", Modifier.clearAndSetSemantics {}, style = style)
             when {
                 working != null -> ButtonWords(working, ink) {
                     CircularProgressIndicator(color = ink, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
@@ -329,29 +332,4 @@ fun SignInStep(modifier: Modifier = Modifier, content: @Composable ColumnScope.(
             .onFocusChanged { typing = it.hasFocus },
         content = content,
     )
-}
-
-/** As large as the largest of [others] and [content], and shows [content] only. */
-@Composable
-internal fun OneCell(
-    others: @Composable () -> Unit,
-    contentAlignment: Alignment,
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit,
-) {
-    Layout(
-        contents = listOf({ Box(Modifier.clearAndSetSemantics {}) { others() } }, content),
-        modifier = modifier,
-    ) { (room, shown), constraints ->
-        val loose = constraints.copy(minWidth = 0, minHeight = 0)
-        val reserved = room.map { it.measure(loose) }
-        val placed = shown.map { it.measure(loose) }
-        val size = IntSize(
-            constraints.constrainWidth((reserved + placed).maxOfOrNull { it.width } ?: 0),
-            constraints.constrainHeight((reserved + placed).maxOfOrNull { it.height } ?: 0),
-        )
-        layout(size.width, size.height) {
-            placed.forEach { it.place(contentAlignment.align(IntSize(it.width, it.height), size, layoutDirection)) }
-        }
-    }
 }

@@ -24,7 +24,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.Backspace
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.OutlinedTextField
@@ -75,7 +74,7 @@ import org.soulbeet.app.data.SignInFailure
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
-import org.soulbeet.app.ui.components.OneCell
+import org.soulbeet.app.ui.components.ChangingWords
 import org.soulbeet.app.ui.screens.isCleartextNonPrivateUrl
 
 @Composable
@@ -178,22 +177,21 @@ private fun LinkStatus(busy: Boolean, failure: SignInFailure?) {
         SignInFailure.Wait(900),
         SignInFailure.Wait(null),
     )
-    OneCell(
-        others = {
-            Text(expiry, style = style)
-            failures.forEach { Text(it.onTv(), style = style) }
-        },
-        contentAlignment = Alignment.TopStart,
-        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
-    ) {
-        when {
-            busy -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                CircularProgressIndicator(Modifier.size(20.dp), color = colors.leafSolid, strokeWidth = 2.dp)
-                Text(stringResource(R.string.android_common_loading), style = style, color = colors.textPrimary)
-            }
-            failure != null -> Text(failure.onTv(), style = style, color = colors.crimsonText)
-            else -> Text(expiry, style = style, color = colors.textSecondary)
-        }
+    val loading = stringResource(R.string.android_common_loading)
+    val (showing, ink) = when {
+        busy -> loading to colors.textPrimary
+        failure != null -> failure.onTv() to colors.crimsonText
+        else -> expiry to colors.textSecondary
+    }
+    CompositionLocalProvider(LocalContentColor provides colors.leafSolid) {
+        ChangingWords(
+            words = failures.map { it.onTv() } + expiry,
+            showing = showing,
+            working = loading,
+            style = style.copy(color = ink),
+            contentAlignment = Alignment.TopStart,
+            modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+        )
     }
 }
 
@@ -278,20 +276,17 @@ private fun ServerAddress(
         )
         val invalidAddress = stringResource(R.string.android_tv_invalid_address)
         val httpWarning = stringResource(R.string.android_onboarding_http_warning)
-        OneCell(
-            others = {
-                Text(invalidAddress, style = type.body)
-                Text(httpWarning, style = type.body)
+        ChangingWords(
+            words = listOf(invalidAddress, httpWarning),
+            showing = when {
+                invalid -> invalidAddress
+                isCleartextNonPrivateUrl(address) -> httpWarning
+                else -> ""
             },
+            style = type.body.copy(color = if (invalid) colors.crimsonText else colors.gold),
             contentAlignment = Alignment.TopStart,
             modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
-        ) {
-            if (invalid) {
-                Text(invalidAddress, color = colors.crimsonText, style = type.body)
-            } else if (isCleartextNonPrivateUrl(address)) {
-                Text(httpWarning, color = colors.gold, style = type.body)
-            }
-        }
+        )
         TvAction(
             label = stringResource(R.string.android_tv_continue),
             onClick = ::advance,
