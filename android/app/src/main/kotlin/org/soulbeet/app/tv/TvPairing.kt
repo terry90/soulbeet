@@ -180,12 +180,12 @@ private fun LinkStatus(busy: Boolean, failure: SignInFailure?) {
     val loading = stringResource(R.string.android_common_loading)
     val (showing, ink) = when {
         busy -> loading to colors.textPrimary
-        failure != null -> failure.onTv() to colors.crimsonText
+        failure != null -> failure.message() to colors.crimsonText
         else -> expiry to colors.textSecondary
     }
     CompositionLocalProvider(LocalContentColor provides colors.leafSolid) {
         ChangingWords(
-            words = failures.map { it.onTv() } + expiry,
+            words = failures.map { it.message() } + expiry,
             showing = showing,
             working = loading,
             style = style.copy(color = ink),
@@ -194,10 +194,6 @@ private fun LinkStatus(busy: Boolean, failure: SignInFailure?) {
         )
     }
 }
-
-@Composable
-private fun SignInFailure.onTv(): String =
-    if (this == SignInFailure.CodeRefused) stringResource(R.string.android_tv_link_error) else message()
 
 @Composable
 private fun ServerAddress(

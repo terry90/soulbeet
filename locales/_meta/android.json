@@ -3871,7 +3871,7 @@
   },
   "android_onboarding_http_warning": {
     "slot": "android_hint",
-    "max_chars": 104,
+    "max_chars": 76,
     "context": "Cleartext HTTP warning",
     "android": "app"
   },
@@ -3897,6 +3897,12 @@
     "slot": "android_button",
     "max_chars": 36,
     "context": "Generic OIDC browser sign-in button",
+    "android": "app"
+  },
+  "android_onboarding_browser_hint": {
+    "slot": "android_hint",
+    "max_chars": 72,
+    "context": "What the browser button does, above it at rest",
     "android": "app"
   },
   "android_onboarding_signin_password": {
@@ -5730,12 +5736,6 @@
     "slot": "android_button",
     "max_chars": 20,
     "context": "Submit a complete pairing code from the TV keypad",
-    "android": "app"
-  },
-  "android_tv_link_error": {
-    "slot": "android_error",
-    "max_chars": 112,
-    "context": "Recover from a failed TV pairing attempt with a fresh code",
     "android": "app"
   },
   "android_tv_erase": {

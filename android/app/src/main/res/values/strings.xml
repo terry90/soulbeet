@@ -449,6 +449,7 @@
     <string name="android_notif_plus_more">+%1$d more</string>
     <string name="android_notif_tap_view_shared">Tap to view shared music</string>
     <string name="android_onboarding_access_key">Access Key</string>
+    <string name="android_onboarding_browser_hint">Opens your browser to sign in and brings you straight back here.</string>
     <string name="android_onboarding_collapse_pw_cd">Collapse password sign-in</string>
     <string name="android_onboarding_connect_with_key">Connect with Key</string>
     <string name="android_onboarding_continue_sso">Continue with %1$s</string>
@@ -457,7 +458,7 @@
     <string name="android_onboarding_finishing_signin">Finishing sign-in...</string>
     <string name="android_onboarding_hide_key">Hide manual access key</string>
     <string name="android_onboarding_hide_pw_cd">Hide password</string>
-    <string name="android_onboarding_http_warning">Unencrypted HTTP address outside your local network. Prefer HTTPS when connecting remotely.</string>
+    <string name="android_onboarding_http_warning">Unencrypted HTTP outside your local network. Use HTTPS for remote access.</string>
     <string name="android_onboarding_link_computer">Link from Your Computer</string>
     <string name="android_onboarding_link_instructions">Open Settings &gt; Account on your computer and choose Link a Device.</string>
     <string name="android_onboarding_password">Password</string>
@@ -939,7 +940,6 @@
     <string name="android_tv_invalid_address">Enter a valid server address.</string>
     <string name="android_tv_link">Link TV</string>
     <string name="android_tv_link_code">Select Link a Device, then enter the code here.</string>
-    <string name="android_tv_link_error">Couldn’t link this TV. Check the address and get a new code in your browser.</string>
     <string name="android_tv_link_expiry">Each code lasts 90 seconds.</string>
     <string name="android_tv_link_steps">In a browser signed in to Soulbeet, open Settings and choose Account.</string>
     <string name="android_tv_link_title">Link this TV</string>
@@ -974,10 +974,9 @@
     <string name="auth_refused">Soulbeet can’t sign you in here. Ask the person who runs this server.</string>
     <string name="auth_retry_options">Retry options</string>
     <string name="auth_signing_in">Signing in...</string>
-    <string name="auth_sso_conflict">This username is linked to another single sign-on identity.</string>
     <string name="auth_sso_denied">The sign-in was cancelled or refused by the provider.</string>
     <string name="auth_sso_disabled">Single sign-on is not configured on this server.</string>
-    <string name="auth_sso_link_first">No Soulbeet account is linked to this sign-in yet. Sign in with your password, then link it in Settings &gt; Account.</string>
+    <string name="auth_sso_link_first">Sign-in not linked yet. Use your password, then link it in Settings &gt; Account.</string>
     <string name="auth_try_again">Try again</string>
     <string name="auth_unavailable">Soulbeet couldn’t sign you in right now. Try again in a moment.</string>
     <string name="auth_wait_a_while">Too many attempts. Wait a few minutes, then try again.</string>
@@ -1123,8 +1122,8 @@
     <string name="settings_tab_general">General</string>
     <string name="settings_tab_library">My Library</string>
     <string name="settings_tab_system">System</string>
-    <string name="setup_default_password_error">This account still uses the default password. Change it in Soulbeet Web first, then sign in here.</string>
-    <string name="setup_default_password_pair_error">This account still uses the default password. Change it in Soulbeet Web first, then pair again.</string>
+    <string name="setup_default_password_error">Change the default password in Soulbeet Web first, then sign in here.</string>
+    <string name="setup_default_password_pair_error">Change the default password in Soulbeet Web first, then pair again.</string>
     <plurals name="share_added_n_queue">
         <item quantity="one">Added %1$d track to queue</item>
         <item quantity="other">Added %1$d tracks to queue</item>

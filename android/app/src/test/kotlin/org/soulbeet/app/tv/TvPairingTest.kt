@@ -118,7 +118,7 @@ class TvPairingTest {
             failure.value = SignInFailure.CodeRefused
             busy.value = false
         }
-        compose.onNodeWithText(compose.activity.getString(R.string.android_tv_link_error)).assertIsDisplayed()
+        compose.onNodeWithText(compose.activity.getString(R.string.auth_code_refused)).assertIsDisplayed()
         compose.onNodeWithText("0").assertIsFocused()
         link.assertIsNotEnabled()
         "K7P4M9X2".forEach { compose.onNodeWithText(it.toString()).performClick() }
@@ -156,7 +156,7 @@ class TvPairingTest {
             failure.value = SignInFailure.CodeRefused
             busy.value = false
         }
-        compose.onNodeWithText(compose.activity.getString(R.string.android_tv_link_error)).assertIsDisplayed()
+        compose.onNodeWithText(compose.activity.getString(R.string.auth_code_refused)).assertIsDisplayed()
         assertEquals(rest, places())
         compose.onNodeWithText("Link TV").assertIsNotEnabled()
     }

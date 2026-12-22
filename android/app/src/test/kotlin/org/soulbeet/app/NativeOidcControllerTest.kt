@@ -58,9 +58,12 @@ class NativeOidcControllerTest {
             nowMs = { 1_000_000L },
         )
 
-        val urlResult = controller.startSignIn("https://music.example.com/")
-        assertTrue(urlResult.isSuccess)
-        val loginUrl = urlResult.getOrThrow()
+        var loginUrl = ""
+        val started = controller.startSignIn("https://music.example.com/") { url ->
+            loginUrl = url
+            true
+        }
+        assertTrue(started.isSuccess)
         assertTrue(loginUrl.startsWith("https://music.example.com/api/auth/oidc/login?"))
         assertTrue(loginUrl.contains("native_redirect=soulbeet%3A%2F%2Fauth%2Fcallback"))
         assertTrue(loginUrl.contains("code_challenge="))
@@ -78,6 +81,21 @@ class NativeOidcControllerTest {
         assertNull("Pending flow must be cleared even on mismatch", stored)
         assertFalse(controller.state.value.isAwaitingBrowser)
         assertEquals(SignInFailure.BrowserStopped, SignInFailure.of(mismatch.exceptionOrNull()!!))
+    }
+
+    @Test
+    fun withoutABrowserNothingIsWaitedForAndNothingIsKept() = runTest {
+        var stored: PendingOidcFlow? = null
+        val controller = NativeOidcController(
+            apiClient = SoulbeetApiClient(),
+            savePendingFlow = { stored = it },
+            readPendingFlow = { stored },
+            clearPendingFlow = { stored = null },
+        )
+        val started = controller.startSignIn("https://music.example.com") { false }
+        assertEquals(SignInFailure.BrowserStopped, SignInFailure.of(started.exceptionOrNull()!!))
+        assertFalse(controller.state.value.isAwaitingBrowser)
+        assertNull(stored)
     }
 
     @Test
@@ -132,7 +150,7 @@ class NativeOidcControllerTest {
             nowMs = { 5_000_000L },
         )
 
-        controller.startSignIn("https://music.example.com")
+        controller.startSignIn("https://music.example.com") { true }
         val savedFlow = requireNotNull(stored)
 
         val res = controller.handleCallback(
@@ -162,7 +180,7 @@ class NativeOidcControllerTest {
             nowMs = { now },
         )
 
-        controller.startSignIn("https://music.example.com")
+        controller.startSignIn("https://music.example.com") { true }
         assertTrue(controller.state.value.isAwaitingBrowser)
         controller.onResumedWithoutCallback()
         assertFalse(controller.state.value.isAwaitingBrowser)

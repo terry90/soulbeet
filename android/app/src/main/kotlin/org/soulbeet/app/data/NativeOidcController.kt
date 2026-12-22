@@ -77,7 +77,8 @@ class NativeOidcController(
         }
     }
 
-    suspend fun startSignIn(rawServerUrl: String): Result<String> {
+    /** [open] opens the address in a browser and says whether one came. */
+    suspend fun startSignIn(rawServerUrl: String, open: (String) -> Boolean): Result<Unit> {
         val normalized = runCatching { SoulbeetApiClient.normalizeBaseUrl(rawServerUrl) }
             .getOrElse { return Result.failure(SignInException(SignInFailure.Address)) }
 
@@ -100,7 +101,10 @@ class NativeOidcController(
             clientState = clientState,
         )
         _state.update { it.copy(isAwaitingBrowser = true, isExchanging = false) }
-        return Result.success(loginUrl)
+        if (open(loginUrl)) return Result.success(Unit)
+        clearPendingFlow()
+        _state.update { it.copy(isAwaitingBrowser = false) }
+        return Result.failure(SignInException(SignInFailure.BrowserStopped))
     }
 
     fun onResumedWithoutCallback() {

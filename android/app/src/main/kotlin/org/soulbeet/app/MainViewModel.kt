@@ -1072,7 +1072,10 @@ data class AppUiState(
  * Unified ViewModel for the Jetpack Compose mobile app, backed by [SoulbeetCoreProvider],
  * [SoulbeetMediaRepository.shared], [MediaControllerBridge], and [AppPreferencesStore].
  */
-class MainViewModel(application: Application) : AndroidViewModel(application) {
+class MainViewModel @JvmOverloads constructor(
+    application: Application,
+    private val apiClient: SoulbeetApiClient = SoulbeetApiClient(),
+) : AndroidViewModel(application) {
 
     private val soulbeetApp: SoulbeetApplication? = application as? SoulbeetApplication
     private val appContext = application.applicationContext
@@ -1083,7 +1086,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     internal var shareNotificationStateStore: ShareNotificationStateStore =
         soulbeetApp?.shareNotificationStateStore ?: ShareNotificationStateStore(appContext)
     private val discoveryCache = DiscoveryCacheStore(application)
-    private val apiClient = SoulbeetApiClient()
     private val ownsMediaAndConnect: Boolean = soulbeetApp == null
     private val mediaBridge: MediaControllerBridge =
         soulbeetApp?.mediaBridge ?: MediaControllerBridge(appContext)
@@ -1132,6 +1134,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val inFlightTriageIds: MutableSet<String> = mutableSetOf()
     internal var mediaRepository: SoulbeetMediaRepository = SoulbeetMediaRepository.shared
     internal var coreClientProvider: () -> CoreClient? = { SoulbeetCoreProvider.getOrNull() }
+    internal var openCoreAction: suspend (PersistedAppConfig) -> CoreClient =
+        { SoulbeetCoreProvider.open(it.toFfiClientConfig(appContext), prefsStore.audioStorage) }
     internal var removeTrackFromQueueAction: (String) -> Unit = { mediaBridge.removeTrackFromQueue(it) }
     internal var removeUpcomingTrackFromQueueAction: (String) -> Unit = {
         mediaBridge.removeUpcomingTrackFromQueue(it)
@@ -1822,6 +1826,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(connecting = null, failedSignIn = failed) }
     }
 
+    /** The address a failure was about has been changed. */
+    fun forgetSignInFailure() = _uiState.update { it.copy(failedSignIn = null) }
+
+    fun forgetPairingFailure() = devicePairingController.forgetFailure()
+
     fun connectWithPassword(serverUrl: String, username: String, password: String) {
         if (_uiState.value.connecting != null) return
         beginSignIn(SignInPlace.PASSWORD)
@@ -1892,10 +1901,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             var resolvedRoleFromBoot = role
             val (core, resolvedUserFromBoot, resolvedNavidrome) = withContext(Dispatchers.IO) {
                 SoulbeetCoreProvider.clear(closeExisting = true)
-                val opened = SoulbeetCoreProvider.open(
-                    candidateConfig.toFfiClientConfig(appContext),
-                    prefsStore.audioStorage,
-                )
+                val opened = openCoreAction(candidateConfig)
                 opened.setActiveLocale(
                     LocalizedContext.effectiveBcp47(appContext, candidateConfig.localePreference),
                 )
@@ -4783,13 +4789,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun startNativeSsoSignIn(serverUrl: String, onLaunchUrl: (String) -> Unit) {
+    /** [onLaunchUrl] opens a browser and says whether one came. */
+    fun startNativeSsoSignIn(serverUrl: String, onLaunchUrl: (String) -> Boolean) {
         _uiState.update { it.copy(failedSignIn = null) }
         viewModelScope.launch {
-            nativeOidcController.startSignIn(serverUrl).fold(
-                onSuccess = onLaunchUrl,
-                onFailure = { signInFailed(SignInPlace.BROWSER, SignInFailure.of(it)) },
-            )
+            nativeOidcController.startSignIn(serverUrl, onLaunchUrl)
+                .onFailure { signInFailed(SignInPlace.BROWSER, SignInFailure.of(it)) }
         }
     }
 
@@ -4798,6 +4803,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         serverUrl: String,
         exchange: NativeAuthExchangeResult,
     ) {
+        // The listener closed the sheet and is signing in another way.
+        if (_uiState.value.connecting != null) return
         beginSignIn(place)
         completeSessionSetup(
             place = place,

@@ -18,6 +18,7 @@ import org.soulbeet.core.FfiException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 private const val SERVER = "https://music.example.com"
 private const val SERVER_TEXT = "no account named mara on music.example.com"
@@ -79,13 +80,20 @@ class SignInFailureTest {
     }
 
     @Test
-    fun aServerThatDoesNotAnswerIsToldFromOneThatIsSlow() = runTest {
-        val client = SoulbeetApiClient(OkHttpClient.Builder().readTimeout(300, TimeUnit.MILLISECONDS).build())
-        val silent = ServerSocket(0, 5, InetAddress.getLoopbackAddress())
-        val address = "http://127.0.0.1:${silent.localPort}"
-        assertEquals(SignInFailure.Unavailable, (signIn(client, address) as SignInException).failure)
-        silent.close()
-        assertEquals(SignInFailure.NoAnswer, (signIn(client, address) as SignInException).failure)
+    fun aServerThatNeverAnswersIsToldFromOneThatHangsUp() = runTest {
+        val client = SoulbeetApiClient(
+            OkHttpClient.Builder().readTimeout(300, TimeUnit.MILLISECONDS).retryOnConnectionFailure(false).build(),
+        )
+        val socket = ServerSocket(0, 5, InetAddress.getLoopbackAddress())
+        val address = "http://127.0.0.1:${socket.localPort}"
+        suspend fun failure() = (signIn(client, address) as SignInException).failure
+        assertEquals("silent", SignInFailure.NoAnswer, failure())
+        socket.accept().close()
+        val hangUp = thread { socket.accept().close() }
+        assertEquals("hung up", SignInFailure.Unavailable, failure())
+        hangUp.join()
+        socket.close()
+        assertEquals("nobody", SignInFailure.NoAnswer, failure())
         for (missing in listOf("", "  ", "https://", "music example")) {
             assertEquals(missing, SignInFailure.Address, (signIn(client, missing) as SignInException).failure)
         }
@@ -124,7 +132,9 @@ class SignInFailureTest {
 
     @Test
     fun aBrowserSignInNeverSaysWhetherAnAccountExists() {
-        assertEquals(SignInFailure.ofSsoCode("not_registered"), SignInFailure.ofSsoCode("account_exists"))
+        for (code in listOf("not_registered", "account_exists", "conflict")) {
+            assertEquals(code, SignInFailure.SsoLinkFirst, SignInFailure.ofSsoCode(code))
+        }
         assertEquals(SignInFailure.SsoDenied, SignInFailure.ofSsoCode("denied"))
         assertEquals(SignInFailure.DefaultPassword, SignInFailure.ofSsoCode("password_change_required"))
         assertEquals(SignInFailure.SsoFailed, SignInFailure.ofSsoCode("<b>$SERVER_TEXT</b>"))

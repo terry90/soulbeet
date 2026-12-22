@@ -20,6 +20,7 @@ import org.soulbeet.core.FfiNavidromeCredentials
 import org.soulbeet.media.SoulbeetHttp
 import org.soulbeet.media.isSoulbeetProxyUrl
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -469,6 +470,8 @@ class SoulbeetApiClient(
             }
         } catch (e: SignInException) {
             throw e
+        } catch (e: SocketTimeoutException) {
+            throw SignInException(SignInFailure.NoAnswer)
         } catch (e: IOException) {
             throw SignInException(if (reached.get()) SignInFailure.Unavailable else SignInFailure.NoAnswer)
         } catch (e: JSONException) {
