@@ -1419,12 +1419,13 @@ pub fn StudioPlayerBar(
                                         if let Some(artist_cb) = on_artist_click {
                                             button {
                                                 r#type: "button",
+                                                title: "{track.artist}",
                                                 class: "min-w-0 truncate text-left hover:text-beet-text-primary hover:underline cursor-pointer",
                                                 onclick: move |_| artist_cb.call(artist_for_click.clone()),
                                                 "{track.artist}"
                                             }
                                         } else {
-                                            span { class: "min-w-0 truncate",
+                                            span { title: "{track.artist}", class: "min-w-0 truncate",
                                                 "{track.artist}"
                                             }
                                         }
@@ -1450,6 +1451,7 @@ pub fn StudioPlayerBar(
                                                     rsx! {
                                                         button {
                                                             r#type: "button",
+                                                            title: "{alb}",
                                                             class: "hidden @min-[180px]:inline min-w-0 truncate text-left text-beet-text-tertiary hover:text-beet-text-primary hover:underline cursor-pointer",
                                                             onclick: move |_| album_cb.call(alb_for_click.clone()),
                                                             "{alb}"
@@ -1457,7 +1459,7 @@ pub fn StudioPlayerBar(
                                                     }
                                                 }
                                             } else {
-                                                span { class: "hidden @min-[180px]:inline min-w-0 truncate text-beet-text-tertiary",
+                                                span { title: "{alb}", class: "hidden @min-[180px]:inline min-w-0 truncate text-beet-text-tertiary",
                                                     "{alb}"
                                                 }
                                             }
