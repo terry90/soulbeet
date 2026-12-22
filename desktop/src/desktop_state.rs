@@ -3360,7 +3360,9 @@ impl DesktopStudio {
             None => picks.iter().any(has_song),
         };
         if ready {
-            self.play_collection(player, picks, pressed.unwrap_or(0), t.discover_new_picks_heading());
+            player.preview(|| {
+                self.play_collection(player, picks, pressed.unwrap_or(0), t.discover_new_picks_heading());
+            });
         } else {
             self.notices.show(t.discover_preview_pending().to_string());
         }
@@ -10197,6 +10199,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
 
     // Publish the configured player, including the listener's queue feedback.
     use_context_provider(|| player_ctx);
+    ui::use_queue_after_preview(player_ctx);
     rsx! { {children} }
 }
 

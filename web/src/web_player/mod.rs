@@ -842,5 +842,6 @@ pub fn WebStudioProvider(children: Element) -> Element {
 
     // Publish the configured player, including the listener's queue feedback.
     use_context_provider(|| player_ctx);
+    ui::use_queue_after_preview(player_ctx);
     rsx! { {children} }
 }

@@ -3,8 +3,12 @@ use dioxus::prelude::*;
 use shared::endless::{EndlessFeel, QueueItemOrigin};
 use shared::replaygain::{sanitize_preamp_db, ReplayGainInfo, ReplayGainMode};
 
+mod preview;
 mod queue_cut;
+pub use preview::use_queue_after_preview;
 pub use queue_cut::QueueCut;
+
+use preview::Preview;
 
 const MAX_RECENT_ENDLESS_IDS: usize = 10;
 const MAX_SESSION_HISTORY_IDS: usize = 100;
@@ -304,6 +308,8 @@ pub struct PlayerState {
     shuffle_nonce: u64,
     /// Most recent shuffle order (retained across Shuffle OFF -> ON) to avoid identical re-shuffles.
     last_shuffle_order: Vec<usize>,
+    /// New picks play, and the queue from before waits.
+    preview: Option<Preview>,
 }
 
 impl Default for PlayerState {
@@ -343,6 +349,7 @@ impl Default for PlayerState {
             shuffle_cursor: None,
             shuffle_nonce: 0,
             last_shuffle_order: Vec::new(),
+            preview: None,
         }
     }
 }
@@ -783,17 +790,21 @@ impl PlayerState {
         self.autoplay_blocked = false;
         self.clear_playback_source();
 
-        if self.shuffle {
-            if let Some(order) = saved_shuffle_order.filter(|o| {
-                Self::is_valid_shuffle_permutation(o, self.queue.len(), idx)
-            }) {
-                self.shuffle_order = order.to_vec();
-                self.last_shuffle_order = self.shuffle_order.clone();
-                self.shuffle_cursor = self.shuffle_order.iter().position(|&i| i == idx);
-                return;
-            }
-        }
-        self.sync_shuffle_order();
+        self.take_shuffle_order(saved_shuffle_order);
+    }
+
+    /// Goes on with an order from before if it still fits the queue, else makes a new one.
+    fn take_shuffle_order(&mut self, saved: Option<&[usize]>) {
+        let order = saved.filter(|_| self.shuffle).zip(self.queue_index).filter(|(order, idx)| {
+            Self::is_valid_shuffle_permutation(order, self.queue.len(), *idx)
+        });
+        let Some((order, idx)) = order else {
+            self.sync_shuffle_order();
+            return;
+        };
+        self.shuffle_order = order.to_vec();
+        self.last_shuffle_order = self.shuffle_order.clone();
+        self.shuffle_cursor = self.shuffle_order.iter().position(|&i| i == idx);
     }
 
     fn is_valid_shuffle_permutation(order: &[usize], len: usize, active_idx: usize) -> bool {
@@ -856,6 +867,7 @@ impl PlayerState {
                 start_position_ms,
                 autoplay,
             } => {
+                let behind = self.take_preview_behind(tracks);
                 self.autoplay_blocked = false;
                 if tracks.is_empty() {
                     self.begin_other_queue();
@@ -879,7 +891,10 @@ impl PlayerState {
                 self.record_session_id(&tracks[idx].id);
                 self.select_queue_index(idx, next_status, position_secs, duration_secs);
                 *position_secs = *start_position_ms as f64 / 1000.0;
-                self.sync_shuffle_order();
+                match behind {
+                    Some(preview) => self.come_back(preview),
+                    None => self.sync_shuffle_order(),
+                }
             }
             PlayerCommand::SelectQueueIndex(idx) => {
                 self.autoplay_blocked = false;
@@ -1360,6 +1375,9 @@ impl PlayerState {
                 if trimmed.is_empty() {
                     return;
                 }
+                if let Some(preview) = self.preview.as_mut() {
+                    preview.forget(trimmed);
+                }
                 let matches_id = |t: &PlayerTrack| {
                     (!t.id.is_empty() && t.id == trimmed)
                         || t.discovery_track_id
@@ -1791,10 +1809,7 @@ impl PlayerState {
                         duration_secs,
                     );
                 }
-                Some(_) => {
-                    *position_secs = *duration_secs;
-                    self.status = PlaybackStatus::Paused;
-                }
+                Some(_) => self.end_of_queue(position_secs, *duration_secs),
             }
             return;
         }
@@ -1813,10 +1828,15 @@ impl PlayerState {
             Some(_) if self.repeat == RepeatMode::All => {
                 self.select_queue_index(0, PlaybackStatus::Loading, position_secs, duration_secs);
             }
-            Some(_) => {
-                *position_secs = *duration_secs;
-                self.status = PlaybackStatus::Paused;
-            }
+            Some(_) => self.end_of_queue(position_secs, *duration_secs),
+        }
+    }
+
+    fn end_of_queue(&mut self, position_secs: &mut f64, duration_secs: f64) {
+        *position_secs = duration_secs;
+        self.status = PlaybackStatus::Paused;
+        if let Some(preview) = self.preview.as_mut() {
+            preview.ended = true;
         }
     }
 
@@ -1979,6 +1999,12 @@ impl PlayerState {
         self.status = PlaybackStatus::Idle;
     }
 
+    /// The song that plays, the queue, and the queue that waits behind New picks.
+    fn all_songs(&mut self) -> impl Iterator<Item = &mut PlayerTrack> {
+        let waiting = self.preview.as_mut().map(Preview::tracks_mut).into_iter().flatten();
+        self.current_track.iter_mut().chain(&mut self.queue).chain(waiting)
+    }
+
     /// Applies curation mutations (`starred`, `rating`, discovery promotion) to `current_track`
     /// and every matching item in `queue`. Empty `song_id` values are safely ignored.
     pub fn apply_curation_update(
@@ -2010,12 +2036,7 @@ impl PlayerState {
                 t.days_remaining = None;
             }
         };
-        if let Some(ref mut cur) = self.current_track {
-            update_one(cur);
-        }
-        for item in &mut self.queue {
-            update_one(item);
-        }
+        self.all_songs().for_each(update_one);
     }
 
     /// Clears `discovery_track_id` on matching tracks ONLY after server/outbox confirmation
@@ -2044,12 +2065,7 @@ impl PlayerState {
             t.discovery_track_id = None;
             t.days_remaining = None;
         };
-        if let Some(ref mut cur) = self.current_track {
-            finalize_one(cur);
-        }
-        for item in &mut self.queue {
-            finalize_one(item);
-        }
+        self.all_songs().for_each(finalize_one);
     }
 
     /// Restores discovery staging metadata on matching tracks when an optimistic Keep or
@@ -2080,12 +2096,7 @@ impl PlayerState {
             }
             t.days_remaining = days_remaining;
         };
-        if let Some(ref mut cur) = self.current_track {
-            restore_one(cur);
-        }
-        for item in &mut self.queue {
-            restore_one(item);
-        }
+        self.all_songs().for_each(restore_one);
     }
 }
 

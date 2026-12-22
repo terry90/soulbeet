@@ -327,7 +327,9 @@ pub fn DiscoverView() -> Element {
                     move |(track, pauses): (PlayerTrack, bool)| {
                         let plays = player.current_track().is_some_and(|now| now.id == track.id);
                         if pauses && plays && !track.id.is_empty() {
-                            player.toggle_play_pause();
+                            if !(player.is_playing() && player.leave_preview()) {
+                                player.toggle_play_pause();
+                            }
                         } else {
                             let at = picks.iter().position(|pick| pick == &track);
                             studio.play_picks(player, picks.clone(), at);
