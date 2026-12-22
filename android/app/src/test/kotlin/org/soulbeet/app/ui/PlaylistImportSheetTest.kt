@@ -172,20 +172,23 @@ class PlaylistImportSheetTest {
     }
 
     @Test
-    fun aRefusedNameStandsAboveTheButtonWithoutMovingIt() {
+    fun aRefusedNameStandsAboveTheButtonWithoutMovingItOrTheList() {
         showReview()
         val before = button("Import 9 songs").getUnclippedBoundsInRoot()
+        val songs = list().getUnclippedBoundsInRoot()
         compose.runOnIdle {
             review = review.importing("one")!!.answered(Result.failure(PlaylistImportException(ImportFailure.NAME_TAKEN)))
         }
         compose.onNodeWithText("You already have a playlist with this name. Choose another name.").assertIsDisplayed()
         assertEquals(before, button("Import 9 songs").assertIsNotEnabled().getUnclippedBoundsInRoot())
+        assertEquals(songs, list().getUnclippedBoundsInRoot())
         shoot("android-390-review-name-taken")
         compose.runOnIdle {
             review = review.rename("Night Garden 2").importing("two")!!
                 .answered(Result.failure(PlaylistImportException(ImportFailure.NO_ANSWER)))
         }
         assertEquals(before, button("Check again").assertIsEnabled().getUnclippedBoundsInRoot())
+        assertEquals(songs, list().getUnclippedBoundsInRoot())
         shoot("android-390-review-no-answer")
     }
 
