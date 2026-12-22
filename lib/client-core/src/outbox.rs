@@ -11,14 +11,14 @@ use tokio::sync::{Mutex as TokioMutex, RwLock};
 use uuid::Uuid;
 
 use crate::cache::CacheManager;
-use crate::db::{delete_tracks_local_tx, now_unix, now_unix_millis};
+use crate::db::{clear_dropped_song_tombstones_tx, delete_tracks_local_tx, now_unix, now_unix_millis};
 use crate::discovery_play::classify_song;
 use crate::error::{CoreError, CoreResult};
 use crate::models::{
     DrainReport, NavidromeCredentials, OutboxMutation, OutboxRow, OutboxSummary, SoulbeetAuth,
 };
 use crate::subsonic::SubsonicClient;
-use crate::sync::SyncEngine;
+use crate::sync::{SyncEngine, CURSOR_LAST_FULL_SYNC};
 
 const MAX_OUTBOX_ATTEMPTS: i64 = 20;
 const MAX_RETRY_AFTER_SECS: i64 = 3600;
@@ -43,6 +43,28 @@ struct ReplaySession {
 struct DrainState {
     // A session refresh can supply credentials earlier without changing a song's retry deadline.
     credentials_retry_at: Option<i64>,
+}
+
+/// Lets the next sync bring back songs whose removal did not happen.
+async fn readmit_songs_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    song_ids: &[String],
+) -> CoreResult<()> {
+    if song_ids.is_empty() {
+        return Ok(());
+    }
+    clear_dropped_song_tombstones_tx(tx, song_ids).await?;
+    for song_id in song_ids {
+        sqlx::query("DELETE FROM discovery_tracks WHERE song_id = ? AND status = 'removed'")
+            .bind(song_id)
+            .execute(&mut **tx)
+            .await?;
+    }
+    sqlx::query("DELETE FROM sync_cursor WHERE key = ?")
+        .bind(CURSOR_LAST_FULL_SYNC)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 /// Atomic, chronological offline mutation outbox with immediate optimistic local SQLite updates
@@ -407,6 +429,54 @@ impl MutationOutbox {
             }
         }
         Ok(seq)
+    }
+
+    pub(crate) async fn send_now(&self, mutation: &OutboxMutation) -> CoreResult<()> {
+        self.dispatch(&Uuid::new_v4().to_string(), mutation)
+            .await
+            .map_err(|err| match err {
+                DispatchError::AwaitingCredentials => {
+                    CoreError::NotConfigured("navidrome credentials")
+                }
+                DispatchError::Retryable { err, .. } | DispatchError::Permanent(err) => err,
+            })
+    }
+
+    /// Forgets every mutation. Songs of Drops that never went out come back with the next sync.
+    pub(crate) async fn discard(&self) -> CoreResult<usize> {
+        let mut tx = self.pool.begin().await?;
+        let gone: Vec<(String, String, bool)> = sqlx::query_as(
+            "DELETE FROM mutation_outbox RETURNING kind, song_id, dead_letter",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let dropped: Vec<String> = gone
+            .into_iter()
+            .filter(|(kind, _, dead_letter)| kind == "drop" && !dead_letter)
+            .map(|(_, song_id, _)| song_id)
+            .collect();
+        readmit_songs_tx(&mut tx, &dropped).await?;
+        tx.commit().await?;
+        Ok(dropped.len())
+    }
+
+    /// Whether the server refused to remove this song. It then comes back with the next sync, and
+    /// a retry of the failed changes cannot remove it any more.
+    pub(crate) async fn take_refused_removal(&self, song_id: &str) -> CoreResult<bool> {
+        let mut tx = self.pool.begin().await?;
+        let refused = sqlx::query(
+            "DELETE FROM mutation_outbox WHERE kind = 'drop' AND dead_letter = 1 AND song_id = ? AND song_id != ''",
+        )
+        .bind(song_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            > 0;
+        if refused {
+            readmit_songs_tx(&mut tx, &[song_id.to_string()]).await?;
+        }
+        tx.commit().await?;
+        Ok(refused)
     }
 
     pub async fn pending(&self) -> CoreResult<Vec<OutboxRow>> {

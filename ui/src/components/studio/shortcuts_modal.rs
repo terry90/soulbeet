@@ -87,6 +87,10 @@ fn shortcut_groups(t: Translator) -> [ShortcutGroup; 4] {
                     description: t.shortcuts_drop_remove(),
                 },
                 ShortcutRow {
+                    keys: &["Ctrl", "Z"],
+                    description: t.shortcuts_undo(),
+                },
+                ShortcutRow {
                     keys: &["R"],
                     description: t.shortcuts_track_radio(),
                 },

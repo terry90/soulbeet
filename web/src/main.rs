@@ -590,9 +590,15 @@ fn auth_guard_return_to(route: &Route) -> Option<ReturnTo> {
     ReturnTo::from_accepted_path(target)
 }
 
+/// For what the listener has to hear after signing out, when the player and its notices are gone.
+#[derive(Clone, Copy)]
+struct AfterSignOut(ui::Notices);
+
 #[component]
 fn AuthGuard() -> Element {
     let auth = use_auth();
+    let notices = ui::use_notices();
+    use_context_provider(|| AfterSignOut(notices));
     let nav = use_navigator();
     let current = use_route::<Route>();
     let redirect_pending = auth_guard_redirect_pending(auth.is_logged_in(), &current);
@@ -628,6 +634,7 @@ fn AuthGuard() -> Element {
     }
 
     rsx! {
+        ui::FloatingNotice { notices }
         Outlet::<Route> {}
     }
 }

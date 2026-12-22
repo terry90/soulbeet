@@ -8,11 +8,18 @@ use std::future::Future;
 use std::pin::Pin;
 
 use dioxus::prelude::*;
-use futures::future::{join_all, FutureExt, Shared};
+use futures::future::{join_all, select, FutureExt, Shared};
 
 use crate::sleep_ms;
 
 pub const UNDO_MS: u64 = 5_000;
+
+/// How long closing the app or signing out waits for what is still open.
+pub const LEAVE_MS: u32 = 2_000;
+
+/// How long the place of a notice takes no press after the notice has gone, so that a press meant
+/// for Undo cannot reach what lies behind it.
+pub const UNDO_REST_MS: u32 = 500;
 
 /// A clock that never jumps when the wall clock is corrected.
 #[cfg(target_arch = "wasm32")]
@@ -148,7 +155,7 @@ pub struct UndoOffer {
     alone: bool,
     undo: Box<dyn FnOnce()>,
     commit: Box<dyn FnOnce() -> Work>,
-    leave: Option<Box<dyn FnOnce()>>,
+    leave: Option<Box<dyn FnOnce() -> Work>>,
 }
 
 impl UndoOffer {
@@ -190,9 +197,13 @@ impl UndoOffer {
         self
     }
 
-    /// Replaces `on_commit` when the window closes, where nothing can be awaited any more.
-    pub fn on_leave(mut self, leave: impl FnOnce() + 'static) -> Self {
-        self.leave = Some(Box::new(leave));
+    /// Replaces `on_commit` when the app closes. The closure itself always runs, its future only
+    /// where the client can still wait, see [`UndoHost::leave`].
+    pub fn on_leave<F: Future<Output = ()> + 'static>(
+        mut self,
+        leave: impl FnOnce() -> F + 'static,
+    ) -> Self {
+        self.leave = Some(Box::new(move || Box::pin(leave())));
         self
     }
 }
@@ -206,9 +217,13 @@ pub struct UndoHost {
     settle: Callback<Vec<String>>,
     watch: Callback<UndoNotice>,
     places: Signal<Vec<UndoPlace>>,
+    /// The notice that went less than [`UNDO_REST_MS`] ago.
+    gone: Signal<Option<UndoNotice>>,
+    rest: Callback<UndoNotice>,
 }
 
-/// Creates the host and hands it to everything below.
+/// Creates the host and hands it to everything below. The client calls [`UndoHost::leave`] when it
+/// closes.
 pub fn use_undo_host() -> UndoHost {
     let mut stack = use_signal(UndoStack::default);
     let mut offers = use_hook(|| CopyValue::new(HashMap::<String, UndoOffer>::new()));
@@ -228,6 +243,16 @@ pub fn use_undo_host() -> UndoHost {
             });
         }
     });
+    let mut gone = use_signal(|| None::<UndoNotice>);
+    let rest = use_callback(move |notice: UndoNotice| {
+        gone.set(Some(notice.clone()));
+        spawn(async move {
+            sleep_ms(UNDO_REST_MS).await;
+            if gone.peek().as_ref() == Some(&notice) {
+                gone.set(None);
+            }
+        });
+    });
     let watch = use_callback(move |notice: UndoNotice| {
         spawn(async move {
             // Timers may fire a little early against the monotonic clock.
@@ -240,6 +265,9 @@ pub fn use_undo_host() -> UndoHost {
             }
             let still_open = stack.peek().0.iter().any(|(open, _)| *open == notice);
             if still_open {
+                if stack.peek().latest() == Some(&notice) {
+                    rest.call(notice.clone());
+                }
                 stack.write().close(&notice.key);
                 settle.call(vec![notice.key]);
             }
@@ -247,16 +275,16 @@ pub fn use_undo_host() -> UndoHost {
     });
 
     let places = use_signal(Vec::new);
-    let host = use_context_provider(|| UndoHost {
+    use_context_provider(|| UndoHost {
         stack,
         offers,
         running,
         settle,
         watch,
         places,
-    });
-    use_drop(move || host.leave());
-    host
+        gone,
+        rest,
+    })
 }
 
 pub fn use_undo() -> UndoHost {
@@ -286,6 +314,7 @@ impl UndoHost {
         if !self.stack.peek().is_open(key) {
             return false;
         }
+        self.leave_place(key);
         let in_time = self.stack.write().undo(key, monotonic_ms());
         if !in_time {
             self.commit(key);
@@ -298,25 +327,36 @@ impl UndoHost {
         in_time
     }
 
+    /// Takes back what the visible notice is about.
+    pub fn undo_latest(self) -> bool {
+        let key = self.stack.peek().latest().map(|notice| notice.key.clone());
+        key.is_some_and(|key| self.undo(&key))
+    }
+
+    fn leave_place(self, key: &str) {
+        let shown = self.stack.peek().latest().filter(|n| n.key == key).cloned();
+        if let Some(notice) = shown {
+            self.rest.call(notice);
+        }
+    }
+
     /// Ends the five seconds now.
     pub fn commit(mut self, key: &str) {
         if self.stack.peek().is_open(key) {
+            self.leave_place(key);
             self.stack.write().close(key);
             self.settle.call(vec![key.to_string()]);
         }
     }
 
-    /// Drops an action that lost its meaning: neither taken back nor committed.
-    pub fn withdraw(mut self, key: &str) {
-        if self.stack.peek().is_open(key) {
-            self.stack.write().close(key);
-            self.offers.write().remove(key);
-        }
-    }
-
+    /// Drops actions that lost their meaning: neither taken back nor committed.
     pub fn withdraw_group(mut self, group: &'static str) {
         if self.stack.peek().0.iter().any(|(_, g)| *g == Some(group)) {
+            let shown = self.stack.peek().latest().cloned();
             let keys = self.stack.write().close_group(group);
+            if let Some(notice) = shown.filter(|notice| keys.contains(&notice.key)) {
+                self.rest.call(notice);
+            }
             let mut offers = self.offers.write();
             for key in keys {
                 offers.remove(&key);
@@ -324,32 +364,41 @@ impl UndoHost {
         }
     }
 
-    /// Commits everything and waits for it, also for what was already on its way.
+    /// Commits everything and waits for it, also for what was already on its way, but never longer
+    /// than [`LEAVE_MS`].
     pub async fn flush(mut self) {
         let keys = self.stack.write().close_all();
         self.settle.call(keys);
-        let running = self.running.peek().clone();
-        join_all(running).await;
+        let running = join_all(self.running.peek().clone());
+        select(running, Box::pin(sleep_ms(LEAVE_MS))).await;
     }
 
-    /// The window closes: whatever is still open is handed over without waiting.
-    pub fn leave(mut self) {
-        let Ok(mut stack) = self.stack.try_write() else {
-            return;
-        };
-        let keys = stack.close_all();
-        drop(stack);
-        for key in keys {
-            let offer = self.offers.write().remove(&key);
-            if let Some(leave) = offer.and_then(|offer| offer.leave) {
-                leave();
-            }
+    /// The app closes: hands over whatever is still open. The future is what is left to wait for.
+    pub fn leave(mut self) -> impl Future<Output = ()> {
+        let keys = self
+            .stack
+            .try_write()
+            .map(|mut stack| stack.close_all())
+            .unwrap_or_default();
+        let mut offers = self.offers;
+        let work: Vec<Work> = keys
+            .iter()
+            .filter_map(|key| offers.write().remove(key)?.leave)
+            .map(|leave| leave())
+            .collect();
+        async move {
+            select(join_all(work), Box::pin(sleep_ms(LEAVE_MS))).await;
         }
     }
 
     /// The newest open action. Reading it subscribes the component.
     pub fn latest(self) -> Option<UndoNotice> {
         self.stack.read().latest().cloned()
+    }
+
+    /// The notice whose place is still at rest. Reading it subscribes the component.
+    pub fn gone(self) -> Option<UndoNotice> {
+        (self.gone)()
     }
 
     pub fn is_open(self, key: &str) -> bool {
@@ -423,7 +472,13 @@ pub(crate) mod tests {
                 sleep_ms(300).await;
                 commit.borrow_mut().push(format!("sent {b}"));
             })
-            .on_leave(move || leave.borrow_mut().push(format!("leave {c}")))
+            .on_leave(move || {
+                leave.borrow_mut().push(format!("leave {c}"));
+                async move {
+                    sleep_ms(300).await;
+                    leave.borrow_mut().push(format!("left {c}"));
+                }
+            })
     }
 
     /// Runs `script` against a host whose pages come and go, on a clock that only the test moves.
@@ -557,11 +612,41 @@ pub(crate) mod tests {
             host.offer(logged(&log, "a"));
             host.offer(logged(&log, "b"));
             assert!(host.undo("a"));
-            host.leave();
-            host.leave();
+            host.leave().await;
+            host.leave().await;
             sleep_ms(6_000).await;
         });
-        assert_eq!(log, ["undo a", "leave b"]);
+        assert_eq!(log, ["undo a", "leave b", "left b"]);
+    }
+
+    #[test]
+    fn closing_and_signing_out_never_wait_longer_than_two_seconds() {
+        let silent = |log: &Log| {
+            let (commit, leave) = (log.clone(), log.clone());
+            UndoOffer::new("silent", "Removed")
+                .on_commit(move || async move {
+                    sleep_ms(60_000).await;
+                    commit.borrow_mut().push("answered".into());
+                })
+                .on_leave(move || async move {
+                    sleep_ms(60_000).await;
+                    leave.borrow_mut().push("answered".into());
+                })
+        };
+        let log = with_host(move |host, log, _| async move {
+            for signing_out in [true, false] {
+                host.offer(silent(&log));
+                let start = monotonic_ms();
+                if signing_out {
+                    host.flush().await;
+                } else {
+                    host.leave().await;
+                }
+                assert_eq!(monotonic_ms() - start, u64::from(LEAVE_MS));
+                assert!(host.latest().is_none());
+            }
+        });
+        assert!(log.is_empty());
     }
 
     #[test]

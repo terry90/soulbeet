@@ -1,5 +1,6 @@
 use dioxus::logger::tracing::warn;
 use dioxus::prelude::{try_consume_context, ReadableExt, ServerFnError, Signal};
+use serde::Deserialize;
 use shared::failure::{Failure, FailureCode, UserActionCode};
 use soulbeet_i18n::{Locale, Translator};
 
@@ -51,6 +52,44 @@ pub fn friendly_error_in(error: &ServerFnError, t: Translator) -> String {
         ServerFnError::Request(_) => t.errors_server_unreachable().to_string(),
         _ => t.errors_try_again().to_string(),
     }
+}
+
+/// Why the server did not do it, never in its own words: those are English and may be technical.
+pub fn failure_reason(error: &ServerFnError, t: Translator) -> String {
+    let reason = match error {
+        ServerFnError::ServerError {
+            code: api::REFUSAL_CODE,
+            details: Some(details),
+            ..
+        } => Failure::deserialize(details)
+            .map_or(t.errors_try_again(), |failure| failure_code_message(failure.code, t)),
+        ServerFnError::ServerError {
+            code: api::FORBIDDEN_CODE,
+            ..
+        } => t.errors_permission_denied(),
+        ServerFnError::ServerError {
+            code: api::RATE_LIMITED_CODE,
+            ..
+        } => t.errors_code_rate_limited(),
+        ServerFnError::ServerError { code: 401, .. } | ServerFnError::Request(_) => {
+            return friendly_error_in(error, t)
+        }
+        _ => t.errors_try_again(),
+    };
+    reason.to_string()
+}
+
+/// [`failure_reason`] for a client that reads the answer itself.
+pub fn refusal_reason(status: u16, body: &str, t: Translator) -> String {
+    let details = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|mut answer| answer.get_mut("details").map(serde_json::Value::take));
+    let error = ServerFnError::ServerError {
+        message: String::new(),
+        code: status,
+        details,
+    };
+    failure_reason(&error, t)
 }
 
 /// What the login form shows: the server's own words for a refusal or a
@@ -259,6 +298,37 @@ mod tests {
         assert_eq!(friendly_error(&e), "Folder not found");
         assert!(is_refusal(&e));
         assert!(!is_refusal(&server_error(500, "Nothing to retry")));
+    }
+
+    #[test]
+    fn a_reason_never_repeats_the_words_of_the_server() {
+        let raw = "Navidrome answered with invalid JSON";
+        let failure = Failure::new(
+            FailureCode::NavidromeUnreachable,
+            shared::failure::Stage::Input,
+            shared::failure::RetryAdvice::NotRetryable,
+            raw,
+        );
+        let refused = api::failure_error(failure);
+        let codes = [api::REFUSAL_CODE, api::FORBIDDEN_CODE, api::RATE_LIMITED_CODE, 500];
+        for locale in [Locale::En, Locale::Fr, Locale::Ru] {
+            let t = Translator(locale);
+            assert_eq!(failure_reason(&refused, t), t.errors_code_navidrome_unreachable());
+            let body = serde_json::json!({
+                "message": raw,
+                "code": 409,
+                "details": { "code": "navidrome_unreachable", "stage": "input", "retry": "not_retryable", "message": raw },
+            });
+            assert_eq!(
+                refusal_reason(api::REFUSAL_CODE, &body.to_string(), t),
+                t.errors_code_navidrome_unreachable()
+            );
+            assert_eq!(refusal_reason(502, "<html>Bad gateway</html>", t), t.errors_try_again());
+            for code in codes {
+                let reason = failure_reason(&server_error(code, "already gone: database error"), t);
+                assert!(!reason.contains("already") && !reason.contains("database"), "{reason}");
+            }
+        }
     }
 
     #[test]

@@ -48,7 +48,7 @@ use ui::{
     classify_guard_mode, classify_local_playlist_category, discovery_days_remaining,
     percent_encode_param, withdraw_removals, AcquireStageBadge, DrawerTab, GuardModalMode,
     PendingDropItem, PendingDropQueue, PlaybackStatus, PlayerCommand, PlayerContext, PlayerState,
-    PlayerTrack, Removal, RepeatMode, ShareModalTarget, SidebarPlaylistItem, SongRemovals,
+    PlayerTrack, QueueCut, Removal, RepeatMode, ShareModalTarget, SidebarPlaylistItem, SongRemovals,
     StudioNavSection,
 };
 use uuid::Uuid;
@@ -61,6 +61,7 @@ use crate::media_controls::{
     extract_windows_hwnd, MediaControlsBridge, MediaKeyAction, MediaTrackMeta, OsMediaCommand,
 };
 use crate::mini_player::open_mini_player_window;
+use crate::waiting_removals::RemovalFile;
 
 mod history;
 pub(crate) mod lyrics;
@@ -566,6 +567,12 @@ impl DesktopConfig {
     /// Writes config atomically with strict owner-only permissions (`0o700` dir, `0o600` file)
     /// on Unix so persisted authentication tokens are never world-readable.
     pub fn save_to_path(&self, path: &Path) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| format!("serialize config JSON: {e}"))?;
+        Self::write_private(path, &json)
+    }
+
+    pub(crate) fn write_private(path: &Path, json: &str) -> Result<(), String> {
         use std::io::Write;
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -578,8 +585,6 @@ impl DesktopConfig {
                 }
             }
         }
-        let json = serde_json::to_string_pretty(self)
-            .map_err(|e| format!("serialize config JSON: {e}"))?;
         let tmp = path.with_extension("json.tmp");
 
         #[cfg(unix)]
@@ -2588,6 +2593,7 @@ pub struct DesktopStudio {
     pub contextual_mixes: Signal<Vec<ContextualMixSummary>>,
     pub discovery_progress: Signal<Option<DiscoveryProgress>>,
     pub pending_drops: Signal<PendingDropQueue>,
+    removal_file: Signal<RemovalFile>,
     pub undo: ui::UndoHost,
     pub in_flight_triage: Signal<HashSet<String>>,
     pub optimistic_kept: Signal<HashSet<String>>,
@@ -2784,34 +2790,150 @@ fn spawn_studio_task<T: 'static>(
     dioxus::core::Runtime::current().in_scope(owner.origin_scope(), || spawn(task));
 }
 
+fn removal_mutations(item: &PendingDropItem, removal: Removal) -> Vec<OutboxMutation> {
+    let song_id = item.song_id.clone();
+    if removal == Removal::Hide {
+        return vec![
+            OutboxMutation::Star {
+                song_id: song_id.clone(),
+                starred: false,
+                discovery_track_id: None,
+            },
+            OutboxMutation::Rate {
+                song_id,
+                rating: 1,
+                discovery_track_id: None,
+            },
+        ];
+    }
+    vec![OutboxMutation::Drop {
+        song_id,
+        discovery_track_id: item.discovery_track_id.clone(),
+        confirm_delete: removal == Removal::Delete,
+    }]
+}
+
 async fn enqueue_removal(
     core: &SoulbeetCore,
     item: &PendingDropItem,
     removal: Removal,
 ) -> Result<(), CoreError> {
-    let song_id = item.song_id.clone();
-    if removal == Removal::Hide {
-        core.enqueue_mutation(OutboxMutation::Star {
-            song_id: song_id.clone(),
-            starred: false,
-            discovery_track_id: None,
-        })
-        .await?;
-        core.enqueue_mutation(OutboxMutation::Rate {
-            song_id,
-            rating: 1,
-            discovery_track_id: None,
-        })
-        .await?;
-        return Ok(());
+    for mutation in removal_mutations(item, removal) {
+        core.enqueue_mutation(mutation).await?;
     }
-    core.enqueue_mutation(OutboxMutation::Drop {
-        song_id,
-        discovery_track_id: item.discovery_track_id.clone(),
-        confirm_delete: removal == Removal::Delete,
-    })
-    .await?;
     Ok(())
+}
+
+/// Sends a removal while the app closes or the session ends. It stays written down until the
+/// server has answered: a Drop goes out at the next start, of the rest the listener is told.
+fn send_last_removal(
+    core: Arc<SoulbeetCore>,
+    left: RemovalFile,
+    account: String,
+    item: PendingDropItem,
+    removal: Removal,
+) -> impl std::future::Future<Output = ()> {
+    left.remember(&account, &item, removal);
+    async move {
+        for mutation in removal_mutations(&item, removal) {
+            if let Err(err) = core.send_mutation_now(&mutation).await {
+                tracing::warn!("Failed to send a removal at the end: {err}");
+                return;
+            }
+        }
+        left.forget(&account, &item);
+    }
+}
+
+/// Gives the server what is left while the sign-in still counts. Whatever does not get through is
+/// given up, so that nothing reaches the next account. Returns what the listener has to hear.
+async fn end_removals(
+    core: &SoulbeetCore,
+    leaving: impl std::future::Future<Output = ()>,
+    left: &RemovalFile,
+    account: &str,
+    t: ui::Translator,
+) -> Option<String> {
+    let limit = Duration::from_millis(ui::LEAVE_MS.into());
+    let _ = tokio::join!(leaving, tokio::time::timeout(limit, core.drain_outbox()));
+    core.set_soulbeet_auth(None).await;
+    let queued = core.discard_outbox().await.unwrap_or_else(|err| {
+        tracing::warn!("Failed to empty the outbox on disconnect: {err}");
+        0
+    });
+    let unsent = left.take(account);
+    if queued == 0 {
+        return ui::not_removed_notice(t, &unsent);
+    }
+    Some(t.undo_not_removed((unsent.len() + queued) as u64))
+}
+
+/// Whether the server still has a song that was to be deleted. None if it cannot tell now.
+async fn server_still_has(
+    client: &reqwest::Client,
+    base: &str,
+    auth: Option<SoulbeetAuth>,
+    song_id: &str,
+) -> Option<bool> {
+    let url = format!(
+        "{}/api/curation/guard-preview/{}",
+        base.trim_end_matches('/'),
+        percent_encode_param(song_id)
+    );
+    let mut req = client.get(&url);
+    if let Some(auth) = auth {
+        let (name, value) = auth.header_name_and_value();
+        req = req.header(name, value);
+    }
+    let resp = req.send().await.ok()?;
+    if resp.status().is_success() {
+        return ui::still_in_library(Ok(&resp.json().await.ok()?));
+    }
+    let refusal: serde_json::Value = resp.json().await.ok()?;
+    ui::still_in_library(Err(refusal.get("details")))
+}
+
+/// Drops the last run could not send go on their way.
+async fn take_up_drops(core: &SoulbeetCore, left: &RemovalFile, account: &str) {
+    for (item, removal) in left.of_account(account) {
+        if removal != Removal::Drop {
+            continue;
+        }
+        match enqueue_removal(core, &item, removal).await {
+            Ok(()) => left.forget(account, &item),
+            Err(err) => tracing::warn!("Failed to take up a waiting Drop: {err}"),
+        }
+    }
+}
+
+/// Deletions the last run could not send are over. Returns those that did not happen.
+async fn take_lost_removals(
+    client: &reqwest::Client,
+    auth: Option<SoulbeetAuth>,
+    left: &RemovalFile,
+    account: &str,
+) -> Vec<(PendingDropItem, Removal)> {
+    let mut lost = Vec::new();
+    for (item, removal) in left.of_account(account) {
+        let there = match removal {
+            Removal::Drop => continue,
+            Removal::Delete => {
+                server_still_has(client, account, auth.clone(), &item.song_id).await
+            }
+            Removal::Hide => Some(true),
+        };
+        let Some(there) = there else { continue };
+        left.forget(account, &item);
+        if there {
+            lost.push((item, removal));
+        }
+    }
+    lost
+}
+
+/// Blocks until `work` is done. The window is gone by then and nothing else runs on this thread.
+fn finish_before_exit(work: impl std::future::Future<Output = ()>) {
+    tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(work));
 }
 
 fn clear_triage_keys(
@@ -4522,7 +4644,6 @@ impl DesktopStudio {
     /// Songs were added behind the current one: go on with them if it has already ended.
     fn play_on_or_prefetch(&mut self, mut player: PlayerContext) {
         if *self.resume_on_endless_append.peek() {
-            self.resume_on_endless_append.set(false);
             let mut pos = *player.position_signal().peek();
             let mut dur = *player.duration_signal().peek();
             let advanced = player
@@ -4530,6 +4651,7 @@ impl DesktopStudio {
                 .write()
                 .advance_after_endless_append(&mut pos, &mut dur);
             if advanced {
+                self.resume_on_endless_append.set(false);
                 player.set_progress(pos, dur);
                 if let Some(track) = player.current_track() {
                     self.load_current_track_in_mpv(player, track, false, None);
@@ -6337,27 +6459,41 @@ impl DesktopStudio {
         };
         let studio = *self;
         let item = PendingDropItem::from(&track);
-        let (sent, left) = (item.clone(), item.clone());
+        let (undone, sent, last) = (item.clone(), item.clone(), item.clone());
         let last_core = core.clone();
-        self.removals(player).offer(
+        let offered = self.removals(player).offer(
             &item,
             removal,
             self.settings_translator(),
             move || {
+                studio.removal_file.peek().forget(&studio.account(), &undone);
                 let t = studio.settings_translator();
                 studio.notices.show(t.undo_restored(&track.title));
             },
-            move |_| studio.send_removal(player, core, sent, removal),
+            move |cut| studio.send_removal(player, core, sent, removal, cut),
             move || {
-                tokio::task::block_in_place(|| {
-                    tokio::runtime::Handle::current().block_on(async {
-                        if let Err(err) = enqueue_removal(&last_core, &left, removal).await {
-                            tracing::warn!("Failed to keep a removal while closing: {err}");
-                        }
-                    })
-                });
+                let left = studio.removal_file.peek().clone();
+                send_last_removal(last_core, left, studio.account(), last, removal)
             },
         );
+        if offered && removal == Removal::Drop {
+            self.removal_file.peek().remember(&self.account(), &item, removal);
+        }
+    }
+
+    /// The server that waiting removals belong to. Its account only changes by signing out, which
+    /// settles them.
+    fn account(&self) -> String {
+        self.config.peek().soulbeet_base_url.clone().unwrap_or_default()
+    }
+
+    async fn tell_lost_removals(self) {
+        let (left, account) = (self.removal_file.peek().clone(), self.account());
+        let auth = self.config.peek().soulbeet_auth();
+        let lost = take_lost_removals(&self.http_client(), auth, &left, &account).await;
+        if let Some(text) = ui::not_removed_notice(self.settings_translator(), &lost) {
+            self.notices.show(text);
+        }
     }
 
     fn removals(self, player: PlayerContext) -> SongRemovals {
@@ -6381,8 +6517,12 @@ impl DesktopStudio {
         core: Arc<SoulbeetCore>,
         item: PendingDropItem,
         removal: Removal,
+        cut: Option<QueueCut>,
     ) {
+        let account = self.account();
         let sent = enqueue_removal(&core, &item, removal).await;
+        // From here the outbox keeps it.
+        self.removal_file.peek().forget(&account, &item);
         if !self.is_current_core(&core) {
             return;
         }
@@ -6396,16 +6536,36 @@ impl DesktopStudio {
                     self.push_mini_snapshot(player);
                 }
                 self.finish_curation(&core, &[]).await;
+                if !self.is_current_core(&core) {
+                    return;
+                }
                 // The lists have read the library again by now, so no row comes back for a moment.
-                if self.is_current_core(&core) {
-                    self.pending_drops.write().show(&item);
+                self.pending_drops.write().show(&item);
+                if removal != Removal::Hide
+                    && core.take_refused_removal(&item.song_id).await.unwrap_or(false)
+                {
+                    if let Some(cut) = cut {
+                        player.restore_to_queue(cut);
+                    }
+                    let t = self.settings_translator();
+                    if let Some(text) = ui::not_removed_notice(t, &[(item, removal)]) {
+                        self.notices.show(text);
+                    }
+                    self.refresh_outbox_counts().await;
+                    // Its row left the library here and comes back with the next sync.
+                    if core.sync_now(false).await.is_ok() && self.is_current_core(&core) {
+                        self.bump_library();
+                    }
                 }
             }
             Err(err) => {
                 self.pending_drops.write().show(&item);
+                if let Some(cut) = cut {
+                    player.restore_to_queue(cut);
+                }
                 let t = self.settings_translator();
                 self.notices
-                    .show(removal.failure(t, &item.title, &err.to_string()));
+                    .show(removal.failure(t, &item.title, &discard_error(t, &err)));
             }
         }
     }
@@ -8203,6 +8363,8 @@ impl DesktopStudio {
                     withdraw_removals(studio.undo);
                     studio.pending_drops.set(PendingDropQueue::default());
                     studio.endless_sync.set(EndlessSync::Loading);
+                    let left = studio.removal_file.peek().clone();
+                    take_up_drops(&core, &left, &studio.account()).await;
                     studio.core.set(Some(core.clone()));
                     studio.adopt_history(&core);
                     // Align embedded SoulbeetCore locale with DesktopConfig / initial bootstrap.
@@ -8300,6 +8462,7 @@ impl DesktopStudio {
                     // Initial background sync when online
                     if !core.is_offline_only() {
                         studio.sync_now(false);
+                        studio.tell_lost_removals().await;
                     }
                 }
                 Err(err) => {
@@ -8315,8 +8478,8 @@ impl DesktopStudio {
         self.notices.clear();
         self.endless_sync.set(EndlessSync::Unavailable);
         self.endless_settings_gen.peek().fetch_add(1, Ordering::SeqCst);
-        // What can still be undone must not enter the shared outbox during a switch of accounts.
-        withdraw_removals(self.undo);
+        let (account, left) = (self.account(), self.removal_file.peek().clone());
+        let leaving = self.undo.leave();
         self.pending_drops.set(PendingDropQueue::default());
         self.in_flight_triage.write().clear();
         self.optimistic_kept.write().clear();
@@ -8340,9 +8503,13 @@ impl DesktopStudio {
             .peek()
             .store(false, Ordering::SeqCst);
         let old_core = self.core.peek().clone();
+        let studio = *self;
         AccountTasks::finish(self.account_tasks, async move {
             if let Some(core) = old_core {
-                core.set_soulbeet_auth(None).await;
+                let t = studio.settings_translator();
+                if let Some(text) = end_removals(&core, leaving, &left, &account, t).await {
+                    studio.notices.show(text);
+                }
                 if let Err(err) = core.clear_locale_state().await {
                     tracing::warn!("Failed to clear locale state on disconnect: {err}");
                 }
@@ -8458,17 +8625,16 @@ impl DesktopStudio {
         // Without songs it is opened, to be filled.
         let open_it = song_ids.is_none();
         let mut studio = *self;
+        let t = studio.settings_translator();
         let failed = move |reason: String| match on_failure {
             Some(on_failure) => on_failure.call(reason),
-            None => studio
-                .notices
-                .show(format!("Could not create playlist: {reason}")),
+            None => studio.notices.show(reason),
         };
 
         spawn(async move {
             let url = format!("{}/api/playlists/create", base.trim_end_matches('/'));
             let payload = serde_json::json!({
-                "name": trimmed,
+                "name": &trimmed,
                 "comment": comment,
                 "public": public,
                 "song_ids": song_ids,
@@ -8502,16 +8668,14 @@ impl DesktopStudio {
                             {
                                 studio.selected_playlist_id.set(Some(created_id));
                             }
-                            let t = studio.settings_translator();
                             studio.notices.confirm(t.library_created_playlist_toast(&created_name));
                             if let Some(cb) = on_success {
                                 cb.call(());
                             }
                         }
                         Err(err) => {
-                            studio.notices.show(format!(
-                                "Playlist created, but failed to decode response: {err}"
-                            ));
+                            tracing::warn!("Playlist created, but its answer is unreadable: {err}");
+                            studio.notices.confirm(t.library_created_playlist_toast(&trimmed));
                             studio.sync_now(false);
                             if let Some(cb) = on_success {
                                 cb.call(());
@@ -8522,10 +8686,13 @@ impl DesktopStudio {
                 Ok(resp) => {
                     let status = resp.status().as_u16();
                     let body = resp.text().await.unwrap_or_default();
-                    let (msg, _) = parse_server_error_message(&body, status);
-                    failed(msg);
+                    tracing::warn!("Failed to create a playlist: {status} {body}");
+                    failed(ui::refusal_reason(status, &body, t));
                 }
-                Err(err) => failed(err.to_string()),
+                Err(err) => {
+                    tracing::warn!("Failed to create a playlist: {err}");
+                    failed(t.errors_server_unreachable().into());
+                }
             }
             studio.playlist_mutating.set(false);
         });
@@ -9942,6 +10109,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let contextual_mixes = use_signal(Vec::<ContextualMixSummary>::new);
     let discovery_progress = use_signal(|| None::<DiscoveryProgress>);
     let pending_drops = use_signal(PendingDropQueue::default);
+    let removal_file = use_signal(|| RemovalFile::beside(&DesktopConfig::config_file_path()));
     let undo = ui::use_undo_host();
     let in_flight_triage = use_signal(HashSet::<String>::new);
     let optimistic_kept = use_signal(HashSet::<String>::new);
@@ -10122,6 +10290,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         contextual_mixes,
         discovery_progress,
         pending_drops,
+        removal_file,
         undo,
         in_flight_triage,
         optimistic_kept,
@@ -10215,7 +10384,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     // write here, including when Clear or a paused seek immediately preceded Close.
     use_drop(move || {
         let mut st = studio;
-        st.undo.leave();
+        finish_before_exit(st.undo.leave());
         st.close_mini_player();
         st.finish_session(player_ctx);
     });
@@ -10224,7 +10393,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     #[cfg(target_os = "macos")]
     dioxus_desktop::use_wry_event_handler(move |event, _| {
         if matches!(event, dioxus_desktop::tao::event::Event::LoopDestroyed) {
-            studio.undo.leave();
+            finish_before_exit(studio.undo.leave());
             studio.finish_session(player_ctx);
         }
     });
@@ -12781,6 +12950,190 @@ mod tests {
         ];
         assert_eq!(sent[..2], [dropped(true), dropped(false)]);
         assert_eq!(sent[2..], hidden);
+    }
+
+    type Requests = Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
+    /// Keeps the path and body of every request. Without a reply the caller waits forever.
+    async fn curation_server(reply: Option<(u16, serde_json::Value)>) -> (String, Requests) {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Requests::default();
+        let log = seen.clone();
+        tokio::spawn(async move {
+            let mut open = Vec::new();
+            while let Ok((client, _)) = listener.accept().await {
+                let mut client = tokio::io::BufReader::new(client);
+                let (mut path, mut length) = (String::new(), 0);
+                loop {
+                    let mut line = String::new();
+                    client.read_line(&mut line).await.unwrap();
+                    let line = line.trim_end().to_ascii_lowercase();
+                    if path.is_empty() {
+                        path = line.split(' ').nth(1).unwrap().to_string();
+                    } else if let Some(value) = line.strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    } else if line.is_empty() {
+                        break;
+                    }
+                }
+                let mut body = vec![0; length];
+                client.read_exact(&mut body).await.unwrap();
+                log.lock().unwrap().push((path, String::from_utf8(body).unwrap()));
+                if let Some((status, reply)) = &reply {
+                    let reply = reply.to_string();
+                    let answer = format!(
+                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    );
+                    client.write_all(answer.as_bytes()).await.unwrap();
+                }
+                open.push(client);
+            }
+        });
+        (base, seen)
+    }
+
+    async fn signed_in(dir: &Path, base: &str) -> (Arc<SoulbeetCore>, RemovalFile) {
+        let mut cfg = test_client_config(dir);
+        cfg.offline_only = false;
+        cfg.soulbeet_base_url = Some(base.into());
+        cfg.soulbeet_auth = Some(SoulbeetAuth::Bearer("first".into()));
+        let core = Arc::new(SoulbeetCore::init(cfg).await.unwrap());
+        (core, RemovalFile::beside(&dir.join("config.json")))
+    }
+
+    fn leaving_song(id: &str) -> PendingDropItem {
+        PendingDropItem {
+            song_id: id.into(),
+            discovery_track_id: None,
+            title: id.into(),
+        }
+    }
+
+    // Nothing listens on this port any more.
+    async fn unreachable_server() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    }
+
+    #[tokio::test]
+    async fn closing_sends_a_confirmed_deletion_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (base, seen) = curation_server(Some((200, serde_json::json!({})))).await;
+        let (core, left) = signed_in(tmp.path(), &base).await;
+        let last = |id, removal| {
+            send_last_removal(core.clone(), left.clone(), base.clone(), leaving_song(id), removal)
+        };
+        last("deleted", Removal::Delete).await;
+        last("dropped", Removal::Drop).await;
+
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2);
+        assert!(seen.iter().all(|(path, _)| path == "/api/curation/drop"));
+        assert!(seen[0].1.contains("\"deleted\"") && seen[0].1.contains("\"confirm_delete\":true"));
+        assert!(seen[1].1.contains("\"dropped\"") && seen[1].1.contains("\"confirm_delete\":false"));
+        assert!(left.of_account(&base).is_empty());
+        assert!(core.pending_outbox().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_next_start_sends_a_drop_and_only_tells_about_a_deletion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = unreachable_server().await;
+        let (core, left) = signed_in(tmp.path(), &base).await;
+        for (id, removal) in [("deleted", Removal::Delete), ("dropped", Removal::Drop)] {
+            let item = leaving_song(id);
+            send_last_removal(core.clone(), left.clone(), base.clone(), item, removal).await;
+        }
+        assert!(core.pending_outbox().await.unwrap().is_empty(), "the outbox would carry it out");
+
+        take_up_drops(&core, &left, &base).await;
+        let queued = core.pending_outbox().await.unwrap();
+        assert_eq!(queued.len(), 1);
+        assert!(queued[0].payload_json.contains("dropped"));
+
+        let client = reqwest::Client::new();
+        assert!(take_lost_removals(&client, None, &left, &base).await.is_empty());
+        assert_eq!(left.of_account(&base).len(), 1, "it is told as soon as the server answers");
+    }
+
+    #[tokio::test]
+    async fn a_deletion_is_only_called_lost_while_the_song_is_there() {
+        let preview = |can_delete| {
+            let preview = DeleteGuardPreview {
+                can_delete,
+                ..fail_closed_guard_preview("a".into(), String::new())
+            };
+            Some((200, serde_json::to_value(preview).unwrap()))
+        };
+        let failure = shared::failure::Failure::new(
+            shared::failure::FailureCode::UnknownHandle,
+            shared::failure::Stage::Input,
+            shared::failure::RetryAdvice::NotRetryable,
+            "Song not found",
+        );
+        let refusal = serde_json::json!({ "message": "", "code": 409, "details": failure });
+        let cases = [
+            (preview(true), 1, 0),
+            (preview(false), 0, 1),
+            (Some((409, refusal)), 0, 0),
+            (Some((503, serde_json::json!({}))), 0, 1),
+        ];
+        for (reply, told, kept) in cases {
+            let tmp = tempfile::tempdir().unwrap();
+            let left = RemovalFile::beside(&tmp.path().join("config.json"));
+            let (base, _) = curation_server(reply).await;
+            left.remember(&base, &leaving_song("a"), Removal::Delete);
+            let client = reqwest::Client::new();
+            let lost = take_lost_removals(&client, None, &left, &base).await;
+            assert_eq!((lost.len(), left.of_account(&base).len()), (told, kept));
+        }
+    }
+
+    #[tokio::test]
+    async fn signing_out_sends_what_is_open_while_the_sign_in_counts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (base, seen) = curation_server(Some((200, serde_json::json!({})))).await;
+        let (core, left) = signed_in(tmp.path(), &base).await;
+        let item = leaving_song("deleted");
+        let leaving = send_last_removal(core.clone(), left.clone(), base.clone(), item, Removal::Delete);
+        let t = ui::Translator(ui::Locale::En);
+        assert_eq!(end_removals(&core, leaving, &left, &base, t).await, None);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn signing_out_takes_two_seconds_at_most_and_leaves_nothing_for_the_next_account() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (base, _) = curation_server(None).await;
+        let (core, left) = signed_in(tmp.path(), &base).await;
+        let t = ui::Translator(ui::Locale::En);
+        let started = Instant::now();
+        let work = send_last_removal(
+            core.clone(),
+            left.clone(),
+            base.clone(),
+            leaving_song("Moth Lantern"),
+            Removal::Delete,
+        );
+        let limit = Duration::from_millis(ui::LEAVE_MS.into());
+        let leaving = async move {
+            let _ = tokio::time::timeout(limit, work).await;
+        };
+        let told = end_removals(&core, leaving, &left, &base, t).await;
+        assert_eq!(told.as_deref(), Some("“Moth Lantern” wasn’t deleted"));
+        assert!(started.elapsed() < Duration::from_secs(4));
+        assert!(left.of_account(&base).is_empty());
+
+        for id in ["one", "two"] {
+            enqueue_removal(&core, &leaving_song(id), Removal::Drop).await.unwrap();
+        }
+        enqueue_removal(&core, &leaving_song("three"), Removal::Hide).await.unwrap();
+        let told = end_removals(&core, async {}, &left, &base, t).await;
+        assert_eq!(told.as_deref(), Some("2 songs weren’t removed"));
+        assert!(core.pending_outbox().await.unwrap().is_empty());
     }
 
     #[tokio::test]

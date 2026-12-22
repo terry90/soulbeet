@@ -4779,6 +4779,16 @@ impl SoulbeetCoreHandle {
         .await
     }
 
+    /// Whether the server refused to remove this song. It then comes back with the next sync, and
+    /// a retry of the failed changes cannot remove it any more.
+    pub async fn take_refused_removal(&self, song_id: String) -> Result<bool, FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            core.take_refused_removal(&song_id).await.map_err(FfiError::from)
+        })
+        .await
+    }
+
     pub async fn retry_dead_letters(&self) -> Result<u64, FfiError> {
         let core = self.core.clone();
         self.run_async_uninterruptible(async move {

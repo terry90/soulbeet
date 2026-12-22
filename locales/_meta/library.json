@@ -139,6 +139,36 @@
   "undo.drop_waiting": {
     "context": "The connection failed after the five seconds. Nothing is lost"
   },
+  "undo.deleted": {
+    "context": "Short message once the file is gone"
+  },
+  "undo.kept_for_others": {
+    "context": "Other listeners keep the song, so only this listener's favorite went"
+  },
+  "undo.not_dropped": {
+    "slot": "android_toast",
+    "max_chars": 64,
+    "context": "Said after signing out when the server could not be reached. The song is still in Discovery",
+    "android": "app"
+  },
+  "undo.not_deleted": {
+    "slot": "android_toast",
+    "max_chars": 64,
+    "context": "Said after signing out or at the next start. The file is still there",
+    "android": "app"
+  },
+  "undo.not_hidden": {
+    "slot": "android_toast",
+    "max_chars": 64,
+    "context": "Said after signing out or at the next start. The song keeps its favorite and stars",
+    "android": "app"
+  },
+  "undo.not_removed": {
+    "slot": "android_toast",
+    "max_chars": 64,
+    "context": "Several songs whose Drop or deletion did not reach the server",
+    "android": "app"
+  },
   "modal.ok": {
     "slot": "button",
     "max_chars": 10

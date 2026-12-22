@@ -18,7 +18,6 @@ use ui::{
 };
 
 use crate::views::{set_web_oled_mode, OledMode};
-use crate::web_player::clear_persisted_web_session;
 
 mod audio;
 mod navigation;
@@ -668,8 +667,9 @@ fn BrowserNotificationsPanel() -> Element {
 #[component]
 fn SessionSignOutPanel() -> Element {
     let t = ui::use_i18n();
-    let mut auth = crate::auth::use_auth();
+    let auth = crate::auth::use_auth();
     let studio = crate::web_player::use_studio();
+    let crate::AfterSignOut(after_sign_out) = use_context();
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let username = auth
@@ -707,20 +707,11 @@ fn SessionSignOutPanel() -> Element {
                             busy.set(true);
                             error.set(None);
                             spawn(async move {
-                                studio.undo.flush().await;
-                                crate::push_bridge::best_effort_unregister_push_on_server(1500)
-                                    .await;
-                                match auth.logout().await {
-                                    Ok(()) => {
-                                        crate::push_bridge::unsubscribe_local_best_effort();
-                                        clear_persisted_web_session();
-                                    }
-                                    Err(err) => {
-                                        error.set(Some(t.settings_session_sign_out_failed(
-                                            friendly_error(&err),
-                                        )));
-                                        busy.set(false);
-                                    }
+                                if let Err(err) = studio.sign_out(auth, after_sign_out).await {
+                                    error.set(Some(t.settings_session_sign_out_failed(
+                                        friendly_error(&err),
+                                    )));
+                                    busy.set(false);
                                 }
                             });
                         },

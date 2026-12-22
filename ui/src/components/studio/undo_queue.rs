@@ -14,9 +14,11 @@ const UNDO_DROPS: &str = "drops";
 const UNDO_DELETIONS: &str = "deletions";
 
 /// How a song leaves for good once Undo is over.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Removal {
     /// Out of Discovery.
+    #[default]
     Drop,
     /// The file goes.
     Delete,
@@ -88,6 +90,11 @@ impl PendingDropQueue {
         self.0.retain(|(other, _)| other != item);
     }
 
+    /// What can still be brought back or has no answer yet, oldest first.
+    pub fn waiting(&self) -> &[(PendingDropItem, Removal)] {
+        &self.0
+    }
+
     /// The song, by either ID, can still be brought back or is on its way.
     pub fn waits(&self, item: &PendingDropItem) -> bool {
         item.ids().any(|id| self.is_hidden(id))
@@ -122,14 +129,14 @@ pub struct SongRemovals {
 impl SongRemovals {
     /// Hides the song and takes it out of the queue. False, and nothing happens, if it already
     /// waits. One of `undone`, `commit` and `leave` runs, once. `commit` gets what left the queue.
-    pub fn offer<F: Future<Output = ()> + 'static>(
+    pub fn offer<F: Future<Output = ()> + 'static, L: Future<Output = ()> + 'static>(
         mut self,
         item: &PendingDropItem,
         removal: Removal,
         t: Translator,
         undone: impl FnOnce() + 'static,
         commit: impl FnOnce(Option<QueueCut>) -> F + 'static,
-        leave: impl FnOnce() + 'static,
+        leave: impl FnOnce() -> L + 'static,
     ) -> bool {
         if self.waiting.peek().waits(item) {
             return false;
@@ -232,7 +239,7 @@ mod tests {
             Translator::default(),
             move || undone.borrow_mut().push(format!("undo {a}")),
             move |_| async move { sent.borrow_mut().push(format!("send {b}")) },
-            move || left.borrow_mut().push(format!("leave {c}")),
+            move || async move { left.borrow_mut().push(format!("leave {c}")) },
         )
     }
 

@@ -26,7 +26,7 @@ use crate::models::{
 };
 use crate::subsonic::{SubsonicAlbumDetail, SubsonicClient, SubsonicSong};
 
-const CURSOR_LAST_FULL_SYNC: &str = "last_full_sync_unix";
+pub(crate) const CURSOR_LAST_FULL_SYNC: &str = "last_full_sync_unix";
 pub const CURSOR_LAST_FULL_RECONCILE: &str = "last_full_reconcile_unix";
 pub const FULL_RECONCILE_INTERVAL_SECS: i64 = 86_400;
 const CURSOR_LAST_ALBUM_CREATED: &str = "last_album_created_at";

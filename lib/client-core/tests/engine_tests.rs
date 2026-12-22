@@ -2068,6 +2068,85 @@ async fn failed_rating_schedules_only_the_head_of_the_song_queue_until_it_succee
     assert_eq!(*state.curation_log.lock().await, ["rate:s1:4", "star:s1:true"]);
 }
 
+/// A library with the songs `s1` to `s3`.
+async fn synced_core(dir: &TempDir, state: &Arc<StubState>) -> SoulbeetCore {
+    state.new_album_enabled.store(true, Ordering::SeqCst);
+    let base_url = start_stub_server(state.clone()).await;
+    let core = SoulbeetCore::init(test_config(dir, Some(base_url), 10_000_000))
+        .await
+        .unwrap();
+    core.sync_now(true).await.unwrap();
+    assert!(get_track(core.pool(), "s3").await.unwrap().is_some());
+    core
+}
+
+fn deletion_of(song_id: &str) -> OutboxMutation {
+    OutboxMutation::Drop {
+        song_id: song_id.to_string(),
+        discovery_track_id: None,
+        confirm_delete: true,
+    }
+}
+
+#[tokio::test]
+async fn a_refused_removal_brings_the_song_back_and_is_never_sent_again() {
+    let state = Arc::new(StubState::default());
+    state.fail_drop_409_permanent.store(true, Ordering::SeqCst);
+    let dir = TempDir::new().unwrap();
+    let core = synced_core(&dir, &state).await;
+
+    core.enqueue_mutation(deletion_of("s3")).await.unwrap();
+    assert!(!core.take_refused_removal("s3").await.unwrap(), "it was not sent yet");
+    core.drain_outbox().await.unwrap();
+    core.sync_now(false).await.unwrap();
+    assert!(get_track(core.pool(), "s3").await.unwrap().is_none());
+
+    assert!(core.take_refused_removal("s3").await.unwrap());
+    assert!(!core.take_refused_removal("s3").await.unwrap());
+    core.sync_now(false).await.unwrap();
+    assert!(get_track(core.pool(), "s3").await.unwrap().is_some());
+
+    state.fail_drop_409_permanent.store(false, Ordering::SeqCst);
+    assert_eq!(core.retry_dead_letters().await.unwrap(), 0);
+    core.drain_outbox().await.unwrap();
+    assert!(state.curation_log.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn nothing_that_waits_for_the_server_reaches_the_next_account() {
+    let state = Arc::new(StubState::default());
+    let dir = TempDir::new().unwrap();
+    let core = synced_core(&dir, &state).await;
+
+    core.enqueue_mutation(deletion_of("s3")).await.unwrap();
+    core.enqueue_mutation(OutboxMutation::Star {
+        song_id: "s1".to_string(),
+        starred: true,
+        discovery_track_id: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(core.discard_outbox().await.unwrap(), 1, "one song was to be removed");
+    core.drain_outbox().await.unwrap();
+    assert!(state.curation_log.lock().await.is_empty());
+    core.sync_now(false).await.unwrap();
+    assert!(get_track(core.pool(), "s3").await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_removal_sent_past_the_outbox_leaves_nothing_there() {
+    let state = Arc::new(StubState::default());
+    let dir = TempDir::new().unwrap();
+    let core = synced_core(&dir, &state).await;
+
+    core.send_mutation_now(&deletion_of("s3")).await.unwrap();
+    assert_eq!(*state.curation_log.lock().await, vec!["drop:s3".to_string()]);
+    state.fail_drop_409_permanent.store(true, Ordering::SeqCst);
+    assert!(core.send_mutation_now(&deletion_of("s2")).await.is_err());
+    let left = core.outbox_summary().await.unwrap();
+    assert_eq!((left.pending_count, left.dead_letter_count), (0, 0));
+}
+
 #[tokio::test]
 async fn outbox_enforces_409_retryable_fifo_backoff_dead_letters_permanent_and_survives_corrupt_json()
 {

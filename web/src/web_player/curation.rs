@@ -7,16 +7,16 @@ use shared::client::{
     StarTrackRequest,
 };
 use ui::{
-    classify_album_guard_mode, classify_guard_mode, current_translator, friendly_error,
-    AlbumGuardModalMode, Auth, GuardModalMode, PendingDropItem, PlayerContext, PlayerTrack, Removal,
-    SongRemovals,
+    classify_album_guard_mode, classify_guard_mode, current_translator, failure_reason,
+    friendly_error, not_removed_notice, still_in_library, AlbumGuardModalMode, Auth, GuardModalMode,
+    Notices, PendingDropItem, PlayerContext, PlayerTrack, QueueCut, Removal, SongRemovals,
 };
 
 use super::studio_context::WebStudioContext;
 use super::types::{
     triage_guard_keys, AlbumGuardLoading, AlbumGuardModalState, GuardModalState,
 };
-use super::waiting_drops;
+use super::waiting_removals;
 
 fn drop_request(item: &PendingDropItem, removal: Removal) -> DropTrackRequest {
     DropTrackRequest {
@@ -673,7 +673,7 @@ impl WebStudioContext {
         let mut studio = *self;
         let item = PendingDropItem::from(&track);
         let user_id = auth.peek_user_id().unwrap_or_default();
-        let user = user_id.clone();
+        let (user, leaving) = (user_id.clone(), user_id.clone());
         let (undone, sent, left) = (item.clone(), item.clone(), item.clone());
         let removals = SongRemovals {
             player,
@@ -685,33 +685,38 @@ impl WebStudioContext {
             removal,
             current_translator(),
             move || {
-                waiting_drops::forget(&user, &undone);
+                waiting_removals::forget(&user, &undone);
                 studio.unhide_song(&undone, removal);
                 studio.show_toast(current_translator().undo_restored(&undone.title));
             },
-            move |_| async move {
+            move |cut| async move {
                 match removal {
                     Removal::Drop | Removal::Delete => {
-                        studio.send_drop(auth, player, sent, removal).await;
+                        studio.send_drop(auth, player, sent, removal, cut).await;
                     }
-                    Removal::Hide => studio.send_hide(auth, player, sent).await,
+                    Removal::Hide => studio.send_hide(auth, player, sent, cut).await,
                 }
             },
-            move || match removal {
-                Removal::Drop | Removal::Delete => {
-                    let req = drop_request(&left, removal);
-                    crate::beacon::send("/api/curation/drop", &req);
+            move || {
+                let taken = match removal {
+                    Removal::Drop | Removal::Delete => {
+                        crate::beacon::send("/api/curation/drop", &drop_request(&left, removal))
+                    }
+                    Removal::Hide => {
+                        let (star, rate) = hide_requests(&left);
+                        crate::beacon::send("/api/curation/star", &star)
+                            & crate::beacon::send("/api/curation/rate", &rate)
+                    }
+                };
+                if !taken {
+                    waiting_removals::remember(&leaving, &left, removal);
                 }
-                Removal::Hide => {
-                    let (star, rate) = hide_requests(&left);
-                    crate::beacon::send("/api/curation/star", &star);
-                    crate::beacon::send("/api/curation/rate", &rate);
-                }
+                async {}
             },
         );
         match removal {
             _ if !offered => {}
-            Removal::Drop => waiting_drops::remember(&user_id, &item),
+            Removal::Drop => waiting_removals::remember(&user_id, &item, removal),
             Removal::Delete => self.mark_song_deleted(&item.song_id),
             Removal::Hide => {}
         }
@@ -724,36 +729,58 @@ impl WebStudioContext {
         }
     }
 
+    /// Nothing was removed, so the song is back in the lists and in the queue it left.
+    fn bring_back(
+        &mut self,
+        player: PlayerContext,
+        item: &PendingDropItem,
+        removal: Removal,
+        cut: Option<QueueCut>,
+    ) {
+        self.unhide_song(item, removal);
+        if let Some(cut) = cut {
+            player.restore_to_queue(cut);
+        }
+    }
+
     async fn send_drop(
         mut self,
         auth: Auth,
         player: PlayerContext,
         item: PendingDropItem,
         removal: Removal,
+        cut: Option<QueueCut>,
     ) {
         let user_id = auth.peek_user_id().unwrap_or_default();
         let sent = auth
             .call(api::curation_drop(drop_request(&item, removal)))
             .await;
-        if removal == Removal::Drop && sent.as_ref().is_err_and(may_still_arrive) {
+        let unheard = sent.as_ref().is_err_and(may_still_arrive);
+        if unheard && removal == Removal::Drop {
             let t = current_translator();
             self.show_toast(t.undo_drop_waiting(&item.title));
             return;
         }
-        waiting_drops::forget(&user_id, &item);
+        if !unheard {
+            waiting_removals::forget(&user_id, &item);
+        }
         match sent {
+            // Kept somewhere else in the meantime.
             Ok(result) if result.action == CurationAction::ConfirmationRequired => {
-                self.unhide_song(&item, removal);
-                self.show_toast(result.message);
+                self.bring_back(player, &item, removal, cut);
+                self.show_toast(current_translator().undo_not_dropped(&item.title));
             }
             Ok(result) => {
+                let t = current_translator();
                 match result.action {
                     CurationAction::DeletedFromLibrary => {
                         self.starred_tracks.write().retain(|t| t.id != item.song_id);
+                        self.show_toast(t.undo_deleted(&item.title));
                     }
                     CurationAction::ProtectedAndUnstarred => {
                         self.unhide_song(&item, removal);
                         self.lower_song(player, &item.song_id);
+                        self.show_toast(t.undo_kept_for_others(&item.title));
                     }
                     _ => {
                         self.prune_triage_entry(&item.song_id, item.discovery_track_id.as_deref());
@@ -761,31 +788,40 @@ impl WebStudioContext {
                 }
                 self.notify_mix_drop_committed(&item.song_id, item.discovery_track_id.as_deref());
                 self.pending_drops.write().show(&item);
-                if removal == Removal::Delete {
-                    self.show_toast(result.message);
-                }
             }
             Err(e) => {
-                self.unhide_song(&item, removal);
-                let reason = friendly_error(&e);
-                self.show_toast(removal.failure(current_translator(), &item.title, &reason));
+                self.bring_back(player, &item, removal, cut);
+                let t = current_translator();
+                self.show_toast(removal.failure(t, &item.title, &failure_reason(&e, t)));
             }
         }
     }
 
-    async fn send_hide(mut self, auth: Auth, player: PlayerContext, item: PendingDropItem) {
+    async fn send_hide(
+        mut self,
+        auth: Auth,
+        player: PlayerContext,
+        item: PendingDropItem,
+        cut: Option<QueueCut>,
+    ) {
+        let user_id = auth.peek_user_id().unwrap_or_default();
         let (star, rate) = hide_requests(&item);
         let unstarred = auth.call(api::curation_star(star)).await;
         let rated = auth.call(api::curation_rate(rate)).await;
-        self.unhide_song(&item, Removal::Hide);
-        match unstarred.and(rated) {
+        let sent = unstarred.and(rated);
+        if !sent.as_ref().is_err_and(may_still_arrive) {
+            waiting_removals::forget(&user_id, &item);
+        }
+        match sent {
             Ok(_) => {
+                self.unhide_song(&item, Removal::Hide);
                 self.lower_song(player, &item.song_id);
                 self.notify_mix_drop_committed(&item.song_id, item.discovery_track_id.as_deref());
             }
             Err(e) => {
-                let reason = friendly_error(&e);
-                self.show_toast(Removal::Hide.failure(current_translator(), &item.title, &reason));
+                self.bring_back(player, &item, Removal::Hide, cut);
+                let t = current_translator();
+                self.show_toast(Removal::Hide.failure(t, &item.title, &failure_reason(&e, t)));
             }
         }
     }
@@ -800,30 +836,102 @@ impl WebStudioContext {
         self.starred_tracks.write().retain(|t| t.id != song_id);
     }
 
-    /// Sends the Drops an earlier page or a lost connection left behind.
-    pub(super) async fn send_waiting_drops(mut self, auth: Auth, player: PlayerContext) {
+    /// The page goes away. What is still open leaves with it, and a deletion without an answer is
+    /// written down so that the next start can say if it got lost.
+    pub(super) fn leave_removals(self, user_id: &str) {
+        for (item, removal) in self.pending_drops.peek().waiting() {
+            if *removal == Removal::Delete {
+                waiting_removals::remember(user_id, item, *removal);
+            }
+        }
+        drop(self.undo.leave());
+    }
+
+    /// Ends the session after sending what can still be undone. What did not get through is given
+    /// up, and `told` says so on the page that follows.
+    pub async fn sign_out(mut self, mut auth: Auth, told: Notices) -> Result<(), ServerFnError> {
+        let user_id = auth.peek_user_id().unwrap_or_default();
+        for (item, removal) in self.pending_drops.peek().waiting() {
+            waiting_removals::remember(&user_id, item, *removal);
+        }
+        self.undo.flush().await;
+        // Offline sign-out never blocks, hence the short timeout.
+        crate::push_bridge::best_effort_unregister_push_on_server(1500).await;
+        let ended = auth.logout().await;
+        let unsent = waiting_removals::take(&user_id);
+        if ended.is_err() {
+            // The session goes on, and so do its Drops.
+            for (item, removal) in unsent.iter().filter(|(_, r)| *r == Removal::Drop) {
+                waiting_removals::remember(&user_id, item, *removal);
+            }
+            return ended;
+        }
+        self.pending_drops.set(Default::default());
+        crate::push_bridge::unsubscribe_local_best_effort();
+        super::clear_persisted_web_session();
+        if let Some(text) = not_removed_notice(current_translator(), &unsent) {
+            told.show(text);
+        }
+        ended
+    }
+
+    /// Runs whenever the server can be reached again. Drops that did not get through go out now.
+    /// Deletions never do: the listener only hears which ones did not happen.
+    pub(super) async fn settle_waiting_removals(mut self, auth: Auth, player: PlayerContext) {
         let Some(user_id) = auth.peek_user_id() else {
             return;
         };
-        let (found, wait) = waiting_drops::waiting(&user_id);
+        let (found, wait) = waiting_removals::of_listener(&user_id);
         if found.is_empty() {
             return;
         }
         let is_open = |item: &PendingDropItem| self.undo.is_open(&item.undo_key());
-        for item in found.iter().filter(|item| !is_open(item)) {
-            self.pending_drops.write().hide(item.clone(), Removal::Drop);
+        for (item, removal) in &found {
+            if *removal == Removal::Drop && !is_open(item) {
+                self.pending_drops.write().hide(item.clone(), *removal);
+            }
         }
         ui::sleep_ms(wait).await;
         if auth.peek_user_id().as_ref() != Some(&user_id) {
             return;
         }
-        let (due, _) = waiting_drops::waiting(&user_id);
-        for item in found {
-            if !due.contains(&item) {
-                self.pending_drops.write().show(&item);
-            } else if !self.undo.is_open(&item.undo_key()) {
-                self.send_drop(auth, player, item, Removal::Drop).await;
+        let (due, _) = waiting_removals::of_listener(&user_id);
+        let mut lost = Vec::new();
+        for (item, removal) in found {
+            if self.undo.is_open(&item.undo_key()) {
+                continue;
             }
+            if removal == Removal::Drop {
+                if due.contains(&(item.clone(), removal)) {
+                    self.send_drop(auth, player, item, removal, None).await;
+                } else {
+                    self.pending_drops.write().show(&item);
+                }
+                continue;
+            }
+            // The page may only have missed the answer. Then the song is gone.
+            let mut there = Some(true);
+            if removal == Removal::Delete {
+                let preview = api::curation_guard_preview(item.song_id.clone());
+                there = match &auth.call(preview).await {
+                    Ok(preview) => still_in_library(Ok(preview)),
+                    Err(ServerFnError::ServerError { details, .. }) => {
+                        still_in_library(Err(details.as_ref()))
+                    }
+                    Err(_) => None,
+                };
+            }
+            let Some(there) = there else { continue };
+            waiting_removals::forget(&user_id, &item);
+            if there {
+                self.unhide_song(&item, removal);
+                lost.push((item, removal));
+            } else {
+                self.pending_drops.write().show(&item);
+            }
+        }
+        if let Some(text) = not_removed_notice(current_translator(), &lost) {
+            self.show_toast(text);
         }
     }
 

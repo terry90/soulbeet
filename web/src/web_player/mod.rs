@@ -11,7 +11,7 @@ mod session;
 mod studio_context;
 mod sync_ws;
 mod types;
-mod waiting_drops;
+mod waiting_removals;
 
 #[cfg(test)]
 mod tests;
@@ -445,12 +445,15 @@ pub fn WebStudioProvider(children: Element) -> Element {
     .with_queue_notices(notices, controlled_device_id);
 
     ui::use_queue_undo_host(player_ctx, undo);
+    let listener = use_hook(|| CopyValue::new(auth.peek_user_id().unwrap_or_default()));
     #[cfg(feature = "web")]
-    crate::beacon::use_page_leave(move || undo.leave());
+    crate::beacon::use_page_leave(move || studio.leave_removals(&listener.peek()));
+    // Also when the session ends without signing out.
+    use_drop(move || studio.leave_removals(&listener.peek()));
     // The socket is up again as soon as the server can be reached.
     use_effect(move || {
         if ws_connected() && auth.user_id().is_some() {
-            spawn(studio.send_waiting_drops(auth, player_ctx));
+            spawn(studio.settle_waiting_removals(auth, player_ctx));
         }
     });
 

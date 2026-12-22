@@ -861,6 +861,26 @@ impl SoulbeetCore {
         self.outbox.enqueue_with_key(mutation, idempotency_key).await
     }
 
+    /// Sends a mutation past the outbox. If it fails nothing is kept and nothing changed here.
+    pub async fn send_mutation_now(&self, mutation: &OutboxMutation) -> CoreResult<()> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline("offline only".into()));
+        }
+        self.outbox.send_now(mutation).await
+    }
+
+    /// Empties the outbox when the session ends, so that nothing reaches the next account. Returns
+    /// how many Drops and deletions that gives up.
+    pub async fn discard_outbox(&self) -> CoreResult<usize> {
+        self.outbox.discard().await
+    }
+
+    /// Whether the server refused to remove this song. It then comes back with the next sync, and
+    /// a retry of the failed changes cannot remove it any more.
+    pub async fn take_refused_removal(&self, song_id: &str) -> CoreResult<bool> {
+        self.outbox.take_refused_removal(song_id).await
+    }
+
     pub async fn outbox_summary(&self) -> CoreResult<OutboxSummary> {
         self.outbox.summary().await
     }

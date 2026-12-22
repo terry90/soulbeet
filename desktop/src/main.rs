@@ -14,6 +14,7 @@ mod media_controls;
 mod mini_player;
 mod vibe_api;
 mod views;
+mod waiting_removals;
 mod window_chrome;
 
 #[cfg(any(target_os = "macos", test))]
@@ -127,6 +128,7 @@ fn DesktopRoot() -> Element {
     rsx! {
         DesktopWindowFrame { oled_mode, show_brand_logo: !is_configured,
             if !is_configured {
+                ui::FloatingNotice { notices: studio.notices }
                 SetupView {}
             } else {
                 DesktopShell {}
@@ -249,11 +251,17 @@ fn DesktopShell() -> Element {
                     const role = active ? active.getAttribute("role") : null;
                     const lowerRole = role ? role.toLowerCase() : "";
                     const editable = !!(active && active.isContentEditable);
-                    const dialogOpen = !!document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]:not([inert])');
                     const ctrlOrMeta = !!(evt.ctrlKey || evt.metaKey);
                     const key = evt.key || "";
+                    const isUndo = ctrlOrMeta && !evt.shiftKey && !evt.altKey && key.toLowerCase() === "z";
+                    if (isUndo && evt.repeat) return;
+                    // The notice lies in front of drawers and sheets, only a native dialog covers it.
+                    const dialogOpen = !!document.querySelector(isUndo
+                        ? "dialog[open]"
+                        : 'dialog[open], [role="dialog"][aria-modal="true"]:not([inert])');
 
-                    const handled = (ctrlOrMeta && key.toLowerCase() === "k")
+                    const handled = isUndo
+                        || (ctrlOrMeta && key.toLowerCase() === "k")
                         || key === "Escape"
                         || (!ctrlOrMeta && !evt.altKey && (
                             key === " "
@@ -349,6 +357,10 @@ fn DesktopShell() -> Element {
                     continue;
                 }
 
+                if ui::is_undo_chord(key, ctrl, shift, alt) {
+                    st.undo.undo_latest();
+                    continue;
+                }
                 if ctrl && key.eq_ignore_ascii_case("k") {
                     st.cmdk_open.toggle();
                     continue;

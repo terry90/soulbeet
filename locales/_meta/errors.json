@@ -87,7 +87,8 @@
     "context": "FailureCode::NavidromeUnreachable localized message",
     "protected_terms": [
       "Navidrome"
-    ]
+    ],
+    "android": "app"
   },
   "errors.code.import_beets_failed": {
     "slot": "error_detail",
@@ -96,5 +97,23 @@
     "protected_terms": [
       "Beets"
     ]
+  },
+  "errors.permission_denied": {
+    "android": "app"
+  },
+  "errors.code.navidrome_auth_failed": {
+    "android": "app"
+  },
+  "errors.code.navidrome_not_linked": {
+    "android": "app"
+  },
+  "errors.code.navidrome_circuit_open": {
+    "android": "app"
+  },
+  "errors.code.navidrome_refused": {
+    "android": "app"
+  },
+  "errors.code.rate_limited": {
+    "android": "app"
   }
 }

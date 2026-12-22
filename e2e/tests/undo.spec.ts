@@ -1,0 +1,133 @@
+// Five seconds to take a removal back, and what the server hears of it.
+
+import { expect, type Page, test } from '@playwright/test';
+import { deleteSong, main, notice, openLibrary, row, undo, visit } from '../helpers/library.js';
+
+test('a deletion keeps its five seconds when another deletion or a Drop follows', async ({ context, page }) => {
+  const { calls } = await openLibrary(context, page);
+  await page.goto('/album/night');
+  await deleteSong(page, 'Song 2');
+  const first = Date.now();
+  await expect(row(page, 'Song 2')).toHaveCount(0);
+  await expect(notice(page)).toContainText('Song 2');
+  await deleteSong(page, 'Song 5');
+  await visit(page, /Discover/);
+  await main(page).getByRole('button', { name: 'Drop', exact: true }).first().click();
+  await expect(notice(page)).toContainText('Moth Lantern');
+  expect(calls, 'nothing is sent early').toEqual([]);
+
+  await expect.poll(() => calls.length, { timeout: 9_000 }).toBe(3);
+  await page.waitForTimeout(1_000);
+  expect(calls.map(({ id, sure }) => [id, sure])).toEqual([['s2', true], ['s5', true], ['find1', false]]);
+  expect(calls[0]!.at - first).toBeGreaterThan(4_800);
+});
+
+test('Undo brings deleted songs back one after the other and sends nothing', async ({ context, page }) => {
+  const { calls } = await openLibrary(context, page);
+  await page.goto('/album/night');
+  await deleteSong(page, 'Song 2');
+  await deleteSong(page, 'Song 5');
+  await undo(page).click();
+  await expect(row(page, 'Song 5')).toHaveCount(1);
+  await expect(notice(page)).toContainText('Song 2');
+  await undo(page).click();
+  await expect(row(page, 'Song 2')).toHaveCount(1);
+  await expect(undo(page)).toHaveCount(0);
+  await page.waitForTimeout(6_000);
+  expect(calls).toEqual([]);
+});
+
+test('a deletion the server refuses brings the song back, with words for listeners', async ({ context, page }) => {
+  const library = await openLibrary(context, page);
+  library.refuse = { status: 500, json: { message: 'IO error: /music is read-only', code: 500, details: null } };
+  await page.goto('/album/night');
+  await deleteSong(page, 'Song 2');
+  await expect(row(page, 'Song 2')).toHaveCount(0);
+  await expect(page.getByText('Couldn’t delete “Song 2”: Something went wrong. Try again.')).toBeVisible({ timeout: 9_000 });
+  await expect(row(page, 'Song 2')).toHaveCount(1);
+  await expect(page.getByText('read-only')).toHaveCount(0);
+  expect(library.calls.map(({ what }) => what)).toEqual(['drop']);
+});
+
+test('a song other listeners keep is hidden and never deleted', async ({ context, page }) => {
+  const library = await openLibrary(context, page);
+  library.shared = true;
+  await page.goto('/album/night');
+  await deleteSong(page, 'Song 2', 'Hide from my mixes');
+  await expect(notice(page)).toContainText('Song 2');
+  await expect.poll(() => library.calls.length, { timeout: 9_000 }).toBe(2);
+  await page.waitForTimeout(1_000);
+  expect(library.calls.map(({ what }) => what).sort()).toEqual(['rate', 'star']);
+});
+
+/** Keeps what the page sends while it closes from the server. A request at that moment cannot be answered here. */
+const holdBeacons = (page: Page) => page.addInitScript(() => {
+  navigator.sendBeacon = (url) => {
+    localStorage.setItem('beacons', `${localStorage.getItem('beacons') ?? ''}${url} `);
+    return true;
+  };
+});
+const beacons = (page: Page) => page.evaluate(() => localStorage.getItem('beacons'));
+
+test('closing the page sends a deletion once, and one that did not arrive is only told', async ({ context, page }) => {
+  await holdBeacons(page);
+  const { calls } = await openLibrary(context, page);
+  await page.goto('/album/night');
+  await deleteSong(page, 'Song 2');
+  await expect(undo(page)).toBeVisible();
+  await page.goto('about:blank');
+
+  const next = await context.newPage();
+  await next.goto('/album/night');
+  expect(await beacons(next)).toBe('/api/curation/drop ');
+  // The server still has the song.
+  await expect(next.getByText('“Song 2” wasn’t deleted')).toBeVisible({ timeout: 15_000 });
+  await expect(row(next, 'Song 2')).toHaveCount(1);
+  expect(calls, 'a deletion is never sent later').toEqual([]);
+});
+
+test('a Drop goes out at the next start when it did not arrive', async ({ context, page }) => {
+  await holdBeacons(page);
+  const { calls } = await openLibrary(context, page);
+  await page.goto('/discover');
+  await main(page).getByRole('button', { name: 'Drop', exact: true }).first().click();
+  await expect(notice(page)).toContainText('Moth Lantern');
+  await page.goto('about:blank');
+
+  const next = await context.newPage();
+  await next.goto('/discover');
+  await expect.poll(() => calls.length, { timeout: 15_000 }).toBe(1);
+  expect([calls[0]!.id, calls[0]!.sure]).toEqual(['find1', false]);
+  await next.reload();
+  await next.waitForTimeout(3_000);
+  expect(calls, 'once').toHaveLength(1);
+});
+
+test('signing out sends what waits while the session lasts', async ({ context, page }) => {
+  const { calls } = await openLibrary(context, page);
+  await page.goto('/album/night');
+  await deleteSong(page, 'Song 2');
+  await deleteSong(page, 'Song 5');
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page).toHaveURL(/\/login$/);
+  const asked = calls.map(({ what, id, sure }) => [what, id, sure]);
+  expect(asked.slice(0, 2).sort()).toEqual([['drop', 's2', true], ['drop', 's5', true]]);
+  expect(asked.slice(2)).toEqual([['logout', '', undefined]]);
+});
+
+test('Ctrl+Z takes back what the notice names, but not while typing', async ({ context, page }) => {
+  const { calls } = await openLibrary(context, page);
+  await page.goto('/album/night');
+  await deleteSong(page, 'Song 2');
+  await page.keyboard.press('Control+z');
+  await expect(row(page, 'Song 2')).toHaveCount(1);
+  await deleteSong(page, 'Song 3');
+  await visit(page, /Search/);
+  const field = main(page).getByRole('searchbox').or(main(page).getByRole('textbox')).first();
+  await field.fill('moth');
+  await field.press('Control+z');
+  await expect(undo(page)).toBeVisible();
+  await undo(page).click();
+  await page.waitForTimeout(5_500);
+  expect(calls).toEqual([]);
+});

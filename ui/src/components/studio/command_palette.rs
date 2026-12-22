@@ -109,6 +109,11 @@ impl PaletteCommand {
     }
 }
 
+/// Ctrl+Z or Cmd+Z, without Shift, which asks for the opposite.
+pub fn is_undo_chord(key: &str, ctrl_or_meta: bool, shift: bool, alt: bool) -> bool {
+    ctrl_or_meta && !shift && !alt && key.eq_ignore_ascii_case("z")
+}
+
 /// Pure guard deciding whether a global window `keydown` event should be ignored.
 ///
 /// Strictly ignores shortcuts while focus sits inside `<input>`, `<textarea>`, `<select>`,
@@ -579,6 +584,12 @@ mod tests {
         // Ctrl+K passes through when palette itself is open (to close) or no dialog is open
         assert!(!should_ignore_shortcut_target("INPUT", None, false, true, true, "k", true));
         assert!(!should_ignore_shortcut_target("INPUT", None, false, false, false, "K", true));
+
+        // Undo belongs to a text field while one is in use
+        assert!(is_undo_chord("Z", true, false, false));
+        assert!(!is_undo_chord("z", true, true, false) && !is_undo_chord("z", false, false, false));
+        assert!(should_ignore_shortcut_target("INPUT", None, false, false, false, "z", true));
+        assert!(!should_ignore_shortcut_target("BUTTON", None, false, false, false, "z", true));
 
         // Escape always passes through
         assert!(!should_ignore_shortcut_target("INPUT", None, false, true, false, "Escape", false));

@@ -17,10 +17,11 @@ pub mod shared_music;
 pub mod shell;
 pub mod shortcuts_modal;
 pub mod undo_queue;
+pub mod waiting_removals;
 
 pub use command_palette::{
-    filter_palette_commands, should_ignore_shortcut_target, CommandPalette, PaletteCategory,
-    PaletteCommand,
+    filter_palette_commands, is_undo_chord, should_ignore_shortcut_target, CommandPalette,
+    PaletteCategory, PaletteCommand,
 };
 pub use cover_image::{ArtFallbackKind, CoverImage, PlaylistArtwork};
 pub use i18n::{
@@ -48,3 +49,4 @@ pub use shortcuts_modal::ShortcutsModal;
 pub use undo_queue::{
     withdraw_removals, PendingDropItem, PendingDropQueue, Removal, SongRemovals,
 };
+pub use waiting_removals::{not_removed_notice, still_in_library, WaitingRemovals};
