@@ -292,31 +292,17 @@ pub fn group_queue_length(group: &DownloadableGroup) -> Option<u64> {
         .find_map(|i| i.facts.source_queue_length)
 }
 
-/// Returns whether a group is predominantly lossless (FLAC, WAV, ALAC, AIFF, etc.)
-/// and not delivered by a lossy-only backend.
-pub fn is_group_lossless(group: &DownloadableGroup) -> bool {
+/// Order of a group in the Lossless sort: every file lossless, then mixed with lossy files, then
+/// all lossy or from a lossy-only backend.
+fn lossless_rank(group: &DownloadableGroup) -> u8 {
     if group_backend_id(group).map(shared::backends::delivery) == Some(Delivery::LossyOnly) {
-        return false;
+        return 2;
     }
-    let is_lossless_token = |s: &str| {
-        let lower = s.trim().to_ascii_lowercase();
-        matches!(
-            lower.as_str(),
-            "flac" | "wav" | "alac" | "aiff" | "aif" | "ape" | "wv" | "dsf" | "dff"
-        ) || lower.starts_with("flac ")
-            || lower.starts_with("wav ")
-            || lower.contains("lossless")
-    };
-    if is_lossless_token(&group.quality) {
-        return true;
+    match group.all_lossless() {
+        Some(true) => 0,
+        None => 1,
+        Some(false) => 2,
     }
-    group.items.first().is_some_and(|item| {
-        item.facts
-            .extension
-            .as_deref()
-            .is_some_and(is_lossless_token)
-            || is_lossless_token(&item.quality)
-    })
 }
 
 /// Partitions selected items by `item.backend`, preserving first-seen backend order
@@ -392,8 +378,8 @@ pub fn sort_groups_by(groups: &mut [DownloadableGroup], sort: SourceSort) {
                     .cmp(&group_upload_speed(a).unwrap_or(0))
             })
             .then_with(|| cmp_f64_desc(a.score, b.score)),
-        SourceSort::Lossless => (!is_group_lossless(a))
-            .cmp(&(!is_group_lossless(b)))
+        SourceSort::Lossless => lossless_rank(a)
+            .cmp(&lossless_rank(b))
             .then_with(|| delivery_rank(a).cmp(&delivery_rank(b)))
             .then_with(|| cmp_f64_desc(a.score, b.score)),
     });
@@ -743,7 +729,7 @@ fn AlbumResultItem(props: AlbumResultItemProps) -> Element {
                     // Technical metadata & peer health strip
                     div { class: "mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] tabular-nums-mono text-beet-text-tertiary",
                         span { class: "uppercase tracking-wide",
-                            "{album.quality}"
+                            "{album.format_label()}"
                         }
                         if let Some(size) = total_size_label {
                             span { class: "text-beet-border-strong", "·" }
@@ -1818,6 +1804,33 @@ mod tests {
                 "fast_mp3"
             ]
         );
+    }
+
+    #[test]
+    fn lossless_sort_puts_mixed_folders_after_all_lossless_ones() {
+        let peer = |id: &str, extensions: &[&str], score: f64| {
+            let mut group = group_scored("slskd", None, score);
+            group.group_id = id.into();
+            group.items = extensions
+                .iter()
+                .map(|ext| item("slskd", facts(ext)))
+                .collect();
+            group.item_count = extensions.len();
+            group.quality = extensions[0].into();
+            group
+        };
+        let mut groups = vec![
+            peer("mp3", &["mp3", "mp3", "mp3"], 0.99),
+            peer("mixed", &["flac", "mp3", "flac"], 0.98),
+            peer("flac", &["flac", "flac", "flac"], 0.60),
+        ];
+
+        sort_groups_by(&mut groups, SourceSort::Lossless);
+        let ids: Vec<&str> = groups.iter().map(|g| g.group_id.as_str()).collect();
+        assert_eq!(ids, ["flac", "mixed", "mp3"]);
+
+        let labels: Vec<String> = groups.iter().map(|g| g.format_label()).collect();
+        assert_eq!(labels, ["flac", "flac + mp3", "mp3"]);
     }
 
     #[test]

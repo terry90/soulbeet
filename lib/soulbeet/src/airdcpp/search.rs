@@ -16,7 +16,7 @@ use crate::matching::direct::{
     direct_text_score, direct_tokens, file_display_name, folder_display_name,
 };
 use crate::matching::path::{is_disc_folder, rank_match, Ranked, WantedTrack};
-use crate::matching::score::{group_score, MIN_SCORE_THRESHOLD};
+use crate::matching::score::{group_quality, group_score, MIN_SCORE_THRESHOLD};
 use crate::matching::version::{folder_version_veto, path_version_veto};
 use itertools::Itertools;
 use reqwest::Method;
@@ -861,14 +861,9 @@ fn group(folder: &Folder, wanted: &Wanted) -> (Option<DownloadableGroup>, u32) {
         return (None, below);
     }
     let completeness = items.len() as f64 / wanted.tracks.len().max(1) as f64;
-    let mean = |f: &dyn Fn(&DownloadableItem) -> f64| {
-        items.iter().map(f).sum::<f64>() / items.len() as f64
-    };
-    let score = group_score(
-        mean(&|i| i.match_score),
-        completeness,
-        mean(&|i| i.quality_score),
-    );
+    let mean_match = items.iter().map(|i| i.match_score).sum::<f64>() / items.len() as f64;
+    let quality_score = group_quality(items.iter().map(|i| (i.is_lossless(), i.quality_score)));
+    let score = group_score(mean_match, completeness, quality_score);
     let quality = (items.iter())
         .map(|i| i.quality.clone())
         .counts()

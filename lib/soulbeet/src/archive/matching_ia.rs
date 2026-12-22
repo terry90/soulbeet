@@ -16,7 +16,7 @@ use crate::matching::diagnostics::{
 use crate::matching::direct::{direct_text_score, direct_tokens, file_display_name};
 use crate::matching::duration::{duration_score, DURATION_WEIGHT};
 use crate::matching::path::WantedTrack;
-use crate::matching::score::{group_score, MIN_SCORE_THRESHOLD};
+use crate::matching::score::{group_quality, group_score, MIN_SCORE_THRESHOLD};
 use crate::matching::text::{clean_name, containment_sim, dice_sim, jaccard_sim, CleanedText};
 use crate::matching::version::version_veto;
 use regex::Regex;
@@ -605,7 +605,7 @@ fn direct_group(
     if items.is_empty() {
         return None;
     }
-    let mean_quality = items.iter().map(|i| i.quality_score).sum::<f64>() / items.len() as f64;
+    let quality_score = group_quality(items.iter().map(|i| (i.is_lossless(), i.quality_score)));
     let quality = dominant_quality(&items);
     let artist = (!creators.is_empty())
         .then(|| creators.join(", "))
@@ -619,7 +619,7 @@ fn direct_group(
         item_count: items.len(),
         expected_count: None,
         total_size: items.iter().filter_map(|i| i.size).sum(),
-        score: group_score(group_match, 1.0, mean_quality),
+        score: group_score(group_match, 1.0, quality_score),
         quality,
         items,
     })
@@ -724,7 +724,7 @@ pub(crate) fn group_with_diagnostics(
         })
         .collect();
     let mean_match = picked.iter().map(|p| p.2).sum::<f64>() / picked.len() as f64;
-    let mean_quality = items.iter().map(|i| i.quality_score).sum::<f64>() / items.len() as f64;
+    let quality_score = group_quality(items.iter().map(|i| (i.is_lossless(), i.quality_score)));
     let quality = dominant_quality(&items);
     let artist = (!creators.is_empty()).then(|| creators.join(", "));
     (
@@ -738,7 +738,7 @@ pub(crate) fn group_with_diagnostics(
                 .then(|| u32::try_from(wanted.tracks.len()).ok())
                 .flatten(),
             total_size: items.iter().filter_map(|i| i.size).sum(),
-            score: group_score(mean_match, completeness, mean_quality),
+            score: group_score(mean_match, completeness, quality_score),
             quality,
             items,
         }),

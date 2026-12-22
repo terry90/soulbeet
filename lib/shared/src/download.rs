@@ -393,6 +393,48 @@ impl DownloadableGroup {
         let expected = self.expected_count.filter(|&n| n > 0)?;
         Some((self.item_count as f64 / f64::from(expected)).min(1.0))
     }
+
+    /// Whether every file, some files (`None`) or no file of the group is lossless. A group
+    /// without files goes by its label.
+    pub fn all_lossless(&self) -> Option<bool> {
+        let lossless = self.items.iter().filter(|i| i.is_lossless()).count();
+        match lossless {
+            0 if self.items.is_empty() => Some(is_lossless_format(&self.quality)),
+            0 => Some(false),
+            n if n == self.items.len() => Some(true),
+            _ => None,
+        }
+    }
+
+    /// The group's format for display: `quality`, or each format its files have, most common
+    /// first (`flac + mp3`), when it mixes lossless and lossy files.
+    pub fn format_label(&self) -> String {
+        if self.all_lossless().is_some() {
+            return self.quality.clone();
+        }
+        let mut formats: Vec<(String, usize)> = Vec::new();
+        for item in &self.items {
+            let format = item.format().to_ascii_lowercase();
+            match formats.iter_mut().find(|(known, _)| *known == format) {
+                Some((_, count)) => *count += 1,
+                None => formats.push((format, 1)),
+            }
+        }
+        formats.sort_by(|a, b| b.1.cmp(&a.1));
+        let names: Vec<String> = formats.into_iter().map(|(name, _)| name).collect();
+        names.join(" + ")
+    }
+}
+
+impl DownloadableItem {
+    /// The file's extension, or its quality label when the backend reported none.
+    fn format(&self) -> &str {
+        self.facts.extension.as_deref().unwrap_or(&self.quality)
+    }
+
+    pub fn is_lossless(&self) -> bool {
+        is_lossless_format(self.format())
+    }
 }
 
 /// State of a search operation
