@@ -23,10 +23,11 @@ use crate::{
     oauth::codes::SessionCheck,
     oauth::limits::{retry_after_seconds, try_again_in},
     server_fns::{
+        check_account,
         client::build_client_bootstrap_for_user,
         forbidden_error,
         guard::{extract_session_token, load_session_claims, AuthSession},
-        rate_limited_error, refusal_error, server_error, unauthorized_error, RATE_LIMITED_CODE,
+        rate_limited_error, refusal_error, server_error, unauthorized_error,
     },
 };
 #[cfg(feature = "server")]
@@ -58,14 +59,29 @@ fn map_handoff_error(err: HandoffError) -> ServerFnError {
     }
 }
 
+/// The refusal with what a client needs to say it in its own words.
+#[cfg(feature = "server")]
+fn because(refusal: PairingRefusal, error: ServerFnError) -> ServerFnError {
+    match error {
+        ServerFnError::ServerError { message, code, .. } => ServerFnError::ServerError {
+            message,
+            code,
+            details: Some(serde_json::json!(refusal)),
+        },
+        other => other,
+    }
+}
+
 #[cfg(feature = "server")]
 fn too_many_codes_error(wait: std::time::Duration) -> ServerFnError {
     let seconds = retry_after_seconds(wait);
-    ServerFnError::ServerError {
-        message: format!("Too many pairing codes created. {}", try_again_in(seconds)),
-        code: RATE_LIMITED_CODE,
-        details: Some(serde_json::json!(PairingRefusal::Wait { seconds })),
-    }
+    because(
+        PairingRefusal::Wait { seconds },
+        rate_limited_error(format!(
+            "Too many pairing codes created. {}",
+            try_again_in(seconds)
+        )),
+    )
 }
 
 #[cfg(feature = "server")]
@@ -99,12 +115,17 @@ async fn finish_native_exchange(
 }
 
 /// Mints a short-lived (90s), single-use QR device pairing code and 8-character
-/// Crockford Base32 manual fallback code for the currently signed-in user.
+/// Crockford Base32 manual fallback code for the currently signed-in user, who
+/// must be `expected_user_id` where a client names one.
 #[post("/api/auth/pairing/create", auth: AuthSession, cookies: Cookies, headers: HeaderMap, uri: Uri)]
-pub async fn create_pairing_code() -> Result<CreatePairingResponse, ServerFnError> {
+pub async fn create_pairing_code(
+    expected_user_id: Option<String>,
+) -> Result<CreatePairingResponse, ServerFnError> {
     if is_cross_site_fetch(&headers) {
         return Err(forbidden_error("Cross-site requests are not allowed."));
     }
+    check_account(&auth.0.user_id, expected_user_id.as_deref())
+        .map_err(|error| because(PairingRefusal::OtherAccount, error))?;
 
     if let Err(wait) = PAIRING_CREATE_LIMITER.admit(&auth.0.user_id, std::time::Instant::now()) {
         return Err(too_many_codes_error(wait));

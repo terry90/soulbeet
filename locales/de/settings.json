@@ -455,6 +455,7 @@
   "settings.link_device.too_many_wait": "Zu viele Codes in kurzer Zeit. In {time} kannst du es erneut versuchen.",
   "settings.link_device.too_many": "Zu viele Codes in kurzer Zeit. Du kannst es jetzt erneut versuchen.",
   "settings.link_device.choose_password": "Lege zuerst ein eigenes Passwort fest. Danach kannst du ein Gerät verknüpfen.",
+  "settings.link_device.other_account": "Jetzt ist ein anderes Konto angemeldet. Lade diese Seite neu.",
   "settings.import.title": "Bestehende Mediathek importieren",
   "settings.import.subtitle": "Durchsuche deinen Musikordner nach nicht indizierten Alben und Titeln.",
   "settings.import.unindexed_albums": {

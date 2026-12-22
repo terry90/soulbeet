@@ -463,6 +463,7 @@
   "settings.link_device.too_many_wait": "Слишком много кодов за короткое время. Повторить можно через {time}.",
   "settings.link_device.too_many": "Слишком много кодов за короткое время. Теперь можно повторить.",
   "settings.link_device.choose_password": "Сначала задайте свой пароль. После этого можно привязать устройство.",
+  "settings.link_device.other_account": "Теперь выполнен вход в другой аккаунт. Перезагрузите страницу.",
   "settings.import.title": "Импорт существующей медиатеки",
   "settings.import.subtitle": "Просканируйте музыкальную папку для поиска неиндексированных альбомов и треков.",
   "settings.import.unindexed_albums": {

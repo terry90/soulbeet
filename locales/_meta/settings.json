@@ -435,6 +435,11 @@
     "context": "Under that title when the account still has the password it was given",
     "android": "app"
   },
+  "settings.link_device.other_account": {
+    "slot": "setting_description",
+    "max_chars": 104,
+    "context": "Under that title on a web page of one account after another one signed in in the same browser"
+  },
   "settings.notifications.status_pending": {
     "slot": "setting_description",
     "max_chars": 104,

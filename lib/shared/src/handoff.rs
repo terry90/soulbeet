@@ -43,6 +43,8 @@ pub struct CreatePairingResponse {
 pub enum PairingRefusal {
     /// Too many codes: the next one is possible after this many seconds.
     Wait { seconds: u32 },
+    /// Another account is signed in than the one the client named.
+    OtherAccount,
 }
 
 /// Response returned by `GET /api/auth/pairing/status?id=<pairing_id>`.
@@ -282,13 +284,22 @@ mod tests {
 
     #[test]
     fn a_refused_code_keeps_its_wire_form() {
-        let wire = serde_json::json!({"reason": "wait", "seconds": 42});
-        let refusal = PairingRefusal::Wait { seconds: 42 };
-        assert_eq!(serde_json::to_value(refusal).unwrap(), wire);
-        assert_eq!(
-            serde_json::from_value::<PairingRefusal>(wire).unwrap(),
-            refusal
-        );
+        for (refusal, wire) in [
+            (
+                PairingRefusal::Wait { seconds: 42 },
+                serde_json::json!({"reason": "wait", "seconds": 42}),
+            ),
+            (
+                PairingRefusal::OtherAccount,
+                serde_json::json!({"reason": "other_account"}),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(refusal).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_value::<PairingRefusal>(wire).unwrap(),
+                refusal
+            );
+        }
     }
 
     #[test]

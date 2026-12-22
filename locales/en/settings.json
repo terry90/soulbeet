@@ -455,6 +455,7 @@
   "settings.link_device.too_many_wait": "Too many codes in a short time. You can try again in {time}.",
   "settings.link_device.too_many": "Too many codes in a short time. You can try again now.",
   "settings.link_device.choose_password": "Choose your own password first. Then you can link a device.",
+  "settings.link_device.other_account": "Another account is signed in now. Load this page again.",
   "settings.import.title": "Import Existing Library",
   "settings.import.subtitle": "Scan your music folder for unindexed albums and tracks.",
   "settings.import.unindexed_albums": {

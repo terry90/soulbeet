@@ -42,6 +42,8 @@ pub enum PairingFailure {
     TooMany { seconds: u32 },
     /// The account still has the password it was given.
     ChoosePassword,
+    /// The page names another account than the one signed in now.
+    OtherAccount,
     SignedOut,
     Unreachable,
     /// The server does not know this code.
@@ -52,20 +54,17 @@ pub enum PairingFailure {
 impl PairingFailure {
     /// The meaning of an answer with this status and its `details`.
     pub fn from_status(status: u16, details: Option<&Value>) -> Self {
-        match status {
-            401 => Self::SignedOut,
-            403 => Self::ChoosePassword,
-            404 | 409 => Self::Gone,
-            429 => {
-                let refusal = details.and_then(|it| serde_json::from_value(it.clone()).ok());
-                match refusal {
-                    Some(PairingRefusal::Wait { seconds }) => Self::TooMany { seconds },
-                    None => Self::TooMany {
-                        seconds: USUAL_WAIT_SECS,
-                    },
-                }
-            }
-            _ => Self::Other,
+        let refusal = details.and_then(|it| serde_json::from_value(it.clone()).ok());
+        match (refusal, status) {
+            (Some(PairingRefusal::Wait { seconds }), _) => Self::TooMany { seconds },
+            (Some(PairingRefusal::OtherAccount), _) => Self::OtherAccount,
+            (None, 401) => Self::SignedOut,
+            (None, 403) => Self::ChoosePassword,
+            (None, 404 | 409) => Self::Gone,
+            (None, 429) => Self::TooMany {
+                seconds: USUAL_WAIT_SECS,
+            },
+            (None, _) => Self::Other,
         }
     }
 
@@ -122,7 +121,7 @@ fn answer<T: 'static>(
 
 impl PairingRequests for WebPairing {
     fn create(&self) -> PairingAnswer<CreatePairingResponse> {
-        answer(self.0, create_pairing_code())
+        answer(self.0, create_pairing_code(self.0.peek_user_id()))
     }
 
     fn status(&self, id: String) -> PairingAnswer<PairingStatusResponse> {
@@ -823,7 +822,9 @@ mod tests {
     #[test]
     fn a_failure_is_told_by_its_status_and_never_in_the_words_of_the_server() {
         let wait = serde_json::json!({"reason": "wait", "seconds": 42});
+        let other = serde_json::json!({"reason": "other_account"});
         for (status, details, failure) in [
+            (403, Some(&other), PairingFailure::OtherAccount),
             (401, None, PairingFailure::SignedOut),
             (403, None, PairingFailure::ChoosePassword),
             (404, None, PairingFailure::Gone),

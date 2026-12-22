@@ -94,6 +94,38 @@ test('a code signs one device in and the dialog says which', async ({ page, play
   await expect(page.getByRole('button', { name: 'Link a Device', exact: true })).toBeFocused();
 });
 
+test('a page of one listener makes no code for another who signed in meanwhile', async ({ context, page }) => {
+  await expect(page.getByText(`sign in as ${user.username} on a phone`)).toBeVisible();
+  const other = uniqueUser('other');
+  await registerUser(context.request, other);
+  await loginViaApi(context, other);
+
+  const answered = page.waitForResponse(createPath);
+  await page.getByRole('button', { name: 'Link a Device', exact: true }).click();
+  await expect(page.getByText(`sign in as ${user.username} on a phone`)).toBeAttached();
+  expect((await answered).status()).toBe(403);
+  await expect(title(page, "Couldn't create a code")).toBeVisible();
+  await expect(seen(page, 'Another account is signed in now. Load this page again.')).toBeVisible();
+  await expectNoCode(page);
+
+  await page.reload();
+  const code = await openCode(page);
+  await expect(seen(page, other.username)).toBeVisible();
+  const linked = await redeem(context.request, code, 'Hallway tablet');
+  expect((await linked.json()).username).toBe(other.username);
+});
+
+test('an app that names no account gets a code, one that names another does not', async ({ page }) => {
+  const create = (data?: unknown) => page.request.post('/api/auth/pairing/create', { data });
+  const id = (await (await page.request.get('/api/auth/me')).json()).user_id;
+  for (const known of [undefined, {}, { expected_user_id: null }, { expected_user_id: id }]) {
+    expect((await create(known)).status(), JSON.stringify(known)).toBe(200);
+  }
+  const refused = await create({ expected_user_id: 'somebody-else' });
+  expect(refused.status()).toBe(403);
+  expect(JSON.stringify(await refused.json())).toContain('"reason":"other_account"');
+});
+
 test('a code is gone when its time is over and a new one takes its place', async ({ page }) => {
   const revoked = revokedIn(page);
   const first = await openCode(page);
