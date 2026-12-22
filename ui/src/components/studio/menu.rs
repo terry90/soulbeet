@@ -244,7 +244,7 @@ pub fn StudioMenuItem(
             r#type: "button",
             role: "menuitem",
             disabled,
-            class: "group/item w-full flex items-start gap-[12px] px-[10px] py-[12px] group-data-[form=sheet]/menu:py-[14px] rounded-[8px] text-left text-[14px] leading-[20px] font-medium {text_tone} hover:bg-beet-surface-highest focus-visible:bg-beet-surface-highest focus-visible:ring-inset transition-colors cursor-pointer disabled:cursor-not-allowed disabled:hover:bg-transparent",
+            class: "group/item w-full flex items-start gap-[12px] px-[10px] py-[12px] group-data-[form=sheet]/menu:py-[14px] rounded-[8px] text-left text-[14px] leading-[20px] font-medium {text_tone} hover:bg-beet-surface-highest focus-visible:bg-beet-surface-highest focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-beet-leaf-solid focus-visible:-outline-offset-2 transition-colors cursor-pointer disabled:cursor-not-allowed disabled:hover:bg-transparent",
             onclick: move |_| {
                 close.call(());
                 on_pick.call(());

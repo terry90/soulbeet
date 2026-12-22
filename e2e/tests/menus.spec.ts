@@ -192,6 +192,8 @@ test('a menu without room above or below becomes a sheet and goes back', async (
       await expect(last).toBeFocused();
       const row = (await last.boundingBox())!;
       expect(row.height).toBe(48);
+      // The list cuts off whatever lies outside its entries, so the ring lies inside them.
+      expect(await last.evaluate((entry) => getComputedStyle(entry).boxShadow)).toMatch(/ 0px 0px 0px 2px inset/);
       // The line under the title is inset like the one above the last entry.
       const lines = await page.locator('[data-menu-surface] [role="separator"], [data-menu-surface] [id$="-title"]')
         .evaluateAll((all) => all.map((line) => [line.getBoundingClientRect().left, line.getBoundingClientRect().right]));
