@@ -4473,6 +4473,11 @@
     "context": "Empty share history: All",
     "android": "app"
   },
+  "android_share_empty_all_hint": {
+    "slot": "android_empty_state",
+    "context": "Line under the title of the empty share history: All",
+    "android": "app"
+  },
   "android_share_empty_received": {
     "slot": "android_empty_state",
     "max_chars": 44,
