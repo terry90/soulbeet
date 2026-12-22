@@ -1729,8 +1729,9 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
 
     rsx! {
         div {
-            class: "space-y-6 [--page-end:1.5rem] [--page-side:1rem] sm:[--page-side:1.5rem] lg:[--page-side:2rem]",
-            class: if has_bar { "min-h-[calc(100%+4rem)] -mb-16 flex flex-col" },
+            class: "[--page-end:1.5rem] [--page-side:1rem] sm:[--page-side:1.5rem] lg:[--page-side:2rem]",
+            // A gap, because a message or a window over the page must not lift the bar.
+            class: if has_bar { "min-h-[calc(100%+4rem)] -mb-16 flex flex-col gap-6" } else { "space-y-6" },
 
             if sources.is_open() {
                 DownloadOptions {

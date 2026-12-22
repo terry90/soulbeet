@@ -318,6 +318,8 @@ test('a song whose answer was lost is asked for and not sent again', async ({ co
 });
 
 test('the message of a direct search stands above the player', async ({ context, page }) => {
+  // Taller than the page, which then has room below its sources.
+  await page.setViewportSize({ width: 1280, height: 1400 });
   await freshSession(context, page, 'options-direct');
   await answerQueue(page, new Map());
   await openSoulseekSearch(page);
@@ -327,9 +329,11 @@ test('the message of a direct search stands above the player', async ({ context,
   await field.press('Enter');
   const best = sourceCards(page, 'Soulseek').first();
   await expect(best).toBeVisible({ timeout: 60_000 });
+  const bar = await barOf(page).boundingBox();
   await downloadSource(page, best);
   await expect(page.getByTestId('download-notice')).toBeVisible();
   await expectMessageAbove(page, barOf(page));
+  expect(await barOf(page).boundingBox()).toEqual(bar);
   await page.getByRole('button', { name: /^Direct search/ }).click();
   await expectMessageAbove(page, playerOf(page));
 });
