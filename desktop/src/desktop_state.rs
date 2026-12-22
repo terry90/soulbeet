@@ -69,12 +69,14 @@ use crate::views::ActivityTab;
 mod collections;
 mod history;
 pub(crate) mod lyrics;
+mod playlist_imports;
 mod recovery;
 mod silent_sync;
 
 pub use collections::{Collections, OfflineCopy, PlaylistAddition};
 use collections::OfflineWork;
 use history::ScrobbleTracker;
+pub use playlist_imports::use_import_service;
 
 /// Authentication scheme persisted for Soulbeet server calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

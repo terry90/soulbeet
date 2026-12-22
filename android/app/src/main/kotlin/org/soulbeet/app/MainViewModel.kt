@@ -103,6 +103,8 @@ import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.normalizeMixSlug
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
+import org.soulbeet.app.ui.screens.PlaylistImportActions
+import org.soulbeet.app.ui.screens.notice
 import org.soulbeet.core.FfiAcquireAndPlayEvent
 import org.soulbeet.core.FfiAcquireAndPlayStage
 import org.soulbeet.core.FfiAcquireChoiceCandidate
@@ -4901,15 +4903,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun importSharedCollection(playlistName: String, collection: ResolvedShareUrlUi.Collection) {
+    /** What a listener can do in the playlist import of the share sheet. */
+    val playlistImport = PlaylistImportActions(
+        editLink = shareCaptureController::editLink,
+        changeLink = shareCaptureController::changeLink,
+        readLink = ::retryShareCapture,
+        rename = { name -> shareCaptureController.updateReview { it.rename(name) } },
+        toggle = { index -> shareCaptureController.updateReview { it.toggle(index) } },
+        toggleAll = { shareCaptureController.updateReview { it.toggleAll() } },
+        import = ::importReviewedPlaylist,
+        checkAgain = {
+            viewModelScope.launch { shareCaptureController.checkReviewAgain(_uiState.value.config) }
+        },
+        openRefused = { shareCaptureController.updateReview { it.openRefused() } },
+        backToResult = { shareCaptureController.updateReview { it.backToResult() } },
+        retry = { viewModelScope.launch { shareCaptureController.retryRefusedSongs(_uiState.value.config) } },
+        viewActivity = {
+            shareCaptureController.dismiss()
+            setShowTransfersSheet(true)
+        },
+    )
+
+    fun openPlaylistImport() = shareCaptureController.openImport()
+
+    private fun importReviewedPlaylist() {
+        val session = sessionGen.get()
         viewModelScope.launch {
-            shareCaptureController.importCollection(_uiState.value.config, playlistName, collection)
-                .onSuccess { res ->
-                    showNotice(
-                        "Imported \"${res.playlistName}\" (${res.alreadyInLibrary} ready, ${res.queuedForDownload} queued)",
-                    )
-                    triggerManualSync(forceFull = false)
-                }
+            val end = shareCaptureController.importSongs(_uiState.value.config) ?: return@launch
+            if (sessionGen.get() != session) return@launch
+            if (end.answer.isSuccess) triggerManualSync(forceFull = false)
+            if (end.unseen) {
+                val resources = LocalizedContext.wrapSaved(appContext).resources
+                showNotice(end.notice(resources), isError = end.answer.isFailure)
+            }
         }
     }
 

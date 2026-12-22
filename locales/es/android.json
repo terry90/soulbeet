@@ -219,10 +219,6 @@
     "one": "{count} restante",
     "other": "{count} restantes"
   },
-  "android_plural_more_tracks": {
-    "one": "+ {count} canción más",
-    "other": "+ {count} canciones más"
-  },
   "android_plural_share_with_users": {
     "one": "Compartir con {count} usuario",
     "other": "Compartir con {count} usuarios"
@@ -764,12 +760,6 @@
   "android_share_looking_up": "Buscando enlace compartido...",
   "android_share_starting_playback": "Iniciando reproducción...",
   "android_share_add_to_library": "Añadir a biblioteca",
-  "android_share_kind_album": "Álbum",
-  "android_share_kind_playlist": "Playlist",
-  "android_share_collection_stats": "{tracks} · {owned} en biblioteca · {to_add} por añadir",
-  "android_share_importing": "Importando...",
-  "android_share_import_playlist": "Importar como Playlist",
-  "android_share_unsupported_link": "Este enlace parece privado o no compatible. Prueba con una canción, álbum o playlist pública de Spotify, YouTube Music, Deezer o ListenBrainz.",
   "android_share_search_in_soulbeet": "Buscar en Soulbeet",
   "android_share_loading_recipients": "Cargando miembros del hogar...",
   "android_share_cannot_album": "No se puede compartir este álbum",

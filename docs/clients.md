@@ -93,8 +93,18 @@ The web player uses the connection details returned by `/api/client/bootstrap` t
 - **Unified Transfers drawer & Activity hub:** Track live downloads, 1-tap Acquire & Play stages, library imports, archival FLAC upgrades, and history in one place.
 - **Inline star rating & fast curation:** Rate tracks inline or with `1` to `5`, favorite with `S`, triage pending Discovery tracks with `P` (Keep) and `X` (Drop with 5-second undo), and inspect or retag tracks in place from **Library > Library Care**.
 - **Discover Studio:** Switch between **For You**, **Play a Mood**, **Living Mixes**, and **Your Sound**, or open any track's **Sound Profile & Similar** (`Sounds Like This` / `Drift From Here`). See [Discovery](discovery.md).
-- **Web PWA Share Target:** When installed as a PWA (`manifest.webmanifest`), Soulbeet registers `/share-capture` as an OS share target so links shared from Spotify, YouTube Music, Deezer, or ListenBrainz open straight into Soulbeet for instant playback or library acquisition.
+- **Web PWA Share Target:** When installed as a PWA (`manifest.webmanifest`), Soulbeet registers `/share-capture` as an OS share target so links shared from Spotify, YouTube Music, Deezer, or ListenBrainz open straight into Soulbeet for instant playback or library acquisition. A playlist or album opens in the [review](#reviewing-a-playlist-before-importing-it). If you are signed out, the link is still there after you sign in.
 - **Shared music** appears in the Notifications drawer. Choose **Allow alerts** under **Settings > General** to enable [browser notifications](configuration.md#browser-notifications-web-push). Opening a notification or `/shared/:batch_id` lets you preview, play or queue the music. Opening the notification leaves playback alone.
+
+### Reviewing a playlist before importing it
+
+**Import Playlist** stands beside **New Playlist** in Library on the web, desktop and Android. Paste a link and press **Preview**.
+
+- Every song starts selected. Each row says what importing does: **In library**, **Download**, or **Check match** when your library only has a similar recording. A song Soulbeet could not look up says **Not checked** and is looked up again during the import.
+- If something is in the way, such as a missing name, a name you already use or a server you cannot reach, the line above the button says so. Your selection stays.
+- Each import runs once, even if you press the button twice or the connection drops. If no answer arrives, press **Check again**.
+- You can close the window while an import runs. It goes on, and a notice tells you how it ended.
+- When some songs could not start, press **Review song** to see why and try them again. They go to their original place in the playlist. Do this before you close the result: afterwards **Activity > Imports** shows the import, but no longer offers these songs.
 
 ### Navidrome URL, built-in proxy, and CORS
 
@@ -296,7 +306,7 @@ On first play, Navidrome can send audio before it knows the byte length. Android
 
 - To **pair a phone**, open **Settings > Account > Link a Device** in your browser. Scan the QR code during Android setup or enter the short code. The built-in CameraX and ZXing scanner works without Google Play Services.
 - **Native Browser SSO:** Tap **Sign in with Browser** to authenticate via Chrome Custom Tabs and return straight to `soulbeet://auth/callback` with a single-use PKCE handoff code. Requires zero extra redirect URIs in your OIDC provider (see [sso.md](sso.md#native-browser-sso-and-qr-device-pairing)).
-- **OS Share-Sheet capture (`ACTION_SEND`):** Share any track, album, or playlist link from Spotify, YouTube Music, Deezer, or ListenBrainz directly to Soulbeet from Android's system share sheet. Owned tracks play or queue immediately; missing music can be added to your library in one tap.
+- **OS Share-Sheet capture (`ACTION_SEND`):** Share any track, album, or playlist link from Spotify, YouTube Music, Deezer, or ListenBrainz directly to Soulbeet from Android's system share sheet. Owned tracks play or queue immediately; missing music can be added to your library in one tap. A playlist or album opens in the same [review](#reviewing-a-playlist-before-importing-it) as **Import Playlist** in Library.
 - **Shared music alerts** are on by default for new installs. Android may ask for notification permission after sign-in. Change alerts in **Settings > General** on this phone. Turning them off still lets you receive songs. The app checks your own server over a live connection and through a periodic background check without Firebase Cloud Messaging. Tap an alert to open the shared music without interrupting playback. Once a shared song is ready, tap **Add to Playlist** to choose one of your playlists or create a new one. For a shared album, open the menu next to the song you want.
 
 ### Mobile listening ergonomics & Discover studio

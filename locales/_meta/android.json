@@ -1019,12 +1019,6 @@
     "context": "Endless refill threshold remaining count",
     "android": "app"
   },
-  "android_plural_more_tracks": {
-    "slot": "android_subtitle",
-    "max_chars": 32,
-    "context": "Overflow track count in collection preview",
-    "android": "app"
-  },
   "android_plural_share_with_users": {
     "slot": "android_button",
     "max_chars": 44,
@@ -4190,42 +4184,6 @@
     "slot": "android_button",
     "max_chars": 24,
     "context": "Add shared track to library button",
-    "android": "app"
-  },
-  "android_share_kind_album": {
-    "slot": "android_badge",
-    "max_chars": 12,
-    "context": "Collection kind pill: Album",
-    "android": "app"
-  },
-  "android_share_kind_playlist": {
-    "slot": "android_badge",
-    "max_chars": 14,
-    "context": "Collection kind pill: Playlist",
-    "android": "app"
-  },
-  "android_share_collection_stats": {
-    "slot": "android_subtitle",
-    "max_chars": 72,
-    "context": "Shared collection track breakdown",
-    "android": "app"
-  },
-  "android_share_importing": {
-    "slot": "android_status",
-    "max_chars": 20,
-    "context": "Importing shared playlist state",
-    "android": "app"
-  },
-  "android_share_import_playlist": {
-    "slot": "android_button",
-    "max_chars": 28,
-    "context": "Import shared collection as playlist CTA",
-    "android": "app"
-  },
-  "android_share_unsupported_link": {
-    "slot": "android_empty_state",
-    "max_chars": 184,
-    "context": "Fallback error when external link cannot be resolved",
     "android": "app"
   },
   "android_share_search_in_soulbeet": {

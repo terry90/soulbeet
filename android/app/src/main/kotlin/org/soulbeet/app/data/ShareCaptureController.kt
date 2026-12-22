@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.UUID
 
 data class ShareCaptureUiState(
     val isOpen: Boolean = false,
@@ -15,10 +16,28 @@ data class ShareCaptureUiState(
     val isSubmittingAction: Boolean = false,
     val actionStatusMessage: String? = null,
     val pendingSharedTextWhileSignedOut: String? = null,
+    /** Opened from Library: a link is pasted instead of shared. */
+    val isImport: Boolean = false,
+    val isEditingLink: Boolean = false,
+    /** Why the link could not be read. */
+    val linkFailure: ImportFailure? = null,
+    val review: PlaylistReviewUi? = null,
 ) {
     val fallbackSearchQuery: String
         get() = ShareCaptureController.extractFallbackSearchQuery(rawText)
+
+    /** The link leads to several songs, as far as it tells. */
+    val readsPlaylist: Boolean
+        get() = isImport || ShareCaptureController.looksLikeCollection(rawText)
 }
+
+/** How an import ended. */
+data class PlaylistImportEnd(
+    val playlistName: String,
+    val answer: Result<CommitPlaylistImportResult>,
+    /** The sheet was closed or shows something else, so only a notice can still tell. */
+    val unseen: Boolean,
+)
 
 /**
  * Controller for Android OS Share-Sheet capture ("Send to Soulbeet").
@@ -36,6 +55,7 @@ class ShareCaptureController(
     suspend fun handleIncomingSharedText(
         rawText: String,
         config: PersistedAppConfig,
+        isImport: Boolean = false,
     ) {
         val trimmed = rawText.trim()
         if (trimmed.isEmpty()) return
@@ -51,51 +71,63 @@ class ShareCaptureController(
             _state.value = ShareCaptureUiState(
                 isOpen = true,
                 rawText = trimmed,
-                isResolving = false,
-                errorMessage = "Connect to your server to look up shared links.",
                 isOfflineError = true,
+                isImport = isImport,
             )
             return
         }
 
-        _state.value = ShareCaptureUiState(
+        val reading = ShareCaptureUiState(
             isOpen = true,
             rawText = trimmed,
             isResolving = true,
+            isImport = isImport,
         )
+        _state.value = reading
 
         val result = apiClient.resolveShareUrl(config, trimmed)
-        result.fold(
-            onSuccess = { resolved ->
-                _state.update {
-                    if (!it.isOpen || it.rawText != trimmed) {
-                        it
-                    } else {
-                        it.copy(
-                            isResolving = false,
-                            resolved = resolved,
-                            errorMessage = null,
-                            isOfflineError = false,
-                        )
-                    }
-                }
-            },
-            onFailure = { err ->
-                _state.update {
-                    if (!it.isOpen || it.rawText != trimmed) {
-                        it
-                    } else {
-                        it.copy(
-                            isResolving = false,
-                            resolved = null,
-                            errorMessage = err.localizedMessage
-                                ?: "This link looks private or unsupported. Try sharing a public track, album, or playlist from Spotify, YouTube Music, Deezer, or ListenBrainz.",
-                            isOfflineError = false,
-                        )
-                    }
-                }
-            },
-        )
+        // A link opened meanwhile, or the same one opened again, has its own answer.
+        if (_state.value !== reading) return
+        val failure = result.exceptionOrNull()
+        val resolved = result.getOrNull()
+        if (resolved is ResolvedShareUrlUi.Collection) {
+            val review = PlaylistReviewUi(resolved)
+            _state.value = reading.copy(isResolving = false, resolved = resolved, review = review)
+            val folder = apiClient.hasLibraryFolder(config).getOrNull() ?: return
+            updateReview { if (it.collection === resolved) it.copy(hasFolder = folder) else it }
+        } else {
+            _state.value = reading.copy(
+                isResolving = false,
+                resolved = resolved,
+                linkFailure = failure?.let(ImportFailure::of),
+                // A pasted link stays in its field, with the reason under it.
+                isEditingLink = isImport && failure != null,
+            )
+        }
+    }
+
+    /** Asks for a link to import from. */
+    fun openImport() {
+        _state.update {
+            ShareCaptureUiState(
+                isOpen = true,
+                isImport = true,
+                isEditingLink = true,
+                pendingSharedTextWhileSignedOut = it.pendingSharedTextWhileSignedOut,
+            )
+        }
+    }
+
+    fun editLink() = _state.update {
+        if (it.review?.locked == true) {
+            it
+        } else {
+            ShareCaptureUiState(isOpen = true, rawText = it.rawText, isImport = it.isImport, isEditingLink = true)
+        }
+    }
+
+    fun changeLink(text: String) = _state.update {
+        if (it.isEditingLink) it.copy(rawText = text, linkFailure = null) else it
     }
 
     suspend fun consumePendingAfterSignIn(config: PersistedAppConfig) {
@@ -105,9 +137,9 @@ class ShareCaptureController(
     }
 
     suspend fun retryResolve(config: PersistedAppConfig) {
-        val raw = _state.value.rawText
-        if (raw.isNotBlank()) {
-            handleIncomingSharedText(raw, config)
+        val asked = _state.value
+        if (asked.rawText.isNotBlank()) {
+            handleIncomingSharedText(asked.rawText, config, asked.isImport)
         }
     }
 
@@ -147,34 +179,51 @@ class ShareCaptureController(
         }
     }
 
-    suspend fun importCollection(
-        config: PersistedAppConfig,
-        playlistName: String,
-        collection: ResolvedShareUrlUi.Collection,
-    ): Result<CommitPlaylistImportResult> {
-        val cleanName = playlistName.trim().ifBlank { collection.title.ifBlank { "Shared Playlist" } }
-        _state.update { it.copy(isSubmittingAction = true, actionStatusMessage = "Importing playlist...") }
-        val result = apiClient.commitPlaylistImport(
-            config = config,
-            playlistName = cleanName,
-            tracks = collection.tracks,
-        )
-        return result.fold(
-            onSuccess = { commit ->
-                _state.value = ShareCaptureUiState(isOpen = false)
-                Result.success(commit)
-            },
-            onFailure = { err ->
-                _state.update {
-                    it.copy(
-                        isSubmittingAction = false,
-                        actionStatusMessage = null,
-                        errorMessage = err.localizedMessage ?: "Could not import playlist.",
-                    )
-                }
-                Result.failure(err)
-            },
-        )
+    fun updateReview(change: (PlaylistReviewUi) -> PlaylistReviewUi) = _state.update { state ->
+        state.review?.let { state.copy(review = change(it)) } ?: state
+    }
+
+    /** Starts the reviewed import, or repeats it when its answer never came. Null when it cannot start. */
+    suspend fun importSongs(config: PersistedAppConfig): PlaylistImportEnd? {
+        val asked = _state.value
+        val importing = asked.review?.importing(UUID.randomUUID().toString()) ?: return null
+        val request = importing.sent ?: return null
+        if (!_state.compareAndSet(asked, asked.copy(review = importing))) return null
+        val answer = apiClient.commitPlaylistImport(config, request)
+        val seen = _state.value.review?.sent === request
+        updateReview { if (it.sent === request) it.answered(answer) else it }
+        return PlaylistImportEnd(request.name, answer, unseen = !seen)
+    }
+
+    /** Looks at the library and the folder again and keeps the name and the picks. */
+    suspend fun checkReviewAgain(config: PersistedAppConfig) {
+        val asked = _state.value.review ?: return
+        if (asked.checking || asked.locked) return
+        val readsLibrary = asked.blocker == ImportBlocker.LIBRARY_UNCHECKED
+        val link = asked.collection
+        updateReview { it.copy(checking = true) }
+        val folder = apiClient.hasLibraryFolder(config).getOrNull()
+        val again = if (readsLibrary) {
+            apiClient.resolveShareUrl(config, link.sourceUrl).getOrNull() as? ResolvedShareUrlUi.Collection
+        } else {
+            null
+        }
+        updateReview { now ->
+            if (now.collection !== link) return@updateReview now
+            val checked = now.copy(checking = false, hasFolder = folder ?: now.hasFolder)
+            if (again == null) checked else checked.readAgain(again).copy(trouble = null)
+        }
+    }
+
+    suspend fun retryRefusedSongs(config: PersistedAppConfig) {
+        val asked = _state.value
+        val review = asked.review?.takeIf { it.stage == ReviewStage.REFUSED } ?: return
+        val songs = review.retrying.ifEmpty { return }
+        val batchId = review.result?.batchId ?: return
+        val retrying = review.copy(stage = ReviewStage.RETRYING, trouble = null)
+        if (!_state.compareAndSet(asked, asked.copy(review = retrying))) return
+        val answer = apiClient.retryRefusedImports(config, batchId, songs)
+        updateReview { if (it.sent === review.sent) it.retried(answer) else it }
     }
 
     fun dismiss() {
@@ -197,6 +246,12 @@ class ShareCaptureController(
                 .trim()
             return cleaned.take(120)
         }
+
+        private val COLLECTION_MARKS =
+            listOf("/playlist", "/album", "/release", ":playlist:", ":album:", "list=")
+
+        fun looksLikeCollection(rawText: String): Boolean =
+            COLLECTION_MARKS.any { rawText.contains(it, ignoreCase = true) }
 
         fun friendlyPlatformLabel(platform: String): String = when (platform.trim().lowercase()) {
             "spotify" -> "Spotify"

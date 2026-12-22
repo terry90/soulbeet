@@ -277,7 +277,7 @@ fun SoulbeetApp(
                 onPlayTrackNow = viewModel::playSharedTrackNow,
                 onAddOwnedTrackToQueue = viewModel::addOwnedSharedTrackToQueue,
                 onAddTrackToLibrary = viewModel::addSharedTrackToLibrary,
-                onImportCollection = viewModel::importSharedCollection,
+                playlistImport = viewModel.playlistImport,
             )
         }
     }
@@ -610,6 +610,7 @@ private fun MainStudioShell(
                     onGoToTrackAlbum = viewModel::openAlbumForTrack,
                     onGoToTrackArtist = viewModel::openArtistForTrack,
                     onCreatePlaylist = { name, comment -> viewModel.createPlaylist(name, comment) },
+                    onImportPlaylist = viewModel::openPlaylistImport,
                     onKeepDiscovery = { disc ->
                         val songId = disc.songId ?: return@LibraryScreen
                         viewModel.keepDiscoveryTrack(songId, disc.id, disc.title)

@@ -331,6 +331,8 @@ data class SharePreviewTrackUi(
     val matchStatus: String = "missing",
     val matchedSongId: String? = null,
     val matchedLabel: String? = null,
+    /** The library did not answer for this song. */
+    val lookupFailed: Boolean = false,
 )
 
 sealed interface ResolvedShareUrlUi {
@@ -355,12 +357,7 @@ sealed interface ResolvedShareUrlUi {
         val truncatedNote: String? = null,
         val libraryChecked: Boolean = true,
         val tracks: List<SharePreviewTrackUi> = emptyList(),
-    ) : ResolvedShareUrlUi {
-        val inLibraryCount: Int
-            get() = tracks.count { it.matchStatus == "in_library" || it.matchStatus == "fuzzy" }
-        val toDownloadCount: Int
-            get() = tracks.count { it.matchStatus == "missing" }
-    }
+    ) : ResolvedShareUrlUi
 }
 
 data class CommitPlaylistImportResult(
@@ -371,6 +368,8 @@ data class CommitPlaylistImportResult(
     val queuedForDownload: Int,
     val alreadyRunning: Int,
     val refused: Int,
+    /** Empty when the server only counts. */
+    val outcomes: List<ImportOutcomeUi> = emptyList(),
 )
 
 /**
@@ -1391,80 +1390,119 @@ class SoulbeetApiClient(
     suspend fun resolveShareUrl(
         config: PersistedAppConfig,
         rawText: String,
-    ): Result<ResolvedShareUrlUi> = withContext(Dispatchers.IO) {
-        runCatching {
-            val base = normalizeBaseUrl(config.serverUrl)
-            val payload = JSONObject().put("raw_text", rawText).toString()
-            val request = Request.Builder()
-                .url("$base/api/share/resolve")
-                .post(payload.toRequestBody(jsonMediaType))
-                .applyAuth(config)
-                .header("Accept", "application/json")
-                .build()
-
-            httpClient.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val detail = extractErrorMessage(rawBody) ?: "HTTP ${response.code}"
-                    throw IOException(detail)
-                }
-                parseResolvedShareUrl(JSONObject(rawBody))
-            }
-        }
-    }
+    ): Result<ResolvedShareUrlUi> = askForImport(
+        config,
+        "/api/share/resolve",
+        JSONObject().put("raw_text", rawText),
+    ) { parseResolvedShareUrl(JSONObject(it)) }
 
     suspend fun commitPlaylistImport(
         config: PersistedAppConfig,
-        playlistName: String,
-        tracks: List<SharePreviewTrackUi>,
-    ): Result<CommitPlaylistImportResult> = withContext(Dispatchers.IO) {
-        runCatching {
-            val base = normalizeBaseUrl(config.serverUrl)
-            val targetObj = JSONObject()
-                .put("kind", "create")
-                .put("name", playlistName.trim())
-                .put("allow_duplicate_name", false)
-            val tracksArray = JSONArray()
-            for (t in tracks) {
-                val trackObj = JSONObject()
-                    .put("artist", t.artist)
-                    .put("title", t.title)
-                if (!t.album.isNullOrBlank()) trackObj.put("album", t.album)
-                if (t.durationSecs != null && t.durationSecs > 0L) trackObj.put("duration_s", t.durationSecs)
-                if (!t.recordingMbid.isNullOrBlank()) trackObj.put("recording_mbid", t.recordingMbid)
-                tracksArray.put(trackObj)
-            }
-            val innerReq = JSONObject()
-                .put("target", targetObj)
-                .put("tracks", tracksArray)
-            val payload = JSONObject().put("req", innerReq).toString()
+        request: PlaylistImportRequest,
+    ): Result<CommitPlaylistImportResult> {
+        val target = JSONObject()
+            .put("kind", "create")
+            .put("name", request.name)
+            .put("comment", request.comment)
+            .put("allow_duplicate_name", false)
+        val body = JSONObject()
+            .put("target", target)
+            .put("tracks", JSONArray(request.tracks.map(::importTrackJson)))
+            .put("request_id", request.id)
+        return askForImport(config, "/api/playlists/import/commit", JSONObject().put("req", body)) {
+            val obj = JSONObject(it)
+            CommitPlaylistImportResult(
+                batchId = obj.optNonNullString("batch_id"),
+                playlistId = obj.optNonNullString("playlist_id").orEmpty(),
+                playlistName = obj.optNonNullString("playlist_name").orEmpty().ifBlank { request.name },
+                alreadyInLibrary = obj.optInt("already_in_library", 0),
+                queuedForDownload = obj.optInt("queued_for_download", 0),
+                alreadyRunning = obj.optInt("already_running", 0),
+                refused = obj.optInt("refused", 0),
+                outcomes = parseImportOutcomes(obj.optJSONArray("outcomes")),
+            )
+        }
+    }
 
+    /** Asks again for refused songs of an import, each at the place it had in the playlist. */
+    suspend fun retryRefusedImports(
+        config: PersistedAppConfig,
+        batchId: String,
+        songs: List<RefusedSongUi>,
+    ): Result<List<ImportOutcomeUi>> {
+        val tracks = songs.map { importTrackJson(it.track).put("position", it.position) }
+        val body = JSONObject().put("batch_id", batchId).put("tracks", JSONArray(tracks))
+        return askForImport(config, "/api/playlists/import/retry-refused", JSONObject().put("req", body)) {
+            parseImportOutcomes(JSONArray(it))
+        }
+    }
+
+    /** Whether the account has a folder for new songs. */
+    suspend fun hasLibraryFolder(config: PersistedAppConfig): Result<Boolean> =
+        askForImport(config, "/api/folder", null) { it.trim() != "null" }
+
+    /** Every song of a long playlist is looked up before the server answers, so this waits longer. */
+    private suspend fun <T> askForImport(
+        config: PersistedAppConfig,
+        path: String,
+        body: JSONObject?,
+        read: (String) -> T,
+    ): Result<T> = withContext(Dispatchers.IO) {
+        runCatching {
             val request = Request.Builder()
-                .url("$base/api/playlists/import/commit")
-                .post(payload.toRequestBody(jsonMediaType))
+                .url(normalizeBaseUrl(config.serverUrl) + path)
+                .apply { if (body != null) post(body.toString().toRequestBody(jsonMediaType)) }
                 .applyAuth(config)
                 .header("Accept", "application/json")
                 .build()
-
-            httpClient.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
+            val patient = httpClient.newBuilder().readTimeout(180, TimeUnit.SECONDS).build()
+            patient.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    val detail = extractErrorMessage(rawBody) ?: "HTTP ${response.code}"
-                    throw IOException(detail)
+                    throw PlaylistImportException(ImportFailure.of(response.code, refusalCode(raw)))
                 }
-                val obj = JSONObject(rawBody)
-                CommitPlaylistImportResult(
-                    batchId = obj.optNonNullString("batch_id"),
-                    playlistId = obj.optNonNullString("playlist_id").orEmpty(),
-                    playlistName = obj.optNonNullString("playlist_name").orEmpty().ifBlank { playlistName },
-                    alreadyInLibrary = obj.optInt("already_in_library", 0),
-                    queuedForDownload = obj.optInt("queued_for_download", 0),
-                    alreadyRunning = obj.optInt("already_running", 0),
-                    refused = obj.optInt("refused", 0),
-                )
+                read(raw)
             }
         }
     }
+
+    private fun importTrackJson(track: SharePreviewTrackUi): JSONObject = JSONObject()
+        .put("artist", track.artist)
+        .put("title", track.title)
+        .apply {
+            if (!track.album.isNullOrBlank()) put("album", track.album)
+            if (track.durationSecs != null && track.durationSecs > 0L) put("duration_s", track.durationSecs)
+            if (!track.recordingMbid.isNullOrBlank()) put("recording_mbid", track.recordingMbid)
+        }
+
+    private fun parseImportOutcomes(array: JSONArray?): List<ImportOutcomeUi> =
+        (0 until (array?.length() ?: 0)).mapNotNull { array?.optJSONObject(it) }.map { outcome ->
+            ImportOutcomeUi(
+                position = outcome.optInt("position", -1),
+                status = when (outcome.optNonNullString("status")) {
+                    "in_library" -> ImportOutcomeStatus.IN_LIBRARY
+                    "queued" -> ImportOutcomeStatus.QUEUED
+                    "already_running" -> ImportOutcomeStatus.ALREADY_RUNNING
+                    "refused" -> ImportOutcomeStatus.REFUSED
+                    else -> ImportOutcomeStatus.UNKNOWN
+                },
+                reason = when (outcome.optNonNullString("reason")) {
+                    null -> null
+                    "download_limit" -> ImportRefusal.DOWNLOAD_LIMIT
+                    "library_check" -> ImportRefusal.LIBRARY_CHECK
+                    else -> ImportRefusal.OTHER
+                },
+                canRetry = outcome.optBoolean("can_retry", false),
+            )
+        }
+
+    /** The server's own reason for an error. A page of a proxy has none. */
+    private fun refusalCode(body: String): String? = runCatching {
+        JSONObject(body).optJSONObject("data")
+            ?.optJSONObject("ServerError")
+            ?.optJSONObject("details")
+            ?.optNonNullString("code")
+    }.getOrNull()
 
     internal fun parseNativeAuthExchangeResponse(
         normalizedServerBase: String,
@@ -1550,6 +1588,7 @@ class SoulbeetApiClient(
                                 matchStatus = item.optNonNullString("match_status") ?: "missing",
                                 matchedSongId = item.optNonNullString("matched_song_id"),
                                 matchedLabel = item.optNonNullString("matched_label"),
+                                lookupFailed = item.optBoolean("lookup_failed", false),
                             ),
                         )
                     }

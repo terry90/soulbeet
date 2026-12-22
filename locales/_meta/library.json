@@ -174,12 +174,8 @@
     ]
   },
   "playlists.url_placeholder": {
-    "protected_terms": [
-      "Spotify",
-      "YouTube Music",
-      "Deezer",
-      "ListenBrainz"
-    ]
+    "protected_terms": ["Spotify", "YouTube Music", "Deezer", "ListenBrainz"],
+    "android": "app"
   },
   "playlists.public_desc": {
     "protected_terms": [
@@ -195,6 +191,348 @@
     "protected_terms": [
       "Soulbeet"
     ]
+  },
+  "playlists.review_songs": {
+    "slot": "subtitle",
+    "max_chars": 24,
+    "context": "How many songs a link leads to, after the name of its service",
+    "android": "app"
+  },
+  "playlists.review_first_songs": {
+    "slot": "subtitle",
+    "max_chars": 40,
+    "context": "The service only gives the first songs of a long playlist, after the name of the service",
+    "android": "app"
+  },
+  "playlists.review_selected": {
+    "slot": "label",
+    "max_chars": 24,
+    "context": "How many songs are ticked above the list",
+    "android": "app"
+  },
+  "playlists.review_clear": {
+    "slot": "button",
+    "max_chars": 22,
+    "context": "Unticks every song",
+    "android": "app"
+  },
+  "playlists.review_select_all": {
+    "slot": "button",
+    "max_chars": 22,
+    "context": "Ticks every song",
+    "android": "app"
+  },
+  "playlists.review_state_library": {
+    "slot": "status",
+    "max_chars": 22,
+    "context": "The song is already in the library",
+    "android": "app"
+  },
+  "playlists.review_state_download": {
+    "slot": "status",
+    "max_chars": 22,
+    "context": "Importing downloads this song",
+    "android": "app"
+  },
+  "playlists.review_state_match": {
+    "slot": "status",
+    "max_chars": 22,
+    "context": "The library has a song that may be another version",
+    "android": "app"
+  },
+  "playlists.review_state_unchecked": {
+    "slot": "status",
+    "max_chars": 22,
+    "context": "The library did not answer for this song",
+    "android": "app"
+  },
+  "playlists.review_match_note": {
+    "slot": "note",
+    "max_chars": 140,
+    "context": "Under a song whose match is not certain",
+    "android": "app"
+  },
+  "playlists.review_total_library": {
+    "slot": "totals",
+    "max_chars": 32,
+    "context": "Part of the totals above Import",
+    "android": "app"
+  },
+  "playlists.review_total_download": {
+    "slot": "totals",
+    "max_chars": 32,
+    "context": "Part of the totals above Import",
+    "android": "app"
+  },
+  "playlists.review_total_possible": {
+    "slot": "totals",
+    "max_chars": 40,
+    "context": "Part of the totals above Import, these songs are also in the number to download",
+    "android": "app"
+  },
+  "playlists.review_total_unchecked": {
+    "slot": "totals",
+    "max_chars": 32,
+    "context": "Part of the totals above Import: the library did not answer for these songs",
+    "android": "app"
+  },
+  "playlists.review_import": {
+    "slot": "button",
+    "max_chars": 30,
+    "context": "Main button of a playlist import",
+    "android": "app"
+  },
+  "playlists.review_import_none": {
+    "slot": "button",
+    "max_chars": 30,
+    "context": "Main button of a playlist import while no song is ticked",
+    "android": "app"
+  },
+  "playlists.review_name_taken": {
+    "slot": "note",
+    "max_chars": 90,
+    "context": "Why the import cannot start",
+    "android": "app"
+  },
+  "playlists.review_offline": {
+    "slot": "note",
+    "max_chars": 90,
+    "context": "Why the import cannot start",
+    "android": "app"
+  },
+  "playlists.review_library_away": {
+    "slot": "note",
+    "max_chars": 90,
+    "context": "Why the import cannot start",
+    "android": "app"
+  },
+  "playlists.review_check_again": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Looks at the library or the library folder again",
+    "android": "app"
+  },
+  "playlists.review_no_answer": {
+    "slot": "note",
+    "max_chars": 120,
+    "context": "The connection was lost while importing",
+    "android": "app"
+  },
+  "playlists.review_failed": {
+    "slot": "note",
+    "max_chars": 90,
+    "context": "The server refused the import",
+    "android": "app"
+  },
+  "playlists.review_started": {
+    "slot": "title",
+    "max_chars": 64,
+    "context": "Result of a playlist import",
+    "android": "app"
+  },
+  "playlists.review_none_started": {
+    "slot": "title",
+    "max_chars": 48,
+    "context": "Result of a playlist import when every song was refused",
+    "android": "app"
+  },
+  "playlists.review_fact_library": {
+    "slot": "totals",
+    "max_chars": 36,
+    "context": "Part of the result of a playlist import",
+    "android": "app"
+  },
+  "playlists.review_fact_queued": {
+    "slot": "totals",
+    "max_chars": 24,
+    "context": "Part of the result of a playlist import",
+    "android": "app"
+  },
+  "playlists.review_fact_running": {
+    "slot": "totals",
+    "max_chars": 28,
+    "context": "Part of the result of a playlist import: another download already gets these songs",
+    "android": "app"
+  },
+  "playlists.review_refused": {
+    "slot": "title",
+    "max_chars": 48,
+    "context": "Songs an import could not take",
+    "android": "app"
+  },
+  "playlists.review_refused_hint": {
+    "slot": "note",
+    "max_chars": 70,
+    "context": "Above the button that opens the refused songs",
+    "android": "app"
+  },
+  "playlists.review_others_continue": {
+    "slot": "note",
+    "max_chars": 40,
+    "context": "The rest of an import is not affected by refused songs",
+    "android": "app"
+  },
+  "playlists.review_open_refused": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Opens the songs that could not start",
+    "android": "app"
+  },
+  "playlists.review_reason_limit": {
+    "slot": "note",
+    "max_chars": 100,
+    "context": "Why a song could not start",
+    "android": "app"
+  },
+  "playlists.review_reason_library": {
+    "slot": "note",
+    "max_chars": 80,
+    "context": "Why a song could not start",
+    "android": "app"
+  },
+  "playlists.review_reason_other": {
+    "slot": "note",
+    "max_chars": 80,
+    "context": "Why a song could not start",
+    "android": "app"
+  },
+  "playlists.review_retry": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Asks again for the ticked refused songs",
+    "android": "app"
+  },
+  "playlists.review_retry_none": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Asks again for refused songs, while none is ticked",
+    "android": "app"
+  },
+  "playlists.review_retrying": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "While refused songs are asked for again",
+    "android": "app"
+  },
+  "playlists.review_retry_note": {
+    "slot": "note",
+    "max_chars": 70,
+    "context": "Above the button that asks again for refused songs",
+    "android": "app"
+  },
+  "playlists.review_retry_gone": {
+    "slot": "note",
+    "max_chars": 100,
+    "context": "Refused songs can no longer be asked for again",
+    "android": "app"
+  },
+  "playlists.review_retry_failed": {
+    "slot": "note",
+    "max_chars": 70,
+    "context": "Asking again for refused songs failed",
+    "android": "app"
+  },
+  "playlists.review_link_unusable": {
+    "slot": "note",
+    "max_chars": 100,
+    "context": "A pasted or shared link leads to nothing",
+    "android": "app"
+  },
+  "playlists.review_link_away": {
+    "slot": "note",
+    "max_chars": 90,
+    "context": "The service behind a link is away",
+    "android": "app"
+  },
+  "playlists.review_toast_refused": {
+    "slot": "toast",
+    "max_chars": 110,
+    "context": "An import ended after its window was closed",
+    "android": "app"
+  },
+  "playlists.review_toast_failed": {
+    "slot": "toast",
+    "max_chars": 110,
+    "context": "An import failed after its window was closed",
+    "android": "app"
+  },
+  "playlists.review_toast_unknown": {
+    "slot": "toast",
+    "max_chars": 130,
+    "context": "The connection was lost during an import whose window was closed",
+    "android": "app"
+  },
+  "playlists.checking_library": {
+    "slot": "note",
+    "max_chars": 40,
+    "context": "While the songs of a link are looked up in the library",
+    "android": "app"
+  },
+  "playlists.enter_name": {
+    "slot": "note",
+    "max_chars": 60,
+    "context": "Why the import cannot start",
+    "android": "app"
+  },
+  "playlists.folder_missing_banner": {
+    "slot": "note",
+    "max_chars": 110,
+    "context": "Why the import cannot start",
+    "android": "app"
+  },
+  "playlists.import_title": {
+    "slot": "button",
+    "max_chars": 28,
+    "context": "Opens the window that imports a playlist from a link, and its title",
+    "android": "app"
+  },
+  "playlists.importing": {
+    "slot": "button",
+    "max_chars": 22,
+    "context": "On the import button while it works",
+    "android": "app"
+  },
+  "playlists.name_label": {
+    "slot": "label",
+    "max_chars": 28,
+    "context": "Above the field with the name of a new playlist",
+    "android": "app"
+  },
+  "playlists.name_placeholder": {
+    "slot": "placeholder",
+    "max_chars": 24,
+    "context": "In the empty field with the name of a new playlist",
+    "android": "app"
+  },
+  "playlists.preview_btn": {
+    "slot": "button",
+    "max_chars": 20,
+    "context": "Reads the pasted link and shows its songs",
+    "android": "app"
+  },
+  "playlists.public_only_hint": {
+    "slot": "note",
+    "max_chars": 170,
+    "context": "Under the field for a link to a playlist",
+    "android": "app"
+  },
+  "playlists.select_one_track": {
+    "slot": "note",
+    "max_chars": 60,
+    "context": "Why the import cannot start",
+    "android": "app"
+  },
+  "playlists.url_label": {
+    "slot": "label",
+    "max_chars": 28,
+    "context": "Above the field for a link to a playlist",
+    "android": "app"
+  },
+  "playlists.view_activity": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Opens the imports on the Activity page after a playlist import",
+    "android": "app"
   },
   "care.title": {
     "slot": "page_title",
@@ -1208,6 +1546,12 @@
     "context": "Brief confirmation after a queue or playlist action",
     "android": "app"
   },
+  "share.capture_edit_link": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Goes back to the field with the shared link",
+    "android": "app"
+  },
   "library.added_to_playlist_toast": {
     "slot": "status",
     "context": "Brief confirmation after a queue or playlist action",
@@ -1216,6 +1560,12 @@
   "library.created_playlist_toast": {
     "slot": "status",
     "context": "Brief confirmation after a queue or playlist action",
+    "android": "app"
+  },
+  "library.imported_playlist_toast": {
+    "slot": "toast",
+    "max_chars": 130,
+    "context": "An import ended after its window was closed",
     "android": "app"
   },
   "guard.hide_from_mixes": {
