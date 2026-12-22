@@ -1,4 +1,3 @@
-pub mod album;
 pub mod confirm_modal;
 pub mod dashboard;
 pub mod discovery;
@@ -32,7 +31,6 @@ pub mod undo_snackbar;
 pub mod vibe;
 pub mod whats_new;
 
-pub use album::{Album, AlbumHeader};
 pub use confirm_modal::*;
 pub use downloads::*;
 pub use error_display::*;
