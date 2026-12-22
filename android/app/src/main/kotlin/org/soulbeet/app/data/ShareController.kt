@@ -422,13 +422,15 @@ internal class ShareController(
 
         updateState { state ->
             val directionChanged = clearEntriesOnDirectionChange && state.shareHistory.direction != direction
+            // What went wrong stays on screen while the same list is tried again.
+            val lastError = state.shareHistory.error.takeUnless { openSheet || directionChanged }
             state.copy(
                 shareHistory = state.shareHistory.copy(
                     isOpen = if (openSheet) true else state.shareHistory.isOpen,
                     direction = direction,
                     entries = if (directionChanged) emptyList() else state.shareHistory.entries,
                     isLoading = immediateError == null,
-                    error = immediateError,
+                    error = immediateError ?: lastError,
                 ),
             )
         }

@@ -21,10 +21,11 @@ use shared::playlist_import::ImportJobSummary;
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
     dashboard::DeletionHistoryTab, friendly_error, import_refusal, transfer_refusal, use_player,
-    Chevron, ChoicesLoader, DetailsDialog, IconChevronRight, IconClock, IconDisc3, IconDownload,
-    IconLibrary, IconLoader, IconMusic, IconPause, IconPlay, IconRefreshCw, IconX, ImportHandler,
-    ImportTarget, InlineTransfers, JobDiagnosticsPanel, LibraryImportModal, ListHandlers, ListRow,
-    ListSection, MatchPicker, RowDetails, RowEnd, TransferAction, TransferList,
+    Chevron, ChoicesLoader, DetailsDialog, IconAlertTriangle, IconChevronRight, IconClock,
+    IconDisc3, IconDownload, IconLibrary, IconLoader, IconMusic, IconPause, IconPlay,
+    IconRefreshCw, IconShare2, IconX, ImportHandler, ImportTarget, InlineTransfers,
+    JobDiagnosticsPanel, LibraryImportModal, ListHandlers, ListMessage, ListRow, ListSection,
+    MatchPicker, RowDetails, RowEnd, TransferAction, TransferList,
 };
 
 use crate::auth::use_auth;
@@ -1119,12 +1120,12 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
         let switching_dir = *last_loaded_share_dir.peek() != Some(dir);
         if switching_dir {
             share_entries.set(Vec::new());
+            share_error.set(None);
             last_loaded_share_dir.set(Some(dir));
         }
         share_loading.set(true);
         share_loading_more.set(false);
         share_next_cursor.set(None);
-        share_error.set(None);
         spawn(async move {
             let res = auth
                 .call(api::get_share_history(
@@ -1140,6 +1141,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                 Ok(page) => {
                     share_entries.set(page.entries);
                     share_next_cursor.set(page.next_cursor);
+                    share_error.set(None);
                 }
                 Err(e) => share_error.set(Some(friendly_error(&e))),
             }
@@ -2146,23 +2148,39 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                 }
                             }
 
-                            if let Some(err) = share_error() {
-                                div {
-                                    role: "alert",
-                                    class: "rounded-[12px] bg-beet-crimson-surface border border-beet-crimson-text/30 p-4 text-[13px] leading-[1.4] text-beet-crimson-text break-words",
-                                    "{t.activity_err_load_shares(&err)}"
-                                }
-                            } else if share_loading() && share_entries.read().is_empty() {
-                                div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
-                                    IconLoader { size: 14 }
-                                    span { "{t.activity_loading_shares()}" }
-                                }
-                            } else if share_entries.read().is_empty() {
-                                div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 text-[13px] leading-[1.4] text-beet-text-secondary",
-                                    match share_direction() {
-                                        ShareDirection::All => t.activity_no_shares_all(),
-                                        ShareDirection::Incoming => t.activity_no_shares_received(),
-                                        ShareDirection::Outgoing => t.activity_no_shares_sent(),
+                            if share_error.read().is_some() || share_entries.read().is_empty() {
+                                {
+                                    let failure = share_error();
+                                    let failed = failure.is_some();
+                                    let (title, line) = if failed {
+                                        (t.activity_err_load_shares(), failure)
+                                    } else if share_loading() {
+                                        (t.activity_loading_shares(), None)
+                                    } else {
+                                        match share_direction() {
+                                            ShareDirection::All => (
+                                                t.activity_no_shares_all(),
+                                                Some(t.activity_no_shares_all_hint().to_string()),
+                                            ),
+                                            ShareDirection::Incoming => (t.activity_no_shares_received(), None),
+                                            ShareDirection::Outgoing => (t.activity_no_shares_sent(), None),
+                                        }
+                                    };
+                                    let icon = if failed {
+                                        rsx! { IconAlertTriangle { size: 28 } }
+                                    } else {
+                                        rsx! { IconShare2 { size: 28 } }
+                                    };
+                                    rsx! {
+                                        ListMessage {
+                                            icon,
+                                            title,
+                                            line,
+                                            action: failed.then(|| t.modal_retry().to_string()),
+                                            on_action: move |_| load_share_history.call(share_direction()),
+                                            busy: share_loading(),
+                                            failed,
+                                        }
                                     }
                                 }
                             } else {
