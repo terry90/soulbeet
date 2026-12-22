@@ -1,3 +1,5 @@
+mod pairing;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -669,12 +671,18 @@ impl TransfersClient {
     }
 
     async fn authorized_post(&self, url: &str) -> reqwest::RequestBuilder {
-        let mut req = self.http.post(url).header("Accept", "application/json");
-        if let Some(auth) = self.soulbeet_auth.read().await.as_ref() {
-            let (name, val) = auth.header_name_and_value();
-            req = req.header(name, val);
+        self.authorized(self.http.post(url)).await
+    }
+
+    async fn authorized(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        let req = req.header("Accept", "application/json");
+        match self.soulbeet_auth.read().await.as_ref() {
+            Some(auth) => {
+                let (name, val) = auth.header_name_and_value();
+                req.header(name, val)
+            }
+            None => req,
         }
-        req
     }
 
     async fn post_unit(&self, url: &str, body: &Value) -> CoreResult<()> {
@@ -1093,7 +1101,7 @@ fn extract_auth_cookie_from_headers(headers: &reqwest::header::HeaderMap) -> Opt
 }
 
 /// What a server function sent beside its error, from the body of the answer.
-fn error_details(body: &str) -> Option<Value> {
+pub fn error_details(body: &str) -> Option<Value> {
     let mut answer: Value = serde_json::from_str(body).ok()?;
     Some(answer.pointer_mut("/data/ServerError/details")?.take())
 }

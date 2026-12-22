@@ -2,6 +2,7 @@
 //! and personal settings.
 
 mod discovery;
+mod link_device;
 mod transfers;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,6 +18,7 @@ use ui::{
     IconPictureInPicture2, IconRefreshCw, IconShare2,
 };
 
+use self::link_device::LinkDeviceRow;
 use self::transfers::ServerTransfers;
 use crate::audio_mpv::ReplayGainMode;
 use crate::desktop_state::{use_desktop_studio, StorageSave};
@@ -583,6 +585,7 @@ pub(crate) fn settings_commands(
         }
         if server && page == SettingsTarget::Account {
             keywords.push(t.settings_desktop_password_title());
+            keywords.push(t.settings_link_device_title());
         }
         commands.push(PaletteCommand::setting(
             &format!("settings.{}", page.key()),
@@ -1694,6 +1697,7 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
                                         }
                                     }
                                 }
+                                LinkDeviceRow { offline: offline_only }
                             }
                         }
                         section { class: "flex items-center justify-between flex-wrap gap-4 py-1",
@@ -1774,13 +1778,17 @@ mod tests {
                 commands.iter().any(|c| c.id == "settings.history"),
                 supported
             );
-            assert_eq!(
-                commands.iter().any(|c| c
-                    .keywords
-                    .iter()
-                    .any(|k| k == t.settings_desktop_password_title())),
-                server
-            );
+            for label in [
+                t.settings_desktop_password_title(),
+                t.settings_link_device_title(),
+            ] {
+                assert_eq!(
+                    commands
+                        .iter()
+                        .any(|c| c.keywords.iter().any(|k| k == label)),
+                    server
+                );
+            }
             assert_eq!(
                 commands.iter().any(|c| c.id == "settings.discovery"),
                 server
