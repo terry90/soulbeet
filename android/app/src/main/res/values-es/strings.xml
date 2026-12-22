@@ -589,7 +589,7 @@
     <string name="android_settings_advanced_summary">Historial, volumen y cola</string>
     <string name="android_settings_allow_notifs">Permitir notificaciones</string>
     <string name="android_settings_auto_controls">Acceso directo de Android Auto</string>
-    <string name="android_settings_auto_controls_sub">Según tus ajustes, dar una estrella puede hacer pública tu valoración o borrar la canción.</string>
+    <string name="android_settings_auto_controls_sub">«1★ y saltar» puede borrar la canción si el borrado con una estrella está activado. En una selección nueva, este botón es «Descartar». No se puede deshacer en el coche, la notificación ni el widget.</string>
     <string name="android_settings_auto_download">Descargas automáticas</string>
     <string name="android_settings_auto_one_star">1★ y saltar</string>
     <string name="android_settings_auto_track_radio">Radio de canción</string>
@@ -873,7 +873,7 @@
     <string name="android_widget_sign_in_sub">Toca para vincular tu biblioteca</string>
     <string name="android_widget_sign_in_title">Inicia sesión en Soulbeet</string>
     <string name="android_widget_star">Favorito</string>
-    <string name="android_widget_starred">Favorito</string>
+    <string name="android_widget_starred">En favoritos</string>
     <string name="android_widget_tap_play_resume">Toca Reproducir para continuar</string>
     <string name="android_widget_your_library">Tu biblioteca</string>
     <string name="app_name">Soulbeet</string>
@@ -905,6 +905,8 @@
         <item quantity="one">Demasiados intentos. Inténtalo de nuevo en %1$d segundo.</item>
         <item quantity="other">Demasiados intentos. Inténtalo de nuevo en %1$d segundos.</item>
     </plurals>
+    <string name="discover_new_picks_heading">Nuevas selecciones</string>
+    <string name="discover_pick_of">%1$s de %2$d</string>
     <string name="discover_preview_pending">Esta canción aún se está añadiendo. Podrá sonar en un momento.</string>
     <string name="discover_saved_living_mix_toast">Mix dinámico «%1$s» guardado</string>
     <string name="downloads_adding_to_library">Añadiendo a la biblioteca</string>
@@ -1084,7 +1086,11 @@
         <item quantity="one">Se quitó %1$d canción</item>
         <item quantity="other">Se quitaron %1$d canciones</item>
     </plurals>
+    <string name="player_days_left_short">%1$d d rest.</string>
     <string name="player_disc_badge">DESC</string>
+    <string name="player_discovery_badge">Descubrimiento</string>
+    <string name="player_discovery_badge_urgent">Descubrimiento · %1$s</string>
+    <string name="player_drop">Descartar</string>
     <string name="player_earlier">Anteriores</string>
     <string name="player_endless_finding">Buscando próximas canciones...</string>
     <string name="player_endless_finding_short">Buscando canciones…</string>
@@ -1092,16 +1098,27 @@
     <string name="player_endless_paused_repeat">En pausa mientras Repetir está activo</string>
     <string name="player_endless_paused_short">En pausa por Repetir</string>
     <string name="player_endless_toggle_aria">Seguir al terminar la cola</string>
+    <string name="player_expires_today">Caduca hoy</string>
+    <string name="player_favorite_and_keep">Favorito y guardar</string>
+    <string name="player_favorite_failed">No se pudo cambiar el favorito «%1$s»: %2$s</string>
+    <string name="player_favorite_short">Favorito</string>
+    <string name="player_favorited">En favoritos</string>
+    <string name="player_keep">Guardar</string>
+    <string name="player_keep_failed">No se pudo guardar «%1$s»: %2$s</string>
+    <string name="player_kept">Guardado</string>
     <string name="player_lossless">Lossless</string>
     <string name="player_move_down">Bajar</string>
     <string name="player_move_song">Mover %1$s</string>
     <string name="player_move_up">Subir</string>
     <string name="player_on_device_badge">En %1$s</string>
+    <string name="player_playing_from">Reproduciendo desde</string>
     <string name="player_queue_empty_hint">Reproduce una canción para empezar una cola nueva.</string>
     <string name="player_queue_empty_remote_hint">Reproduce una canción, álbum o mix para escuchar en %1$s.</string>
     <string name="player_queue_empty_remote_title">La cola en %1$s está vacía</string>
     <string name="player_queue_empty_title">La cola está vacía</string>
+    <string name="player_radio">Radio</string>
     <string name="player_refresh_songs">Buscar otras canciones</string>
+    <string name="player_remove">Quitar</string>
     <string name="player_remove_from_queue">Quitar de la cola</string>
     <string name="player_remove_track_from_queue_aria">Quitar %1$s de la cola</string>
     <string name="player_removed_song">Se quitó %1$s</string>

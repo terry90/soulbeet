@@ -7,7 +7,7 @@
 #[cfg(feature = "web")]
 use dioxus::prelude::*;
 #[cfg(feature = "web")]
-use ui::{use_player, DrawerTab};
+use ui::{use_player, DrawerTab, SongDecision};
 
 #[cfg(feature = "web")]
 use crate::auth::use_auth;
@@ -98,6 +98,11 @@ pub fn use_studio_shortcuts() {
                     return;
                 }
 
+                // A key that is held down decides once.
+                if evt.repeat() && matches!(key.as_str(), "s" | "S" | "p" | "P" | "x" | "X") {
+                    return;
+                }
+
                 match key.as_str() {
                     "?" => {
                         evt.prevent_default();
@@ -174,28 +179,28 @@ pub fn use_studio_shortcuts() {
                     "s" | "S" => {
                         if let Some(track) = player.current_track() {
                             evt.prevent_default();
-                            let next_star = !track.starred;
-                            studio.star_track(auth, player, track, next_star);
+                            let decision = SongDecision::heart(&track);
+                            studio.decide(auth, player, track, decision);
                         }
                     }
                     "p" | "P" => {
                         if let Some(track) = player.current_track() {
                             if track.is_discovery {
                                 evt.prevent_default();
-                                studio.keep_track(auth, player, track);
+                                studio.decide(auth, player, track, SongDecision::Keep);
                             }
                         }
                     }
                     "x" | "X" => {
                         if let Some(track) = player.current_track() {
                             evt.prevent_default();
-                            studio.drop_track(auth, player, track);
+                            studio.decide(auth, player, track, SongDecision::Drop);
                         }
                     }
                     "r" | "R" => {
                         if let Some(track) = player.current_track() {
                             evt.prevent_default();
-                            studio.start_radio(auth, player, track);
+                            studio.decide(auth, player, track, SongDecision::Radio);
                         }
                     }
                     "1" | "2" | "3" | "4" | "5" => {

@@ -10,7 +10,8 @@ use shared::download::{AcquireAndPlayRequest, AcquireAndPlayStage, DownloadableG
 use shared::failure::Failure;
 use shared::navidrome::DiscoveryTrack;
 use ui::{
-    discovery_days_remaining, AcquireStageBadge, PendingDropQueue, PlayerState, PlayerTrack,
+    discovery_days_remaining, song_ids, AcquireStageBadge, PendingDropQueue, PlayerState,
+    PlayerTrack,
 };
 
 /// Counts Acquire & Play requests currently requiring user attention
@@ -153,19 +154,6 @@ pub struct SharedBatchModalRequest {
     pub recipient_user_id: Option<String>,
 }
 
-/// Builds all non-empty deduplicated triage guard keys for a track (`discovery_track_id` and `song_id`)
-/// so concurrent actions from different UI surfaces (triage card vs player bar) share the same guard.
-pub(super) fn triage_guard_keys(disc_id: Option<&str>, song_id: &str) -> Vec<String> {
-    let mut keys = Vec::new();
-    if let Some(did) = disc_id.filter(|s| !s.is_empty()) {
-        keys.push(did.to_string());
-    }
-    if !song_id.is_empty() && !keys.iter().any(|k| k == song_id) {
-        keys.push(song_id.to_string());
-    }
-    keys
-}
-
 /// Normalized lookup key for mapping `Acquire & Play` events back to search/catalog rows.
 /// Prefers the MusicBrainz recording MBID when present, then a catalog track ID (for providers
 /// like Deezer where `mbid` is `None`), and finally normalized `artist::title` so distinct
@@ -233,6 +221,11 @@ pub(crate) fn discovery_track_days_remaining(
     }
     let lifetime = lifetimes.get(&dt.profile).copied().unwrap_or(14);
     discovery_days_remaining(&dt.created_at, lifetime)
+}
+
+/// Both ids of a song that waits in Discovery.
+pub(super) fn pick_ids(pick: &DiscoveryTrack) -> Vec<String> {
+    song_ids(Some(&pick.id), pick.song_id.as_deref().unwrap_or_default())
 }
 
 /// Returns `true` when `track` is optimistically hidden by the 5s pending-drop queue

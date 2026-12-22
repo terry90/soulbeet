@@ -5,9 +5,11 @@
 pub mod collection_actions;
 pub mod command_palette;
 pub mod cover_image;
+pub mod discovery_decision;
 pub mod i18n;
 pub mod lyrics;
 pub mod menu;
+pub mod now_playing;
 pub mod playback_failure;
 pub mod player_bar;
 mod queue_move;
@@ -26,6 +28,7 @@ pub use command_palette::{
     PaletteCommand,
 };
 pub use cover_image::{ArtFallbackKind, CoverImage, PlaylistArtwork};
+pub use discovery_decision::{DecisionSize, DiscoveryDecision};
 pub use i18n::{
     discovery_days_remaining, format_candidate_reason, format_daily_mix_tags, format_decade_label,
     format_mix_subtitle, format_mix_title, format_mix_window_badge, format_rolling_profile_label,

@@ -5,7 +5,8 @@ use std::{any::Any, rc::Rc};
 use dioxus::core::{AttributeValue, ElementId, Mutation};
 use dioxus::html::{
     geometry::PixelsSize, Code, Location, PlatformEventData, SerializedFormData,
-    SerializedFormObject, SerializedKeyboardData, SerializedMouseData, SerializedResizeData,
+    SerializedFormObject, SerializedKeyboardData, SerializedMouseData, SerializedPointerData,
+    SerializedResizeData,
 };
 use dioxus::prelude::*;
 use futures::FutureExt;
@@ -51,11 +52,23 @@ pub(crate) fn click(dom: &mut VirtualDom, target: ElementId) {
 
 /// Presses Escape at `target` and runs what that starts.
 pub(crate) fn press_escape(dom: &mut VirtualDom, target: ElementId) {
+    key_down(dom, target, Key::Escape, Code::Escape, false);
+}
+
+/// Sends a key to `target` and tells whether the browser's own action is still on. A key that is
+/// held down repeats.
+pub(crate) fn key_down(
+    dom: &mut VirtualDom,
+    target: ElementId,
+    key: Key,
+    code: Code,
+    repeats: bool,
+) -> bool {
     let key = SerializedKeyboardData::new(
-        Key::Escape,
-        Code::Escape,
+        key,
+        code,
         Location::Standard,
-        false,
+        repeats,
         Modifiers::empty(),
         false,
     );
@@ -63,6 +76,25 @@ pub(crate) fn press_escape(dom: &mut VirtualDom, target: ElementId) {
         dom,
         "keydown",
         PlatformEventData::new(Box::new(key)),
+        target,
+    )
+}
+
+/// Puts a finger on `target` and runs what that starts.
+pub(crate) fn finger_down(dom: &mut VirtualDom, target: ElementId) {
+    let data: SerializedPointerData = serde_json::from_value(serde_json::json!({
+        "alt_key": false, "ctrl_key": false, "meta_key": false, "shift_key": false,
+        "button": 0, "buttons": 1, "client_x": 0.0, "client_y": 0.0, "offset_x": 0.0,
+        "offset_y": 0.0, "page_x": 0.0, "page_y": 0.0, "screen_x": 0.0, "screen_y": 0.0,
+        "pointer_id": 1, "width": 1.0, "height": 1.0, "pressure": 0.5,
+        "tangential_pressure": 0.0, "tilt_x": 0, "tilt_y": 0, "twist": 0,
+        "pointer_type": "touch", "is_primary": true,
+    }))
+    .unwrap();
+    fire(
+        dom,
+        "pointerdown",
+        PlatformEventData::new(Box::new(data)),
         target,
     );
 }

@@ -589,7 +589,7 @@
     <string name="android_settings_advanced_summary">History, volume and queue</string>
     <string name="android_settings_allow_notifs">Allow notifications</string>
     <string name="android_settings_auto_controls">Android Auto shortcut</string>
-    <string name="android_settings_auto_controls_sub">A one-star rating can publish feedback or delete the song, depending on your settings.</string>
+    <string name="android_settings_auto_controls_sub">1★ &amp; Skip can delete the song when one-star deletion is on. On a new pick this button is Drop. There is no Undo in the car, the notification or the widget.</string>
     <string name="android_settings_auto_download">Automatic downloads</string>
     <string name="android_settings_auto_one_star">1★ &amp; Skip</string>
     <string name="android_settings_auto_track_radio">Track Radio</string>
@@ -872,8 +872,8 @@
     <string name="android_widget_ready_to_play">Ready to Play</string>
     <string name="android_widget_sign_in_sub">Tap to pair with your music library</string>
     <string name="android_widget_sign_in_title">Sign in to Soulbeet</string>
-    <string name="android_widget_star">Star</string>
-    <string name="android_widget_starred">Starred</string>
+    <string name="android_widget_star">Favorite</string>
+    <string name="android_widget_starred">Favorited</string>
     <string name="android_widget_tap_play_resume">Tap Play to resume listening</string>
     <string name="android_widget_your_library">Your Library</string>
     <string name="app_name">Soulbeet</string>
@@ -905,6 +905,8 @@
         <item quantity="one">Too many attempts. Try again in %1$d second.</item>
         <item quantity="other">Too many attempts. Try again in %1$d seconds.</item>
     </plurals>
+    <string name="discover_new_picks_heading">New picks</string>
+    <string name="discover_pick_of">%1$s of %2$d</string>
     <string name="discover_preview_pending">This pick is still being added. It can play in a moment.</string>
     <string name="discover_saved_living_mix_toast">Saved Living Mix \"%1$s\"</string>
     <string name="downloads_adding_to_library">Adding to library</string>
@@ -1084,7 +1086,11 @@
         <item quantity="one">Removed %1$d song</item>
         <item quantity="other">Removed %1$d songs</item>
     </plurals>
+    <string name="player_days_left_short">%1$dd left</string>
     <string name="player_disc_badge">DISC</string>
+    <string name="player_discovery_badge">Discovery</string>
+    <string name="player_discovery_badge_urgent">Discovery · %1$s</string>
+    <string name="player_drop">Drop</string>
     <string name="player_earlier">Earlier</string>
     <string name="player_endless_finding">Finding next tracks...</string>
     <string name="player_endless_finding_short">Finding songs…</string>
@@ -1092,16 +1098,27 @@
     <string name="player_endless_paused_repeat">Paused while Repeat is active</string>
     <string name="player_endless_paused_short">Paused while Repeat is on</string>
     <string name="player_endless_toggle_aria">Keep playing when the queue ends</string>
+    <string name="player_expires_today">Expires today</string>
+    <string name="player_favorite_and_keep">Favorite &amp; keep</string>
+    <string name="player_favorite_failed">Couldn’t change the favorite “%1$s”: %2$s</string>
+    <string name="player_favorite_short">Favorite</string>
+    <string name="player_favorited">Favorited</string>
+    <string name="player_keep">Keep</string>
+    <string name="player_keep_failed">Couldn’t keep “%1$s”: %2$s</string>
+    <string name="player_kept">Kept</string>
     <string name="player_lossless">Lossless</string>
     <string name="player_move_down">Move down</string>
     <string name="player_move_song">Move %1$s</string>
     <string name="player_move_up">Move up</string>
     <string name="player_on_device_badge">On %1$s</string>
+    <string name="player_playing_from">Playing from</string>
     <string name="player_queue_empty_hint">Play a song to start a new queue.</string>
     <string name="player_queue_empty_remote_hint">Play any track, album, or mix to start listening on %1$s.</string>
     <string name="player_queue_empty_remote_title">Queue on %1$s is empty</string>
     <string name="player_queue_empty_title">Queue is empty</string>
+    <string name="player_radio">Radio</string>
     <string name="player_refresh_songs">Refresh songs</string>
+    <string name="player_remove">Remove</string>
     <string name="player_remove_from_queue">Remove from queue</string>
     <string name="player_remove_track_from_queue_aria">Remove %1$s from queue</string>
     <string name="player_removed_song">Removed %1$s</string>

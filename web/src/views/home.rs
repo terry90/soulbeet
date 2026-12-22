@@ -12,10 +12,10 @@ use ui::resume::{Card, ResumeCard};
 use ui::{
     normalize_mix_slug, partition_discover_mixes, resolve_playlist_mix_sleeve_slug, use_i18n,
     use_player, use_system_health, DiskImportRequest,
-    DismissedOnboardingStrip, EmptyLibraryWorkbench, IconArrowRight, IconCheck, IconDiscover,
+    DecisionSong, DismissedOnboardingStrip, EmptyLibraryWorkbench, IconArrowRight, IconCheck, IconDiscover,
     IconLibrary, IconShieldAlert, IconX, LibraryImportModal, Locale,
     NavidromeOnboardingState, OnboardingTab, OnboardingWarmingRibbon,
-    PlaylistImportModal, TrackRow, TrackRowState, Translator,
+    PlaylistImportModal, SongDecision, TrackRow, TrackRowState, Translator,
 };
 
 use super::discover_cards::{DailyMixCard, MomentSleeveCard, SeasonalSpotlightStrip};
@@ -1583,17 +1583,10 @@ fn SessionHome(user_id: String) -> Element {
                                 let t_queue = track.clone();
                                 let t_pl = track.clone();
                                 let t_star = track.clone();
+                                let t_decide = track.clone();
                                 let t_rate = track.clone();
                                 let t_inspect = track.clone();
-                                let row_state = if offline_only && !track.is_offline_cached {
-                                    TrackRowState::OfflineUnavailable
-                                } else {
-                                    TrackRowState::Owned {
-                                        is_offline_cached: track.is_offline_cached,
-                                        starred: track.starred,
-                                        rating: track.rating,
-                                    }
-                                };
+                                let row_state = TrackRowState::of(track, offline_only);
                                 rsx! {
                                     TrackRow {
                                         key: "home-star-{track.id}",
@@ -1617,7 +1610,9 @@ fn SessionHome(user_id: String) -> Element {
                                         },
                                         on_artist_click: move |artist| studio.navigate_to_artist(nav, artist),
                                         on_album_click: move |album| studio.navigate_to_album(nav, album),
-                                        on_star: move |next| studio.star_track(auth, player, t_star.clone(), next),
+                                        on_star: move |next| studio.decide(auth, player, t_star.clone(), SongDecision::Favorite(next)),
+                                        song: DecisionSong::from(track),
+                                        on_decide: move |decision| studio.decide(auth, player, t_decide.clone(), decision),
                                         on_rate: move |r| studio.rate_track(auth, player, t_rate.clone(), r),
                                         on_inspect: move |_| studio.inspect_track(auth, t_inspect.clone()),
                                     }

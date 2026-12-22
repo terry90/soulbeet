@@ -8,8 +8,8 @@ use shared::navidrome::LibrarySongSort;
 use soulbeet_i18n::format::format_number;
 use soulbeet_i18n::use_i18n;
 use ui::{
-    use_player, use_song_list, IconCloudOff, IconListPlus, IconMusic, ListMessage, PlayerTrack,
-    SongListEmpty, SongListHandle, SongListLimits, SongListMore, SongListPlace, SongListTools,
+    use_player, use_song_list, DecisionSong, IconCloudOff, IconListPlus, IconMusic, ListMessage,
+    PlayerTrack, SongDecision, SongListEmpty, SongListHandle, SongListLimits, SongListMore, SongListPlace, SongListTools,
     SongPage, SongQueue, SongSource, TrackRow, TrackRowState,
 };
 
@@ -151,21 +151,7 @@ fn SongRowHere(list: LibrarySongs, track: PlayerTrack, held: bool) -> Element {
     let t = use_i18n();
     let player = use_player();
     let mut studio = use_desktop_studio();
-    let state = if player.offline_only() && !track.is_offline_cached {
-        TrackRowState::OfflineUnavailable
-    } else if track.is_discovery {
-        TrackRowState::PendingDiscovery {
-            days_remaining: track.days_remaining,
-            reason_label: track.reason_label.clone(),
-            rating: track.rating,
-        }
-    } else {
-        TrackRowState::Owned {
-            is_offline_cached: track.is_offline_cached,
-            starred: track.starred,
-            rating: track.rating,
-        }
-    };
+    let state = TrackRowState::of(&track, player.offline_only());
     let song = use_memo(use_reactive(&track, |track| track));
     rsx! {
         div { class: "flex items-center gap-1",
@@ -190,9 +176,10 @@ fn SongRowHere(list: LibrarySongs, track: PlayerTrack, held: bool) -> Element {
                     on_add_to_queue: move |()| player.enqueue_last(song()),
                     on_artist_click: move |name: String| studio.open_artist_by_name(name),
                     on_album_click: move |name: String| studio.open_album_by_name(name),
-                    on_keep: move |()| studio.keep_track(player, song()),
-                    on_drop: move |()| studio.drop_track(player, song()),
-                    on_star: move |starred| studio.star_track(player, song(), starred),
+                    song: DecisionSong::from(&track),
+                    on_decide: move |decision| studio.decide(player, song(), decision),
+                    on_drop: move |()| studio.decide(player, song(), SongDecision::Remove),
+                    on_star: move |starred| studio.decide(player, song(), SongDecision::Favorite(starred)),
                     on_rate: move |stars| studio.rate_track(player, song(), stars),
                     on_share: move |()| studio.open_share_track(&song.peek()),
                     on_inspect: move |()| studio.inspect_track(song()),

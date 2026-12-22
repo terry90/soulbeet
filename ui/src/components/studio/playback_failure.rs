@@ -306,11 +306,8 @@ mod tests {
             StudioPlayerBar {
                 active_drawer_tab: None,
                 on_toggle_drawer: |_| {},
-                on_keep: |_| {},
-                on_drop: |_| {},
-                on_star: |_| {},
+                on_decide: |_| {},
                 on_rate: |_| {},
-                on_start_radio: |_| {},
                 initial_mobile_sheet_open: props.sheet,
                 on_open_settings: move |_| *settings.borrow_mut() += 1,
             }

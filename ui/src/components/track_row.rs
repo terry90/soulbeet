@@ -4,10 +4,10 @@ use shared::transfers::TransferProblem;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 
 use crate::{
-    use_close_menu, IconCheck, IconChevronDown, IconChevronUp, IconClock, IconDisc3, IconHeart,
-    IconInfo, IconListMusic, IconListPlus, IconLoader, IconMusic, IconPlay, IconPlus,
-    IconRefreshCw, IconShare2, IconSlidersHorizontal, IconStar, IconThumbsDown, IconTrash2,
-    IconUser, IconWifiOff, MenuTone, StarStrip, StarStripSize, StudioMenuButton,
+    use_close_menu, DecisionSize, DecisionSong, DiscoveryDecision, IconChevronDown, IconChevronUp,
+    IconClock, IconDisc3, IconHeart, IconInfo, IconListMusic, IconListPlus, IconLoader, IconMusic,
+    IconPlay, IconPlus, IconRefreshCw, IconShare2, IconSlidersHorizontal, IconStar, IconTrash2,
+    IconUser, IconWifiOff, MenuTone, PlayerTrack, SongDecision, StarStrip, StarStripSize, StudioMenuButton,
     StudioMenuDivider, StudioMenuItem,
 };
 
@@ -134,6 +134,27 @@ pub enum TrackRowState {
     OfflineUnavailable,
 }
 
+impl TrackRowState {
+    /// How a list shows a song. With `offline_only` a song that is not on this device is grey.
+    pub fn of(track: &PlayerTrack, offline_only: bool) -> Self {
+        if offline_only && !track.is_offline_cached {
+            Self::OfflineUnavailable
+        } else if track.is_discovery {
+            Self::PendingDiscovery {
+                days_remaining: track.days_remaining,
+                reason_label: track.reason_label.clone(),
+                rating: track.rating,
+            }
+        } else {
+            Self::Owned {
+                is_offline_cached: track.is_offline_cached,
+                starred: track.starred,
+                rating: track.rating,
+            }
+        }
+    }
+}
+
 impl Default for TrackRowState {
     fn default() -> Self {
         Self::Owned {
@@ -250,7 +271,10 @@ pub fn TrackRow(
     #[props(default)] state: TrackRowState,
     #[props(default)] track_number: Option<u32>,
     #[props(default)] on_play: Option<EventHandler<()>>,
-    #[props(default)] on_keep: Option<EventHandler<()>>,
+    /// The song of a row that can wait for a decision, and what its buttons ask for.
+    #[props(default)]
+    song: Option<DecisionSong>,
+    #[props(default)] on_decide: Option<EventHandler<SongDecision>>,
     #[props(default)] on_drop: Option<EventHandler<()>>,
     #[props(default)] on_star: Option<EventHandler<bool>>,
     #[props(default)] on_rate: Option<EventHandler<u8>>,
@@ -274,6 +298,15 @@ pub fn TrackRow(
     let t = use_i18n();
     let mut failed_art_url = use_signal(|| None::<String>);
     let menu_open = use_signal(|| false);
+    let mut picked = use_hook(|| CopyValue::new(None::<Vec<String>>));
+    if matches!(state, TrackRowState::PendingDiscovery { .. }) {
+        picked.set(song.as_ref().map(|song| song.ids.clone()));
+    }
+    // A song kept here holds the places of its buttons as long as the row shows it.
+    let decision = song.zip(on_decide).filter(|(song, _)| {
+        picked.peek().as_ref().is_some_and(|ids| song.is(ids))
+            && matches!(state, TrackRowState::PendingDiscovery { .. } | TrackRowState::Owned { .. })
+    });
 
     let is_offline_unavailable = matches!(state, TrackRowState::OfflineUnavailable);
     let is_acquiring = matches!(
@@ -401,7 +434,7 @@ pub fn TrackRow(
             role: "listitem",
             aria_disabled: if is_offline_unavailable { "true" } else { "false" },
             title: is_offline_unavailable.then_some(t.track_row_not_cached_offline()),
-            class: "group relative flex items-center gap-2.5 sm:gap-3 px-2.5 sm:px-3 py-2 min-h-[56px] rounded-[8px] border transition-[background-color,border-color,opacity] duration-150 {row_surface} {class}",
+            class: "group @container/row relative flex items-center gap-2.5 sm:gap-3 px-2.5 sm:px-3 py-2 min-h-[56px] rounded-[8px] border transition-[background-color,border-color,opacity] duration-150 {row_surface} {class}",
 
             // Optional track number column
             if let Some(num) = track_number {
@@ -594,6 +627,13 @@ pub fn TrackRow(
 
                 // State-specific controls
                 match &state {
+                    _ if decision.is_some() => {
+                        rsx! {
+                            if let Some((song, on_decide)) = decision {
+                                DiscoveryDecision { song, size: DecisionSize::Row, on_decide }
+                            }
+                        }
+                    }
                     TrackRowState::Owned { starred, .. } => {
                         let is_starred = *starred;
                         rsx! {
@@ -621,40 +661,7 @@ pub fn TrackRow(
                             }
                         }
                     }
-                    TrackRowState::PendingDiscovery { .. } => {
-                        rsx! {
-                            div { class: "flex items-center gap-3",
-                                if let Some(drop_cb) = on_drop {
-                                    button {
-                                        r#type: "button",
-                                        aria_label: t.track_row_drop_track_aria(&title),
-                                        title: t.player_drop_from_discovery(),
-                                        class: "inline-flex items-center justify-center gap-1.5 w-10 h-10 sm:w-auto sm:h-8 sm:px-3 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary text-[12px] font-semibold transition-colors duration-150 cursor-pointer",
-                                        onclick: move |evt| {
-                                            evt.stop_propagation();
-                                            drop_cb.call(());
-                                        },
-                                        IconThumbsDown { size: 14 }
-                                        span { class: "hidden sm:inline", "{t.player_drop()}" }
-                                    }
-                                }
-                                if let Some(keep_cb) = on_keep {
-                                    button {
-                                        r#type: "button",
-                                        aria_label: t.track_row_keep_track_aria(&title),
-                                        title: t.track_row_keep_permanent_title(),
-                                        class: "inline-flex items-center justify-center gap-1.5 w-10 h-10 sm:w-auto sm:h-8 sm:px-3 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/35 text-beet-leaf-text hover:bg-beet-leaf-solid hover:text-beet-leaf-ink text-[12px] font-semibold transition-colors duration-150 cursor-pointer",
-                                        onclick: move |evt| {
-                                            evt.stop_propagation();
-                                            keep_cb.call(());
-                                        },
-                                        IconCheck { size: 14 }
-                                        span { class: "hidden sm:inline", "{t.player_keep()}" }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    TrackRowState::PendingDiscovery { .. } => rsx! {},
                     TrackRowState::UnownedCatalog { acquiring_stage } => {
                         match acquiring_stage {
                             Some(stage) if stage.is_in_flight() => {
@@ -1172,6 +1179,66 @@ mod tests {
         let html_playing = dioxus_ssr::render(&dom_playing);
         assert!(html_playing.contains("border-beet-leaf-solid/25"), "{html_playing}");
         assert!(!html_playing.contains("border-transparent"), "{html_playing}");
+    }
+
+    #[test]
+    fn a_list_shows_a_song_as_what_it_is() {
+        let mut track = PlayerTrack { rating: 4, starred: true, ..Default::default() };
+        assert!(matches!(TrackRowState::of(&track, false), TrackRowState::Owned { starred: true, rating: 4, .. }));
+        assert_eq!(TrackRowState::of(&track, true), TrackRowState::OfflineUnavailable);
+        track.is_discovery = true;
+        track.days_remaining = Some(3);
+        assert!(matches!(
+            TrackRowState::of(&track, false),
+            TrackRowState::PendingDiscovery { days_remaining: Some(3), rating: 4, .. }
+        ));
+    }
+
+    #[test]
+    fn a_row_shows_the_decision_only_for_a_song_that_waits_or_was_kept_here() {
+        #[derive(Clone, PartialEq)]
+        struct Row {
+            discovery: bool,
+            decides: bool,
+        }
+        fn state(discovery: bool) -> TrackRowState {
+            if discovery {
+                TrackRowState::PendingDiscovery { days_remaining: None, reason_label: None, rating: 0 }
+            } else {
+                TrackRowState::default()
+            }
+        }
+        let render = |row: Row| {
+            let mut dom = VirtualDom::new_with_props(
+                |row: Row| {
+                    let song = DecisionSong {
+                        ids: vec!["song".into()],
+                        discovery: row.discovery,
+                        favorite: false,
+                    };
+                    rsx! {
+                        TrackRow {
+                            title: "Paper Cranes",
+                            artist: "Vela Norte",
+                            state: state(row.discovery),
+                            song: row.decides.then_some(song),
+                            on_decide: |_| {},
+                            on_star: |_| {},
+                        }
+                    }
+                },
+                row,
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+        let waits = render(Row { discovery: true, decides: true });
+        assert_eq!(waits.matches("data-decision").count(), 1, "{waits}");
+        assert!(waits.contains("@max-[560px]/row:hidden"), "{waits}");
+        for (discovery, decides) in [(true, false), (false, true), (false, false)] {
+            let html = render(Row { discovery, decides });
+            assert!(!html.contains("data-decision"), "{html}");
+        }
     }
 
     #[test]

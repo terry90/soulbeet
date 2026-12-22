@@ -9,14 +9,16 @@ use shared::source_pick::{song_quality, source_about};
 use shared::system::NavidromeStatus;
 use shared::transfers::TransferProblem;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
+use ui::i18n::format_mix_title_localized;
 use ui::{
     format_mix_title, friendly_error, one_song_message, problem_text, use_is_overlay_viewport,
     use_player, AcquireStage, AcquireStageBadge, AcquireTransferRow, AddToPlaylistModal,
     AlbumDeleteGuardModal, CommandPalette, CreateEditPlaylistModal, Downloads, DrawerTab,
-    IconDownload, IconLoader, Modal, MultiListenerGuardModal, PaletteCategory, PaletteCommand,
-    SearchPrefill, SearchReset, ShareModal, ShortcutsModal, SidebarPlaylistItem, StatusAction,
-    StatusBanner, StudioMobileNav, StudioNavSection, StudioPlayerBar, StudioRightDrawer,
-    StudioSidebar, StudioTopBar, TrackRetagModal, WhatsNew,
+    IconDownload, IconLoader, LyricsPanel, Modal, MultiListenerGuardModal, PaletteCategory,
+    PaletteCommand, PlayerState, SearchPrefill, SearchReset, ShareModal, ShortcutsModal,
+    SidebarPlaylistItem, SongDecision, StatusAction, StatusBanner, StudioMobileNav,
+    StudioNavSection, StudioPlayerBar, StudioRightDrawer, StudioSidebar, StudioTopBar,
+    TrackRetagModal, WhatsNew,
 };
 
 use crate::auth::use_auth;
@@ -29,9 +31,52 @@ use crate::views::{
 };
 use crate::web_player::{
     clear_persisted_web_session, is_remote_connect_device_active, use_studio, AcquireTrackState,
-    ManualChoiceModalState, PlaylistModalState, WebStudioProvider,
+    ManualChoiceModalState, PlaylistModalState, WebStudioContext, WebStudioProvider,
 };
 use crate::Route;
+
+/// The list the music comes from and its page, as far as this browser started it.
+fn plays_from(state: &PlayerState, studio: WebStudioContext, t: Translator) -> Option<(String, Route)> {
+    if state.remote_device_id.is_some() {
+        return None;
+    }
+    if let Some(slug) = state.source_mix_slug.clone() {
+        let mixes = studio.contextual_mixes.read();
+        let mix = mixes.iter().find(|mix| mix.slug == slug)?;
+        return Some((format_mix_title_localized(mix, t), Route::MixDetailPage { slug }));
+    }
+    if let Some(id) = state.source_playlist_id.clone() {
+        let playlists = studio.playlists.read();
+        let name = playlists.iter().find(|playlist| playlist.id == id)?.name.clone();
+        return Some((name, Route::PlaylistDetailPage { id }));
+    }
+    let id = state.source_album_id.clone()?;
+    let track = state.current_track.as_ref()?;
+    let name = track.album.clone().filter(|_| track.album_id.as_ref() == Some(&id))?;
+    Some((name, Route::AlbumDetailPage { id }))
+}
+
+/// The lyrics of the full player on a phone.
+#[component]
+fn SheetLyrics() -> Element {
+    let auth = use_auth();
+    let mut studio = use_studio();
+    let player = use_player();
+    rsx! {
+        LyricsPanel {
+            lyrics: studio.lyrics,
+            loading: (studio.lyrics_loading)(),
+            fetched: (studio.lyrics_fetched)(),
+            error: (studio.lyrics_error)(),
+            has_track: player.current_track().is_some(),
+            on_fetch: move |()| {
+                if let Some(track) = player.current_track() {
+                    studio.fetch_lyrics_for(auth, track);
+                }
+            },
+        }
+    }
+}
 
 pub(crate) fn active_translator() -> Translator {
     dioxus::core::Runtime::try_current()
@@ -438,6 +483,7 @@ fn StudioShellContent() -> Element {
     let current_shared_batch_modal = studio.shared_batch_modal.read().clone();
     let current_manual_modal = studio.manual_choice_modal.read().clone();
     let current_retag_song_id = (studio.retag_modal_song_id)();
+    let plays_from = plays_from(&player.state_signal().read(), studio, t);
     let hide_topbar_search = matches!(route, Route::SearchPage { .. });
     let page_title = route_page_title_localized(&route, t);
 
@@ -589,9 +635,10 @@ fn StudioShellContent() -> Element {
                     guard_preview: (studio.inspector_guard_preview)(),
                     guard_loading: (studio.inspector_guard_loading)(),
                     on_refresh_guard: move |song_id| studio.fetch_guard_preview(auth, song_id),
-                    on_open_guard_modal: move |track| studio.drop_track(auth, player, track),
-                    on_keep: move |track| studio.keep_track(auth, player, track),
-                    on_drop: move |track| studio.drop_track(auth, player, track),
+                    on_open_guard_modal: move |track| {
+                        studio.decide(auth, player, track, SongDecision::Remove);
+                    },
+                    on_decide: move |(track, decision)| studio.decide(auth, player, track, decision),
                     on_rate: move |(track, rating)| studio.rate_track(auth, player, track, rating),
                     on_start_radio: move |track| studio.start_radio(auth, player, track),
                     on_artist_click: move |artist| studio.navigate_to_artist(nav, artist),
@@ -698,12 +745,23 @@ fn StudioShellContent() -> Element {
                 local_device_id: (studio.local_device_id)(),
                 controlled_device_id: (studio.controlled_device_id)(),
                 acquiring_in_flight,
-                on_keep: move |track| studio.keep_track(auth, player, track),
-                on_drop: move |track| studio.drop_track(auth, player, track),
-                on_star: move |(track, starred)| studio.star_track(auth, player, track, starred),
+                on_decide: move |(track, decision)| studio.decide(auth, player, track, decision),
                 on_rate: move |(track, rating)| studio.rate_track(auth, player, track, rating),
-                on_start_radio: move |track| studio.start_radio(auth, player, track),
                 on_share: move |track| studio.open_share_track(&track),
+                on_add_to_playlist: move |track: ui::PlayerTrack| {
+                    studio.open_add_to_playlist(track.title, vec![track.id]);
+                },
+                source: plays_from.as_ref().map(|(name, _)| name.clone()),
+                on_open_source: {
+                    let page = plays_from.map(|(_, page)| page);
+                    move |()| {
+                        if let Some(page) = page.clone() {
+                            nav.push(page);
+                        }
+                    }
+                },
+                lyrics: rsx! { SheetLyrics {} },
+                lyrics_open: studio.sheet_lyrics,
                 on_claim_active_device: move |_| {
                     studio.claim_active_device();
                 },
@@ -1442,58 +1500,7 @@ fn build_palette_commands(
     }
 
     if let Some(cur) = player.current_track() {
-        if cur.is_discovery {
-            cmds.push(PaletteCommand {
-                id: "curate.keep".into(),
-                label: t.palette_keep_track(&cur.title),
-                subtitle: Some(cur.artist.clone()),
-                category: PaletteCategory::Curation,
-                shortcut: Some("P".into()),
-                keywords: vec![
-                    "keep".into(),
-                    "promote".into(),
-                    "save".into(),
-                    "discovery".into(),
-                ],
-            });
-        }
-        cmds.push(PaletteCommand {
-            id: "curate.star".into(),
-            label: if cur.starred {
-                t.palette_unstar_track(&cur.title)
-            } else {
-                t.palette_star_track(&cur.title)
-            },
-            subtitle: Some(cur.artist.clone()),
-            category: PaletteCategory::Curation,
-            shortcut: Some("S".into()),
-            keywords: vec!["star".into(), "favorite".into(), "love".into()],
-        });
-        cmds.push(PaletteCommand {
-            id: "curate.drop".into(),
-            label: if cur.is_discovery {
-                t.palette_drop_track(&cur.title)
-            } else {
-                t.palette_remove_track_guard(&cur.title)
-            },
-            subtitle: Some(cur.artist.clone()),
-            category: PaletteCategory::Curation,
-            shortcut: Some("X".into()),
-            keywords: vec![
-                "drop".into(),
-                "delete".into(),
-                "remove".into(),
-                "skip".into(),
-            ],
-        });
-        cmds.push(PaletteCommand {
-            id: "curate.radio".into(),
-            label: t.palette_start_radio_track(&cur.title),
-            subtitle: Some(cur.artist),
-            category: PaletteCategory::Mixes,
-            shortcut: Some("R".into()),
-            keywords: vec!["radio".into(), "seed".into(), "similar".into()],
-        });
+        cmds.extend(PaletteCommand::decisions(t, &cur));
     }
 
     cmds.push(PaletteCommand {
@@ -1584,31 +1591,16 @@ fn execute_palette_command(
         "drawer.lyrics" => studio.toggle_drawer(DrawerTab::Lyrics),
         "drawer.queue" => studio.toggle_drawer(DrawerTab::Queue),
         "drawer.inspector" => studio.toggle_drawer(DrawerTab::Inspector),
-        "curate.keep" => {
-            if let Some(track) = player.current_track() {
-                studio.keep_track(auth, player, track);
-            }
-        }
-        "curate.star" => {
-            if let Some(track) = player.current_track() {
-                let next = !track.starred;
-                studio.star_track(auth, player, track, next);
-            }
-        }
-        "curate.drop" => {
-            if let Some(track) = player.current_track() {
-                studio.drop_track(auth, player, track);
-            }
-        }
-        "curate.radio" => {
-            if let Some(track) = player.current_track() {
-                studio.start_radio(auth, player, track);
-            }
-        }
         "connect.claim" => studio.claim_active_device(),
         "connect.local" => studio.control_device(None),
         other => {
-            if let Some(target) = other.strip_prefix("settings.") {
+            if other.starts_with("curate.") {
+                if let Some(track) = player.current_track() {
+                    if let Some(decision) = PaletteCommand::decision(other, &track) {
+                        studio.decide(auth, player, track, decision);
+                    }
+                }
+            } else if let Some(target) = other.strip_prefix("settings.") {
                 if let Some((route, focus)) = settings_palette_route(target, auth.is_admin()) {
                     if &route != current {
                         nav.push(route);

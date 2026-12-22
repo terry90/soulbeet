@@ -9,10 +9,10 @@ use soulbeet_i18n::format::format_number;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 use ui::{
     dashboard::StatsOverview, friendly_error, normalize_mix_slug, resolve_playlist_mix_sleeve_slug,
-    use_player, web_cover_art_url, ArtFallbackKind, ConfirmModal, CoverImage, IconFolderInput,
+    use_player, web_cover_art_url, ArtFallbackKind, ConfirmModal, CoverImage, DecisionSong, IconFolderInput,
     IconListMusic, IconLoader, IconPencil, IconPlay, IconRefreshCw, IconSearch, IconShuffle,
     IconTrash2, IconX, LibraryCareStudio, LibraryImportModal, MenuTone, PlayerTrack,
-    PlaylistArtwork, PlaylistCategory, PlaylistImportModal, PlaylistLibraryButtons,
+    PlaylistArtwork, PlaylistCategory, PlaylistImportModal, PlaylistLibraryButtons, SongDecision,
     StudioMenuButton, StudioMenuDivider, StudioMenuItem, TrackRow, TrackRowState,
 };
 
@@ -1480,24 +1480,17 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                         let t_queue = track.clone();
                                         let t_pl = track.clone();
                                         let t_star = track.clone();
+                                        let t_decide = track.clone();
                                         let t_rate = track.clone();
                                         let t_share = track.clone();
                                         let t_inspect = track.clone();
                                         let t_drop = track.clone();
                                         let on_drop_library = (!offline_only).then(|| {
                                             EventHandler::new(move |()| {
-                                                studio.drop_track(auth, player, t_drop.clone());
+                                                studio.decide(auth, player, t_drop.clone(), SongDecision::Remove);
                                             })
                                         });
-                                        let state = if offline_only && !track.is_offline_cached {
-                                            TrackRowState::OfflineUnavailable
-                                        } else {
-                                            TrackRowState::Owned {
-                                                is_offline_cached: track.is_offline_cached,
-                                                starred: track.starred,
-                                                rating: track.rating,
-                                            }
-                                        };
+                                        let state = TrackRowState::of(track, offline_only);
                                         rsx! {
                                             TrackRow {
                                                 key: "lib-star-{track.id}",
@@ -1521,7 +1514,9 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                 },
                                                 on_artist_click: move |artist| studio.navigate_to_artist(navigator, artist),
                                                 on_album_click: move |album| studio.navigate_to_album(navigator, album),
-                                                on_star: move |next| studio.star_track(auth, player, t_star.clone(), next),
+                                                on_star: move |next| studio.decide(auth, player, t_star.clone(), SongDecision::Favorite(next)),
+                                                song: DecisionSong::from(track),
+                                                on_decide: move |decision| studio.decide(auth, player, t_decide.clone(), decision),
                                                 on_rate: move |r| studio.rate_track(auth, player, t_rate.clone(), r),
                                                 on_share: move |_| studio.open_share_track(&t_share),
                                                 on_inspect: move |_| studio.inspect_track(auth, t_inspect.clone()),
@@ -1552,8 +1547,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                         let t_next = track.clone();
                                         let t_queue = track.clone();
                                         let t_pl = track.clone();
-                                        let t_keep = track.clone();
-                                        let t_drop = track.clone();
+                                        let t_decide = track.clone();
                                         let t_rate = track.clone();
                                         let t_inspect = track.clone();
                                         rsx! {
@@ -1564,11 +1558,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                 album: track.album.clone(),
                                                 cover_art_url: track.cover_art_url.clone(),
                                                 is_playing: !track.id.is_empty() && player.is_track_playing(&track.id),
-                                                state: TrackRowState::PendingDiscovery {
-                                                    days_remaining: track.days_remaining,
-                                                    reason_label: track.reason_label.clone(),
-                                                    rating: track.rating,
-                                                },
+                                                state: TrackRowState::of(&track, false),
                                                 on_play: move |_| {
                                                     studio.play_or_toggle_triage(
                                                         player,
@@ -1588,8 +1578,8 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                 },
                                                 on_artist_click: move |artist| studio.navigate_to_artist(navigator, artist),
                                                 on_album_click: move |album| studio.navigate_to_album(navigator, album),
-                                                on_keep: move |_| studio.keep_track(auth, player, t_keep.clone()),
-                                                on_drop: move |_| studio.drop_track(auth, player, t_drop.clone()),
+                                                song: DecisionSong::from(&track),
+                                                on_decide: move |decision| studio.decide(auth, player, t_decide.clone(), decision),
                                                 on_rate: move |r| studio.rate_track(auth, player, t_rate.clone(), r),
                                                 on_inspect: move |_| studio.inspect_track(auth, t_inspect.clone()),
                                             }
