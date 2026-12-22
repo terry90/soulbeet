@@ -242,14 +242,24 @@ test('a menu closes when its button goes away, and focus moves to what took its 
   send({ Replaced: { previous_item: 'First.flac', entry: failed('Second.flac') } });
   await expect(dots).toHaveCount(1);
   await expect(page.getByRole('menu')).toHaveCount(0);
-  await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('[data-testid^="transfers-"]'))).toBe(true);
+  // The list of transfers has a rule of its own: it takes the focus of a row that leaves.
+  await expect(page.getByRole('main').locator('[data-focus-list]')).toBeFocused();
 
   // The button stays, but nobody can see it any more.
   await dots.click();
   await expect(page.getByRole('menu')).toHaveCount(1);
-  await dots.evaluate((button) => { button.style.display = 'none'; });
+  const button = (await dots.elementHandle())!;
+  await button.evaluate((el) => { el.style.display = 'none'; });
   await page.setViewportSize({ width: 700, height: 700 });
   await expect(page.getByRole('menu')).toHaveCount(0);
+
+  // The row stays without its button, so another button of the row gets the focus.
+  await button.evaluate((el) => { el.style.display = ''; });
+  await dots.click();
+  await expect(page.getByRole('menuitem').first()).toBeFocused();
+  await button.evaluate((el) => el.parentElement!.remove());
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('[data-focus-row]'))).toBe(true);
 });
 
 /** The buttons under the title, from left to right. */
