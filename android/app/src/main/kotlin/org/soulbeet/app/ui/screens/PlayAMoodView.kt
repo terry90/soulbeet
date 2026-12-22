@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -50,6 +52,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,14 +60,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.soulbeet.app.R
@@ -121,7 +129,7 @@ private val ACCENT_OPTIONS = listOf(
 @Composable
 fun PlayAMoodView(
     vibeState: VibeStudioUiState,
-    online: Boolean,
+    stage: MoodStage,
     artAuthority: String,
     onApplyPreset: (VibePresetUi) -> Unit,
     onPlayPreset: (VibePresetUi) -> Unit,
@@ -133,29 +141,26 @@ fun PlayAMoodView(
     modifier: Modifier = Modifier,
 ) {
     val capabilities = vibeState.capabilities
-    val stage = vibeState.moodStage(online)
-    Column(modifier.fillMaxWidth().testTag("PlayAMood")) {
+    Column(modifier.reachUp(16.dp).fillMaxWidth().testTag("PlayAMood")) {
         vibeState.tuningMix?.let { mix ->
+            Spacer(Modifier.height(8.dp))
             EditingStrip(title = mix.displayTitle, onSaveAsNew = onSaveAsNew)
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(8.dp))
         }
         QuickMoodsHeading(canReset = !vibeState.filter.isEmpty, onReset = onResetFilter)
         if (capabilities == null) {
             MoodSkeleton()
         } else {
             val selected = vibeState.selectedPreset
-            CardGrid(capabilities.presets.ifEmpty { defaultVibePresets() }) { preset, cell ->
-                MoodCard(
-                    sleeve = preset.sleeve(),
-                    title = preset.localizedTitle(),
-                    hint = preset.localizedSubtitle(),
+            val moods = capabilities.presets.map { preset ->
+                preset.asMood().copy(
                     selected = preset.id == selected?.id,
-                    starting = vibeState.startingMood == preset.filter,
+                    starting = preset.id == vibeState.startingMood?.card,
                     onSelect = { onApplyPreset(preset) },
                     onPlay = { onPlayPreset(preset) },
-                    modifier = cell,
                 )
             }
+            MoodCards(moods) { mood, cell -> MoodCard(mood, canStart = stage.moodsCanStart, cell) }
             Spacer(Modifier.height(16.dp))
             ScanNotice(capabilities.tier)
             MoodFilterCard(
@@ -175,6 +180,13 @@ fun PlayAMoodView(
     }
 }
 
+/** The heading stands in the middle of a 48 high line, so the line moves into the gap of the page. */
+private fun Modifier.reachUp(by: Dp) = layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    val up = by.roundToPx()
+    layout(placeable.width, placeable.height - up) { placeable.place(0, -up) }
+}
+
 private const val SAMPLE_ROWS = 6
 
 private val MoodCardShape = RoundedCornerShape(14.dp)
@@ -187,32 +199,48 @@ private fun VibePresetUi.sleeve(): String = when (id) {
 }
 
 @Composable
+private fun VibePresetUi.asMood() = Mood(sleeve = sleeve(), title = localizedTitle(), hint = localizedSubtitle())
+
+@Composable
 private fun EditingStrip(title: String, onSaveAsNew: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    Surface(color = colors.surfaceHigh, shape = MoodCardShape, modifier = Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.padding(start = 14.dp, top = 4.dp, bottom = 4.dp, end = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    // With large text the button would leave the name a few letters per line.
+    val stacked = LocalDensity.current.fontScale > 1.3f
+    val words: @Composable (Modifier) -> Unit = { modifier ->
+        Column(modifier.padding(vertical = 4.dp)) {
+            Text(
+                stringResource(R.string.vibe_mood_editing, title),
+                style = type.body.copy(fontWeight = FontWeight.SemiBold, lineHeight = 20.sp),
+                color = colors.textPrimary,
+            )
+            Text(stringResource(R.string.vibe_mood_editing_note), style = type.bodySm, color = colors.textSecondary)
+        }
+    }
+    val save: @Composable () -> Unit = {
+        TextButton(
+            onClick = onSaveAsNew,
+            contentPadding = if (stacked) PaddingValues(end = 12.dp) else PaddingValues(horizontal = 12.dp),
+            modifier = Modifier.heightIn(min = 48.dp),
         ) {
-            Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
-                Text(
-                    stringResource(R.string.vibe_mood_editing, title),
-                    style = type.body.copy(fontWeight = FontWeight.SemiBold, lineHeight = 20.sp),
-                    color = colors.textPrimary,
-                )
-                Text(stringResource(R.string.vibe_mood_editing_note), style = type.bodySm, color = colors.textSecondary)
+            Text(
+                stringResource(R.string.vibe_mood_save_as_new),
+                style = type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp),
+                color = colors.textPrimary,
+            )
+        }
+    }
+    val room = Modifier.padding(start = 14.dp, top = 4.dp, bottom = 4.dp, end = 2.dp)
+    Surface(color = colors.surfaceHigh, shape = MoodCardShape, modifier = Modifier.fillMaxWidth()) {
+        if (stacked) {
+            Column(room) {
+                words(Modifier)
+                save()
             }
-            TextButton(
-                onClick = onSaveAsNew,
-                contentPadding = PaddingValues(horizontal = 12.dp),
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text(
-                    stringResource(R.string.vibe_mood_save_as_new),
-                    style = type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp),
-                    color = colors.textPrimary,
-                )
+        } else {
+            Row(room, verticalAlignment = Alignment.CenterVertically) {
+                words(Modifier.weight(1f))
+                save()
             }
         }
     }
@@ -222,51 +250,50 @@ private fun EditingStrip(title: String, onSaveAsNew: () -> Unit) {
 private fun QuickMoodsHeading(canReset: Boolean, onReset: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            stringResource(R.string.vibe_mood_quick_moods),
-            style = type.titleMd.copy(fontSize = 17.sp, lineHeight = 22.sp),
-            color = colors.textPrimary,
-            modifier = Modifier.weight(1f).semantics { heading() },
-        )
-        // Holds its room without filters too, so the title never breaks anew beside it.
+    val heading = stringResource(R.string.vibe_mood_quick_moods)
+    val headingStyle = type.titleMd.copy(fontSize = 17.sp, lineHeight = 22.sp)
+    val reset = stringResource(R.string.vibe_mood_reset)
+    val resetStyle = type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Beside large words the button would break the title inside a word: then its icon is enough.
+        val named = remember(heading, reset, density, maxWidth) {
+            val word = unbreakablePieces(heading).maxOf { measurer.measure(it, headingStyle).size.width }
+            val button = measurer.measure(reset, resetStyle).size.width
+            with(density) { word + button + 32.dp.toPx() <= maxWidth.toPx() }
+        }
         Row(
-            Modifier
-                .then(if (canReset) Modifier else Modifier.alpha(0f).clearAndSetSemantics {})
-                .clip(SoulbeetShapes.sm)
-                .clickable(enabled = canReset, role = Role.Button, onClick = onReset)
-                .heightIn(min = 48.dp)
-                .testTag("MoodReset"),
+            Modifier.fillMaxWidth().heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
-                Icons.Filled.Refresh,
-                contentDescription = null,
-                tint = colors.textSecondary,
-                modifier = Modifier.size(16.dp),
-            )
             Text(
-                stringResource(R.string.vibe_mood_reset),
-                style = type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
-                color = colors.textSecondary,
-                maxLines = 1,
+                heading,
+                style = headingStyle,
+                color = colors.textPrimary,
+                modifier = Modifier.weight(1f).padding(vertical = 6.dp).semantics { heading() },
             )
-        }
-    }
-}
-
-@Composable
-private fun <T> CardGrid(cards: List<T>, card: @Composable (T, Modifier) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        cards.chunked(2).forEach { pair ->
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                pair.forEach { card(it, Modifier.weight(1f)) }
-                if (pair.size == 1) Spacer(Modifier.weight(1f))
+            // Holds its room without filters too, so the title never breaks anew beside it.
+            Row(
+                Modifier
+                    .then(if (canReset) Modifier else Modifier.alpha(0f).clearAndSetSemantics {})
+                    .clip(SoulbeetShapes.sm)
+                    .clickable(enabled = canReset, role = Role.Button, onClick = onReset)
+                    .heightIn(min = 48.dp)
+                    .widthIn(min = 48.dp)
+                    .then(if (named) Modifier else Modifier.semantics { contentDescription = reset })
+                    .testTag("MoodReset"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            ) {
+                Icon(
+                    Icons.Filled.Refresh,
+                    contentDescription = null,
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(16.dp),
+                )
+                if (named) Text(reset, style = resetStyle, color = colors.textSecondary, maxLines = 1)
             }
         }
     }
@@ -315,12 +342,14 @@ private fun MoodSkeleton() {
         .background(colors.surface, MoodCardShape)
         .border(1.dp, colors.borderSubtle, MoodCardShape)
     Column(Modifier.clearAndSetSemantics {}) {
-        CardGrid(List(4) { it }) { _, cell -> Box(cell.height(104.dp).then(block)) }
+        MoodCards(defaultVibePresets().map { it.asMood() }) { _, cell -> Box(cell.then(block)) }
         Spacer(Modifier.height(16.dp))
+        // The words of a range grow with the text size of the phone, its drawing does not.
+        val range = with(LocalDensity.current) { 84.dp + 36.sp.toDp() }
         val word = Modifier.size(width = 72.dp, height = 12.dp).background(colors.surfaceHigh, SoulbeetShapes.xs)
         Column(Modifier.testTag("MoodFilters").fillMaxWidth().then(block).padding(1.dp).padding(horizontal = 14.dp)) {
             repeat(2) {
-                Column(Modifier.height(120.dp).padding(vertical = 14.dp)) {
+                Column(Modifier.height(range).padding(vertical = 14.dp)) {
                     Box(Modifier.height(32.dp).padding(top = 4.dp)) { Box(word) }
                     Box(Modifier.fillMaxWidth().height(36.dp).background(colors.surfaceHigh, SoulbeetShapes.xs))
                 }
@@ -332,21 +361,28 @@ private fun MoodSkeleton() {
             }
         }
         Spacer(Modifier.height(16.dp))
-        Column(
-            Modifier.testTag("MoodSamples").fillMaxWidth().then(block).padding(1.dp).padding(start = 14.dp, end = 14.dp, top = 14.dp),
+        Column(Modifier.testTag("MoodSamples").fillMaxWidth().then(block).padding(1.dp).padding(SamplesInset)) { BlankSamples() }
+    }
+}
+
+/** The covers end as far above the edge of the card as they stand from its side. */
+private val SamplesInset = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 6.5.dp)
+
+/** The room of the songs before the first answer. */
+@Composable
+private fun BlankSamples() {
+    val colors = LocalSoulbeetColors.current
+    val word = Modifier.size(width = 72.dp, height = 12.dp).background(colors.surfaceHigh, SoulbeetShapes.xs)
+    Box(Modifier.height(32.dp).padding(top = 4.dp)) { Box(word) }
+    repeat(SAMPLE_ROWS) {
+        HorizontalDivider(color = colors.borderSubtle)
+        Row(
+            Modifier.height(55.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(Modifier.height(32.dp).padding(top = 4.dp)) { Box(word) }
-            repeat(SAMPLE_ROWS) {
-                HorizontalDivider(color = colors.borderSubtle)
-                Row(
-                    Modifier.height(55.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(Modifier.size(40.dp).background(colors.surfaceHigh, SoulbeetShapes.xs))
-                    Box(word)
-                }
-            }
+            Box(Modifier.size(40.dp).background(colors.surfaceHigh, SoulbeetShapes.xs))
+            Box(word)
         }
     }
 }
@@ -362,7 +398,9 @@ private fun MoodSamples(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val waiting = stage is MoodStage.Updating || stage is MoodStage.Stale
-    val hidden = stage is MoodStage.NoMatch || songs.isEmpty()
+    val blank = stage is MoodStage.Checking
+    val hidden = !blank && (stage is MoodStage.NoMatch || stage is MoodStage.EmptyLibrary || songs.isEmpty())
+    val allShown = stage is MoodStage.Match && stage.count <= SAMPLE_ROWS
     Surface(
         color = if (hidden) Color.Transparent else colors.surface,
         shape = MoodCardShape,
@@ -372,13 +410,17 @@ private fun MoodSamples(
         Column(
             Modifier
                 .padding(1.dp)
-                .padding(start = 14.dp, end = 14.dp, top = 14.dp)
+                .padding(SamplesInset)
                 .heightIn(min = (32 + SAMPLE_ROWS * 56).dp)
                 .alpha(if (waiting) 0.45f else 1f),
         ) {
             if (hidden) return@Column
+            if (blank) {
+                BlankSamples()
+                return@Column
+            }
             Text(
-                stringResource(R.string.vibe_mood_samples),
+                stringResource(if (allShown) R.string.vibe_mood_in_this_mix else R.string.vibe_mood_samples),
                 style = type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, lineHeight = 20.sp),
                 color = colors.textSecondary,
                 modifier = Modifier.heightIn(min = 32.dp).semantics { heading() },
@@ -447,6 +489,11 @@ private fun MoodSample(
     }
 }
 
+private val HourWindowSaver = listSaver<HourWindowUi?, Int>(
+    save = { window -> if (window == null) emptyList() else listOf(window.startHour, window.endHour) },
+    restore = { hours -> if (hours.isEmpty()) null else HourWindowUi(hours[0], hours[1]) },
+)
+
 /**
  * Bottom sheet for saving a Play a Mood mix or editing an existing personal Living Mix.
  * Optional Schedule & Weather fields start collapsed so casual listeners can save in 1 tap.
@@ -486,7 +533,7 @@ fun SaveLivingMixSheet(
     var selectedAccent by rememberSaveable(editingMix) {
         mutableStateOf(editingMix?.selectionRules?.accent ?: "leaf")
     }
-    var selectedHourWindow by rememberSaveable(editingMix) {
+    var selectedHourWindow by rememberSaveable(editingMix, stateSaver = HourWindowSaver) {
         mutableStateOf(editingMix?.hourWindow)
     }
     var selectedDays by rememberSaveable(editingMix) {

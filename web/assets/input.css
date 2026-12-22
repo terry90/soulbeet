@@ -641,11 +641,16 @@ input[type="search"]::-webkit-search-results-decoration {
     padding-right: calc(var(--mood-side, 14px) + env(safe-area-inset-right, 0px));
 }
 
+.beet-mood {
+    display: flow-root;
+    margin-top: var(--mood-above, 0px);
+}
+
 /* The bar cannot rise above the view it belongs to. The view reaches up behind the page above it,
    so the bar stays in the window when notices push the view down. */
 @media (max-width: 63.99rem) {
     .beet-mood {
-        margin-top: -100vh;
+        margin-top: calc(var(--mood-above, 0px) - 100vh);
         padding-top: 100vh;
         pointer-events: none;
     }

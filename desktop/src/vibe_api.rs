@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use client_core::models::SoulbeetAuth;
 use client_core::SoulbeetCore;
+use serde::de::DeserializeOwned;
 use shared::endless::QueueItemOrigin;
 use shared::recommendation::{
     ContextualMixDefinition, ContextualMixPlaylist, ContextualMixTrack, SetMixEnabledRequest,
@@ -15,7 +16,8 @@ use shared::vibe::{
     AudioAnalysisTier, SaveVibeMixRequest, SimilarLibraryTrack, TrackSoundProfile,
     VibeCapabilities, VibePreviewRequest, VibePreviewResponse, YourSoundPortrait,
 };
-use ui::{percent_encode_param, PlayerTrack};
+use tracing::warn;
+use ui::{percent_encode_param, NoAnswer, NotSaved, PlayerTrack};
 
 use crate::desktop_state::desktop_cover_art_url;
 
@@ -53,24 +55,49 @@ fn friendly_http_error(status: u16, body: &str) -> String {
     }
 }
 
+/// How the server describes its own failure, in the body of a refusal.
+fn failure_details(body: &str) -> Option<serde_json::Value> {
+    let mut answer: serde_json::Value = serde_json::from_str(body).ok()?;
+    Some(answer.pointer_mut("/data/ServerError/details")?.take())
+}
+
+/// For the log: the status and the server's code, without the text around them.
+fn log_refusal(what: &str, status: reqwest::StatusCode, details: Option<&serde_json::Value>) {
+    let code = details.and_then(|details| details.get("code")?.as_str()).unwrap_or("no code");
+    warn!("{what}: HTTP {status}, {code}");
+}
+
+/// Sends a request about a mood. What went wrong is for the log, the listener gets own words.
+async fn ask_about_mood<T: DeserializeOwned>(
+    what: &str,
+    request: reqwest::RequestBuilder,
+) -> Result<T, NoAnswer> {
+    let answer = request.send().await.map_err(|error| {
+        warn!("{what}: no answer: {}", error.without_url());
+        NoAnswer::Failed
+    })?;
+    let status = answer.status();
+    if !status.is_success() {
+        let details = failure_details(&answer.text().await.unwrap_or_default());
+        log_refusal(what, status, details.as_ref());
+        return Err(match status {
+            reqwest::StatusCode::UNAUTHORIZED => NoAnswer::SignedOut,
+            _ => NoAnswer::Failed,
+        });
+    }
+    answer.json().await.map_err(|error| {
+        warn!("{what}: unreadable answer: {}", error.without_url());
+        NoAnswer::Failed
+    })
+}
+
 pub async fn fetch_vibe_capabilities(
     client: &reqwest::Client,
     base: &str,
     auth: Option<&SoulbeetAuth>,
-) -> Result<VibeCapabilities, String> {
+) -> Result<VibeCapabilities, NoAnswer> {
     let url = format!("{}/api/vibe/capabilities", base.trim_end_matches('/'));
-    let resp = apply_auth(client.get(&url), auth)
-        .send()
-        .await
-        .map_err(|e| format!("Could not reach Soulbeet server: {e}"))?;
-    let status = resp.status();
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Err(friendly_http_error(status.as_u16(), &body));
-    }
-    resp.json::<VibeCapabilities>()
-        .await
-        .map_err(|e| format!("Could not read Play a Mood capabilities: {e}"))
+    ask_about_mood("The lists of Play a Mood", apply_auth(client.get(&url), auth)).await
 }
 
 pub async fn fetch_vibe_preview(
@@ -78,20 +105,10 @@ pub async fn fetch_vibe_preview(
     base: &str,
     auth: Option<&SoulbeetAuth>,
     req: &VibePreviewRequest,
-) -> Result<VibePreviewResponse, String> {
+) -> Result<VibePreviewResponse, NoAnswer> {
     let url = format!("{}/api/vibe/preview", base.trim_end_matches('/'));
-    let resp = apply_auth(client.post(&url).json(&serde_json::json!({ "req": req })), auth)
-        .send()
-        .await
-        .map_err(|e| format!("Could not reach Soulbeet server: {e}"))?;
-    let status = resp.status();
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Err(friendly_http_error(status.as_u16(), &body));
-    }
-    resp.json::<VibePreviewResponse>()
-        .await
-        .map_err(|e| format!("Could not read mood preview: {e}"))
+    let request = client.post(&url).json(&serde_json::json!({ "req": req }));
+    ask_about_mood("The songs of a mood", apply_auth(request, auth)).await
 }
 
 pub async fn save_vibe_as_living_mix(
@@ -99,20 +116,26 @@ pub async fn save_vibe_as_living_mix(
     base: &str,
     auth: Option<&SoulbeetAuth>,
     req: &SaveVibeMixRequest,
-) -> Result<ContextualMixDefinition, String> {
+) -> Result<ContextualMixDefinition, NotSaved> {
+    let what = "Saving a Living Mix";
     let url = format!("{}/api/vibe/save-mix", base.trim_end_matches('/'));
     let resp = apply_auth(client.post(&url).json(&serde_json::json!({ "req": req })), auth)
         .send()
         .await
-        .map_err(|e| format!("Could not reach Soulbeet server: {e}"))?;
+        .map_err(|error| {
+            warn!("{what}: no answer: {}", error.without_url());
+            NotSaved::Failed
+        })?;
     let status = resp.status();
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Err(friendly_http_error(status.as_u16(), &body));
+        let details = failure_details(&resp.text().await.unwrap_or_default());
+        log_refusal(what, status, details.as_ref());
+        return Err(NotSaved::from_details(details.as_ref()));
     }
-    resp.json::<ContextualMixDefinition>()
-        .await
-        .map_err(|e| format!("Could not read saved Living Mix: {e}"))
+    resp.json::<ContextualMixDefinition>().await.map_err(|error| {
+        warn!("{what}: unreadable answer: {}", error.without_url());
+        NotSaved::Failed
+    })
 }
 
 pub async fn fetch_track_sound_profile(
@@ -540,6 +563,94 @@ pub async fn build_offline_track_sound_profile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server that answers every request with `status` and `body`.
+    async fn server(status: u16, body: serde_json::Value) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut client, _)) = listener.accept().await {
+                let mut request = [0; 4096];
+                let _ = client.read(&mut request).await;
+                let body = body.to_string();
+                let answer = format!(
+                    "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = client.write_all(answer.as_bytes()).await;
+            }
+        });
+        base
+    }
+
+    fn refusal(code: &str) -> serde_json::Value {
+        serde_json::json!({
+            "message": "error running server function",
+            "code": 409,
+            "data": { "ServerError": {
+                "message": "for the log",
+                "code": 409,
+                "details": {
+                    "code": code, "stage": "input", "message": "for the log", "cause": null,
+                    "retry": "same_source_later", "retry_after_seconds": null, "user_action": null
+                }
+            }}
+        })
+    }
+
+    #[tokio::test]
+    async fn a_mood_without_an_answer_says_whether_the_session_ended() {
+        let client = reqwest::Client::new();
+        for (status, body, why) in [
+            (401, serde_json::Value::Null, NoAnswer::SignedOut),
+            (409, refusal("navidrome_unreachable"), NoAnswer::Failed),
+            (502, serde_json::Value::Null, NoAnswer::Failed),
+            (200, serde_json::json!({ "not": "a mood" }), NoAnswer::Failed),
+        ] {
+            let base = server(status, body).await;
+            let lists = fetch_vibe_capabilities(&client, &base, None).await;
+            assert_eq!(lists.unwrap_err(), why, "{status}");
+            let any = VibePreviewRequest {
+                filter: Default::default(),
+                limit: Some(6),
+                shuffle_seed: None,
+            };
+            let songs = fetch_vibe_preview(&client, &base, None, &any).await;
+            assert_eq!(songs.unwrap_err(), why, "{status}");
+        }
+    }
+
+    /// It cannot read the library and says so with zeros, where newer ones answer with a failure.
+    #[tokio::test]
+    async fn an_older_server_still_answers_about_a_mood() {
+        let base = server(
+            200,
+            serde_json::json!({
+                "matching_count": 0, "eligible_total": 0, "tier": "library_only", "summary": "", "tracks": []
+            }),
+        )
+        .await;
+        let any = VibePreviewRequest { filter: Default::default(), limit: Some(6), shuffle_seed: None };
+        let songs = fetch_vibe_preview(&reqwest::Client::new(), &base, None, &any).await.unwrap();
+        assert_eq!((songs.matching_count, songs.eligible_total), (0, 0));
+        assert!(songs.tracks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_mix_the_server_does_not_take_is_told_apart_from_a_lost_connection() {
+        let client = reqwest::Client::new();
+        let mix: SaveVibeMixRequest =
+            serde_json::from_value(serde_json::json!({ "title": "Sunday Slow", "filter": {} })).unwrap();
+        for (code, why) in [
+            ("invalid_input", NotSaved::Refused),
+            ("settings_unreadable", NotSaved::Failed),
+        ] {
+            let base = server(409, refusal(code)).await;
+            let saved = save_vibe_as_living_mix(&client, &base, None, &mix).await;
+            assert_eq!(saved.unwrap_err(), why, "{code}");
+        }
+    }
 
     #[test]
     fn camelot_translation_produces_human_musical_keys() {

@@ -949,9 +949,14 @@
     "android": "app"
   },
   "vibe.mood.last_preview": {
-    "slot": "android_status",
+    "slot": "status",
     "max_chars": 42,
-    "context": "Play a mood",
+    "context": "Play a mood"
+  },
+  "vibe.mood.last_count": {
+    "slot": "android_status",
+    "max_chars": 24,
+    "context": "Play a mood: the count of the filters before this change, in the place of the count",
     "android": "app"
   },
   "vibe.mood.checking_library": {
@@ -970,6 +975,59 @@
     "slot": "android_status",
     "max_chars": 28,
     "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.offline_line": {
+    "slot": "android_status",
+    "max_chars": 28,
+    "context": "Play a mood in Offline Only, below that name",
+    "android": "app"
+  },
+  "vibe.mood.connect_in_settings": {
+    "slot": "android_status",
+    "max_chars": 38,
+    "context": "Play a mood in an app without a server, below \"No server connected\"",
+    "android": "app"
+  },
+  "vibe.mood.min_energy_aria": {
+    "slot": "android_content_description",
+    "max_chars": 28,
+    "context": "Spoken name of a handle in Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.max_energy_aria": {
+    "slot": "android_content_description",
+    "max_chars": 28,
+    "context": "Spoken name of a handle in Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.min_pace_aria": {
+    "slot": "android_content_description",
+    "max_chars": 28,
+    "context": "Spoken name of a handle in Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.max_pace_aria": {
+    "slot": "android_content_description",
+    "max_chars": 28,
+    "context": "Spoken name of a handle in Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.empty_library": {
+    "slot": "android_status",
+    "max_chars": 36,
+    "context": "Play a mood for a library without songs",
+    "android": "app"
+  },
+  "vibe.mood.fill_library": {
+    "slot": "status",
+    "max_chars": 72,
+    "context": "Play a mood for a library without songs"
+  },
+  "vibe.mood.fill_library_short": {
+    "slot": "android_status",
+    "max_chars": 28,
+    "context": "Play a mood for a library without songs",
     "android": "app"
   },
   "vibe.mood.retry": {
@@ -1008,6 +1066,17 @@
     "context": "Play a mood",
     "android": "app"
   },
+  "vibe.mood.loosen": {
+    "slot": "status",
+    "max_chars": 72,
+    "context": "Play a mood when nothing matches and there is no Energy, Pace or Feel"
+  },
+  "vibe.mood.loosen_short": {
+    "slot": "android_status",
+    "max_chars": 28,
+    "context": "Play a mood when nothing matches and there is no Energy, Pace or Feel",
+    "android": "app"
+  },
   "vibe.mood.reset_filters": {
     "slot": "android_button",
     "max_chars": 29,
@@ -1038,6 +1107,12 @@
     "context": "Play a mood",
     "android": "app"
   },
+  "vibe.mood.in_this_mix": {
+    "slot": "android_section_title",
+    "max_chars": 20,
+    "context": "Play a mood, above the songs when all of them are listed",
+    "android": "app"
+  },
   "vibe.mood.editing": {
     "slot": "android_status",
     "max_chars": 27,
@@ -1060,6 +1135,12 @@
     "slot": "android_toast",
     "max_chars": 96,
     "context": "Play a mood",
+    "android": "app"
+  },
+  "vibe.mood.save_refused": {
+    "slot": "android_toast",
+    "max_chars": 96,
+    "context": "Play a mood, the server does not take the name or note of a Living Mix",
     "android": "app"
   },
   "vibe.mood.update_living_mix": {

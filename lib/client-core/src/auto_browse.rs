@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{Datelike, Utc};
-use sqlx::SqlitePool;
+use sqlx::{Row, SqlitePool};
 
 use crate::audio_storage::AudioStorage;
 use crate::locale::LocaleState;
@@ -58,11 +58,9 @@ const AUTO_MOOD_TRACK_LIMIT: usize = 50;
 const NOT_PLAYED_LATELY_SECS: i64 = 90 * 86_400;
 const SOFT_HYPHEN: char = '\u{ad}';
 
-/// Genres the server also takes for music without words.
-const WORDLESS_GENRE_SQL: &str = "(t.genre LIKE '%instrumental%' OR t.genre LIKE '%ambient%'
-    OR t.genre LIKE '%classical%' OR t.genre LIKE '%post-rock%' OR t.genre LIKE '%soundtrack%'
-    OR t.genre LIKE '%lo-fi%' OR t.genre LIKE '%lofi%' OR t.genre LIKE '%jazz%'
-    OR t.genre LIKE '%drone%' OR t.genre LIKE '%piano%')";
+/// What was measured of a song, without what a broken scan left behind.
+const ENERGY_SQL: &str = "CASE WHEN m.energy BETWEEN 0 AND 1 THEN m.energy END";
+const BPM_SQL: &str = "CASE WHEN m.bpm BETWEEN 30 AND 260 THEN m.bpm END";
 const AUTO_MAX_PER_ARTIST: usize = 2;
 
 pub const GROUP_RIGHT_NOW: &str = "Right Now";
@@ -549,7 +547,6 @@ impl AutoBrowseEngine {
         mood: QuickMood,
         offline_only: bool,
     ) -> CoreResult<Vec<AutoBrowseNode>> {
-        let now = Utc::now().timestamp();
         let candidates = sqlx::query_as::<_, ScoredTrackRow>(&format!(
             r#"
             SELECT
@@ -565,19 +562,17 @@ impl AutoBrowseEngine {
               AND (?1 IS NULL OR t.id IN (SELECT value FROM json_each(?1)))
               AND {}
             ORDER BY
-                {} DESC,
                 t.starred DESC,
                 CASE WHEN t.user_rating >= 4 THEN 1 ELSE 0 END DESC,
                 t.play_count DESC,
                 t.updated_at DESC
-            LIMIT ?2
+            LIMIT ?3
             "#,
-            mood.wanted_sql(),
-            mood.first_sql(),
+            mood.fits_sql(),
         ))
         .bind(self.offline_filter(offline_only).await?)
+        .bind(Utc::now().timestamp() - NOT_PLAYED_LATELY_SECS)
         .bind(AUTO_MOOD_POOL_LIMIT)
-        .bind(now - NOT_PLAYED_LATELY_SECS)
         .fetch_all(&self.pool)
         .await?;
 
@@ -591,28 +586,13 @@ impl AutoBrowseEngine {
             .unwrap_or(0);
         let mood_seed = hash_str_u64(session_seed, mood.id());
 
-        let mut matching: Vec<(f64, LocalTrack)> = Vec::new();
-        let mut all_scored: Vec<(f64, LocalTrack)> = Vec::with_capacity(candidates.len());
+        let mut ranked: Vec<(f64, LocalTrack)> = candidates
+            .into_iter()
+            .map(|row| (score_mood_candidate(&row, mood, mood_seed), row.track))
+            .collect();
+        ranked.sort_by(|(sa, ta), (sb, tb)| sb.total_cmp(sa).then_with(|| ta.id.cmp(&tb.id)));
 
-        for row in candidates {
-            let (fit, total) = score_mood_candidate(&row, mood, mood_seed, now);
-            if fit > 0.0 {
-                matching.push((total, row.track));
-            } else {
-                all_scored.push((total, row.track));
-            }
-        }
-
-        let mut selected_pool = if !matching.is_empty() {
-            matching
-        } else {
-            all_scored
-        };
-        selected_pool.sort_by(|(sa, ta), (sb, tb)| {
-            sb.total_cmp(sa).then_with(|| ta.id.cmp(&tb.id))
-        });
-
-        let ranked: Vec<LocalTrack> = selected_pool.into_iter().map(|(_, t)| t).collect();
+        let ranked: Vec<LocalTrack> = ranked.into_iter().map(|(_, t)| t).collect();
         let mut tracks =
             apply_artist_diversity_cap(ranked, AUTO_MOOD_TRACK_LIMIT, AUTO_MAX_PER_ARTIST);
         hydrate_tracks_discovery_flags(&self.pool, &mut tracks).await?;
@@ -686,29 +666,27 @@ impl AutoBrowseEngine {
         let mut nodes = Vec::new();
 
         let downloads = self.downloaded_json("t.user_rating != 1", None).await?;
-        let (total, saved, mood_total, mood_saved, wordless, wordless_saved): (
-            i64,
-            i64,
-            i64,
-            i64,
-            i64,
-            i64,
-        ) = sqlx::query_as(&format!(
-            "WITH songs AS (
-                 SELECT t.id IN (SELECT value FROM json_each(?)) AS cached, t.user_rating,
-                        {WORDLESS_GENRE_SQL} AS wordless
-                 FROM tracks t WHERE t.user_rating != 1
-             )
-             SELECT COUNT(*), COALESCE(SUM(cached), 0),
-                    COUNT(*) FILTER (WHERE user_rating != 2),
-                    COALESCE(SUM(cached) FILTER (WHERE user_rating != 2), 0),
-                    COUNT(*) FILTER (WHERE user_rating != 2 AND wordless),
-                    COALESCE(SUM(cached) FILTER (WHERE user_rating != 2 AND wordless), 0)
-             FROM songs"
+        let fits: String = QuickMood::ALL
+            .iter()
+            .map(|mood| {
+                let fits = format!("rating != 2 AND {}", mood.fits_sql());
+                format!(", COUNT(*) FILTER (WHERE {fits}), COUNT(*) FILTER (WHERE {fits} AND cached)")
+            })
+            .collect();
+        let counts = sqlx::query(&format!(
+            "SELECT COUNT(*), COUNT(*) FILTER (WHERE cached){fits}
+             FROM (SELECT t.id, t.genre, t.rg_track_gain, t.play_count, t.last_played_at,
+                          t.user_rating AS rating,
+                          t.id IN (SELECT value FROM json_each(?1)) AS cached
+                   FROM tracks t WHERE t.user_rating != 1) t
+             LEFT JOIN track_sonic_meta m ON m.song_id = t.id"
         ))
         .bind(&downloads)
+        .bind(Utc::now().timestamp() - NOT_PLAYED_LATELY_SECS)
         .fetch_one(&self.pool)
         .await?;
+        let count = |column: usize| counts.try_get::<i64, _>(column);
+        let (total, saved) = (count(0)?, count(1)?);
 
         // --- Group 1: Quick moods (Library Shuffle + the moods of Play a mood) ---
         if total > 0 && (!offline_only || saved > 0) {
@@ -731,11 +709,8 @@ impl AutoBrowseEngine {
             });
         }
 
-        for mood in QuickMood::ALL {
-            let (songs, saved) = match mood {
-                QuickMood::FocusInstrumental => (wordless, wordless_saved),
-                _ => (mood_total, mood_saved),
-            };
+        for (place, mood) in QuickMood::ALL.into_iter().enumerate() {
+            let (songs, saved) = (count(2 + 2 * place)?, count(3 + 2 * place)?);
             if songs == 0 || (offline_only && saved == 0) {
                 continue;
             }
@@ -1669,95 +1644,84 @@ impl QuickMood {
         }
     }
 
-    /// Songs outside this condition never play, even when nothing fits the mood.
-    const fn wanted_sql(self) -> &'static str {
+    /// Genres that tell the mood where nothing was measured. For Focus Instrumental, what the
+    /// server also takes for music without words.
+    const fn genres(self) -> &'static [&'static str] {
         match self {
-            Self::FocusInstrumental => WORDLESS_GENRE_SQL,
-            _ => "1",
+            Self::LateNightCalm => &[
+                "ambient", "chill", "lo-fi", "lofi", "jazz", "soul", "acoustic", "folk", "downtempo",
+            ],
+            Self::UpbeatSunny => &[
+                "pop", "dance", "electro", "funk", "disco", "house", "hip", "rock", "punk",
+            ],
+            Self::FocusInstrumental => &[
+                "instrumental", "ambient", "classical", "post-rock", "soundtrack", "lo-fi", "lofi",
+                "jazz", "drone", "piano",
+            ],
+            Self::DeepCuts => &[],
         }
     }
 
-    /// Brings fitting songs into the pool before the listener's favourites fill it.
-    /// `?3` is the latest play that still counts as not lately.
-    const fn first_sql(self) -> &'static str {
-        match self {
-            Self::LateNightCalm => "(m.energy <= 0.45 AND COALESCE(m.bpm, 0) <= 105)",
-            Self::UpbeatSunny => "(m.energy >= 0.60 AND COALESCE(m.bpm, 100) >= 100)",
-            Self::FocusInstrumental => "(COALESCE(m.energy, 0.4) BETWEEN 0.15 AND 0.65)",
-            Self::DeepCuts => {
-                "CASE WHEN COALESCE(t.last_played_at, 0) > ?3 THEN 0
-                      WHEN t.play_count >= 2 THEN 2 ELSE 1 END"
+    /// Whether a song fits, for `tracks t` and `track_sonic_meta m`. Only these songs play, and a
+    /// mood is offered only when there is one. `?2` is the latest play that counts as long ago.
+    fn fits_sql(self) -> String {
+        let genre = self
+            .genres()
+            .iter()
+            .map(|word| format!("t.genre LIKE '%{word}%'"))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let by_sound = |energy: &str, bpm: &str, gain: &str| {
+            format!(
+                "CASE WHEN {ENERGY_SQL} IS NOT NULL OR {BPM_SQL} IS NOT NULL
+                          THEN COALESCE({ENERGY_SQL} {energy}, 1) AND COALESCE({BPM_SQL} {bpm}, 1)
+                      WHEN t.rg_track_gain IS NOT NULL THEN t.rg_track_gain {gain}
+                      ELSE {genre} END"
+            )
+        };
+        let fits = match self {
+            Self::LateNightCalm => by_sound("<= 0.45", "<= 105", ">= -5"),
+            Self::UpbeatSunny => by_sound(">= 0.60", ">= 100", "<= -6"),
+            Self::FocusInstrumental => {
+                format!("({genre}) AND COALESCE({ENERGY_SQL} BETWEEN 0.15 AND 0.65, 1)")
             }
-        }
+            Self::DeepCuts => {
+                "t.play_count >= 2 AND COALESCE(t.last_played_at, 0) <= ?2".to_string()
+            }
+        };
+        format!("({fits})")
     }
 }
 
-/// How well a song fits the mood, and its place among the songs. Above 0 it fits.
-fn score_mood_candidate(
-    row: &ScoredTrackRow,
-    mood: QuickMood,
-    mood_seed: u64,
-    now: i64,
-) -> (f64, f64) {
-    let genre_matches = mood_genre_matches(row.track.genre.as_deref(), mood);
+/// The place of a song that fits the mood: the closest first, then what the listener likes.
+fn score_mood_candidate(row: &ScoredTrackRow, mood: QuickMood, mood_seed: u64) -> f64 {
     let energy = row.sonic_energy.filter(|e| e.is_finite());
     let bpm = row
         .sonic_bpm
-        .and_then(|b| shared::bpm::sanitize_bpm(b as f32).map(f64::from));
+        .and_then(|b| shared::bpm::sanitize_bpm(b as f32));
     let gain = row
         .track
         .rg_track_gain
         .map(f64::from)
         .filter(|g| g.is_finite());
-    let genre_boost = if genre_matches { 0.55 } else { 0.0 };
-
+    let genre_boost = if mood_genre_matches(row.track.genre.as_deref(), mood) {
+        0.55
+    } else {
+        0.0
+    };
+    let by_sound = |past_energy: fn(f64) -> f64, past_gain: fn(f64) -> f64| match (energy, bpm, gain) {
+        (Some(e), _, _) => 2.2 + past_energy(e).clamp(0.0, 1.0) * 2.0 + genre_boost,
+        (None, Some(_), _) => 1.4 + genre_boost,
+        (None, None, Some(rg)) => 2.4 + (past_gain(rg).clamp(0.0, 6.0) / 6.0) * 0.8 + genre_boost,
+        (None, None, None) => 2.0,
+    };
     let fit = match mood {
-        QuickMood::DeepCuts => {
-            let days = row
-                .track
-                .last_played_at
-                .filter(|played| *played > 0)
-                .map(|played| (now - played) as f64 / 86_400.0);
-            match days {
-                // Low enough that no star or rating lifts it above a song not played lately.
-                Some(days) if days < 90.0 => days / 90.0 - 2.5,
-                _ if row.track.play_count >= 2 => 1.0,
-                _ => 0.0,
-            }
+        QuickMood::LateNightCalm => by_sound(|e| 0.45 - e, |rg| rg + 5.0),
+        QuickMood::UpbeatSunny => by_sound(|e| e - 0.60, |rg| -6.0 - rg),
+        QuickMood::FocusInstrumental => {
+            energy.map_or(0.0, |e| 0.6 * (1.0 - (e - 0.40).abs().min(0.25) / 0.25))
         }
-        QuickMood::FocusInstrumental => match energy {
-            Some(e) if (0.15..=0.65).contains(&e) => 2.0 + 0.6 * (1.0 - (e - 0.40).abs() / 0.25),
-            Some(e) => -2.0 - (e - 0.40).abs().min(1.0),
-            None => 2.0,
-        },
-        QuickMood::LateNightCalm if energy.is_some() || bpm.is_some() => {
-            let slow = bpm.is_none_or(|b| b <= 105.0);
-            match energy {
-                Some(e) if e <= 0.45 && slow => 2.2 + (0.45 - e) * 2.0 + genre_boost,
-                None if slow => 1.4 + genre_boost,
-                _ => -2.2 - (energy.unwrap_or(0.5) - 0.45).clamp(0.0, 1.0) * 2.5,
-            }
-        }
-        QuickMood::UpbeatSunny if energy.is_some() || bpm.is_some() => {
-            let quick = bpm.is_none_or(|b| b >= 100.0);
-            match energy {
-                Some(e) if e >= 0.60 && quick => 2.2 + (e - 0.60).min(1.0) * 2.0 + genre_boost,
-                None if quick => 1.4 + genre_boost,
-                _ => -2.2 - (0.60 - energy.unwrap_or(0.5)).clamp(0.0, 1.0) * 2.5,
-            }
-        }
-        QuickMood::LateNightCalm => match gain {
-            Some(rg) if rg >= -5.0 => 2.4 + ((rg + 5.0).min(6.0) / 6.0) * 0.8 + genre_boost,
-            Some(_) => -2.2 + genre_boost,
-            None if genre_matches => 2.0,
-            None => 0.0,
-        },
-        QuickMood::UpbeatSunny => match gain {
-            Some(rg) if rg <= -6.0 => 2.4 + ((-6.0 - rg).min(6.0) / 6.0) * 0.8 + genre_boost,
-            Some(_) => -2.2 + genre_boost,
-            None if genre_matches => 2.0,
-            None => 0.0,
-        },
+        QuickMood::DeepCuts => 0.0,
     };
 
     let star_boost = if row.track.starred { 0.45 } else { 0.0 };
@@ -1768,10 +1732,7 @@ fn score_mood_candidate(
         _ => 0.0,
     };
     let jitter = deterministic_unit_hash(mood_seed, &row.track.id) * 0.40;
-    let safe_fit = if fit.is_finite() { fit } else { 0.0 };
-    let total = safe_fit + star_boost + rating_boost + jitter;
-    let safe_total = if total.is_finite() { total } else { 0.0 };
-    (safe_fit, safe_total)
+    fit + star_boost + rating_boost + jitter
 }
 
 fn mood_genre_matches(genre: Option<&str>, mood: QuickMood) -> bool {
@@ -1779,16 +1740,7 @@ fn mood_genre_matches(genre: Option<&str>, mood: QuickMood) -> bool {
         return false;
     };
     let lower = raw.to_ascii_lowercase();
-    let keywords: &[&str] = match mood {
-        QuickMood::UpbeatSunny => &[
-            "pop", "dance", "electro", "funk", "disco", "house", "hip", "rock", "punk",
-        ],
-        QuickMood::LateNightCalm => &[
-            "ambient", "chill", "lo-fi", "lofi", "jazz", "soul", "acoustic", "folk", "downtempo",
-        ],
-        QuickMood::FocusInstrumental | QuickMood::DeepCuts => &[],
-    };
-    keywords.iter().any(|kw| lower.contains(kw))
+    mood.genres().iter().any(|word| lower.contains(word))
 }
 
 fn apply_artist_diversity_cap(
@@ -2429,7 +2381,7 @@ mod tests {
     }
 
     #[test]
-    fn zero_bpm_falls_back_to_rg_and_genre_and_non_finite_never_ranks_first() {
+    fn zero_bpm_falls_back_to_rg_and_non_finite_never_ranks_first() {
         // 1. sonic_bpm = Some(0.0) with sonic_energy = None must fall back to rg_track_gain
         let punchy_zero_bpm = ScoredTrackRow {
             track: sample_track("t-punchy", "Artist A", Some(-8.0), Some("Electronic")),
@@ -2452,27 +2404,6 @@ mod tests {
             "sonic_bpm = Some(0.0) must fall back to rg_track_gain in drive scoring ({drive_punchy} vs {drive_quiet})"
         );
 
-        let (upbeat_fit_punchy, _) = score_mood_candidate(&punchy_zero_bpm, QuickMood::UpbeatSunny, 42, 0);
-        let (upbeat_fit_quiet, _) = score_mood_candidate(&quiet_zero_bpm, QuickMood::UpbeatSunny, 42, 0);
-        assert!(
-            upbeat_fit_punchy > 2.0 && upbeat_fit_quiet < 0.0,
-            "sonic_bpm = Some(0.0) must fall back to rg_track_gain in mood scoring ({upbeat_fit_punchy} vs {upbeat_fit_quiet})"
-        );
-
-        // Genre fallback when rg_track_gain is also None and sonic_bpm = Some(0.0)
-        let genre_only_zero_bpm = ScoredTrackRow {
-            track: sample_track("t-genre", "Artist C", None, Some("Ambient")),
-            is_offline: 0,
-            is_pinned: 0,
-            sonic_energy: None,
-            sonic_bpm: Some(0.0),
-        };
-        let (chill_fit, _) = score_mood_candidate(&genre_only_zero_bpm, QuickMood::LateNightCalm, 42, 0);
-        assert!(
-            (chill_fit - 2.0).abs() < 1e-9,
-            "sonic_bpm = Some(0.0) with no rg_track_gain must fall back to genre matching, got {chill_fit}"
-        );
-
         // 2. NaN / Inf / -Inf must produce finite scores and never outrank a valid hero track
         let valid_hero = ScoredTrackRow {
             track: sample_track("t-hero", "Hero", None, Some("Dance")),
@@ -2488,7 +2419,7 @@ mod tests {
             (None, Some(f64::NAN), Some(f32::NEG_INFINITY)),
         ];
         let hero_drive = score_drive_candidate(&valid_hero, 740_000, false);
-        let (_, hero_mood) = score_mood_candidate(&valid_hero, QuickMood::UpbeatSunny, 42, 0);
+        let hero_mood = score_mood_candidate(&valid_hero, QuickMood::UpbeatSunny, 42);
 
         for (idx, (energy, bpm, rg)) in corrupted_cases.into_iter().enumerate() {
             let corrupt = ScoredTrackRow {
@@ -2505,11 +2436,8 @@ mod tests {
                 "corrupted track must never outrank valid hero in drive mix ({corrupt_drive} vs {hero_drive})"
             );
 
-            let (corrupt_fit, corrupt_mood) = score_mood_candidate(&corrupt, QuickMood::UpbeatSunny, 42, 0);
-            assert!(
-                corrupt_fit.is_finite() && corrupt_mood.is_finite(),
-                "mood score must be finite"
-            );
+            let corrupt_mood = score_mood_candidate(&corrupt, QuickMood::UpbeatSunny, 42);
+            assert!(corrupt_mood.is_finite(), "mood score must be finite");
             assert!(
                 hero_mood.total_cmp(&corrupt_mood).is_gt(),
                 "corrupted track must never outrank valid hero in mood radio ({corrupt_mood} vs {hero_mood})"

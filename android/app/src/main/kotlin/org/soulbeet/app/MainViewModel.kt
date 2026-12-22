@@ -182,6 +182,7 @@ import org.soulbeet.media.MAX_ENDLESS_TRIGGER_REMAINING
 import org.soulbeet.media.MIN_ENDLESS_BATCH_SIZE
 import org.soulbeet.media.MIN_ENDLESS_TRIGGER_REMAINING
 import org.soulbeet.app.data.MoodStart
+import org.soulbeet.app.data.moodTrouble
 import org.soulbeet.app.ui.titleRes
 import org.soulbeet.media.ReplayGainCalculator
 import org.soulbeet.media.ReplayGainMode
@@ -1222,8 +1223,22 @@ class MainViewModel @JvmOverloads constructor(
         sync = { triggerManualSync(aboveTracks = true) },
     )
 
-    /** Every start passes here, on this phone or on a device it controls. */
-    private val musicChosen: () -> Unit = { libraryTracks.dropQueue() }
+    /** Every start and every change of the queue passes here, on this phone or on a device it controls. */
+    private val musicChosen: () -> Unit = {
+        if (_controlledDeviceId.value != null) deviceMusic.chosenFromHere(System.currentTimeMillis())
+        otherMusicPlays()
+    }
+    private val musicChoices = java.util.concurrent.atomic.AtomicLong(0L)
+    private val deviceMusic = DeviceMusic()
+
+    private fun otherMusicPlays() {
+        libraryTracks.dropQueue()
+        musicChoices.incrementAndGet()
+    }
+
+    /** Compare two of them around a wait: once they differ, the listener has moved on meanwhile. */
+    internal fun musicChoice(): Pair<Long, String?> = musicChoices.get() to _controlledDeviceId.value
+
     internal val discoveryMixEditor = DiscoveryMixEditor(
         viewModelScope,
         dispatcher = { ioDispatcher },
@@ -1417,6 +1432,7 @@ class MainViewModel @JvmOverloads constructor(
 
     init {
         mediaBridge.onMusicChosen = musicChosen
+        SoulbeetMediaRepository.shared.onMusicChosen = musicChosen
         mediaBridge.connect()
         viewModelScope.launch {
             val offline = SoulbeetMediaRepository.shared.playbackState.map { it.offlineOnly }.distinctUntilChanged()
@@ -1874,6 +1890,9 @@ class MainViewModel @JvmOverloads constructor(
         linkDeviceController.close()
         SoulbeetMediaRepository.shared.setRemoteControlling(false)
         if (mediaBridge.onMusicChosen === musicChosen) mediaBridge.onMusicChosen = null
+        if (SoulbeetMediaRepository.shared.onMusicChosen === musicChosen) {
+            SoulbeetMediaRepository.shared.onMusicChosen = null
+        }
         // Keep SoulbeetApplication's Connect listener & MediaControllerBridge alive in the background!
         // Only tear down when MainViewModel created standalone instances (e.g. unit tests).
         if (ownsMediaAndConnect) {
@@ -5045,8 +5064,8 @@ class MainViewModel @JvmOverloads constructor(
 
     fun playMood(preset: VibePresetUi? = null) {
         viewModelScope.launch {
-            val plays = playsStarted
-            val stillWanted = { plays == playsStarted }
+            val pressed = musicChoice()
+            val stillWanted = { pressed == musicChoice() }
             when (val start = vibeStudioController.startMood(_uiState.value.config, preset, stillWanted)) {
                 is MoodStart.Play -> {
                     val resolved = resolveMixTracksToFfi(start.tracks)
@@ -5062,8 +5081,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun playMoodPreviewTrack(track: ContextualMixTrackUi) {
-        val online = _uiState.value.config.run { isConfigured && !offlineOnly }
-        if (!vibeStudioState.value.moodStage(online).playable) return
+        if (!vibeStudioState.value.moodStage(_uiState.value.config.moodTrouble()).playable) return
         viewModelScope.launch {
             val resolved = resolveMixTracksToFfi(listOf(track)).firstOrNull() ?: return@launch
             playTrack(resolved, sourceLabel = "Play a Mood")
@@ -5379,16 +5397,12 @@ class MainViewModel @JvmOverloads constructor(
     @Volatile
     private var pendingOriginDispatch: PendingOriginDispatch? = null
 
-    /** Counts what the listener starts, so a mix that took long to load does not replace it. */
-    private var playsStarted = 0L
-
     private fun recordPlaybackDispatch(
         origin: PlaybackOrigin,
         expectedSourceLabel: String? = null,
         expectedQueueIds: List<String>? = null,
         commitImmediately: Boolean = true,
     ) {
-        playsStarted++
         pendingOriginDispatch = PendingOriginDispatch(
             origin = origin,
             expectedSourceLabel = expectedSourceLabel?.trim()?.takeIf { it.isNotEmpty() },
@@ -5533,6 +5547,12 @@ class MainViewModel @JvmOverloads constructor(
             shuffle = shuffle,
             isAlbumContext = isAlbumContext,
         )
+    }
+
+    /** The song of a pick. Says so while it has none. */
+    fun songOf(card: TriageCardItem): String? {
+        if (card.discovery.songId == null) showNotice(savedLanguageString(R.string.discover_preview_pending))
+        return card.discovery.songId
     }
 
     /**
@@ -9491,6 +9511,7 @@ class MainViewModel @JvmOverloads constructor(
             _uiState.update { it.copy(showConnectSheet = false) }
             return
         }
+        musicChosen()
         val targetName = state.connectState?.devices
             ?.firstOrNull { it.deviceId == targetDeviceId }?.name ?: "remote device"
         val source = resolveTransferPlaybackSource(
@@ -9586,10 +9607,15 @@ class MainViewModel @JvmOverloads constructor(
         if (targetOverride == null && !_uiState.value.isRemoteControlling) return false
         when (command) {
             FfiConnectCommand.Play,
+            FfiConnectCommand.Pause,
             FfiConnectCommand.TogglePlay,
             FfiConnectCommand.Next,
             FfiConnectCommand.Previous,
             is FfiConnectCommand.JumpToQueueIndex,
+            is FfiConnectCommand.EnqueueNext,
+            is FfiConnectCommand.EnqueueLast,
+            is FfiConnectCommand.RemoveFromQueue,
+            is FfiConnectCommand.ReplaceUpcoming,
             -> musicChosen()
             else -> Unit
         }
@@ -9626,7 +9652,6 @@ class MainViewModel @JvmOverloads constructor(
         if (songIds.isEmpty()) return false
         val targetId = targetOverride ?: _controlledDeviceId.value ?: return false
         if (targetOverride == null && !_uiState.value.isRemoteControlling) return false
-        playsStarted++
         // An album or a playlist was chosen when it was pressed, before its songs were looked up.
         if (targetOverride == null) musicChosen()
         val safeIdx = startIndex.coerceIn(0, songIds.lastIndex)
@@ -9706,6 +9731,9 @@ class MainViewModel @JvmOverloads constructor(
             }
         }
 
+        if (nextControlled != null && deviceMusic.report(nextControlled, nextSnap, System.currentTimeMillis())) {
+            otherMusicPlays()
+        }
         if (nextControlled != prevControlled) {
             automaticRemote = nextControlled != null
             _controlledDeviceId.value = nextControlled

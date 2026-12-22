@@ -647,6 +647,14 @@ fn has_song(track: &PlayerTrack) -> bool {
     !track.id.is_empty() && track.discovery_track_id.as_deref() != Some(track.id.as_str())
 }
 
+/// Whether the pressed pick can play, or any of them when all were asked for.
+fn picks_can_play(picks: &[PlayerTrack], pressed: Option<usize>) -> bool {
+    match pressed {
+        Some(index) => picks.get(index).is_some_and(has_song),
+        None => picks.iter().any(has_song),
+    }
+}
+
 /// Live reactive snapshot pushed from the main Studio window to the `360×110` Mini-Player.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct MiniPlayerSnapshot {
@@ -3384,15 +3392,21 @@ impl DesktopStudio {
         pressed: Option<usize>,
     ) {
         let t = ui::i18n::active_translator();
-        let ready = match pressed {
-            Some(index) => picks.get(index).is_some_and(has_song),
-            None => picks.iter().any(has_song),
-        };
-        if ready {
+        if picks_can_play(&picks, pressed) {
             self.play_collection(player, picks, pressed.unwrap_or(0), t.discover_new_picks_heading());
         } else {
             self.notices.show(t.discover_preview_pending().to_string());
         }
+    }
+
+    /// Whether `track` has a song by now. Says so when it has none, and what plays goes on.
+    pub fn has_song_to_play(&self, track: &PlayerTrack) -> bool {
+        let ready = has_song(track);
+        if !ready {
+            let notices = self.notices;
+            notices.show(ui::i18n::active_translator().discover_preview_pending().to_string());
+        }
+        ready
     }
 
     /// Shuffles `tracks` (respecting `player.offline_only()`) and starts playback from the top.
@@ -6397,6 +6411,7 @@ impl DesktopStudio {
             self.show_notice("Cannot start radio for a track without metadata.");
             return;
         }
+        player.music_chosen();
         let radio_gen_arc = self.radio_req_gen.peek().clone();
         let my_gen = radio_gen_arc.fetch_add(1, Ordering::SeqCst) + 1;
         let seed_id_at_start = seed.id.trim().to_string();
@@ -7897,6 +7912,7 @@ impl DesktopStudio {
         mut player: PlayerContext,
         device: &ConnectDevice,
     ) {
+        ui::note_device_report(device);
         let now_ms = Utc::now().timestamp_millis();
         if let Some(ref snap) = device.snapshot {
             let (queue, queue_index, current_track, offset) = build_mirrored_remote_queue(snap);
@@ -9478,6 +9494,10 @@ fn note_connect_choice(player: PlayerContext, cmd: &ConnectCommandDto) {
             | ConnectCommandDto::JumpToQueueIndex { .. }
             | ConnectCommandDto::LoadQueue { .. }
             | ConnectCommandDto::TransferPlayback { .. }
+            | ConnectCommandDto::EnqueueNext { .. }
+            | ConnectCommandDto::EnqueueLast { .. }
+            | ConnectCommandDto::RemoveFromQueue { .. }
+            | ConnectCommandDto::ReplaceUpcoming { .. }
     ) {
         player.music_chosen();
     }
@@ -12822,7 +12842,13 @@ mod tests {
 
         assert_eq!(picks.iter().map(has_song).collect::<Vec<_>>(), [false, true, false, true]);
         assert_eq!(collection_queue(picks.clone(), false, 3), (ready.clone(), 1));
-        assert_eq!(collection_queue(picks, false, 0), (ready, 0));
+        assert_eq!(collection_queue(picks.clone(), false, 0), (ready, 0));
+
+        // A press on a pick that waits for its song starts no other one.
+        let can_play = [0, 1, 2, 3, 4].map(|index| picks_can_play(&picks, Some(index)));
+        assert_eq!(can_play, [false, true, false, true, false]);
+        assert!(picks_can_play(&picks, None));
+        assert!(!picks_can_play(&picks[2..3], None));
     }
 
     #[tokio::test]
@@ -13006,12 +13032,14 @@ mod tests {
                 },
                 ConnectCommandDto::JumpToQueueIndex { index: 2 },
                 ConnectCommandDto::Next,
+                ConnectCommandDto::EnqueueLast { song_ids },
+                ConnectCommandDto::RemoveFromQueue { index: 1 },
             ] {
                 assert!(chosen(&|| note_connect_choice(player, &cmd)), "{cmd:?}");
             }
             for cmd in [
                 ConnectCommandDto::SetVolume { volume: 0.4 },
-                ConnectCommandDto::EnqueueLast { song_ids },
+                ConnectCommandDto::SetEndless { enabled: true },
             ] {
                 assert!(!chosen(&|| note_connect_choice(player, &cmd)), "{cmd:?}");
             }

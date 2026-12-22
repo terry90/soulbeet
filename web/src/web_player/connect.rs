@@ -2258,6 +2258,7 @@ fn mirror_remote_device_into_ui(
     position_secs.set(pos);
     duration_secs.set(dur);
     remote_queue_window_offset.set(win_offset);
+    ui::note_device_report(dev);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2713,6 +2714,23 @@ fn finish_connect_load(
     }
 }
 
+/// Songs that another device sends may still have to be fetched, but they are chosen by now.
+#[cfg(any(feature = "web", test))]
+pub(super) fn note_connect_choice(player: PlayerContext, command: &ConnectCommand) {
+    if matches!(
+        command,
+        ConnectCommand::JumpToQueueIndex { .. }
+            | ConnectCommand::LoadQueue { .. }
+            | ConnectCommand::TransferPlayback { .. }
+            | ConnectCommand::EnqueueNext { .. }
+            | ConnectCommand::EnqueueLast { .. }
+            | ConnectCommand::RemoveFromQueue { .. }
+            | ConnectCommand::ReplaceUpcoming { .. }
+    ) {
+        player.music_chosen();
+    }
+}
+
 #[cfg(feature = "web")]
 #[allow(clippy::too_many_arguments)]
 fn apply_remote_connect_command(
@@ -2765,6 +2783,8 @@ fn apply_remote_connect_command(
             duration_secs,
         );
     }
+
+    note_connect_choice(player, &command);
 
     // The local queue may still consist of just the playing track. Clamping a remote
     // index against it would jump to (or remove) that track instead of the selected row.

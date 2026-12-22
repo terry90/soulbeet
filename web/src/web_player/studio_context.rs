@@ -1244,6 +1244,16 @@ impl WebStudioContext {
             .collect()
     }
 
+    /// Whether `track` has a song by now. Says so when it has none, and what plays goes on.
+    pub fn has_song_to_play(&self, track: &PlayerTrack) -> bool {
+        let ready = !track.id.is_empty();
+        if !ready {
+            let mut studio = *self;
+            studio.show_toast(ui::i18n::active_translator().discover_preview_pending());
+        }
+        ready
+    }
+
     /// Enqueues the full pending triage list starting at `selected` (or toggles play/pause when
     /// `selected` is already active inside the triage queue so pausing/resuming never restarts).
     pub fn play_or_toggle_triage(
@@ -1261,8 +1271,7 @@ impl WebStudioContext {
         };
         match press {
             TriagePress::NotReady => {
-                let mut studio = *self;
-                studio.show_toast(ui::i18n::active_translator().discover_preview_pending());
+                self.has_song_to_play(selected);
             }
             TriagePress::Toggle => player.toggle_play_pause(),
             TriagePress::Queue(start) => player.play_queue(queue, start),
@@ -1668,6 +1677,7 @@ impl WebStudioContext {
             self.show_toast("Offline Only mode is active: Seed Radio requires a network connection.");
             return;
         }
+        player.music_chosen();
         let my_gen = self.radio_req_gen.peek().wrapping_add(1);
         self.radio_req_gen.set(my_gen);
         let seed_id_at_start = track.id.trim().to_string();

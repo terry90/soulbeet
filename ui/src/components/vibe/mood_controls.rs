@@ -4,8 +4,8 @@ use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
 use crate::{
-    mix_sleeve_theme, render_mix_sleeve_stage, IconCheck, IconChevronDown, IconChevronUp,
-    IconLoader, IconPlay, MixSleeveLayout,
+    mix_sleeve_theme, render_mix_sleeve_stage, use_press_place, IconCheck, IconChevronDown,
+    IconChevronUp, IconLoader, IconPlay, MixSleeveLayout,
 };
 
 /// Advance of each letter from space to tilde in Space Grotesk 600, in thousandths of the size.
@@ -21,14 +21,22 @@ const LETTER_WIDTHS: [u16; 95] = [
 pub(super) fn text_width(text: &str, size_px: f32) -> f32 {
     let thousandths: u32 = text
         .chars()
-        .map(|letter| {
-            u32::from(letter)
-                .checked_sub(32)
-                .and_then(|index| LETTER_WIDTHS.get(index as usize))
-                .map_or(620, |width| u32::from(*width))
+        .map(|letter| match letter {
+            ' '..='~' => u32::from(LETTER_WIDTHS[letter as usize - 32]),
+            '\u{ad}' => 0,
+            // The face has no Cyrillic, the system's own is wider.
+            '\u{400}'..='\u{4ff}' => 660,
+            _ => 620,
         })
         .sum();
     thousandths as f32 * size_px / 1000.0
+}
+
+/// The narrowest place that takes `text` in two lines.
+pub(super) fn two_line_width(text: &str, size_px: f32) -> f32 {
+    text.match_indices(' ')
+        .map(|(at, _)| text_width(&text[..at], size_px).max(text_width(&text[at + 1..], size_px)))
+        .fold(text_width(text, size_px), f32::min)
 }
 
 /// The widest part of `text` that cannot be broken over two lines.
@@ -49,6 +57,14 @@ pub(super) fn choice_width<'a>(words: impl IntoIterator<Item = &'a str>) -> f32 
     words
         .into_iter()
         .map(|word| widest_piece(word, 14.0) + BESIDE_WORD)
+        .fold(0.0, f32::max)
+}
+
+/// The same for words that shall stand on one line.
+pub(super) fn whole_choice_width<'a>(words: impl IntoIterator<Item = &'a str>) -> f32 {
+    words
+        .into_iter()
+        .map(|word| text_width(word, 14.0) + BESIDE_WORD)
         .fold(0.0, f32::max)
 }
 
@@ -83,11 +99,14 @@ pub fn MoodCard(
     hint: String,
     selected: bool,
     starting: bool,
+    /// Whether there is a library to play from.
+    can_start: bool,
     on_select: EventHandler<()>,
     on_play: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
     let theme = mix_sleeve_theme(sleeve);
+    let mut place = use_press_place();
     rsx! {
         div {
             "data-mix-sleeve-host": "true",
@@ -122,9 +141,15 @@ pub fn MoodCard(
                 r#type: "button",
                 aria_label: "{t.vibe_mood_play_title(&title)}",
                 title: "{t.vibe_mood_play_title(&title)}",
-                class: "absolute right-[7px] top-[7px] size-[44px] rounded-full inline-flex items-center justify-center cursor-pointer group/play",
-                onclick: move |_| on_play.call(()),
-                span { class: "size-[36px] rounded-full bg-black/55 text-white inline-flex items-center justify-center transition-colors group-hover/play:bg-black/75",
+                aria_busy: starting,
+                aria_disabled: !can_start,
+                class: "absolute right-[7px] top-[7px] size-[44px] rounded-full inline-flex items-center justify-center cursor-pointer aria-disabled:cursor-not-allowed group/play",
+                onclick: move |_| {
+                    if place.press() && can_start {
+                        on_play.call(());
+                    }
+                },
+                span { class: "size-[36px] rounded-full bg-black/55 text-white inline-flex items-center justify-center transition-colors group-hover/play:bg-black/75 group-aria-disabled/play:bg-black/55 group-aria-disabled/play:text-white/50",
                     if starting {
                         IconLoader { size: 16, class: "animate-spin motion-reduce:animate-none".to_string() }
                     } else {
@@ -208,8 +233,14 @@ pub fn MoodRange(
     on_low: EventHandler<u16>,
     on_high: EventHandler<u16>,
 ) -> Element {
-    // A handle that is pulled too far keeps the finger's position until it is let go.
+    // A handle that is pulled too far keeps the finger's position until it is let go. A browser
+    // sends no change for one that is back where it started, so every way to let go counts.
     let mut pulled = use_signal(|| (None::<u16>, None::<u16>));
+    let mut let_go = move || {
+        if *pulled.peek() != (None, None) {
+            pulled.set((None, None));
+        }
+    };
     let span = f32::from(bounds.1 - bounds.0).max(1.0);
     let part = |value: u16| f32::from(value.clamp(bounds.0, bounds.1) - bounds.0) / span;
     let (from, to) = (part(low.value), part(high.value));
@@ -227,6 +258,11 @@ pub fn MoodRange(
             div {
                 class: "beet-mood-range",
                 style: "--from:{from:.4};--to:{to:.4}",
+                onpointerup: move |_| let_go(),
+                onpointercancel: move |_| let_go(),
+                ontouchend: move |_| let_go(),
+                onkeyup: move |_| let_go(),
+                onfocusout: move |_| let_go(),
                 {range_art(art, "text-beet-border-strong", "")}
                 {range_art(art, "text-beet-accent-text", "clip-path:inset(0 calc(3px + (1 - var(--to)) * (100% - 6px)) 0 calc(3px + var(--from) * (100% - 6px)))")}
                 input {
@@ -244,7 +280,7 @@ pub fn MoodRange(
                             on_low.call(raw);
                         }
                     },
-                    onchange: move |_| pulled.write().0 = None,
+                    onchange: move |_| let_go(),
                 }
                 span { class: "beet-mood-range-handle", style: "left:calc(var(--from) * (100% - 6px))" }
                 input {
@@ -262,7 +298,7 @@ pub fn MoodRange(
                             on_high.call(raw);
                         }
                     },
-                    onchange: move |_| pulled.write().1 = None,
+                    onchange: move |_| let_go(),
                 }
                 span { class: "beet-mood-range-handle", style: "left:calc(var(--to) * (100% - 6px))" }
             }
@@ -415,6 +451,19 @@ mod tests {
         assert_eq!(columns(counted_choice_width([("Synth-pop", 94), ("Dream Pop", 288)]), 302.0), 2);
         assert_eq!(columns(counted_choice_width([("Soundtrack", 94)]), 302.0), 1);
         assert!(counted_choice_width([("Folk", 12_345)]) > counted_choice_width([("Folk", 345)]));
+    }
+
+    #[test]
+    fn long_russian_words_and_whole_labels_get_a_column_that_holds_them() {
+        let columns = |width: f32, inside: f32| ((inside + 8.0) / (width + 8.0)).floor() as u32;
+        // 126.8 px in the bold cut that draws Cyrillic here.
+        assert!(text_width("Непрослушанные", 14.0) >= 126.8);
+        let any_era = |label: &str| whole_choice_width([label, "1990s"]);
+        assert_eq!(columns(any_era("Any era"), 302.0), 3);
+        for label in ["Любая эпоха", "Cualquier época"] {
+            assert_eq!(columns(any_era(label), 332.0).min(3), 2, "{label}");
+        }
+        assert_eq!(two_line_width("Late Night Calm", 17.0), text_width("Late Night", 17.0));
     }
 
     #[test]
