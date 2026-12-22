@@ -1,10 +1,12 @@
 package org.soulbeet.app.ui
 
+import androidx.activity.ComponentActivity
 import androidx.activity.ComponentDialog
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -23,7 +25,7 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -74,11 +76,11 @@ import org.soulbeet.core.FfiPickWhy
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi")
 class DownloadOptionsSheetTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val pick = FakeSourcePick()
     private val shown = mutableStateOf(SourcePickUi(SourcePickFor("driftwood", driftwoodCodes), pickView(), pick))
-    private val isLive = mutableStateOf(true)
+    private val isHeld = mutableStateOf(false)
     private val ticked = pickSongs(FfiPickSongState.TICKED)
     private val chosen = pickView(listOf(pickCard(songs = ticked, best = true), archiveCard))
     private val starting = chosen.copy(sending = true)
@@ -93,18 +95,20 @@ class DownloadOptionsSheetTest {
         otherSource = FfiPickMissing("Rust and Salt", 1u, 2u),
     )
 
+    private val sheet: @Composable () -> Unit = {
+        SoulbeetTheme {
+            DownloadOptionsSheet(
+                shown = shown.value,
+                isHeld = isHeld.value,
+                onViewTransfers = { pick.asked += "transfers" },
+                onDismiss = { pick.asked += "close" },
+            )
+        }
+    }
+
     private fun show(view: FfiPickView, reason: FfiManualReason? = null) {
         shown.value = shown.value.copy(of = shown.value.of.copy(reason = reason), view = view)
-        compose.setContent {
-            SoulbeetTheme {
-                DownloadOptionsSheet(
-                    shown = shown.value,
-                    isLive = isLive.value,
-                    onViewTransfers = { pick.asked += "transfers" },
-                    onDismiss = { pick.asked += "close" },
-                )
-            }
-        }
+        compose.setContent(sheet)
         compose.focusSheet()
     }
 
@@ -281,18 +285,17 @@ class DownloadOptionsSheetTest {
 
     @Test
     fun theButtonsWaitWhileTheConnectionIsGone() {
-        isLive.value = false
+        isHeld.value = true
         show(chosen)
-        // It may still be on its way.
+        button("Download (3)").assertIsNotEnabled()
+        compose.runOnIdle { isHeld.value = false }
         button("Download (3)").assertIsEnabled()
-        compose.runOnIdle { isLive.value = true }
-        button("Download (3)").assertIsEnabled()
-        compose.runOnIdle { isLive.value = false }
+        compose.runOnIdle { isHeld.value = true }
         button("Download (3)").assertIsNotEnabled()
         turnTo(oneNotShared)
         button("Choose another source").assertIsNotEnabled()
         button("View transfers").assertIsEnabled()
-        compose.runOnIdle { isLive.value = true }
+        compose.runOnIdle { isHeld.value = false }
         button("Choose another source").assertIsEnabled()
     }
 

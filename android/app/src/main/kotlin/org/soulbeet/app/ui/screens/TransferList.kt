@@ -482,15 +482,20 @@ private fun TransferRow(
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             val parts = rowLine(group)
                             parts.forEachIndexed { nth, part ->
-                                Text(
-                                    text = if (nth < parts.lastIndex) "$part ·" else part,
-                                    style = line,
-                                    color = if (isOld && group.section == FfiTransferSection.IN_PROGRESS) {
-                                        colors.textSecondary
-                                    } else {
-                                        colors.textPrimary
-                                    },
-                                )
+                                Box {
+                                    group.note?.twin()?.takeIf { nth == 0 }?.let {
+                                        Text(noteText(it), Modifier.alpha(0f).clearAndSetSemantics {}, style = line)
+                                    }
+                                    Text(
+                                        text = if (nth < parts.lastIndex) "$part ·" else part,
+                                        style = line,
+                                        color = if (isOld && group.section == FfiTransferSection.IN_PROGRESS) {
+                                            colors.textSecondary
+                                        } else {
+                                            colors.textPrimary
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -771,8 +776,8 @@ private fun StopButton(
     }
 }
 
-private fun DrawScope.ring(percent: Int, track: Color, done: Color) {
-    val stroke = Stroke(width = RingStroke.toPx(), cap = StrokeCap.Round)
+internal fun DrawScope.ring(percent: Int, track: Color, done: Color, width: Dp = RingStroke) {
+    val stroke = Stroke(width = width.toPx(), cap = StrokeCap.Round)
     val edge = Offset(stroke.width / 2, stroke.width / 2)
     val ring = Size(size.width - stroke.width, size.height - stroke.width)
     drawArc(track, 0f, 360f, false, edge, ring, style = stroke)
@@ -841,6 +846,16 @@ private fun rowLine(group: FfiTransferGroup): List<String> = listOfNotNull(
     group.note?.let { noteText(it) },
     group.stillDownloading.toInt().takeIf { it > 0 }?.let { stringResource(R.string.downloads_still_downloading, it) },
 )
+
+/**
+ * What the same line says while the list is old, or again when it is not. It takes its room too, so
+ * the row stays as high as it was.
+ */
+private fun FfiTransferNote.twin(): FfiTransferNote? = when (this) {
+    is FfiTransferNote.Downloading -> FfiTransferNote.LastUpdate(percent)
+    is FfiTransferNote.LastUpdate -> FfiTransferNote.Downloading(percent)
+    else -> null
+}
 
 @Composable
 private fun noteText(note: FfiTransferNote): String = when (note) {

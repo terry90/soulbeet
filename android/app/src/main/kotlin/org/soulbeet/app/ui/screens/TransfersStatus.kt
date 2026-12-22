@@ -28,6 +28,7 @@ import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -43,6 +44,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDown
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.LastBaseline
 import androidx.compose.ui.layout.SubcomposeLayout
@@ -77,11 +81,17 @@ import org.soulbeet.core.FfiFreshness
 /** A press is seen at least this long, also when its attempt fails at once. */
 private const val RETRY_SHOWS_MS = 1_000L
 
+/** How long a press may still be meant for what stood there before. */
+private const val SETTLES_MS = 500L
+
 /** Asks for the list again, once at a time. */
 @Stable
 internal class ListRetry(private val scope: CoroutineScope, private val attempt: () -> (suspend () -> Unit)) {
     var isRunning by mutableStateOf(false)
         private set
+
+    /** Whether its button has the focus, wherever that stands. */
+    var hasFocus by mutableStateOf(false)
 
     fun press() {
         if (isRunning) return
@@ -104,6 +114,27 @@ internal fun rememberListRetry(attempt: suspend () -> Unit): ListRetry {
     val scope = rememberCoroutineScope()
     val latest by rememberUpdatedState(attempt)
     return remember(scope) { ListRetry(scope) { latest } }
+}
+
+/**
+ * Takes no finger on the rows right after they took the place of the message, whose button may
+ * still be pressed. Nothing looks different, and scrolling works.
+ */
+@Composable
+internal fun Modifier.settles(hasRows: Boolean): Modifier {
+    var isSettled by remember { mutableStateOf(hasRows) }
+    LaunchedEffect(hasRows) {
+        if (hasRows) delay(SETTLES_MS)
+        isSettled = hasRows
+    }
+    if (!hasRows || isSettled) return this
+    return pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                awaitPointerEvent(PointerEventPass.Initial).changes.forEach { if (it.changedToDown()) it.consume() }
+            }
+        }
+    }
 }
 
 private val Gap = 12.dp
@@ -150,11 +181,10 @@ internal fun TitleWithStatus(
     val opacity by animateFloatAsState(if (isShown) 1f else 0f, tween(durationMillis = 150), label = "status")
     val measurer = rememberTextMeasurer()
     val (reconnecting, retryNow) = statusWords()
-    var isOnButton by remember { mutableStateOf(false) }
     var titleTakesFocus by remember { mutableStateOf(false) }
     val titleFocus = remember { FocusRequester() }
     // Focus on a button that goes would fall back to the top.
-    val losesFocus = !isShown && isOnButton
+    val losesFocus = !isShown && freshness != FfiFreshness.UNANSWERED && retry.hasFocus
     SideEffect {
         if (losesFocus) {
             titleTakesFocus = true
@@ -185,7 +215,7 @@ internal fun TitleWithStatus(
             }
             val form = StatusForm.entries.firstOrNull { with(it) { width(first, second) } <= room } ?: StatusForm.BUTTON
             subcompose("status") {
-                Box(Modifier.alpha(opacity).onFocusChanged { isOnButton = it.hasFocus }) {
+                Box(Modifier.alpha(opacity).onFocusChanged { retry.hasFocus = it.hasFocus }) {
                     Status(form, retry, isEnabled = isShown)
                 }
             }.single().measure(Constraints())
@@ -353,9 +383,25 @@ private fun Named(name: String, content: @Composable () -> Unit) {
     ) { content() }
 }
 
+/** What stands here without a row is as high as the largest of it, so that the sheet stays where it is. */
+@Composable
+internal fun InPlaceOfRows(content: @Composable () -> Unit) {
+    SubcomposeLayout(Modifier.fillMaxWidth()) { constraints ->
+        val largest = subcompose("largest") {
+            Box(Modifier.clearAndSetSemantics {}) { Message(isLate = true) { Spacer(Modifier.height(Target)) } }
+        }.single().measure(constraints)
+        val shown = subcompose("shown", content).single()
+            .measure(constraints.copy(minHeight = maxOf(constraints.minHeight, largest.height)))
+        layout(shown.width, shown.height) { shown.placeRelative(0, 0) }
+    }
+}
+
 /** In place of the first list, until it came. */
 @Composable
-internal fun FirstList(isLate: Boolean, retry: ListRetry) {
+internal fun FirstList(isLate: Boolean, retry: ListRetry) = Message(isLate) { RetryButton(retry) }
+
+@Composable
+private fun Message(isLate: Boolean, button: @Composable () -> Unit) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val style = type.bodySm.copy(textAlign = TextAlign.Center)
@@ -363,8 +409,7 @@ internal fun FirstList(isLate: Boolean, retry: ListRetry) {
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 48.dp)
-            .semantics(mergeDescendants = false) { liveRegion = LiveRegionMode.Polite },
+            .padding(vertical = 48.dp),
     ) {
         Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
             if (isLate) {
@@ -382,12 +427,14 @@ internal fun FirstList(isLate: Boolean, retry: ListRetry) {
             text = stringResource(if (isLate) R.string.downloads_reconnecting else R.string.downloads_checking),
             style = type.body.copy(fontSize = 14.sp, lineHeight = 20.sp, textAlign = TextAlign.Center),
             color = colors.textPrimary,
+            // A region without words of its own is not read out.
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
         if (isLate) {
             Spacer(Modifier.height(4.dp))
             Text(stringResource(R.string.downloads_waiting_for_list), style = style, color = colors.textSecondary)
             Spacer(Modifier.height(20.dp))
-            RetryButton(retry)
+            button()
         }
     }
 }
@@ -401,6 +448,7 @@ private fun RetryButton(retry: ListRetry) {
         shape = SoulbeetShapes.full,
         border = BorderStroke(1.dp, colors.borderDefault),
         modifier = Modifier
+            .onFocusChanged { retry.hasFocus = it.hasFocus }
             .alpha(if (retry.isRunning) 0.5f else 1f)
             .semantics { if (retry.isRunning) disabled() },
     ) {

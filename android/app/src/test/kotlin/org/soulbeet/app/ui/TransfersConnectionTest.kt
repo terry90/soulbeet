@@ -4,27 +4,34 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.WindowManager
 import android.view.inspector.WindowInspector
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.click
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
@@ -65,7 +72,7 @@ import org.soulbeet.core.FfiTransferState
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi")
 class TransfersConnectionTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val state = mutableStateOf(AppUiState())
     private val asked = mutableListOf<String>()
@@ -149,32 +156,36 @@ class TransfersConnectionTest {
         )
     }
 
+    private val waiting = listed(FfiFreshness.UNANSWERED, emptyList())
+
+    private val sheet: @Composable () -> Unit = {
+        SoulbeetTheme {
+            TransfersSheet(
+                state = state.value,
+                onDismiss = { asked += "close" },
+                onStopTransfers = { asked += "stop" },
+                onClearHistory = { asked += "clear" },
+                onDismissTransfers = { asked += "dismiss" },
+                onReviewDiscard = { _, _ -> asked += "review" },
+                onCheckDiscardAgain = { asked += "check" },
+                onConfirmDiscard = { asked += "delete" },
+                onCloseDiscardReview = { asked += "keep" },
+                onFindMatches = { asked += "match" },
+                onCloseMatchPicker = { asked += "hide" },
+                onResolveImportChoice = { _, _ -> asked += "import" },
+                onReconnect = {
+                    attempts += 1
+                    answer.await()
+                },
+            )
+        }
+    }
+
     private fun show(first: AppUiState) {
         // Buttons take focus for a keyboard or a remote only.
         InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
         state.value = first
-        compose.setContent {
-            SoulbeetTheme {
-                TransfersSheet(
-                    state = state.value,
-                    onDismiss = { asked += "close" },
-                    onStopTransfers = { asked += "stop" },
-                    onClearHistory = { asked += "clear" },
-                    onDismissTransfers = { asked += "dismiss" },
-                    onReviewDiscard = { _, _ -> asked += "review" },
-                    onCheckDiscardAgain = { asked += "check" },
-                    onConfirmDiscard = { asked += "delete" },
-                    onCloseDiscardReview = { asked += "keep" },
-                    onFindMatches = { asked += "match" },
-                    onCloseMatchPicker = { asked += "hide" },
-                    onResolveImportChoice = { _, _ -> asked += "import" },
-                    onReconnect = {
-                        attempts += 1
-                        answer.await()
-                    },
-                )
-            }
-        }
+        compose.setContent(sheet)
         compose.focusSheet()
     }
 
@@ -234,9 +245,7 @@ class TransfersConnectionTest {
         assertEquals(changed.toString(), 1, changed.size)
         for ((what, where) in before - changed) assertEquals(what, where, during[what])
 
-        val status = compose.onNodeWithText(text(R.string.downloads_retry_now)).takeIf { it.isThere() }
-            ?: compose.onNodeWithContentDescription(text(R.string.downloads_retry_now), substring = true)
-        val retry = status.assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp).getUnclippedBoundsInRoot()
+        val retry = retryNow().assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp).getUnclippedBoundsInRoot()
         val title = compose.onNodeWithText(text(R.string.android_transfers_title), useUnmergedTree = true)
             .getUnclippedBoundsInRoot()
         val close = compose.onNodeWithContentDescription(text(R.string.android_common_close)).getUnclippedBoundsInRoot()
@@ -252,10 +261,21 @@ class TransfersConnectionTest {
         assertEquals(before, after - connected)
     }
 
+    /** With its words where they have the room. */
+    private fun retryNow() = compose.onNodeWithText(text(R.string.downloads_retry_now)).takeIf { it.isThere() }
+        ?: compose.onNodeWithContentDescription(text(R.string.downloads_retry_now), substring = true)
+
     private fun SemanticsNodeInteraction.isThere() = runCatching { fetchSemanticsNode() }.isSuccess
 
     @Test
-    fun nothingMovesWhenTheConnectionGoesOrComesBack() = assertNothingMoves("transfers-connection")
+    fun nothingMovesWhenTheConnectionGoesOrComesBack() {
+        assertNothingMoves("transfers-connection")
+        becomes(listed(FfiFreshness.STALE))
+        val further = quietAntenna.copy(note = FfiTransferNote.Downloading(77u), percent = 77u)
+        becomes(listed(FfiFreshness.LIVE, listOf(nightGarden, glasshouse, further, paperLanterns)))
+        assertTrue(compose.onNodeWithText("77%", substring = true).isThere())
+        save("transfers-connection-back")
+    }
 
     @Test
     @Config(qualifiers = "en-w320dp-h640dp-xhdpi")
@@ -282,6 +302,10 @@ class TransfersConnectionTest {
     fun nothingMovesInRussian() = assertNothingMoves()
 
     @Test
+    @Config(qualifiers = "ru-w320dp-h640dp-xhdpi")
+    fun nothingMovesInRussianOnANarrowPhone() = assertNothingMoves("transfers-connection-320-ru")
+
+    @Test
     fun nothingMovesWithLargerText() {
         RuntimeEnvironment.setFontScale(1.3f)
         assertNothingMoves()
@@ -292,6 +316,20 @@ class TransfersConnectionTest {
     fun nothingMovesWithTheLargestText() {
         RuntimeEnvironment.setFontScale(2f)
         assertNothingMoves("transfers-connection-320-large")
+    }
+
+    @Test
+    @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun nothingMovesWithTheLargestTextInGerman() {
+        RuntimeEnvironment.setFontScale(2f)
+        assertNothingMoves("transfers-connection-320-de-large")
+    }
+
+    @Test
+    @Config(qualifiers = "ru-w320dp-h640dp-xhdpi")
+    fun nothingMovesWithTheLargestTextInRussian() {
+        RuntimeEnvironment.setFontScale(2f)
+        assertNothingMoves("transfers-connection-320-ru-large")
     }
 
     @Test
@@ -319,6 +357,7 @@ class TransfersConnectionTest {
         compose.onNodeWithText("Close").performClick()
         compose.onNodeWithText("Night Garden").performScrollTo().performClick()
         compose.onNodeWithText("Greenhouse Radio").performScrollTo().assertIsDisplayed()
+        save("transfers-connection-album")
 
         // What was held back is not done later by itself, and works again.
         becomes(listed(FfiFreshness.LIVE))
@@ -327,23 +366,30 @@ class TransfersConnectionTest {
         compose.runOnIdle { assertEquals(listOf("match", "dismiss", "clear", "stop"), asked) }
     }
 
+    private val picker = MatchPickerUiState(
+        "Cold Frame.flac",
+        FfiMatchChoices(
+            FfiMatchKind.ALBUM,
+            listOf(
+                FfiMatchCandidate(
+                    dataSource = "MusicBrainz", id = "r1", artist = "Hollow Pines", title = "Night Garden",
+                    album = null, year = null, country = null, disambig = null, perMille = 874u,
+                    differs = emptyList(), lengthSecs = null, tracks = null,
+                ),
+            ),
+            missingTags = false,
+        ),
+    )
+    private val review = DiscardReviewUiState("Cold Frame.flac", "Night Garden", DiscardStep.Review("s1", listOf("a.flac")))
+
     @Test
     fun openMatchesAndAnOpenReviewWaitTooAndCanBeClosed() {
-        val match = FfiMatchCandidate(
-            dataSource = "MusicBrainz", id = "r1", artist = "Hollow Pines", title = "Night Garden", album = null,
-            year = null, country = null, disambig = null, perMille = 874u, differs = emptyList(), lengthSecs = null,
-            tracks = null,
-        )
-        val picker = MatchPickerUiState(
-            "Cold Frame.flac", FfiMatchChoices(FfiMatchKind.ALBUM, listOf(match), missingTags = false),
-        )
         val old = listed(FfiFreshness.STALE).copy(matchPickerState = picker)
         show(old)
         compose.onNodeWithText("Use").performScrollTo().assertIsNotEnabled().performTouchInput { click() }
         compose.onNodeWithText("Hide matches").performScrollTo().assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(listOf("hide"), asked) }
 
-        val review = DiscardReviewUiState("Cold Frame.flac", "Night Garden", DiscardStep.Review("s1", listOf("a.flac")))
         becomes(old.copy(matchPickerState = null, discardReview = review))
         compose.focusSheet()
         compose.onNodeWithText("Delete 1 file").assertIsNotEnabled().performTouchInput { click() }
@@ -359,6 +405,9 @@ class TransfersConnectionTest {
         repeat(3) { press() }
         assertEquals(1, attempts)
         retry.assertIsNotEnabled()
+        compose.mainClock.autoAdvance = false
+        save("transfers-connection-tapped")
+        compose.mainClock.autoAdvance = true
         compose.mainClock.advanceTimeBy(1_100)
         retry.assertIsEnabled()
 
@@ -383,14 +432,110 @@ class TransfersConnectionTest {
     }
 
     @Test
+    fun theFocusOfTheFirstMessageIsOnTheTitleOnceTheListIsThere() {
+        for (next in listOf(listed(FfiFreshness.LIVE), listed(FfiFreshness.LIVE, emptyList()))) {
+            if (state.value.transferSnapshot == null) show(waiting) else becomes(waiting)
+            compose.onNodeWithText("Retry now").requestFocus().assertIsFocused()
+            becomes(next)
+            compose.onNodeWithText("Transfers").assertIsFocused()
+        }
+    }
+
+    @Test
+    fun aPressMeantForTheMessageDoesNotReachTheListInItsPlace() {
+        val failed = List(6) { nth ->
+            glasshouse.copy(groupId = "failed $nth", title = "Glasshouse $nth", removable = listOf("$nth.flac"))
+        }
+        show(waiting)
+        compose.mainClock.autoAdvance = false
+        fun turnsInto(next: AppUiState) {
+            compose.runOnIdle { state.value = next }
+            compose.waitForIdle()
+            compose.mainClock.advanceTimeBy(100)
+        }
+        turnsInto(listed(FfiFreshness.LIVE, failed))
+        val whole = compose.onAllNodes(hasText("Remove from list")).fetchSemanticsNodes()
+            .indexOfFirst { it.boundsInRoot.height >= it.size.height }
+        val press = { compose.onAllNodes(hasText("Remove from list"))[whole].performTouchInput { click() } }
+        press()
+        compose.mainClock.advanceTimeBy(300)
+        press()
+        compose.mainClock.advanceTimeByFrame()
+        assertEquals(emptyList<String>(), asked)
+
+        compose.mainClock.advanceTimeBy(200)
+        press()
+        compose.mainClock.advanceTimeByFrame()
+        assertEquals(listOf("dismiss"), asked)
+
+        // Rows that come and go later take a press at once.
+        turnsInto(listed(FfiFreshness.LIVE, failed.drop(1)))
+        press()
+        compose.mainClock.advanceTimeByFrame()
+        assertEquals(listOf("dismiss", "dismiss"), asked)
+    }
+
+    @Test
+    fun aListThatIsThereWhenTheSheetOpensTakesAPressAtOnce() {
+        compose.mainClock.autoAdvance = false
+        show(listed(FfiFreshness.LIVE))
+        compose.mainClock.advanceTimeBy(100)
+        compose.onNodeWithText("Remove from list").performTouchInput { click() }
+        compose.mainClock.advanceTimeByFrame()
+        assertEquals(listOf("dismiss"), asked)
+    }
+
+    @Test
+    @Config(qualifiers = "en-w320dp-h640dp-xhdpi")
     fun theTitleAndItsStatusStayWhileTheListScrolls() {
         show(listed(FfiFreshness.STALE))
         val before = compose.onNodeWithText("Transfers").getUnclippedBoundsInRoot()
-        compose.onNodeWithText("Clear history").performScrollTo()
+        compose.onNodeWithText("Needs a match").assertIsDisplayed()
+        compose.onNodeWithText("Paper Lanterns").performScrollTo()
+        compose.onNodeWithText("Needs a match").assertIsNotDisplayed()
         save("transfers-connection-scrolled")
         assertEquals(before, compose.onNodeWithText("Transfers").assertIsDisplayed().getUnclippedBoundsInRoot())
         compose.onNodeWithContentDescription("Retry now").assertIsDisplayed()
         compose.onNodeWithContentDescription("Close").assertIsDisplayed()
+    }
+
+    /** In every state without a row the sheet is as high, so nothing jumps under a finger. */
+    private fun assertOneHeight() {
+        show(AppUiState())
+        fun place(id: Int) = compose.onNodeWithText(text(id)).getUnclippedBoundsInRoot()
+        val title = place(R.string.android_transfers_title)
+        val close = compose.onNodeWithContentDescription(text(R.string.android_common_close)).getUnclippedBoundsInRoot()
+        val words = place(R.string.downloads_checking).top
+        val others = listOf(
+            waiting,
+            listed(FfiFreshness.LIVE, emptyList()),
+            listed(FfiFreshness.OFF, emptyList()),
+            AppUiState(config = PersistedAppConfig(offlineOnly = true)),
+        )
+        for (next in others) {
+            becomes(next)
+            assertEquals("$next", title, place(R.string.android_transfers_title))
+            val cross = compose.onNodeWithContentDescription(text(R.string.android_common_close))
+            assertEquals(close, cross.getUnclippedBoundsInRoot())
+            if (next == waiting) assertEquals(words, place(R.string.downloads_reconnecting).top)
+        }
+    }
+
+    @Test
+    fun theSheetKeepsItsHeightUntilThereAreRows() = assertOneHeight()
+
+    @Test
+    @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun theSheetKeepsItsHeightInGerman() = assertOneHeight()
+
+    @Test
+    fun aScreenReaderHearsThatTheFirstListIsLate() {
+        show(AppUiState())
+        val said = compose.onNodeWithText("Checking transfers…")
+        said.assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+        becomes(waiting)
+        val late = compose.onNodeWithText("Reconnecting…")
+        late.assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
     }
 
     @Test
@@ -429,6 +574,7 @@ class TransfersConnectionTest {
         compose.onNodeWithContentDescription("Retry now").assertDoesNotExist()
 
         becomes(listed(FfiFreshness.OFF, emptyList()))
+        save("transfers-signed-out")
         compose.onNodeWithText("Session expired. Please log in again.").assertIsDisplayed()
         compose.onNodeWithText("Retry now").assertDoesNotExist()
     }

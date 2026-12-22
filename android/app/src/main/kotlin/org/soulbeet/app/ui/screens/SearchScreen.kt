@@ -1,6 +1,7 @@
 package org.soulbeet.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -78,6 +79,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -1146,9 +1149,33 @@ private fun RemoteAlbumCard(
     }
 }
 
+/** Runs with the download, or stands still at the share known last. */
 @Composable
-private fun stageText(stage: String, lastUpdate: Int?): String =
-    lastUpdate?.let { stringResource(R.string.downloads_last_update, it.toString()) } ?: stage
+private fun ProgressRing(lastUpdate: Int?, size: Dp, stroke: Dp) {
+    val colors = LocalSoulbeetColors.current
+    if (lastUpdate == null) {
+        CircularProgressIndicator(color = colors.accentText, strokeWidth = stroke, modifier = Modifier.size(size))
+    } else {
+        Canvas(Modifier.size(size)) { ring(lastUpdate, colors.surfaceHighest, colors.textMuted, stroke) }
+    }
+}
+
+/** The light under a download. Its place stays while the light is out. */
+@Composable
+private fun ProgressLight(lastUpdate: Int?) {
+    Box(Modifier.fillMaxWidth().height(2.dp)) { SeamLightBar(active = lastUpdate == null) }
+}
+
+@Composable
+private fun oldShare(lastUpdate: Int?): String? =
+    lastUpdate?.let { stringResource(R.string.downloads_last_update, it.toString()) }
+
+/** The pill has no room to say that its share is old. It looks so, and a screen reader says it. */
+@Composable
+private fun Modifier.saysItIsOld(lastUpdate: Int?): Modifier {
+    val name = oldShare(lastUpdate) ?: return this
+    return semantics { contentDescription = name }
+}
 
 @Composable
 internal fun RemoteTrackRow(
@@ -1162,6 +1189,7 @@ internal fun RemoteTrackRow(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val isInFlight = acquireState is TrackAcquireState.InFlight
+    val lastUpdate = (acquireState as? TrackAcquireState.InFlight)?.lastUpdate
     val isInLibrary = acquireState is TrackAcquireState.InLibrary
     val isManualChoice = acquireState is TrackAcquireState.NeedsManualChoice
     val failedMessage = (acquireState as? TrackAcquireState.Failed)?.message?.takeIf { it.isNotBlank() }
@@ -1180,28 +1208,29 @@ internal fun RemoteTrackRow(
     }
 
     val pillBg = when (acquireState) {
-        is TrackAcquireState.InFlight -> colors.accentSurface
+        is TrackAcquireState.InFlight -> if (lastUpdate == null) colors.accentSurface else colors.surfaceHigh
         is TrackAcquireState.InLibrary -> colors.leafSurface
         is TrackAcquireState.NeedsManualChoice -> colors.goldSurface
         is TrackAcquireState.Failed -> colors.crimsonSurface
         null -> colors.surfaceHigh
     }
     val pillBorder = when (acquireState) {
-        is TrackAcquireState.InFlight -> colors.accentText.copy(alpha = 0.45f)
+        is TrackAcquireState.InFlight ->
+            if (lastUpdate == null) colors.accentText.copy(alpha = 0.45f) else colors.borderDefault
         is TrackAcquireState.InLibrary -> colors.leafText.copy(alpha = 0.45f)
         is TrackAcquireState.NeedsManualChoice -> colors.gold.copy(alpha = 0.50f)
         is TrackAcquireState.Failed -> colors.crimsonText.copy(alpha = 0.45f)
         null -> colors.borderDefault
     }
     val pillContentColor = when (acquireState) {
-        is TrackAcquireState.InFlight -> colors.accentText
+        is TrackAcquireState.InFlight -> if (lastUpdate == null) colors.accentText else colors.textSecondary
         is TrackAcquireState.InLibrary -> colors.leafText
         is TrackAcquireState.NeedsManualChoice -> colors.gold
         is TrackAcquireState.Failed -> colors.crimsonText
         null -> colors.textPrimary
     }
     val pillLabel = when (acquireState) {
-        is TrackAcquireState.InFlight -> stageText(acquireState.stageLabel, acquireState.lastUpdate)
+        is TrackAcquireState.InFlight -> acquireState.stageLabel
         is TrackAcquireState.InLibrary -> stringResource(R.string.android_common_in_library)
         is TrackAcquireState.NeedsManualChoice -> stringResource(R.string.android_search_pick_source)
         is TrackAcquireState.Failed -> stringResource(R.string.android_common_retry)
@@ -1318,11 +1347,7 @@ internal fun RemoteTrackRow(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     when (acquireState) {
-                        is TrackAcquireState.InFlight -> CircularProgressIndicator(
-                            color = colors.accentText,
-                            strokeWidth = 1.8.dp,
-                            modifier = Modifier.size(12.dp),
-                        )
+                        is TrackAcquireState.InFlight -> ProgressRing(lastUpdate, size = 12.dp, stroke = 1.8.dp)
                         is TrackAcquireState.InLibrary -> Icon(
                             imageVector = Icons.Filled.PlayArrow,
                             contentDescription = null,
@@ -1355,14 +1380,14 @@ internal fun RemoteTrackRow(
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 112.dp),
+                        modifier = Modifier
+                            .widthIn(max = 112.dp)
+                            .saysItIsOld(lastUpdate),
                     )
                 }
             }
         }
-        if (isInFlight) {
-            SeamLightBar(active = true)
-        }
+        if (isInFlight) ProgressLight(lastUpdate)
     }
 }
 
@@ -1530,7 +1555,9 @@ internal fun RemoteAlbumDetailSheet(
                 // Prominent Download Album CTA + live download state feedback
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val isInFlight = albumDownloadState is AlbumDownloadState.InFlight || detail.isDownloading
+                    val lastUpdate = (albumDownloadState as? AlbumDownloadState.InFlight)?.lastUpdate
                     val ctaContainer = when {
+                        lastUpdate != null -> colors.surfaceHigh
                         isInFlight -> colors.accentSurface
                         albumDownloadState is AlbumDownloadState.InLibrary -> colors.leafSurface
                         albumDownloadState is AlbumDownloadState.NeedsManualChoice -> colors.goldSurface
@@ -1538,6 +1565,7 @@ internal fun RemoteAlbumDetailSheet(
                         else -> colors.leafSolid
                     }
                     val ctaContent = when {
+                        lastUpdate != null -> colors.textSecondary
                         isInFlight -> colors.accentText
                         albumDownloadState is AlbumDownloadState.InLibrary -> colors.leafText
                         albumDownloadState is AlbumDownloadState.NeedsManualChoice -> colors.gold
@@ -1545,6 +1573,7 @@ internal fun RemoteAlbumDetailSheet(
                         else -> colors.leafInk
                     }
                     val ctaBorder = when {
+                        lastUpdate != null -> BorderStroke(1.dp, colors.borderDefault)
                         isInFlight -> BorderStroke(1.dp, colors.accentText.copy(alpha = 0.45f))
                         albumDownloadState is AlbumDownloadState.InLibrary -> BorderStroke(1.dp, colors.leafText.copy(alpha = 0.45f))
                         albumDownloadState is AlbumDownloadState.NeedsManualChoice -> BorderStroke(1.dp, colors.gold.copy(alpha = 0.50f))
@@ -1559,8 +1588,8 @@ internal fun RemoteAlbumDetailSheet(
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = ctaContainer,
                                 contentColor = ctaContent,
-                                disabledContainerColor = colors.accentSurface,
-                                disabledContentColor = colors.accentText,
+                                disabledContainerColor = ctaContainer,
+                                disabledContentColor = ctaContent,
                             ),
                             border = ctaBorder,
                             shape = SoulbeetShapes.full,
@@ -1569,14 +1598,10 @@ internal fun RemoteAlbumDetailSheet(
                         ) {
                             when (albumDownloadState) {
                                 is AlbumDownloadState.InFlight -> {
-                                    CircularProgressIndicator(
-                                        color = colors.accentText,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(16.dp),
-                                    )
+                                    ProgressRing(lastUpdate, size = 16.dp, stroke = 2.dp)
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = stageText(albumDownloadState.stageLabel, albumDownloadState.lastUpdate),
+                                        text = oldShare(lastUpdate) ?: albumDownloadState.stageLabel,
                                         style = buttonText,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -1672,9 +1697,7 @@ internal fun RemoteAlbumDetailSheet(
                         }
                     }
 
-                    if (isInFlight) {
-                        SeamLightBar(active = true)
-                    }
+                    if (isInFlight) ProgressLight(lastUpdate)
 
                     if (statusBannerVisible) {
                         Surface(

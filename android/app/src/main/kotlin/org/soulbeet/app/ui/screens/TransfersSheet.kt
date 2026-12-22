@@ -125,6 +125,7 @@ fun TransfersSheet(
         FloatingNotice(notice, onDismissNotice)
         SheetContent {
             val scroll = rememberScrollState()
+            val hasRows = freshness.hasList && groups.isNotEmpty()
             // It stays while the list scrolls under it.
             Box(Modifier.fillMaxWidth()) {
                 Row(
@@ -164,28 +165,33 @@ fun TransfersSheet(
                     .fillMaxWidth()
                     .weight(1f, fill = false)
                     .verticalScroll(scroll)
+                    .settles(hasRows)
                     .padding(start = 20.dp, top = 14.dp, end = 20.dp, bottom = 32.dp),
             ) {
-                when {
-                    state.config.offlineOnly -> EmptyTransfersCard(
-                        title = stringResource(R.string.android_common_offline_only_mode),
-                        subtitle = stringResource(R.string.android_transfers_offline_sub),
-                    )
+                if (!hasRows) {
+                    InPlaceOfRows {
+                        when {
+                            state.config.offlineOnly -> EmptyTransfersCard(
+                                title = stringResource(R.string.android_common_offline_only_mode),
+                                subtitle = stringResource(R.string.android_transfers_offline_sub),
+                            )
 
-                    // The server refused the session, and asking again would not change that.
-                    freshness == FfiFreshness.OFF -> EmptyTransfersCard(
-                        title = stringResource(R.string.errors_session_expired),
-                        subtitle = null,
-                    )
+                            // The server refused the session, and asking again would not change that.
+                            freshness == FfiFreshness.OFF -> EmptyTransfersCard(
+                                title = stringResource(R.string.errors_session_expired),
+                                subtitle = null,
+                            )
 
-                    !freshness.hasList -> FirstList(isLate = freshness == FfiFreshness.UNANSWERED, retry)
+                            freshness.hasList -> EmptyTransfersCard(
+                                title = stringResource(R.string.downloads_none_active),
+                                subtitle = stringResource(R.string.android_transfers_empty_sub),
+                            )
 
-                    groups.isEmpty() -> EmptyTransfersCard(
-                        title = stringResource(R.string.downloads_none_active),
-                        subtitle = stringResource(R.string.android_transfers_empty_sub),
-                    )
-
-                    else -> TransferList(
+                            else -> FirstList(isLate = freshness == FfiFreshness.UNANSWERED, retry)
+                        }
+                    }
+                } else {
+                    TransferList(
                         groups = groups,
                         state = TransferListState(
                             freshness = freshness,
@@ -244,10 +250,12 @@ private fun EmptyTransfersCard(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
         ) {
             Text(text = title, style = type.body, color = colors.textPrimary, textAlign = TextAlign.Center)
-            subtitle?.let { Text(text = it, style = type.bodySm, color = colors.textSecondary) }
+            subtitle?.let {
+                Text(text = it, style = type.bodySm, color = colors.textSecondary, textAlign = TextAlign.Center)
+            }
         }
     }
 }

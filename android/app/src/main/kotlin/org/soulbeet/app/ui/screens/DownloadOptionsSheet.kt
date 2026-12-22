@@ -46,7 +46,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -107,8 +106,8 @@ private val AboveSheet = 56.dp
 @Composable
 internal fun DownloadOptionsSheet(
     shown: SourcePickUi,
-    /** Whether Transfers hears from the server. */
-    isLive: Boolean,
+    /** The list of transfers is old, so nothing is asked of the server. */
+    isHeld: Boolean,
     onViewTransfers: () -> Unit,
     onDismiss: () -> Unit,
     notice: UiNotice? = null,
@@ -124,10 +123,7 @@ internal fun DownloadOptionsSheet(
     ) {
         FloatingNotice(notice, onDismissNotice)
         key(shown.of.key) {
-            // Lost, and not only on its way, once it was there.
-            var wasLive by remember { mutableStateOf(isLive) }
-            LaunchedEffect(isLive) { if (isLive) wasLive = true }
-            Page(shown, connected = isLive || !wasLive, onViewTransfers, onDismiss)
+            Page(shown, connected = !isHeld, onViewTransfers, onDismiss)
         }
     }
 }
