@@ -83,6 +83,7 @@ import org.soulbeet.app.ui.components.PreparingStatusChip
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.mixSleeveSpecFor
 import org.soulbeet.app.ui.components.offlineProgress
+import org.soulbeet.app.ui.components.rememberThroughTurn
 import org.soulbeet.core.FfiPinTarget
 import org.soulbeet.core.FfiPlaylist
 import org.soulbeet.core.FfiTrack
@@ -143,7 +144,7 @@ internal fun MixDetailSheet(
     val isPinned = state.pinnedTargets.any { it.target == pinTarget }
     val downloadProgress =
         offlineProgress(state.pinningTargets[pinTarget], isPinned, detail.tracks, state.offlineTrackIds)
-    var showSaveDialog by remember(mix.slug) { mutableStateOf(false) }
+    var showSaveDialog by rememberThroughTurn(mix.slug, false)
 
     if (showSaveDialog) {
         PlaylistFormDialog(
@@ -722,8 +723,8 @@ internal fun PlaylistFormDialog(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    var name by remember(initialName) { mutableStateOf(initialName) }
-    var comment by remember(initialComment) { mutableStateOf(initialComment) }
+    var name by rememberThroughTurn(initialName, initialName)
+    var comment by rememberThroughTurn(initialComment, initialComment)
     val canSubmit = name.trim().isNotEmpty() && !isBusy
 
     val fieldColors = OutlinedTextFieldDefaults.colors(

@@ -108,7 +108,8 @@ fun DotsMenu(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
-    var open by remember { mutableStateOf(false) }
+    // The dots of a row can be out of sight after the turn. Their menu would come up when the list gets there.
+    var open by if (circle) rememberThroughTurn(title, false) else remember { mutableStateOf(false) }
     Box(modifier) {
         IconButton(
             onClick = { if (!busy) open = true },

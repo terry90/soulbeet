@@ -131,6 +131,7 @@ import org.soulbeet.app.ui.components.offlineProgress
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.components.tabIcon
 import org.soulbeet.app.ui.components.tabListPadding
+import org.soulbeet.app.ui.components.rememberThroughTurn
 import org.soulbeet.core.FfiAlbum
 import org.soulbeet.core.FfiArtist
 import org.soulbeet.core.FfiDiscoveryTrack
@@ -1531,11 +1532,11 @@ internal fun ContainerDetailSheet(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var showRenameDialog by remember(detail.id) { mutableStateOf(false) }
-    var showDeleteConfirm by remember(detail.id) { mutableStateOf(false) }
+    var showRenameDialog by rememberThroughTurn(detail.id, false)
+    var showDeleteConfirm by rememberThroughTurn(detail.id, false)
     var showAllArtistTracks by remember(detail.id) { mutableStateOf(false) }
-    var pendingDelete by remember(detail.id) { mutableStateOf(false) }
-    var sawDeleteInFlight by remember(detail.id) { mutableStateOf(false) }
+    var pendingDelete by rememberThroughTurn(detail.id, false)
+    var sawDeleteInFlight by rememberThroughTurn(detail.id, false)
     val isDeletingThis = deletingPlaylistId == detail.id
     val downloadProgress = detail.pinTarget?.let {
         offlineProgress(state.pinningTargets[it], detail.isPinned, detail.tracks, state.offlineTrackIds)

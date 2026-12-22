@@ -2,18 +2,52 @@ package org.soulbeet.app.ui
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager.LayoutParams
 import android.view.inspector.WindowInspector
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.junit4.ComposeTestRule
+import androidx.core.view.children
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.robolectric.Shadows.shadowOf
 import java.io.File
+import java.time.Duration
 
 /** Robolectric creates the dialog without the focus event Android sends to the foreground window. */
 internal fun ComposeTestRule.focusSheet() {
     runOnIdle { WindowInspector.getGlobalWindowViews().last().dispatchWindowFocusChanged(true) }
     waitForIdle()
+}
+
+/** For a window with a text field, which never comes to rest under Robolectric. */
+internal fun ComposeTestRule.passFrames() = repeat(5) {
+    mainClock.advanceTimeByFrame()
+    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+}
+
+/** What is on the screen, without waiting for it to come to rest. */
+internal fun nodesNow(): List<SemanticsNode> {
+    fun roots(view: View): List<ViewRootForTest> = when (view) {
+        is ViewRootForTest -> listOf(view)
+        is ViewGroup -> view.children.toList().flatMap(::roots)
+        else -> emptyList()
+    }
+    return WindowInspector.getGlobalWindowViews().flatMap(::roots)
+        .flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
+}
+
+internal fun pressInDialog(word: String) {
+    nodesNow().first { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == word } == true }
+        .config[SemanticsActions.OnClick].action!!.invoke()
 }
 
 /** A popup and its sheet have separate Compose roots. Compare their window positions in pixels. */

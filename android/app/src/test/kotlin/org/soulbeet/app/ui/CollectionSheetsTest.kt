@@ -1,9 +1,6 @@
 package org.soulbeet.app.ui
 
-import android.os.Looper
 import android.provider.Settings
-import android.view.View
-import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inspector.WindowInspector
 import androidx.compose.foundation.layout.Arrangement
@@ -15,12 +12,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.ViewRootForTest
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher.Companion.keyIsDefined
 import androidx.compose.ui.test.assertIsEnabled
@@ -49,7 +43,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AlbumDeletionUi
@@ -76,7 +69,6 @@ import org.soulbeet.app.ui.screens.MixDetailSheet
 import org.soulbeet.core.FfiPinTarget
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.PinDownloadPhase
-import java.time.Duration
 
 /** The buttons and menus of an album, a playlist and a mix. SOULBEET_SCREENSHOT_DIR saves them. */
 @RunWith(RobolectricTestRunner::class)
@@ -131,19 +123,6 @@ class CollectionSheetsTest {
         named(dots).performClick()
         compose.waitForIdle()
         picture?.let(compose::saveWindows)
-    }
-
-    /** The text fields of a dialog never rest under Robolectric, so this does not wait for them. */
-    private fun pressInDialog(word: String) {
-        fun roots(view: View): List<ViewRootForTest> = when (view) {
-            is ViewRootForTest -> listOf(view)
-            is ViewGroup -> view.children.toList().flatMap(::roots)
-            else -> emptyList()
-        }
-        WindowInspector.getGlobalWindowViews().flatMap(::roots)
-            .flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
-            .first { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == word } == true }
-            .config[SemanticsActions.OnClick].action!!.invoke()
     }
 
     /** What the open menu says, from top to bottom, with what is off marked. */
@@ -488,10 +467,7 @@ class CollectionSheetsTest {
         open(dots)
         compose.mainClock.autoAdvance = false
         named("Save as Playlist").performClick()
-        repeat(5) {
-            compose.mainClock.advanceTimeByFrame()
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
-        }
+        compose.passFrames()
         pressInDialog("Create")
         assertEquals("save Rainy Day", done.last())
     }
