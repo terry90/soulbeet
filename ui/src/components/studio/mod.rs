@@ -19,6 +19,7 @@ pub mod shared_music;
 pub mod shell;
 pub mod shortcuts_modal;
 pub mod undo_queue;
+mod wide_bar;
 
 pub use collection_actions::{CollectionActions, CollectionCircle};
 pub use command_palette::{

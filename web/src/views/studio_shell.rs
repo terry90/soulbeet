@@ -14,9 +14,9 @@ use ui::{
     use_player, AcquireStage, AcquireStageBadge, AcquireTransferRow, AddToPlaylistModal,
     AlbumDeleteGuardModal, CommandPalette, CreateEditPlaylistModal, Downloads, DrawerTab,
     IconDownload, IconLoader, Modal, MultiListenerGuardModal, PaletteCategory, PaletteCommand,
-    SearchPrefill, SearchReset, ShareModal, ShortcutsModal, SidebarPlaylistItem, StatusAction,
-    StatusBanner, StudioMobileNav, StudioNavSection, StudioPlayerBar, StudioRightDrawer,
-    StudioSidebar, StudioTopBar, TrackRetagModal, WhatsNew,
+    PlayerTrack, SearchPrefill, SearchReset, ShareModal, ShortcutsModal, SidebarPlaylistItem,
+    StatusAction, StatusBanner, StudioMobileNav, StudioNavSection, StudioPlayerBar,
+    StudioRightDrawer, StudioSidebar, StudioTopBar, TrackRetagModal, WhatsNew,
 };
 
 use crate::auth::use_auth;
@@ -704,6 +704,7 @@ fn StudioShellContent() -> Element {
                 on_rate: move |(track, rating)| studio.rate_track(auth, player, track, rating),
                 on_start_radio: move |track| studio.start_radio(auth, player, track),
                 on_share: move |track| studio.open_share_track(&track),
+                on_add_to_playlist: move |track: PlayerTrack| studio.open_add_to_playlist(track.title, vec![track.id]),
                 on_claim_active_device: move |_| {
                     studio.claim_active_device();
                 },

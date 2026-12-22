@@ -687,6 +687,7 @@ fn DesktopShell() -> Element {
                 on_rate: move |(track, rating)| studio.rate_track(player, track, rating),
                 on_start_radio: move |track| studio.start_local_radio(player, track),
                 on_share: move |track| studio.open_share_track(&track),
+                on_add_to_playlist: move |track| studio.open_add_to_playlist(track),
                 on_claim_active_device: Some(EventHandler::new(move |_| {
                     studio.claim_connect_active(player);
                 })),
