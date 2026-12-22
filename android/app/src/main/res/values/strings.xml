@@ -1105,6 +1105,9 @@
         <item quantity="other">For %1$d songs</item>
     </plurals>
     <string name="search_free_slot">Free slot</string>
+    <string name="search_held_connecting">Still connecting to your library. Try again in a moment.</string>
+    <string name="search_held_no_connection">No connection to the server. You can download when it is back.</string>
+    <string name="search_held_offline">Offline Only is on. Turn it off to download.</string>
     <string name="search_lossy_from">Lossy, from %1$s</string>
     <string name="search_lossy_hidden_note">Your download quality choice in Settings &gt; My Library hides sources that only offer standard quality.</string>
     <plurals name="search_n_sources">
@@ -1134,10 +1137,10 @@
         <item quantity="one">The source of %1$d song is busy.</item>
         <item quantity="other">The source of these %1$d songs is busy.</item>
     </plurals>
-    <string name="search_reason_not_in_transfers">%1$s is not in Transfers. You can send it again.</string>
-    <plurals name="search_reason_not_in_transfers_n">
-        <item quantity="one">%1$d song is not in Transfers. You can send it again.</item>
-        <item quantity="other">These %1$d songs are not in Transfers. You can send them again.</item>
+    <string name="search_reason_never_arrived">%1$s did not reach the server. You can send it again.</string>
+    <plurals name="search_reason_never_arrived_n">
+        <item quantity="one">%1$d song did not reach the server. You can send it again.</item>
+        <item quantity="other">These %1$d songs did not reach the server. You can send them again.</item>
     </plurals>
     <string name="search_reason_not_shared">%1$s is no longer shared.</string>
     <plurals name="search_reason_not_shared_n">
@@ -1189,6 +1192,11 @@
     </plurals>
     <string name="search_retry_n">Retry %1$s</string>
     <string name="search_searching_sources">Searching sources…</string>
+    <string name="search_service_unavailable">%1$s is unavailable</string>
+    <plurals name="search_services_unavailable">
+        <item quantity="one">%1$d service is unavailable</item>
+        <item quantity="other">%1$d services are unavailable</item>
+    </plurals>
     <string name="search_sort_fastest">Fastest</string>
     <string name="search_sort_free_slot">Free slot</string>
     <string name="search_sort_label">Sort</string>
@@ -1197,10 +1205,6 @@
     <string name="search_source_no_answer">Did not answer</string>
     <string name="search_source_page">Source page</string>
     <string name="search_sources_prefix">Sources: %1$s</string>
-    <plurals name="search_sources_unavailable">
-        <item quantity="one">%1$s is unavailable</item>
-        <item quantity="other">%1$s are unavailable</item>
-    </plurals>
     <string name="search_state_already_downloading">Already downloading</string>
     <string name="search_state_busy">Busy</string>
     <string name="search_state_not_confirmed">Couldn’t confirm</string>

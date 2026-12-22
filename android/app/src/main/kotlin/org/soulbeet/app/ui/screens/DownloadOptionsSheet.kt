@@ -1,20 +1,25 @@
 package org.soulbeet.app.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -25,6 +30,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Check
@@ -47,6 +54,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -57,7 +65,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -76,9 +89,13 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.offset
@@ -89,18 +106,21 @@ import org.soulbeet.app.UiNotice
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.ChangingWords
 import org.soulbeet.app.ui.components.FloatingNotice
-import org.soulbeet.core.FfiPickCard
+import org.soulbeet.core.FfiPickBar
 import org.soulbeet.core.FfiPickLeftOut
+import org.soulbeet.core.FfiPickMissing
 import org.soulbeet.core.FfiPickSort
 import org.soulbeet.core.FfiPickView
 import org.soulbeet.core.SourcePickHandleInterface
+import kotlin.math.ceil
 
 /** From the page to the edges of the sheet. */
 internal val PageSide = 20.dp
 
-/** What stays in sight of the page below the sheet, whose height never changes. */
-private val AboveSheet = 56.dp
+/** With text of the usual size. In a lower window the page needs almost all of it. */
+private const val LowWindow = 480
 
 /** The sources a search found, the songs to take from them, and one bar that sends them. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -109,12 +129,23 @@ internal fun DownloadOptionsSheet(
     shown: SourcePickUi,
     /** Whether Transfers hears from the server. */
     isLive: Boolean,
+    offlineOnly: Boolean,
     onViewTransfers: () -> Unit,
     onDismiss: () -> Unit,
     notice: UiNotice? = null,
     onDismissNotice: () -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
+    val isLow = LocalConfiguration.current.run { screenHeightDp < LowWindow * fontScale }
+    val details = rememberSaveable(shown.of.key) { mutableStateOf<String?>(null) }
+    // Lost, and not only on its way, once it was there.
+    var wasLive by rememberSaveable(shown.of.key) { mutableStateOf(isLive) }
+    LaunchedEffect(isLive) { if (isLive) wasLive = true }
+    val held = when {
+        offlineOnly -> R.string.search_held_offline
+        wasLive && !isLive -> R.string.search_held_no_connection
+        else -> null
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -123,61 +154,94 @@ internal fun DownloadOptionsSheet(
         scrimColor = colors.scrim,
     ) {
         FloatingNotice(notice, onDismissNotice)
-        key(shown.of.key) {
-            // Lost, and not only on its way, once it was there.
-            var wasLive by remember { mutableStateOf(isLive) }
-            LaunchedEffect(isLive) { if (isLive) wasLive = true }
-            Page(shown, connected = isLive || !wasLive, onViewTransfers, onDismiss)
-        }
+        key(shown.of.key) { Page(shown, isLow, held, details, onViewTransfers, onDismiss) }
     }
 }
 
 @Composable
 private fun Page(
     shown: SourcePickUi,
-    connected: Boolean,
+    /** The head scrolls with the sources, and the sheet stands higher. */
+    isLow: Boolean,
+    /** Why nothing can be searched for or sent now. */
+    @StringRes held: Int?,
+    /** The key of the source whose technical side is shown. */
+    details: MutableState<String?>,
     onViewTransfers: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val (of, view, pick) = shown
     val isOther = view.otherSource != null
+    val hasReason = of.reason != null && !isOther
     var unavailableOpen by rememberSaveable { mutableStateOf(false) }
-    var details by remember { mutableStateOf<FfiPickCard?>(null) }
+    val hasUnavailable = !isOther && unavailableOpen && !view.searching && view.unavailable.isNotEmpty()
     // The song that opened the choice of another source.
     var returnTo by remember { mutableStateOf<String?>(null) }
     val leaveOther = { returnTo = pick.leaveOtherSource() }
     BackHandler(enabled = isOther, onBack = leaveOther)
+    val sources = rememberLazyListState()
+    val otherSources = key(isOther) { rememberLazyListState() }
 
-    Column(
-        Modifier
-            .fixedHeight()
-            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+    var isTitleNext by remember { mutableStateOf(false) }
+    val result = remember { FocusRequester() }
+    var wasOther by remember { mutableStateOf(isOther) }
+    LaunchedEffect(isOther) {
+        if (wasOther == isOther) return@LaunchedEffect
+        wasOther = isOther
+        val song = returnTo
+        val nth = view.cards.indexOfFirst { card -> card.open && card.songs.any { it.key == song } }
+        if (isOther || nth < 0) {
+            returnTo = null
+            isTitleNext = true
+            if (!isOther && isLow) sources.scrollToItem(0)
+            return@LaunchedEffect
+        }
+        val at = listOf(isLow, hasReason, true, hasUnavailable).count { it } + nth
+        if (sources.layoutInfo.visibleItemsInfo.none { it.index == at }) sources.scrollToItem(at)
+    }
+    var wasSending by remember { mutableStateOf(view.sending) }
+    LaunchedEffect(view.sending) {
+        val isAnswered = wasSending && !view.sending
+        wasSending = view.sending
+        if (isAnswered && view.bar is FfiPickBar.Result) result.requestFocus()
+    }
+
+    val hasBar = isOther || !view.nothingFound
+    val onBack = if (isOther) leaveOther else onDismiss
+    PageLayout(
+        Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+        above = if (isLow) 16.dp else 56.dp,
+        head = { if (!isLow) Head(view, pick, isTitleNext, onFocused = { isTitleNext = false }, onBack) },
+        words = { if (hasBar) BarWords(view, held, result) },
+        buttons = {
+            if (hasBar) {
+                BarButtons(view, pick, isHeld = held != null, onCancel = leaveOther, onViewTransfers = onViewTransfers)
+            }
+        },
     ) {
-        Head(
-            title = stringResource(
-                if (isOther) R.string.search_choose_other_source else R.string.search_download_options,
-            ),
-            view = view,
-            pick = pick,
-            onBack = if (isOther) leaveOther else onDismiss,
-        )
-        val sources = rememberLazyListState()
-        val otherSources = key(isOther) { rememberLazyListState() }
         LazyColumn(
             state = if (isOther) otherSources else sources,
             contentPadding = PaddingValues(start = PageSide, end = PageSide, bottom = 16.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
+            modifier = Modifier.fillMaxSize(),
         ) {
-            if (of.reason != null && !isOther) {
-                item(key = "reason") { Note(manualReason(of.reason), Modifier.padding(top = 4.dp)) }
+            if (isLow) {
+                item(key = "head") {
+                    Head(view, pick, isTitleNext, onFocused = { isTitleNext = false }, onBack, Modifier.edgeToEdge())
+                }
+            }
+            if (hasReason) {
+                item(key = "reason") { Note(manualReason(of.reason!!), Modifier.padding(top = 4.dp)) }
             }
             item(key = "sources") {
-                SourcesLine(view, unavailableOpen, onToggle = { unavailableOpen = !unavailableOpen })
+                when (val missing = view.otherSource) {
+                    null -> SourcesLine(view, unavailableOpen, onToggle = { unavailableOpen = !unavailableOpen })
+                    else -> ForSongs(missing)
+                }
             }
-            if (unavailableOpen && view.unavailable.isNotEmpty()) {
-                item(key = "unavailable") { Unavailable(view, connected, onAsk = pick::askAgain) }
+            if (hasUnavailable) {
+                item(key = "unavailable") {
+                    Unavailable(view, held == null, Modifier.padding(bottom = 16.dp), onAsk = pick::askAgain)
+                }
             }
             items(view.cards, key = { it.key }) { card ->
                 val isFirst = card.key == view.cards.first().key
@@ -191,12 +255,19 @@ private fun Page(
                         sending = view.sending,
                         returnTo = returnTo.takeUnless { isOther },
                         onReturned = { returnTo = null },
-                        onDetails = { details = card },
+                        onDetails = { details.value = card.key },
                     )
                 }
             }
             if (view.nothingFound) {
-                item(key = "nothing") { NothingFound(view, connected, onSearch = pick::searchAgain) }
+                item(key = "nothing") { NothingFound(view, held, onSearch = pick::searchAgain) }
+            }
+            // Below the sources, so that none of them moves when a search ends.
+            if (isOther && (view.searching || view.unavailable.isNotEmpty())) {
+                item(key = "still") {
+                    val above = Modifier.padding(top = if (view.cards.isEmpty() && !view.nothingFound) 0.dp else 12.dp)
+                    if (view.searching) Searching(above) else Unavailable(view, held == null, above, pick::askAgain)
+                }
             }
             if (view.earlier.isNotEmpty()) {
                 item(key = "earlier") {
@@ -215,22 +286,69 @@ private fun Page(
                     Note(stringResource(R.string.search_lossy_hidden_note), Modifier.padding(top = 12.dp))
                 }
             }
-            if (!isOther && !view.searching && !view.sending && !view.nothingFound) {
-                item(key = "again") { SearchAgain(connected, onClick = pick::searchAgain) }
+            if (!isOther && !view.searching && !view.nothingFound) {
+                item(key = "again") { SearchAgain(held == null && !view.sending, onClick = pick::searchAgain) }
             }
         }
-        if (isOther || !view.nothingFound) {
-            DownloadOptionsBar(view, pick, connected, onCancel = leaveOther, onViewTransfers = onViewTransfers)
-        }
     }
-    details?.let { SourceDetailsDialog(it, onClose = { details = null }) }
+    view.cards.find { it.key == details.value }?.let { SourceDetailsDialog(it, onClose = { details.value = null }) }
 }
 
-/** The main button keeps its place, whatever the page says. */
-private fun Modifier.fixedHeight() = layout { measurable, constraints ->
-    val height = (constraints.maxHeight - AboveSheet.roundToPx()).coerceAtLeast(0)
-    val placeable = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
-    layout(placeable.width, height) { placeable.place(0, 0) }
+/**
+ * The bar stands at the lower edge, whatever the page says. Where a window is too low for its text,
+ * [words] scroll, so that all [buttons] and one and a half songs stay in sight.
+ */
+@Composable
+private fun PageLayout(
+    modifier: Modifier,
+    /** What stays in sight of the page below the sheet. */
+    above: Dp,
+    head: @Composable () -> Unit,
+    words: @Composable ColumnScope.() -> Unit,
+    buttons: @Composable () -> Unit,
+    sources: @Composable () -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    val scroll = rememberScrollState()
+    val parts = listOf<@Composable () -> Unit>(
+        { Box { head() } },
+        { Box { sources() } },
+        {
+            Surface(color = colors.surfaceHigh) {
+                Box(contentAlignment = Alignment.TopCenter) { HorizontalDivider(color = colors.borderDefault) }
+            }
+        },
+        { Column(Modifier.verticalScroll(scroll).padding(horizontal = PageSide), content = words) },
+        { Box(Modifier.navigationBarsPadding().padding(horizontal = PageSide)) { buttons() } },
+    )
+    Layout(parts, modifier) { (heads, lists, grounds, said, actions), constraints ->
+        val width = constraints.maxWidth
+        val gap = 12.dp.roundToPx()
+        val height = (constraints.maxHeight - above.roundToPx()).coerceAtLeast(0)
+        val loose = constraints.copy(minWidth = width, minHeight = 0, maxHeight = height)
+        val top = heads.first().measure(loose)
+        // The name of a song, and its state on two lines.
+        val song = gap + lineOf(14, 19f) + lineOf(13, 18f) * 2
+        val button = actions.first().measure(loose)
+        val hasButton = button.height > 0
+        val natural = said.first().maxIntrinsicHeight(width)
+        val gaps = if (!hasButton) 0 else if (natural > 0) gap * 3 else gap * 2
+        val room = height - top.height - button.height - gaps
+        val leastWords = minOf(natural, lineOf(17, 22f) * 3 / 2)
+        val text = said.first().measure(
+            Constraints.fixed(width, (room - (song * 1.55f).toInt()).coerceIn(leastWords, maxOf(natural, leastWords))),
+        )
+        val list = lists.first().measure(Constraints.fixed(width, (room - text.height).coerceAtLeast(0)))
+        val barTop = top.height + list.height
+        val ground = grounds.first().measure(Constraints.fixed(width, (height - barTop).coerceAtLeast(0)))
+        layout(width, height) {
+            top.place(0, 0)
+            list.place(0, top.height)
+            if (hasButton) ground.place(0, barTop)
+            text.place(0, barTop + gap)
+            button.place(0, height - gap - button.height)
+        }
+    }
 }
 
 /** Takes up less room at its end than it is drawn in, so that its ink and not its box ends on the margin. */
@@ -255,12 +373,37 @@ private fun Note(text: String, modifier: Modifier = Modifier) {
     Text(text, modifier, LocalSoulbeetColors.current.textSecondary, style = pickText(13, 19.5f))
 }
 
+/** In a list with the sides of the page. */
+private fun Modifier.edgeToEdge() = layout { measurable, constraints ->
+    val side = PageSide.roundToPx()
+    val whole = measurable.measure(Constraints.fixedWidth(constraints.maxWidth + side * 2))
+    layout(constraints.maxWidth, whole.height) { whole.place(-side, 0) }
+}
+
 @Composable
-private fun Head(title: String, view: FfiPickView, pick: SourcePickHandleInterface, onBack: () -> Unit) {
+private fun Head(
+    view: FfiPickView,
+    pick: SourcePickHandleInterface,
+    takesFocus: Boolean,
+    onFocused: () -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isOther = view.otherSource != null
+    val title = stringResource(if (isOther) R.string.search_choose_other_source else R.string.search_download_options)
     val colors = LocalSoulbeetColors.current
-    val style = pickText(20, 24f, FontWeight.Bold).copy(letterSpacing = (-0.015).em)
-    val hasFilters = view.otherSource == null && view.cards.isNotEmpty() || view.activeFilters > 0u
-    Box(Modifier.fillMaxWidth()) {
+    // A name with a hyphen breaks there, and not inside a word.
+    val style = pickText(20, 24f, FontWeight.Bold).copy(letterSpacing = (-0.015).em, hyphens = Hyphens.Auto)
+    val focus = remember { FocusRequester() }
+    if (takesFocus) {
+        LaunchedEffect(Unit) {
+            focus.requestFocus()
+            onFocused()
+        }
+    }
+    // They are for the sources of the page, not for those of a missing song.
+    val hasFilters = !isOther && (view.cards.isNotEmpty() || view.activeFilters > 0u)
+    Box(modifier.fillMaxWidth()) {
         IconButton(onClick = onBack, modifier = Modifier.offset(x = 3.33.dp).size(48.dp)) {
             Icon(
                 imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
@@ -282,6 +425,8 @@ private fun Head(title: String, view: FfiPickView, pick: SourcePickHandleInterfa
                     color = colors.textPrimary,
                     modifier = Modifier
                         .weight(1f)
+                        .focusRequester(focus)
+                        .focusable()
                         .semantics { heading() },
                 )
                 if (hasFilters) {
@@ -293,8 +438,11 @@ private fun Head(title: String, view: FfiPickView, pick: SourcePickHandleInterfa
     }
 }
 
+/** How high a line of [pickText] is. A large font grows less than its sizes say, and its lines with it. */
+private fun Density.lineOf(size: Int, line: Float): Int = ceil(size.sp.toPx() * line / size).toInt()
+
 @Composable
-private fun measured(text: String, style: TextStyle): Dp {
+internal fun measured(text: String, style: TextStyle): Dp {
     val width = rememberTextMeasurer().measure(text, style, softWrap = false).size.width
     return with(LocalDensity.current) { width.toDp() }
 }
@@ -366,6 +514,7 @@ private fun FilterMenu(
     DropdownMenu(
         expanded = open,
         onDismissRequest = onClose,
+        offset = DpOffset(0.dp, 4.dp),
         shape = SoulbeetShapes.md,
         containerColor = colors.surfaceHigh,
         modifier = Modifier.width(280.dp),
@@ -408,14 +557,16 @@ private fun MenuTitle(text: String) {
 private fun MenuEntry(name: String, isChosen: Boolean, sources: Int? = null, onClick: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     DropdownMenuItem(
-        text = { Text(name, style = pickText(14, 20f, FontWeight.Medium), color = colors.textPrimary) },
+        text = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(name, Modifier.weight(1f), colors.textPrimary, style = pickText(14, 20f, FontWeight.Medium))
+                sources?.let { Text(it.toString(), style = pickText(13, 19f), color = colors.textSecondary) }
+            }
+        },
         leadingIcon = {
             if (isChosen) {
                 Icon(Icons.Outlined.Check, null, Modifier.size(18.dp), tint = colors.accentText)
             }
-        },
-        trailingIcon = sources?.let {
-            { Text(it.toString(), style = pickText(13, 19f), color = colors.textSecondary) }
         },
         contentPadding = PaddingValues(horizontal = 16.dp),
         onClick = onClick,
@@ -426,35 +577,47 @@ private fun MenuEntry(name: String, isChosen: Boolean, sources: Int? = null, onC
     )
 }
 
-/** Always there, so that the sources do not move when the search ends. */
+/** The line under the title. */
+private val Line = Modifier
+    .fillMaxWidth()
+    .heightIn(min = 48.dp)
+    .padding(vertical = 8.dp)
+
+/** The songs another source is looked for. */
+@Composable
+private fun ForSongs(missing: FfiPickMissing) {
+    val colors = LocalSoulbeetColors.current
+    Box(Line, contentAlignment = Alignment.CenterStart) {
+        Text(
+            text = forSongs(missing, SpanStyle(colors.textPrimary, fontWeight = FontWeight.SemiBold)),
+            style = pickText(14, 20f),
+            color = colors.textSecondary,
+        )
+    }
+}
+
+@Composable
+private fun Searching(modifier: Modifier = Modifier) {
+    val colors = LocalSoulbeetColors.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+    ) {
+        CircularProgressIndicator(Modifier.size(16.dp), colors.textSecondary, strokeWidth = 2.dp)
+        Text(stringResource(R.string.search_searching_sources), style = pickText(13, 20f), color = colors.textSecondary)
+    }
+}
+
+/**
+ * How many sources there are. It is as high as its longest words from the start, so that the sources
+ * do not move when the search ends.
+ */
 @Composable
 private fun SourcesLine(view: FfiPickView, isOpen: Boolean, onToggle: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     val style = pickText(13, 20f)
-    val line = Modifier
-        .fillMaxWidth()
-        .heightIn(min = 48.dp)
-        .padding(vertical = 8.dp)
-    if (view.searching) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = line.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
-        ) {
-            CircularProgressIndicator(Modifier.size(16.dp), colors.textSecondary, strokeWidth = 2.dp)
-            Text(stringResource(R.string.search_searching_sources), style = style, color = colors.textSecondary)
-        }
-        return
-    }
-    val missing = view.otherSource
-    if (missing != null) {
-        val isAlone = view.unavailable.isEmpty()
-        Box(if (isAlone) line else Modifier.padding(top = 8.dp), contentAlignment = Alignment.CenterStart) {
-            Text(forSongs(missing), style = pickText(14, 20f), color = colors.textSecondary)
-        }
-        if (isAlone) return
-    }
-    val canOpen = view.unavailable.isNotEmpty()
+    val canOpen = view.unavailable.isNotEmpty() && !view.searching
     val toggle = if (!canOpen) Modifier else {
         Modifier
             .clip(SoulbeetShapes.sm)
@@ -467,25 +630,35 @@ private fun SourcesLine(view: FfiPickView, isOpen: Boolean, onToggle: () -> Unit
                 }
             }
     }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = toggle.then(line),
-    ) {
-        Text(sourcesLine(view), Modifier.weight(1f, fill = false), colors.textSecondary, style = style)
-        if (canOpen) {
-            Icon(
-                imageVector = if (isOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                contentDescription = null,
-                tint = colors.textSecondary,
-                modifier = Modifier.size(16.dp),
+    Box(toggle.then(Line), contentAlignment = Alignment.CenterStart) {
+        ChangingWords(sourcesLines(view), showing = "", Modifier.padding(end = 20.dp).clearAndSetSemantics {}, style = style)
+        if (view.searching) return@Box Searching()
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = sourcesLine(view),
+                style = style,
+                color = colors.textSecondary,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
             )
+            if (canOpen) {
+                Icon(
+                    imageVector = if (isOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    contentDescription = null,
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun Unavailable(view: FfiPickView, connected: Boolean, onAsk: (String) -> Unit) {
+private fun Unavailable(view: FfiPickView, isReady: Boolean, modifier: Modifier, onAsk: (String) -> Unit) {
     val colors = LocalSoulbeetColors.current
     val noAnswer = stringResource(R.string.search_source_no_answer)
     val again = stringResource(R.string.downloads_try_again)
@@ -493,7 +666,7 @@ private fun Unavailable(view: FfiPickView, connected: Boolean, onAsk: (String) -
         shape = SoulbeetShapes.md,
         color = colors.surface,
         border = BorderStroke(1.dp, colors.borderSubtle),
-        modifier = Modifier.padding(bottom = 16.dp),
+        modifier = modifier,
     ) {
         Column {
             view.unavailable.forEachIndexed { nth, service ->
@@ -515,7 +688,7 @@ private fun Unavailable(view: FfiPickView, connected: Boolean, onAsk: (String) -
                         color = colors.textSecondary,
                         modifier = Modifier.weight(1f),
                     )
-                    WordButton(again, "$again: ${service.name}", connected) { onAsk(service.id) }
+                    WordButton(again, "$again: ${service.name}", isReady) { onAsk(service.id) }
                 }
             }
         }
@@ -545,7 +718,7 @@ internal fun WordButton(word: String, name: String, enabled: Boolean = true, onC
 }
 
 @Composable
-private fun NothingFound(view: FfiPickView, connected: Boolean, onSearch: () -> Unit) {
+private fun NothingFound(view: FfiPickView, @StringRes held: Int?, onSearch: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     Surface(
         shape = SoulbeetShapes.md,
@@ -560,9 +733,10 @@ private fun NothingFound(view: FfiPickView, connected: Boolean, onSearch: () -> 
             }
             // With another source to choose the button is in the bar.
             if (view.otherSource == null) {
+                held?.let { Note(stringResource(it)) }
                 Button(
                     onClick = onSearch,
-                    enabled = connected,
+                    enabled = held == null,
                     shape = SoulbeetShapes.full,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.leafSolid,
@@ -574,7 +748,7 @@ private fun NothingFound(view: FfiPickView, connected: Boolean, onSearch: () -> 
                     modifier = Modifier
                         .padding(top = 14.dp)
                         .heightIn(min = 48.dp)
-                        .alpha(if (connected) 1f else 0.5f),
+                        .alpha(if (held == null) 1f else 0.5f),
                 ) {
                     Text(stringResource(R.string.android_search_search_again), style = pickText(15, 20f, FontWeight.SemiBold))
                 }
@@ -584,14 +758,14 @@ private fun NothingFound(view: FfiPickView, connected: Boolean, onSearch: () -> 
 }
 
 @Composable
-private fun SearchAgain(connected: Boolean, onClick: () -> Unit) {
+private fun SearchAgain(isReady: Boolean, onClick: () -> Unit) {
     Box(Modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.Center) {
         TextButton(
             onClick = onClick,
-            enabled = connected,
+            enabled = isReady,
             modifier = Modifier
                 .heightIn(min = 48.dp)
-                .alpha(if (connected) 1f else 0.5f),
+                .alpha(if (isReady) 1f else 0.5f),
         ) {
             Text(
                 text = stringResource(R.string.android_search_search_again),

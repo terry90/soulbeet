@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import android.os.Build
 import android.view.accessibility.AccessibilityManager
+import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.WorkManager
@@ -8234,8 +8235,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val cfg = _uiState.value.config
         val core = coreClientProvider()
         when {
-            cfg.offlineOnly || !cfg.isConfigured -> showNotice("Connect online to download", isError = true)
-            core == null -> showNotice("Still connecting to your library. Try again in a moment.", isError = true)
+            cfg.offlineOnly -> showNotice(localized(R.string.search_held_offline), isError = true)
+            !cfg.isConfigured -> showNotice(localized(R.string.search_held_no_connection), isError = true)
+            core == null -> showNotice(localized(R.string.search_held_connecting), isError = true)
             else -> {
                 if (_uiState.value.transferSnapshot?.connected != true) {
                     connectController.connectWsIfOnline(core, cfg, force = false)
@@ -11100,6 +11102,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun showConfirmation(message: String) {
         postNotice(UiNotice(message, isConfirmation = true), CONFIRMATION_DURATION_MS)
     }
+
+    private fun localized(@StringRes text: Int): String = LocalizedContext.wrapSaved(appContext).getString(text)
 
     private fun showNotice(message: String, isError: Boolean = false) {
         postNotice(UiNotice(message, isError = isError), if (isError) ERROR_NOTICE_DURATION_MS else INFO_NOTICE_DURATION_MS)

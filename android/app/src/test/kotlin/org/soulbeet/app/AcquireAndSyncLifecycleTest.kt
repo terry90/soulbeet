@@ -662,7 +662,7 @@ class AcquireAndSyncLifecycleTest {
             assertTrue(core.picks.opened.single().isClosed)
             vm.openDownloadOptions(sampleOnlineAlbum())
             assertNull(vm.sourcePicks.shown.value)
-            assertEquals("Connect online to download", vm.uiState.value.notice?.message)
+            assertEquals("Offline Only is on. Turn it off to download.", vm.uiState.value.notice?.message)
         } finally {
             // It is saved, and every test reads the same preferences.
             vm.toggleOfflineOnly().join()

@@ -1105,6 +1105,9 @@
         <item quantity="other">Für %1$d Titel</item>
     </plurals>
     <string name="search_free_slot">Freier Slot</string>
+    <string name="search_held_connecting">Die Verbindung zu deiner Bibliothek wird noch aufgebaut. Versuche es gleich noch einmal.</string>
+    <string name="search_held_no_connection">Keine Verbindung zum Server. Du kannst herunterladen, sobald sie wieder da ist.</string>
+    <string name="search_held_offline">Nur Offline ist an. Schalte es aus, um herunterzuladen.</string>
     <string name="search_lossy_from">Verlustbehaftet, von %1$s</string>
     <string name="search_lossy_hidden_note">Die unter Einstellungen &gt; Meine Mediathek gewählte Downloadqualität blendet Quellen aus, die nur Standardqualität anbieten.</string>
     <plurals name="search_n_sources">
@@ -1134,10 +1137,10 @@
         <item quantity="one">Die Quelle von %1$d Titel ist ausgelastet.</item>
         <item quantity="other">Die Quelle dieser %1$d Titel ist ausgelastet.</item>
     </plurals>
-    <string name="search_reason_not_in_transfers">%1$s ist nicht bei den Transfers. Du kannst den Titel erneut senden.</string>
-    <plurals name="search_reason_not_in_transfers_n">
-        <item quantity="one">%1$d Titel ist nicht bei den Transfers. Du kannst ihn erneut senden.</item>
-        <item quantity="other">Diese %1$d Titel sind nicht bei den Transfers. Du kannst sie erneut senden.</item>
+    <string name="search_reason_never_arrived">%1$s ist nicht beim Server angekommen. Du kannst den Titel erneut senden.</string>
+    <plurals name="search_reason_never_arrived_n">
+        <item quantity="one">%1$d Titel ist nicht beim Server angekommen. Du kannst ihn erneut senden.</item>
+        <item quantity="other">Diese %1$d Titel sind nicht beim Server angekommen. Du kannst sie erneut senden.</item>
     </plurals>
     <string name="search_reason_not_shared">%1$s wird nicht mehr geteilt.</string>
     <plurals name="search_reason_not_shared_n">
@@ -1189,6 +1192,11 @@
     </plurals>
     <string name="search_retry_n">Erneut senden (%1$s)</string>
     <string name="search_searching_sources">Quellen werden durchsucht…</string>
+    <string name="search_service_unavailable">%1$s ist nicht erreichbar</string>
+    <plurals name="search_services_unavailable">
+        <item quantity="one">%1$d Dienst ist nicht erreichbar</item>
+        <item quantity="other">%1$d Dienste sind nicht erreichbar</item>
+    </plurals>
     <string name="search_sort_fastest">Schnellste</string>
     <string name="search_sort_free_slot">Freier Slot</string>
     <string name="search_sort_label">Sortieren</string>
@@ -1197,10 +1205,6 @@
     <string name="search_source_no_answer">Keine Antwort</string>
     <string name="search_source_page">Quellseite</string>
     <string name="search_sources_prefix">Quellen: %1$s</string>
-    <plurals name="search_sources_unavailable">
-        <item quantity="one">%1$s ist nicht erreichbar</item>
-        <item quantity="other">%1$s sind nicht erreichbar</item>
-    </plurals>
     <string name="search_state_already_downloading">Lädt bereits</string>
     <string name="search_state_busy">Ausgelastet</string>
     <string name="search_state_not_confirmed">Nicht bestätigt</string>

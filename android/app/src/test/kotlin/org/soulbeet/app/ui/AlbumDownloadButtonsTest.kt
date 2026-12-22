@@ -1,5 +1,7 @@
 package org.soulbeet.app.ui
 
+import android.view.WindowManager.LayoutParams
+import android.view.inspector.WindowInspector
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
@@ -19,13 +21,20 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AlbumDownloadState
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.PickNotice
 import org.soulbeet.app.RemoteAlbumDetailUi
 import org.soulbeet.app.albumDownloadKey
+import org.soulbeet.app.allQueued
+import org.soulbeet.app.pickReason
+import org.soulbeet.app.pickResult
 import org.soulbeet.app.theme.SoulbeetTheme
+import org.soulbeet.app.ui.components.PickNoticePopup
 import org.soulbeet.app.ui.screens.RemoteAlbumDetailSheet
 import org.soulbeet.core.FfiManualReason
 import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.core.FfiOnlineTrackMatch
+import org.soulbeet.core.FfiPickHeading
+import org.soulbeet.core.FfiPickWhy
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -48,7 +57,7 @@ class AlbumDownloadButtonsTest {
         )
     }
 
-    private fun show() {
+    private fun show(notice: PickNotice? = null) {
         compose.setContent {
             SoulbeetTheme {
                 RemoteAlbumDetailSheet(
@@ -62,6 +71,7 @@ class AlbumDownloadButtonsTest {
                     onDownloadAlbum = { asked += "album" },
                     onDownloadOptions = { asked += "options" },
                     onAcquireTrack = {},
+                    pickNotice = { PickNoticePopup(notice, onViewTransfers = {}, onDismiss = {}) },
                 )
             }
         }
@@ -94,6 +104,29 @@ class AlbumDownloadButtonsTest {
         button("Download options").assertIsDisplayed().performClick()
         assertEquals(listOf("album"), asked)
         compose.onNodeWithText("Download Album").assertDoesNotExist()
+    }
+
+    @Test
+    fun theAnswerStandsAtTheLowerEdgeOfTheAlbum() {
+        states.value = AlbumDownloadState.InFlight(
+            stageLabel = "Downloading…", albumTitle = album.title, artist = album.artist, albumId = album.id,
+        )
+        show(PickNotice.Queued(allQueued))
+        compose.saveScreen("album-queued")
+        val message = compose.onNodeWithText("Queued \"Driftwood Codes\" (3 tracks) for download")
+        message.assertExists()
+        // Its window ends 16 above the end of the screen.
+        val popup = WindowInspector.getGlobalWindowViews().last()
+        val params = popup.layoutParams as LayoutParams
+        assertEquals((844 - 16) * 2, params.y + popup.height)
+    }
+
+    @Test
+    fun aSongThatWasRefusedIsNamedOnTheAlbum() {
+        val gone = pickResult(FfiPickHeading.NEEDS_SOURCE, pickReason(FfiPickWhy.NotShared), queued = 2, otherSource = 1)
+        show(PickNotice.Missing(gone.result))
+        compose.saveScreen("album-not-queued")
+        compose.onNodeWithText("2 queued, 1 needs a source").assertExists()
     }
 
     @Test

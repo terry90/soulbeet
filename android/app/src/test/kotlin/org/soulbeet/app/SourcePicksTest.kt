@@ -2,6 +2,8 @@ package org.soulbeet.app
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -15,6 +17,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.soulbeet.core.FfiAcquireChoiceCandidate
 import org.soulbeet.core.FfiManualReason
+import org.soulbeet.core.FfiPickBar
+import org.soulbeet.core.FfiPickMissing
 import org.soulbeet.core.FfiPickQueued
 import org.soulbeet.core.FfiPickSongState
 import org.soulbeet.core.FfiPickTarget
@@ -91,6 +95,40 @@ class SourcePicksTest {
         picks.open(core, driftwood)
         assertEquals(oneNotShared, picks.shown.value?.view)
         assertNull(picks.notice.value)
+    }
+
+    @Test
+    fun `a page that waits for another source comes back as it was`() = test { picks ->
+        val ticks = listOf(
+            oneNotShared.copy(otherSource = FfiPickMissing("Rust and Salt", 1u, 2u), bar = pickView().bar),
+            oneNotShared.copy(bar = FfiPickBar.Choose(1u, listOf("Internet Archive"), false, false)),
+        )
+        for (left in ticks) {
+            picks.open(core, driftwood)
+            pages.last().shows(left)
+            runCurrent()
+            picks.hide()
+            picks.open(core, glass)
+            picks.hide()
+            // The server gave up on the same album and offers what it found.
+            picks.open(core, driftwood.copy(reason = FfiManualReason.NoConfidentMatch), byItself = true)
+            advanceUntilIdle()
+            assertEquals(left, picks.shown.value?.view)
+            assertFalse(pages.first { it.target == driftwoodCodes }.isClosed)
+            picks.clear()
+            pages.clear()
+        }
+    }
+
+    @Test
+    fun `without the app every page is closed at once`() = runTest {
+        val app = CoroutineScope(coroutineContext + Job())
+        val picks = SourcePicks(app) { _, _ -> }
+        picks.open(core, driftwood)
+        picks.open(core, glass)
+        app.cancel()
+        picks.clear()
+        assertTrue(pages.last().isClosed)
     }
 
     @Test

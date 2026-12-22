@@ -1163,6 +1163,9 @@
         <item quantity="other">Для %1$d треков</item>
     </plurals>
     <string name="search_free_slot">Свободный слот</string>
+    <string name="search_held_connecting">Подключение к вашей библиотеке ещё идёт. Повторите попытку чуть позже.</string>
+    <string name="search_held_no_connection">Нет связи с сервером. Скачать можно будет, когда она восстановится.</string>
+    <string name="search_held_offline">Включён режим «Только офлайн». Выключите его, чтобы скачивать.</string>
     <string name="search_lossy_from">С потерями, от %1$s</string>
     <string name="search_lossy_hidden_note">Из-за выбранного качества загрузок в разделе «Настройки &gt; Моя медиатека» скрыты источники, где есть только обычное качество.</string>
     <plurals name="search_n_sources">
@@ -1202,12 +1205,12 @@
         <item quantity="many">Источник этих %1$d треков занят.</item>
         <item quantity="other">Источник этих %1$d треков занят.</item>
     </plurals>
-    <string name="search_reason_not_in_transfers">%1$s: этого трека нет в «Загрузках». Его можно отправить снова.</string>
-    <plurals name="search_reason_not_in_transfers_n">
-        <item quantity="one">%1$d трека нет в «Загрузках». Его можно отправить снова.</item>
-        <item quantity="few">Этих %1$d треков нет в «Загрузках». Их можно отправить снова.</item>
-        <item quantity="many">Этих %1$d треков нет в «Загрузках». Их можно отправить снова.</item>
-        <item quantity="other">Этих %1$d треков нет в «Загрузках». Их можно отправить снова.</item>
+    <string name="search_reason_never_arrived">%1$s: этот трек не дошёл до сервера. Его можно отправить снова.</string>
+    <plurals name="search_reason_never_arrived_n">
+        <item quantity="one">%1$d трек не дошёл до сервера. Его можно отправить снова.</item>
+        <item quantity="few">Эти %1$d трека не дошли до сервера. Их можно отправить снова.</item>
+        <item quantity="many">Эти %1$d треков не дошли до сервера. Их можно отправить снова.</item>
+        <item quantity="other">Эти %1$d треков не дошли до сервера. Их можно отправить снова.</item>
     </plurals>
     <string name="search_reason_not_shared">%1$s больше не раздается.</string>
     <plurals name="search_reason_not_shared_n">
@@ -1281,6 +1284,13 @@
     </plurals>
     <string name="search_retry_n">Повторить (%1$s)</string>
     <string name="search_searching_sources">Поиск по источникам…</string>
+    <string name="search_service_unavailable">%1$s недоступен</string>
+    <plurals name="search_services_unavailable">
+        <item quantity="one">%1$d сервис недоступен</item>
+        <item quantity="few">%1$d сервиса недоступны</item>
+        <item quantity="many">%1$d сервисов недоступны</item>
+        <item quantity="other">%1$d сервисов недоступны</item>
+    </plurals>
     <string name="search_sort_fastest">Быстрые</string>
     <string name="search_sort_free_slot">Свободный слот</string>
     <string name="search_sort_label">Сортировка</string>
@@ -1289,12 +1299,6 @@
     <string name="search_source_no_answer">Не отвечает</string>
     <string name="search_source_page">Страница источника</string>
     <string name="search_sources_prefix">Источники: %1$s</string>
-    <plurals name="search_sources_unavailable">
-        <item quantity="one">%1$s недоступен</item>
-        <item quantity="few">%1$s недоступны</item>
-        <item quantity="many">%1$s недоступны</item>
-        <item quantity="other">%1$s недоступны</item>
-    </plurals>
     <string name="search_state_already_downloading">Уже загружается</string>
     <string name="search_state_busy">Источник занят</string>
     <string name="search_state_not_confirmed">Не подтвержден</string>

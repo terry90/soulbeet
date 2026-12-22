@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.selection.triStateToggleable
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -48,6 +50,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.collapse
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.expand
@@ -55,11 +58,15 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import org.soulbeet.app.R
@@ -120,13 +127,18 @@ internal fun SourceCard(
                         isTraversalGroup = true
                     },
             ) {
-                val stateWidth = (maxWidth - LeadColumn - SongName - ColumnGap * 2).coerceAtMost(132.dp)
+                val fontScale = LocalDensity.current.fontScale
+                val stateWidth = (maxWidth - LeadColumn - SongName - ColumnGap * 2).coerceAtMost(132.dp * fontScale)
+                // Enlarged words that would break stand below the names instead.
+                val isBelow = fontScale > 1f && card.songs.any { song ->
+                    songAnswer(song.state)?.let { measured(stringResource(it), StateText) > stateWidth } == true
+                }
                 Column {
                     HorizontalDivider(color = colors.borderSubtle)
                     SelectAll(card, sending, onToggle = { pick.toggleAll(card.key) }, onDetails)
                     HorizontalDivider(color = colors.borderSubtle)
                     for (song in card.songs) {
-                        Song(song, sending, stateWidth, song.key == returnTo, onReturned) { pick.toggleSong(song.key) }
+                        Song(song, sending, stateWidth, isBelow, song.key == returnTo, onReturned) { pick.toggleSong(song.key) }
                     }
                 }
             }
@@ -153,11 +165,9 @@ private fun CardFrame(modifier: Modifier = Modifier, content: @Composable Column
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SourceHead(card: FfiPickCard, isOpen: Boolean?, modifier: Modifier = Modifier) {
     val colors = LocalSoulbeetColors.current
-    val line = pickText(13, 19.5f)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(ColumnGap),
@@ -173,25 +183,10 @@ private fun SourceHead(card: FfiPickCard, isOpen: Boolean?, modifier: Modifier =
         ) {
             Icon(Icons.Outlined.Album, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(22.dp))
         }
-        Column(Modifier.weight(1f)) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(card.title, style = pickText(15, 20.25f, FontWeight.SemiBold), color = colors.textPrimary)
-                if (card.best) BestMatch(Modifier.align(Alignment.CenterVertically))
-            }
-            Text(
-                text = listOfNotNull(card.artist, card.service.ifEmpty { null }).joinToString(" · "),
-                style = line,
-                color = colors.textSecondary,
-            )
-            val facts = sourceFacts(card)
-            // A number never leaves its unit.
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                facts.forEachIndexed { nth, fact ->
-                    val said = if (nth < facts.lastIndex) "$fact ·" else fact
-                    Text(said, style = line, color = colors.textPrimary, softWrap = false)
-                }
-            }
-            card.credit?.let { Text(it, style = pickText(12, 18f), color = colors.textMuted) }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            // The label may still come, and nothing below may move then.
+            if (!card.best) SourceWords(card, isBest = true, Modifier.alpha(0f).clearAndSetSemantics {})
+            SourceWords(card, isBest = card.best)
         }
         if (isOpen != null) {
             Icon(
@@ -206,18 +201,60 @@ private fun SourceHead(card: FfiPickCard, isOpen: Boolean?, modifier: Modifier =
     }
 }
 
+/** What a source says of itself. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BestMatch(modifier: Modifier) {
+private fun SourceWords(card: FfiPickCard, isBest: Boolean, modifier: Modifier = Modifier) {
     val colors = LocalSoulbeetColors.current
-    Text(
-        text = stringResource(R.string.search_best_match),
-        style = pickText(11, 20f, FontWeight.SemiBold),
-        color = colors.accentText,
-        softWrap = false,
-        modifier = modifier
-            .background(colors.accentSurface, SoulbeetShapes.full)
-            .padding(horizontal = 8.dp),
-    )
+    val line = pickText(13, 19.5f)
+    val best = stringResource(R.string.search_best_match)
+    val label = pickText(11, 20f, FontWeight.SemiBold)
+    val measured = rememberTextMeasurer().measure(best, label, softWrap = false).size.width
+    // It stands behind the last word, as a word does.
+    val badge = with(LocalDensity.current) {
+        Placeholder((measured.toDp() + 17.dp).toSp(), 20.sp, PlaceholderVerticalAlign.Center)
+    }
+    Column(modifier) {
+        Text(
+            text = buildAnnotatedString {
+                append(card.title)
+                if (isBest) {
+                    append("  ")
+                    appendInlineContent("best", best)
+                }
+            },
+            inlineContent = mapOf(
+                "best" to InlineTextContent(badge) {
+                    Text(
+                        text = best,
+                        style = label,
+                        color = colors.accentText,
+                        softWrap = false,
+                        modifier = Modifier
+                            .background(colors.accentSurface, SoulbeetShapes.full)
+                            .padding(horizontal = 8.dp)
+                            .clearAndSetSemantics {},
+                    )
+                },
+            ),
+            style = pickText(15, 20.25f, FontWeight.SemiBold),
+            color = colors.textPrimary,
+        )
+        Text(
+            text = listOfNotNull(card.artist, card.service.ifEmpty { null }).joinToString(" · "),
+            style = line,
+            color = colors.textSecondary,
+        )
+        val facts = sourceFacts(card)
+        // A number never leaves its unit.
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            facts.forEachIndexed { nth, fact ->
+                val said = if (nth < facts.lastIndex) "$fact ·" else fact
+                Text(said, style = line, color = colors.textPrimary, softWrap = false)
+            }
+        }
+        card.credit?.let { Text(it, style = pickText(12, 18f), color = colors.textMuted) }
+    }
 }
 
 /** The row above the songs. */
@@ -268,6 +305,8 @@ private fun Song(
     song: FfiPickSong,
     sending: Boolean,
     stateWidth: Dp,
+    /** Whether the state has a line of its own. */
+    isBelow: Boolean,
     isReturn: Boolean,
     onReturned: () -> Unit,
     onToggle: () -> Unit,
@@ -298,26 +337,29 @@ private fun Song(
             ),
         lead = { if (answer == null) TickBox(if (isTicked) ToggleableState.On else ToggleableState.Off, sending) },
     ) {
-        Text(
-            text = song.title,
-            style = pickText(14, 19f),
-            color = colors.textPrimary,
-            modifier = Modifier
-                .weight(1f)
-                .padding(vertical = 6.dp),
-        )
-        answer?.let {
-            val isFine = song.state == FfiPickSongState.QUEUED || song.state == FfiPickSongState.ALREADY_DOWNLOADING
-            Text(
-                text = stringResource(it),
-                style = pickText(13, 18f),
-                color = if (isFine) colors.textSecondary else colors.gold,
-                textAlign = TextAlign.End,
-                modifier = Modifier.widthIn(max = stateWidth),
-            )
+        val name = @Composable { modifier: Modifier ->
+            Text(song.title, modifier, colors.textPrimary, style = pickText(14, 19f))
+        }
+        val state = @Composable { modifier: Modifier, align: TextAlign ->
+            answer?.let {
+                val isFine = song.state == FfiPickSongState.QUEUED || song.state == FfiPickSongState.ALREADY_DOWNLOADING
+                val color = if (isFine) colors.textSecondary else colors.gold
+                Text(stringResource(it), modifier, color, style = StateText, textAlign = align)
+            }
+        }
+        if (isBelow) {
+            Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+                name(Modifier)
+                state(Modifier, TextAlign.Start)
+            }
+        } else {
+            name(Modifier.weight(1f).padding(vertical = 6.dp))
+            state(Modifier.widthIn(max = stateWidth), TextAlign.End)
         }
     }
 }
+
+private val StateText @Composable get() = pickText(13, 18f)
 
 @Composable
 private fun SongColumns(

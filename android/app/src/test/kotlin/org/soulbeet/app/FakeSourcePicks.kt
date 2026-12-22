@@ -126,9 +126,12 @@ internal fun pickView(
     activeFilters: Int = 0,
     earlier: List<FfiPickCard> = emptyList(),
     sending: Boolean = false,
+    sources: Int = cards.size,
+    hasOpenSongs: Boolean = sending || bar is FfiPickBar.Result,
 ) = FfiPickView(
     otherSource = otherSource, searching = searching, nothingFound = nothingFound, leftOut = leftOut,
-    sources = cards.size.toUInt(), unavailable = unavailable, sort = FfiPickSort.BEST_MATCH, service = service,
+    sources = sources.toUInt(), unavailable = unavailable, asked = listOf("Soulseek", "Internet Archive", "Qobuz"),
+    hasOpenSongs = hasOpenSongs, sort = FfiPickSort.BEST_MATCH, service = service,
     services = listOf(FfiPickService("slskd", "Soulseek", 1u), FfiPickService("archive", "Internet Archive", 1u)),
     activeFilters = activeFilters.toUInt(), cards = cards, earlier = earlier, sending = sending, bar = bar,
 )

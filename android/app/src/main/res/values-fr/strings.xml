@@ -1105,6 +1105,9 @@
         <item quantity="other">Pour %1$d titres</item>
     </plurals>
     <string name="search_free_slot">Slot libre</string>
+    <string name="search_held_connecting">Connexion à votre bibliothèque en cours. Réessayez dans un instant.</string>
+    <string name="search_held_no_connection">Pas de connexion au serveur. Vous pourrez télécharger dès son retour.</string>
+    <string name="search_held_offline">Le mode Hors ligne uniquement est activé. Désactivez-le pour télécharger.</string>
     <string name="search_lossy_from">Avec perte, de %1$s</string>
     <string name="search_lossy_hidden_note">La qualité de téléchargement choisie dans Paramètres &gt; Ma bibliothèque masque les sources qui proposent uniquement la qualité standard.</string>
     <plurals name="search_n_sources">
@@ -1134,10 +1137,10 @@
         <item quantity="one">La source de %1$d titre est occupée.</item>
         <item quantity="other">La source de ces %1$d titres est occupée.</item>
     </plurals>
-    <string name="search_reason_not_in_transfers">%1$s n\'est pas dans les transferts. Vous pouvez renvoyer ce titre.</string>
-    <plurals name="search_reason_not_in_transfers_n">
-        <item quantity="one">%1$d titre n\'est pas dans les transferts. Vous pouvez le renvoyer.</item>
-        <item quantity="other">Ces %1$d titres ne sont pas dans les transferts. Vous pouvez les renvoyer.</item>
+    <string name="search_reason_never_arrived">%1$s n\'est pas arrivé au serveur. Vous pouvez renvoyer ce titre.</string>
+    <plurals name="search_reason_never_arrived_n">
+        <item quantity="one">%1$d titre n\'est pas arrivé au serveur. Vous pouvez le renvoyer.</item>
+        <item quantity="other">Ces %1$d titres ne sont pas arrivés au serveur. Vous pouvez les renvoyer.</item>
     </plurals>
     <string name="search_reason_not_shared">%1$s n\'est plus partagé.</string>
     <plurals name="search_reason_not_shared_n">
@@ -1189,6 +1192,11 @@
     </plurals>
     <string name="search_retry_n">Réessayer (%1$s)</string>
     <string name="search_searching_sources">Recherche dans les sources…</string>
+    <string name="search_service_unavailable">%1$s est indisponible</string>
+    <plurals name="search_services_unavailable">
+        <item quantity="one">%1$d service est indisponible</item>
+        <item quantity="other">%1$d services sont indisponibles</item>
+    </plurals>
     <string name="search_sort_fastest">Plus rapide</string>
     <string name="search_sort_free_slot">Slot libre</string>
     <string name="search_sort_label">Trier</string>
@@ -1197,10 +1205,6 @@
     <string name="search_source_no_answer">N\'a pas répondu</string>
     <string name="search_source_page">Page source</string>
     <string name="search_sources_prefix">Sources : %1$s</string>
-    <plurals name="search_sources_unavailable">
-        <item quantity="one">%1$s est indisponible</item>
-        <item quantity="other">%1$s sont indisponibles</item>
-    </plurals>
     <string name="search_state_already_downloading">Déjà en cours</string>
     <string name="search_state_busy">Source occupée</string>
     <string name="search_state_not_confirmed">Non confirmé</string>

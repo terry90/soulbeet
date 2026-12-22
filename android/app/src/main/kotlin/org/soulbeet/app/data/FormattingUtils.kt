@@ -41,6 +41,22 @@ object FormattingUtils {
         }
     }
 
+    /** As the web writes it: one decimal, and the unit in the listener's language. */
+    fun formatSize(bytes: Long, locale: Locale): String {
+        val units = when (locale.language) {
+            "fr" -> listOf("o", "Ko", "Mo", "Go", "To")
+            "ru" -> listOf("Б", "КБ", "МБ", "ГБ", "ТБ")
+            else -> listOf("B", "KB", "MB", "GB", "TB")
+        }
+        var value = bytes.coerceAtLeast(0L).toDouble()
+        var unit = 0
+        while (value >= 1_024.0 && unit < units.lastIndex) {
+            value /= 1_024.0
+            unit++
+        }
+        return if (unit == 0) "${value.toLong()} ${units[0]}" else String.format(locale, "%.1f %s", value, units[unit])
+    }
+
     fun formatCacheBudget(
         usedBytes: Long,
         maxBytes: Long,

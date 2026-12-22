@@ -5,6 +5,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.soulbeet.core.FfiAcquireChoiceCandidate
 import org.soulbeet.core.FfiManualReason
@@ -81,8 +82,8 @@ class SourcePicks internal constructor(
             current.value = SourcePickUi(of, pick.view(), pick)
         }
 
-        /** Songs of it are on their way, or miss a source. */
-        fun isUnderWay() = pick.view().run { sending || bar is FfiPickBar.Result }
+        /** It knows of songs that must not be sent again. */
+        fun isUnderWay() = pick.view().hasOpenSongs
     }
 
     private val pages = mutableMapOf<String, Page>()
@@ -118,6 +119,8 @@ class SourcePicks internal constructor(
     private fun drop(page: Page) {
         pages.remove(page.of.key)
         if (current.value?.of == page.of) hide()
+        // Without the app nobody is left to wait for.
+        if (!scope.isActive) return page.pick.close()
         // Its sheet may still take a tap before it is gone, and a closed page throws.
         scope.launch {
             delay(STILL_IN_SIGHT_MS)

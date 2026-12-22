@@ -728,26 +728,6 @@ private fun MainStudioShell(
         )
     }
 
-    if (state.showTransfersSheet) {
-        TransfersSheet(
-            state = state,
-            onDismiss = { viewModel.setShowTransfersSheet(false) },
-            onStopTransfers = viewModel::stopTransfers,
-            onClearHistory = viewModel::clearTransferHistory,
-            onDismissTransfers = viewModel::dismissTransfers,
-            onReviewDiscard = viewModel::reviewDiscard,
-            onCheckDiscardAgain = viewModel::checkDiscardAgain,
-            onConfirmDiscard = viewModel::confirmDiscard,
-            onCloseDiscardReview = viewModel::closeDiscardReview,
-            onFindMatches = viewModel::findTransferMatches,
-            onCloseMatchPicker = viewModel::closeMatchPicker,
-            onResolveImportChoice = viewModel::resolveImportChoice,
-            onReconnect = viewModel::reconnectTransfers,
-            notice = state.notice,
-            onDismissNotice = viewModel::dismissNotice,
-        )
-    }
-
     if (state.showSettingsSheet) {
         val history by viewModel.discoveryHistory.collectAsStateWithLifecycle()
         SettingsSheet(
@@ -1020,8 +1000,30 @@ private fun MainStudioShell(
         DownloadOptionsSheet(
             shown = shown,
             isLive = state.transferSnapshot?.connected == true,
+            offlineOnly = state.config.offlineOnly,
             onViewTransfers = viewTransfers,
             onDismiss = viewModel.sourcePicks::hide,
+            notice = state.notice,
+            onDismissNotice = viewModel::dismissNotice,
+        )
+    }
+
+    // After the page it was opened from, so that it is still in front once the phone was turned.
+    if (state.showTransfersSheet) {
+        TransfersSheet(
+            state = state,
+            onDismiss = { viewModel.setShowTransfersSheet(false) },
+            onStopTransfers = viewModel::stopTransfers,
+            onClearHistory = viewModel::clearTransferHistory,
+            onDismissTransfers = viewModel::dismissTransfers,
+            onReviewDiscard = viewModel::reviewDiscard,
+            onCheckDiscardAgain = viewModel::checkDiscardAgain,
+            onConfirmDiscard = viewModel::confirmDiscard,
+            onCloseDiscardReview = viewModel::closeDiscardReview,
+            onFindMatches = viewModel::findTransferMatches,
+            onCloseMatchPicker = viewModel::closeMatchPicker,
+            onResolveImportChoice = viewModel::resolveImportChoice,
+            onReconnect = viewModel::reconnectTransfers,
             notice = state.notice,
             onDismissNotice = viewModel::dismissNotice,
         )

@@ -1105,6 +1105,9 @@
         <item quantity="other">Para %1$d canciones</item>
     </plurals>
     <string name="search_free_slot">Ranura libre</string>
+    <string name="search_held_connecting">Todavía se está conectando a tu biblioteca. Inténtalo de nuevo en un momento.</string>
+    <string name="search_held_no_connection">Sin conexión con el servidor. Podrás descargar cuando vuelva.</string>
+    <string name="search_held_offline">El modo Solo sin conexión está activado. Desactívalo para descargar.</string>
     <string name="search_lossy_from">Con pérdida, de %1$s</string>
     <string name="search_lossy_hidden_note">La calidad de descarga que elegiste en Ajustes &gt; Mi biblioteca oculta las fuentes que solo ofrecen calidad estándar.</string>
     <plurals name="search_n_sources">
@@ -1134,10 +1137,10 @@
         <item quantity="one">La fuente de %1$d canción está ocupada.</item>
         <item quantity="other">La fuente de estas %1$d canciones está ocupada.</item>
     </plurals>
-    <string name="search_reason_not_in_transfers">%1$s no está en las transferencias. Puedes enviarla de nuevo.</string>
-    <plurals name="search_reason_not_in_transfers_n">
-        <item quantity="one">%1$d canción no está en las transferencias. Puedes enviarla de nuevo.</item>
-        <item quantity="other">Estas %1$d canciones no están en las transferencias. Puedes enviarlas de nuevo.</item>
+    <string name="search_reason_never_arrived">%1$s no ha llegado al servidor. Puedes enviarla de nuevo.</string>
+    <plurals name="search_reason_never_arrived_n">
+        <item quantity="one">%1$d canción no ha llegado al servidor. Puedes enviarla de nuevo.</item>
+        <item quantity="other">Estas %1$d canciones no han llegado al servidor. Puedes enviarlas de nuevo.</item>
     </plurals>
     <string name="search_reason_not_shared">%1$s ya no se comparte.</string>
     <plurals name="search_reason_not_shared_n">
@@ -1189,6 +1192,11 @@
     </plurals>
     <string name="search_retry_n">Reintentar (%1$s)</string>
     <string name="search_searching_sources">Buscando en las fuentes…</string>
+    <string name="search_service_unavailable">%1$s no está disponible</string>
+    <plurals name="search_services_unavailable">
+        <item quantity="one">%1$d servicio no está disponible</item>
+        <item quantity="other">%1$d servicios no están disponibles</item>
+    </plurals>
     <string name="search_sort_fastest">Más rápido</string>
     <string name="search_sort_free_slot">Ranura libre</string>
     <string name="search_sort_label">Ordenar</string>
@@ -1197,10 +1205,6 @@
     <string name="search_source_no_answer">No respondió</string>
     <string name="search_source_page">Página fuente</string>
     <string name="search_sources_prefix">Fuentes: %1$s</string>
-    <plurals name="search_sources_unavailable">
-        <item quantity="one">%1$s no está disponible</item>
-        <item quantity="other">%1$s no están disponibles</item>
-    </plurals>
     <string name="search_state_already_downloading">Ya se descarga</string>
     <string name="search_state_busy">Fuente ocupada</string>
     <string name="search_state_not_confirmed">Sin confirmar</string>
