@@ -173,7 +173,7 @@ class PlayAMoodComposeTest {
                             StudioBottomPanel(AppTab.DISCOVER, {}, "test.art", "song-5", true) { tint ->
                                 MiniPlayer(
                                     state, MutableStateFlow(45_000L), "test.art", onExpand = {}, onOpenConnect = {},
-                                    onTogglePlayPause = {}, onSeekTo = {}, onSkipNext = {}, onSkipPrevious = {},
+                                    onTogglePlayPause = {}, onRecover = {}, onSeekTo = {}, onSkipNext = {}, onSkipPrevious = {},
                                     onContextAction = {}, onArtworkTint = tint,
                                 )
                             }

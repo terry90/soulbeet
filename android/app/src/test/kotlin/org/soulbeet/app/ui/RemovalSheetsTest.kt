@@ -88,13 +88,13 @@ class RemovalSheetsTest {
         compose.setContent { SoulbeetTheme { sheet(found.value) } }
         compose.focusSheet()
         assertEquals(listOf("Cancel"), buttons().map { it.words() })
-        name?.let { compose.saveWindows("$it-checking") }
+        name?.let { compose.saveScreen("$it-checking") }
         val cancel = buttons().single().boundsInRoot
         button("Cancel").performSemanticsAction(SemanticsActions.RequestFocus)
         for ((offer, answer) in answers) {
             compose.runOnIdle { found.value = answer }
             compose.waitForIdle()
-            name?.let { compose.saveWindows("$it-${offer?.filter(Char::isLetter) ?: "blocked"}".lowercase()) }
+            name?.let { compose.saveScreen("$it-${offer?.filter(Char::isLetter) ?: "blocked"}".lowercase()) }
             val leave = if (offer == null) "Close" else "Cancel"
             assertEquals("$offer", listOfNotNull(leave, offer), buttons().map { it.words() })
             assertEquals("$offer", cancel, buttons().first().boundsInRoot)

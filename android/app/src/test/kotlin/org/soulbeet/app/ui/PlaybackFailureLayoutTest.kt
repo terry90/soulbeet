@@ -58,6 +58,7 @@ import org.soulbeet.app.R
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.NowPlayingSheet
+import org.soulbeet.app.ui.screens.QueueActions
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.media.FailureAction
 import org.soulbeet.media.MediaPlaybackUiState
@@ -143,9 +144,8 @@ class PlaybackFailureLayoutTest {
             onKeepDiscovery = {}, onDropDiscovery = {}, onStarToggle = {}, onRate = {}, onRequestLibraryRemoval = {},
             onAddToPlaylist = {}, onShareTrack = {}, onStartRadio = {}, onClickPlayingFrom = {},
             onClickTitleOrAlbum = {}, onClickArtist = { presses += "artist" }, onToggleLyrics = {}, onFetchLyrics = {},
-            onOpenQueue = {}, onDismissQueue = {}, onPlayQueueIndex = {}, onRemoveQueueIndex = {},
-            onMoveQueueItem = { _, _ -> }, onClearQueue = {}, onOpenConnect = {}, onClaimActiveDevice = {},
-            onSetRemoteVolume = {}, onToggleRemoteMute = {}, onUndoPendingDrop = {},
+            onOpenQueue = {}, onDismissQueue = {}, queueActions = QueueActions(), onOpenConnect = {},
+            onClaimActiveDevice = {}, onSetRemoteVolume = {}, onToggleRemoteMute = {},
         )
     }
 

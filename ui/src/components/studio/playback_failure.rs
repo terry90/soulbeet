@@ -300,6 +300,7 @@ mod tests {
             PlayerContext::new(state, position, duration, offline, dispatcher)
         });
         props.probe.player.replace(Some(player));
+        crate::use_undo_host();
         let settings = props.probe.settings.clone();
         rsx! {
             StudioPlayerBar {
@@ -408,11 +409,12 @@ mod tests {
             let (_, _, html) = bar(state(PlaybackStatus::Error(failure)), true);
             assert_eq!(html.matches(line).count(), 3, "{failure:?}: {html}");
             assert!(!html.contains("role=\"alert\""));
-            assert_eq!(
-                html.matches("role=\"status\"").count(),
-                1,
-                "said once: {html}"
-            );
+            // The place of the notice with Undo is empty.
+            let said = html
+                .split("role=\"status\"")
+                .skip(1)
+                .filter(|rest| !rest.split_once('>').unwrap().1.starts_with("</"));
+            assert_eq!(said.count(), 1, "said once: {html}");
             match button {
                 Some(name) => {
                     let name = format!("aria-label=\"{name}\"");

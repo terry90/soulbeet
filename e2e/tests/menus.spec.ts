@@ -433,8 +433,10 @@ for (const { what, entry, check, drop, answers } of removals) {
         await dots.click();
         await page.getByRole('menuitem', { name: entry }).click();
         await expect(title).toHaveText(/^Checking/);
+        // The fade at the end of a list follows the scrolling and never ends.
         await dialog.evaluate((all) => Promise.all(all.getAnimations({ subtree: true })
-          .filter((move) => move.effect?.getTiming().iterations === 1).map((move) => move.finished)));
+          .filter((move) => move.timeline === document.timeline && move.effect?.getTiming().iterations === 1)
+          .map((move) => move.finished)));
       };
       const places = async () => ({ panel: await body.locator('..').boundingBox(), cancel: await actions.first().boundingBox() });
       const middle = (box: { x: number; y: number; width: number; height: number }) =>

@@ -644,11 +644,13 @@ private fun MainStudioShell(
                     onTriggerSync = { viewModel.triggerManualSync() },
                 )
             }
-            UndoNoticeBar(
-                notice = state.undoNotice.takeUnless { state.showNowPlayingSheet },
-                onUndo = viewModel::undo,
-                modifier = Modifier.align(Alignment.BottomCenter).undoNoticePlace(contentPadding),
-            )
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                UndoNoticeBar(
+                    notice = state.undoNotice.takeUnless { state.showNowPlayingSheet },
+                    onUndo = viewModel::undo,
+                    modifier = Modifier.undoNoticePlace(contentPadding),
+                )
+            }
         }
     }
 
