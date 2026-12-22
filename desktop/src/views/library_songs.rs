@@ -13,7 +13,7 @@ use ui::{
     SongPage, SongQueue, SongSource, TrackRow, TrackRowState,
 };
 
-use crate::desktop_state::{load_library_tracks_page, use_desktop_studio};
+use crate::desktop_state::{load_library_tracks_page, use_desktop_studio, TrackMarks};
 
 const LIMITS: SongListLimits = SongListLimits {
     request: 500,
@@ -57,6 +57,8 @@ pub(super) fn use_library_songs(open: impl Fn() -> bool + 'static) -> LibrarySon
             online: true,
         }
     };
+    // Read with the first page and good for the ones that follow it.
+    let mut marks = use_hook(|| CopyValue::new(Arc::<TrackMarks>::default()));
     use_song_list(
         LIMITS,
         place,
@@ -72,7 +74,11 @@ pub(super) fn use_library_songs(open: impl Fn() -> bool + 'static) -> LibrarySon
                 limit: request.limit,
                 offset: request.offset,
             };
-            match load_library_tracks_page(&core, &query).await {
+            if request.offset == 0 {
+                marks.set(Arc::new(TrackMarks::read(&core).await));
+            }
+            let marks = marks.cloned();
+            match load_library_tracks_page(&core, &query, &marks).await {
                 Ok(page) => Some(SongPage {
                     songs: page.tracks,
                     total: page.total_count,

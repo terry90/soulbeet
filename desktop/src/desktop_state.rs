@@ -1403,17 +1403,32 @@ pub struct DesktopTrackPage {
     pub total_count: u64,
 }
 
+/// The songs that are downloaded or still wait in Discovery.
+#[derive(Default)]
+pub struct TrackMarks {
+    cached_ids: HashSet<String>,
+    disc_map: HashMap<String, LocalDiscoveryTrack>,
+}
+
+impl TrackMarks {
+    pub async fn read(core: &SoulbeetCore) -> Self {
+        Self {
+            cached_ids: load_cached_track_ids(core).await,
+            disc_map: load_pending_discovery_map(core).await,
+        }
+    }
+}
+
 pub async fn load_library_tracks_page(
     core: &SoulbeetCore,
     query: &TrackListQuery,
+    marks: &TrackMarks,
 ) -> Result<DesktopTrackPage, String> {
     let page = core.list_tracks(query).await.map_err(|e| e.to_string())?;
-    let cached_ids = load_cached_track_ids(core).await;
-    let disc_map = load_pending_discovery_map(core).await;
     let tracks = page
         .tracks
         .iter()
-        .map(|t| local_track_to_player_track(t, &cached_ids, &disc_map))
+        .map(|t| local_track_to_player_track(t, &marks.cached_ids, &marks.disc_map))
         .collect();
     Ok(DesktopTrackPage {
         tracks,
