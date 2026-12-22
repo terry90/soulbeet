@@ -97,6 +97,10 @@ pub fn notify_user(
             .collect()
     };
 
+    if let Some(patch) = curation_patch.as_ref().filter(|patch| patch.kept == Some(true)) {
+        tell_devices_song_kept(user, &patch.song_id);
+    }
+
     let has_curation_domain = unique.contains(&StateDomain::Curation);
     for (idx, (domain, rev)) in updates.into_iter().enumerate() {
         let patch = if domain == StateDomain::Curation || (!has_curation_domain && idx == 0) {
@@ -111,6 +115,16 @@ pub fn notify_user(
             resource_id: resource_id.clone(),
         };
         send_user_event_now(user, event);
+    }
+}
+
+/// The state of a device that plays the song is older than the Keep until the device hears of it.
+fn tell_devices_song_kept(user: &UserId, song_id: &str) {
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        let (user, song_id) = (user.clone(), song_id.to_string());
+        runtime.spawn(async move {
+            crate::core::connect::CONNECT_HUB.song_kept(&user, &song_id).await;
+        });
     }
 }
 
@@ -319,6 +333,41 @@ mod tests {
             }
             other => panic!("unexpected second event: {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_kept_song_stops_waiting_on_the_device_that_plays_it() {
+        use shared::client::{DevicePlatform, PlaybackSnapshot};
+        let hub = &crate::core::connect::CONNECT_HUB;
+        let user = UserId::new(&format!("events-kept-{}", uuid::Uuid::new_v4()));
+        let _ = hub.register(&user, "tv".into(), "TV".into(), DevicePlatform::Android).await;
+        let playing: PlaybackSnapshot = serde_json::from_value(serde_json::json!({
+            "song_id": "song-99", "is_playing": true, "position_ms": 0, "duration_ms": 1,
+            "queue_index": 0, "volume": 1.0, "is_pending_discovery": true, "updated_at_unix": 0,
+        }))
+        .unwrap();
+        hub.update_state(&user, "tv", playing).await;
+
+        let waits_after = |kept| {
+            let patch = CurationPatch {
+                song_id: "song-99".into(),
+                starred: None,
+                rating: None,
+                dropped: None,
+                kept,
+            };
+            notify_user(&user, &[StateDomain::Curation], Some(patch), None);
+            let user = user.clone();
+            async move {
+                for _ in 0..100 {
+                    tokio::task::yield_now().await;
+                }
+                let tv = hub.devices_for(&user).await.remove(0);
+                tv.snapshot.unwrap().is_pending_discovery
+            }
+        };
+        assert!(waits_after(None).await);
+        assert!(!waits_after(Some(true)).await);
     }
 
     #[tokio::test]

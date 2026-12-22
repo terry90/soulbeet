@@ -7519,7 +7519,11 @@ impl DesktopStudio {
     ) {
         let now_ms = Utc::now().timestamp_millis();
         if let Some(ref snap) = device.snapshot {
-            let (queue, queue_index, current_track, offset) = build_mirrored_remote_queue(snap);
+            let (mut queue, queue_index, mut current_track, offset) =
+                build_mirrored_remote_queue(snap);
+            for track in queue.iter_mut().chain(&mut current_track) {
+                self.decisions.settle(track);
+            }
             self.remote_queue_offset.set(offset);
             let pos_secs = snap.interpolated_position_ms(now_ms) as f64 / 1000.0;
             let dur_secs = if snap.duration_ms > 0 {
@@ -8477,6 +8481,9 @@ fn apply_desktop_remote_curation_patch(
     let song_id = patch.song_id.trim();
     if song_id.is_empty() {
         return;
+    }
+    if patch.kept == Some(true) {
+        studio.decisions.end_kept(&[song_id.to_string()]);
     }
     let cleared_discovery = patch.kept == Some(true) || patch.dropped == Some(true);
     let rating = patch.rating.map(|r| r.min(5));

@@ -5,7 +5,7 @@
 //! `ConnectCommand`s to sibling devices, and claim active playback (which pauses the previous
 //! active device and transfers its snapshot to the claiming device).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;
 
@@ -23,6 +23,7 @@ const MAX_QUEUE_TRACKS: usize = 100;
 const MAX_QUEUE_ITEM_FIELD_CHARS: usize = 256;
 const MAX_SUFFIX_CHARS: usize = 32;
 const MAX_CONTENT_TYPE_CHARS: usize = 128;
+const MAX_KEPT_SONGS: usize = 256;
 const PAUSE_ACK_WINDOW_MS: i64 = 1_500;
 
 fn cap_chars(s: String, max_chars: usize) -> String {
@@ -209,6 +210,9 @@ struct UserConnectRoom {
     /// preventing superseded older sockets from resurrecting immediately after disconnect.
     latest_conn_id: HashMap<String, (u64, i64)>,
     active_device_id: Option<String>,
+    /// The last songs the user kept. A device hears of it later than the others and says until
+    /// then that they still wait.
+    kept_songs: VecDeque<String>,
     sender: broadcast::Sender<ConnectEnvelope>,
 }
 
@@ -219,7 +223,16 @@ impl UserConnectRoom {
             devices: HashMap::new(),
             latest_conn_id: HashMap::new(),
             active_device_id: None,
+            kept_songs: VecDeque::new(),
             sender,
+        }
+    }
+
+    /// A kept song waits on no device any more, whatever `snapshot` says.
+    fn settle(&self, snapshot: &mut PlaybackSnapshot) {
+        let song = snapshot.song_id.as_ref();
+        if snapshot.is_pending_discovery && song.is_some_and(|id| self.kept_songs.contains(id)) {
+            snapshot.is_pending_discovery = false;
         }
     }
 
@@ -611,10 +624,11 @@ impl ConnectHub {
     fn apply_state_update(
         room: &mut UserConnectRoom,
         device_id: &str,
-        snapshot: PlaybackSnapshot,
+        mut snapshot: PlaybackSnapshot,
         now: i64,
         now_ms: i64,
     ) -> bool {
+        room.settle(&mut snapshot);
         let can_promote = match room.devices.get_mut(device_id) {
             Some(entry) => {
                 entry.device.last_seen_unix = now;
@@ -889,7 +903,8 @@ impl ConnectHub {
         if from_device_id == target_device_id || !room.devices.contains_key(target_device_id) {
             return false;
         }
-        let sanitized_snapshot = sanitize_snapshot(snapshot, user);
+        let mut sanitized_snapshot = sanitize_snapshot(snapshot, user);
+        room.settle(&mut sanitized_snapshot);
         let other_active = room
             .active_device_id
             .clone()
@@ -1066,6 +1081,31 @@ impl ConnectHub {
             },
         );
         (status, true)
+    }
+
+    /// `song_id` was kept, so no device may show it as a Discovery song that waits.
+    pub(crate) async fn song_kept(&self, user: &UserId, song_id: &str) {
+        let mut rooms = self.rooms.write().await;
+        let Some(room) = rooms.get_mut(user) else {
+            return;
+        };
+        if !room.kept_songs.iter().any(|id| id == song_id) {
+            room.kept_songs.truncate(MAX_KEPT_SONGS - 1);
+            room.kept_songs.push_front(song_id.to_string());
+        }
+        let mut settled = Vec::new();
+        for (device_id, entry) in &mut room.devices {
+            let Some(snapshot) = entry.device.snapshot.as_mut() else {
+                continue;
+            };
+            if snapshot.is_pending_discovery && snapshot.song_id.as_deref() == Some(song_id) {
+                snapshot.is_pending_discovery = false;
+                settled.push((device_id.clone(), snapshot.clone()));
+            }
+        }
+        for (device_id, snapshot) in settled {
+            room.broadcast_all(ConnectServerEvent::PlaybackUpdated { device_id, snapshot });
+        }
     }
 
     fn sanitize_command(command: &mut ConnectCommand) {
@@ -1333,6 +1373,68 @@ mod tests {
         assert_eq!(devices.len(), 1);
         assert_eq!(devices[0].device_id, "desk-1");
         assert!(devices[0].is_active);
+    }
+
+    #[tokio::test]
+    async fn a_kept_song_waits_on_no_device_whatever_an_old_state_says() {
+        let hub = ConnectHub::new();
+        let (alice, bob) = (UserId::new("alice"), UserId::new("bob"));
+        let waiting = |song: &str| PlaybackSnapshot {
+            is_pending_discovery: true,
+            ..sample_snapshot(song, true)
+        };
+        let mut phones = Vec::new();
+        for user in [&alice, &bob] {
+            let _ = hub.register(user, "tv".into(), "TV".into(), DevicePlatform::Android).await;
+            let (_, _, _, rx) =
+                hub.register(user, "phone".into(), "Phone".into(), DevicePlatform::Android).await;
+            hub.update_state(user, "tv", waiting("s1")).await;
+            phones.push(rx);
+        }
+        let told = |rx: &mut broadcast::Receiver<ConnectEnvelope>| {
+            recv_for(rx, "phone")
+                .into_iter()
+                .filter_map(|event| match event {
+                    ConnectServerEvent::PlaybackUpdated { snapshot, .. } => {
+                        Some((snapshot.song_id.unwrap(), snapshot.is_pending_discovery))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let song = |id: &str, waits| vec![(id.to_string(), waits)];
+        assert_eq!(told(&mut phones[0]), song("s1", true));
+        assert_eq!(told(&mut phones[1]), song("s1", true));
+
+        hub.song_kept(&alice, "s1").await;
+        assert_eq!(told(&mut phones[0]), song("s1", false));
+        assert!(told(&mut phones[1]).is_empty(), "bob has not decided");
+
+        // The TV has not heard of it yet.
+        hub.update_state(&alice, "tv", waiting("s1")).await;
+        assert_eq!(told(&mut phones[0]), song("s1", false));
+        let stored = hub.devices_for(&alice).await;
+        let tv = stored.iter().find(|d| d.device_id == "tv").unwrap();
+        assert!(!tv.snapshot.as_ref().unwrap().is_pending_discovery);
+
+        hub.update_state(&alice, "tv", waiting("s2")).await;
+        assert_eq!(told(&mut phones[0]), song("s2", true));
+        hub.update_state(&bob, "tv", waiting("s1")).await;
+        assert_eq!(told(&mut phones[1]), song("s1", true));
+
+        // The kept song moves on with the music.
+        hub.update_state(&alice, "tv", waiting("s1")).await;
+        let transfer = ConnectCommand::TransferPlayback {
+            from_device_id: "tv".into(),
+            snapshot: waiting("s1"),
+        };
+        assert!(hub.send_command(&alice, "tv", "phone", transfer).await);
+        assert!(!recv_for(&mut phones[0], "phone").into_iter().any(|event| matches!(
+            event,
+            ConnectServerEvent::Command {
+                command: ConnectCommand::TransferPlayback { snapshot, .. }, ..
+            } if snapshot.is_pending_discovery
+        )));
     }
 
     #[tokio::test]
