@@ -89,9 +89,11 @@ For a playlist, choosing a download source comes earlier. **Skip** at that stage
 
 ## After the import
 
-beets moves a finished download into your library folder, and Navidrome then has to notice it. Until it does, **Transfers** says **Adding to library**. A song is **In library** only once Navidrome lists that very file, by its path and its size, never by its title. **Already in library** means that the library had the song before the download, so beets left it out. A server that is not connected to Navidrome has nobody to ask, and says **Imported**.
+beets moves a finished download into your library folder, and Navidrome then has to notice it. Until it does, **Transfers** says **Adding to library**. A song is **In library** only once Navidrome lists that very file, by its path and its size, never by its title. Each song of an album is looked for by itself, so the ones Navidrome lists are **In library** even when another one is missing. **Already in library** means that the library had the song before the download, so beets left it out. A server that is not connected to Navidrome has nobody to ask, and says **Imported**.
 
-If Navidrome does not list a song after its scan, the download stands under **Needs attention**. Its files are in your library folder and may be the only copy, so nothing there offers to discard them. **Check library again** asks Navidrome once more, with a new scan where one is needed. It never searches, downloads, imports or changes a file, and pressing it again while it runs starts nothing. If the song still does not show, look at the library path that Navidrome reads and at the permissions of the file. **Details** says why the last check found nothing, and when that was.
+If Navidrome does not list a song after its scan, the download stands under **Needs attention**. Its files are in your library folder and may be the only copy, so nothing there offers to discard them. **Check library again** asks Navidrome once more for the songs it did not list, with a new scan where one is needed. It never searches, downloads, imports or changes a file, and pressing it again while it runs starts nothing. If the song still does not show, look at the library path that Navidrome reads and at the permissions of the file. **Details** says why the last check found nothing, and when that was.
+
+Imports from an earlier Soulbeet version do not say which song each file belongs to. Their songs are still **In library** or missing together, as they were in that version.
 
 Like a failed download, a song that misses stays on the list of the pages and apps that were open when that happened. When the server no longer remembers the import, the row says that it cannot be checked any more.
 

@@ -40,7 +40,6 @@ pub(crate) const LOOKUP_PAGE: u32 = 100;
 const NEWEST_PAGES: u32 = 3;
 
 pub(crate) enum Step {
-    Listed,
     Wait(IndexWait),
     StartScan(IndexWait),
     Fail(Failure),
@@ -65,20 +64,16 @@ pub(crate) async fn look_again(
     Ok(looked.answer)
 }
 
-/// What to do with an import, given the scan status just read, whether its items were found and
-/// whether the wait gave up (D8): scanning: Wait unchanged; found: Listed; no baseline: StartScan
-/// with the baseline set from status (last_scan, last_start); ended_after(baseline.last_scan):
-/// Fail(not_found_after_scan); last_start later than baseline.started, and error set or
-/// last_start later than last_scan: Fail(scan_failed(&error)); gave up: Fail(no_scan_possible);
-/// else Wait unchanged.
-pub(crate) fn next_step(wait: &IndexWait, status: &ScanStatus, found: bool, gave_up: bool) -> Step {
+/// What to do with songs Navidrome does not list, given the scan status just read and whether the
+/// wait gave up (D8): scanning: Wait unchanged; no baseline: StartScan with the baseline set from
+/// status (last_scan, last_start); ended_after(baseline.last_scan): Fail(not_found_after_scan);
+/// last_start later than baseline.started, and error set or last_start later than last_scan:
+/// Fail(scan_failed(&error)); gave up: Fail(no_scan_possible); else Wait unchanged.
+pub(crate) fn next_step(wait: &IndexWait, status: &ScanStatus, gave_up: bool) -> Step {
     // None while Navidrome scans: a scan already running may have walked past the file.
     let Some(started) = status.last_start() else {
         return Step::Wait(wait.clone());
     };
-    if found {
-        return Step::Listed;
-    }
     match wait.baseline {
         None => Step::StartScan(IndexWait {
             baseline: Some(ScanBaseline {
@@ -157,20 +152,33 @@ fn lookup_text(item: &ImportedItem) -> Option<String> {
     .map(|text| text.trim().to_string())
 }
 
-/// The song Navidrome lists for each item of `wait`, in order, or None when an item is not
-/// listed (library_songs, the first in id order). Every song library_songs took for an item's
-/// file teaches where the libraries are on this machine (paths::learn_in), so a library with two
-/// such songs, on one page or on two, teaches nothing.
-pub(crate) async fn listed(
+/// The song Navidrome lists for each item of `import` its slots wait for (library_songs, the first
+/// in id order), beside the item, in the items' order, and the error that ended the look early. A
+/// slot that waits for every item is not found without one of them, so the look ends at the first
+/// not listed. Every song library_songs took for an item's file teaches where the libraries are on
+/// this machine (paths::learn_in), so a library with two such songs, on one page or on two, teaches
+/// nothing.
+async fn listed(
     db: &SqlitePool,
     navi: &NavidromeClient,
-    wait: &IndexWait,
-) -> Result<Option<Vec<NativeSong>>, NavidromeError> {
+    import: &Import,
+) -> (Vec<(usize, NativeSong)>, Option<NavidromeError>) {
+    let wait = &import.wait;
+    let own = import.own_items();
     let mut listed = Vec::with_capacity(wait.items.len());
-    for item in &wait.items {
-        let found = library_songs(navi, &wait.library, item).await?;
+    for (at, item) in wait.items.iter().enumerate() {
+        if own.as_ref().is_some_and(|own| !own.contains(&at)) {
+            continue;
+        }
+        let found = match library_songs(navi, &wait.library, item).await {
+            Ok(found) => found,
+            Err(e) => return (listed, Some(e)),
+        };
         let Some(first) = found.first().cloned() else {
-            return Ok(None);
+            match own {
+                Some(_) => continue,
+                None => break,
+            }
         };
         let local = wait.library.join(&item.path);
         if let Err(e) = paths::learn_in(db, &found, &local).await {
@@ -179,9 +187,9 @@ pub(crate) async fn listed(
                 local.display()
             );
         }
-        listed.push(first);
+        listed.push((at, first));
     }
-    Ok(Some(listed))
+    (listed, None)
 }
 
 /// Every song Navidrome lists that is `item`'s file in `library`, in id order: looked up by its
@@ -438,7 +446,7 @@ enum Held {
     },
 }
 
-/// The slots of one import, waiting together, and the wait as the runner knows it.
+/// The slots of one import that wait alike, and the wait as the runner knows it.
 struct Import {
     wait: IndexWait,
     rows: Vec<DownloadProgress>,
@@ -452,6 +460,43 @@ struct Import {
 impl Import {
     fn slots(&self) -> Vec<JobSlot> {
         self.rows.iter().filter_map(|row| row.job.clone()).collect()
+    }
+
+    /// The item that is each slot's own file, in the slots' order; None when an import does not
+    /// say so for each, and every slot waits for every item.
+    fn own_items(&self) -> Option<Vec<usize>> {
+        (self.results.iter())
+            .map(|(slot, result)| match result {
+                SlotResult::Imported {
+                    slots: Some(slots), ..
+                } if slots.len() == self.wait.items.len() => {
+                    slots.iter().position(|owner| owner == slot)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The slots whose files `songs` are, and the others.
+    fn split(self, songs: &[(usize, NativeSong)]) -> (Option<Import>, Option<Import>) {
+        type Slot = (usize, (DownloadProgress, (JobSlot, SlotResult)));
+        let own = self.own_items();
+        let whole = songs.len() == self.wait.items.len();
+        let slots = self.rows.into_iter().zip(self.results).enumerate();
+        let (found, others): (Vec<Slot>, Vec<Slot>) = slots.partition(|(slot, _)| match &own {
+            Some(own) => songs.iter().any(|(at, _)| *at == own[*slot]),
+            None => whole,
+        });
+        let part = |slots: Vec<Slot>| {
+            let (rows, results): (Vec<_>, Vec<_>) = slots.into_iter().map(|(_, slot)| slot).unzip();
+            (!rows.is_empty()).then(|| Import {
+                wait: self.wait.clone(),
+                rows,
+                results,
+                since: self.since,
+            })
+        };
+        (part(found), part(others))
     }
 
     /// Whether its listener asked to look for it again.
@@ -493,7 +538,7 @@ impl Import {
 /// - A slot the runner holds no wait for gets its row sent and recorded (Slots { Indexing })
 ///   with index Waiting.
 /// - listed() runs when Navidrome is idle and its lastScan differs from `checked` (which it
-///   then becomes).
+///   then becomes). The slots whose files it finds end at once; the others go on waiting.
 /// - StartScan: scan::start_scan_for is called once for every import of the user that asks for
 ///   it, which starts the scan with the user's own account or another linked one Navidrome lets
 ///   start it. The scan and getScanStatus are the server's (core::scan), so the baseline read
@@ -640,7 +685,7 @@ fn group(
         if new {
             unheld.push(row.clone());
         }
-        match imports.iter_mut().find(|i| i.wait.import == wait.import) {
+        match imports.iter_mut().find(|i| i.wait == wait) {
             Some(import) => {
                 import.since = import.since.max(since);
                 import.rows.push(row);
@@ -672,38 +717,33 @@ struct Reading<'a> {
     status: &'a ScanStatus,
 }
 
-/// Looks the import up when Navidrome scanned since it last did, and takes the next step. An
-/// import that asks for a scan is given back for start_scan.
+/// Looks the import up when Navidrome scanned since it last did, ends the slots it finds, and takes
+/// the next step for the others. An import that asks for a scan is given back for start_scan.
 async fn advance(
     db: &SqlitePool,
     ledger: &Ledger,
     runner: &mut IndexRunner,
     read: &Reading<'_>,
-    import: Import,
+    mut import: Import,
     now: i64,
 ) -> Option<ScanAsk> {
     let Reading { user, navi, status } = *read;
     let mut wait = import.wait.clone();
-    let mut songs = None;
     if !status.scanning && wait.checked != Some(status.last_scan) {
-        match listed(db, navi, &wait).await {
-            Ok(listed) => {
-                songs = listed;
-                wait.checked = Some(status.last_scan);
-            }
-            Err(e) => {
-                let failure = e.failure(Stage::Index, e.to_string());
-                let held = import.wait.clone();
-                give_up_after(db, ledger, runner, user, import, held, &failure, now).await;
-                return None;
-            }
+        let (songs, error) = listed(db, navi, &import).await;
+        let (found, others) = import.split(&songs);
+        if let Some(found) = found {
+            end(db, ledger, runner, user, found, Ending::Listed(songs)).await;
         }
+        import = others?;
+        if let Some(e) = error {
+            let failure = e.failure(Stage::Index, e.to_string());
+            give_up_after(db, ledger, runner, user, import, wait, &failure, now).await;
+            return None;
+        }
+        wait.checked = Some(status.last_scan);
     }
-    match next_step(&wait, status, songs.is_some(), import.given_up(now)) {
-        Step::Listed => {
-            let listed = songs.iter().flatten().map(SongFacts::from).collect();
-            end(db, ledger, runner, user, import, Ending::Listed(listed)).await;
-        }
+    match next_step(&wait, status, import.given_up(now)) {
         Step::Fail(f) => {
             let limit = scan_retry_limit(&f);
             let used = import
@@ -852,9 +892,9 @@ fn keep(ledger: &Ledger, runner: &mut IndexRunner, import: Import, wait: IndexWa
 
 /// How an import's wait ends.
 enum Ending {
-    /// Navidrome lists the songs, one per applied item in order: Done, rows with index Listed,
-    /// each slot's result listing them.
-    Listed(Vec<SongFacts>),
+    /// Navidrome lists the slots' songs, each beside its applied item: Done, rows with index
+    /// Listed, each slot's result listing them.
+    Listed(Vec<(usize, NativeSong)>),
     /// Failed, rows with index Failed, and when Navidrome was last asked for the songs, if it was.
     Failed(Failure, Option<i64>),
     /// A user without Navidrome: Done, rows with no index (D9).
@@ -907,7 +947,13 @@ async fn end(
             });
             rows
         }
-        Ending::Listed(songs) => {
+        Ending::Listed(listed) => {
+            let items: Vec<ImportedItem> = (listed.iter())
+                .map(|(at, _)| import.wait.items[*at].clone())
+                .collect();
+            let songs: Vec<SongFacts> = (listed.iter())
+                .map(|(_, song)| SongFacts::from(song))
+                .collect();
             let sonic_ids: Vec<String> = songs.iter().map(|s| s.song_id.clone()).collect();
             let untagged_paths: std::collections::HashSet<&std::path::Path> = import
                 .results
@@ -922,9 +968,7 @@ async fn end(
                 })
                 .flatten()
                 .collect();
-            let untagged_per_item: Vec<bool> = import
-                .wait
-                .items
+            let untagged_per_item: Vec<bool> = items
                 .iter()
                 .map(|it| untagged_paths.contains(it.path.as_path()))
                 .collect();
@@ -935,7 +979,7 @@ async fn end(
             crate::core::archival::record_indexed_import_in(
                 db,
                 user,
-                &import.wait.items,
+                &items,
                 &songs,
                 &import.rows,
                 &untagged_per_item,
@@ -969,7 +1013,7 @@ async fn end(
     send_user_event(user, DownloadEvent::Progress(rows)).await;
 }
 
-/// `result` with `songs` as what Navidrome lists for its applied items.
+/// `result` with `songs` as what Navidrome lists of its applied items.
 fn listing(result: SlotResult, songs: &[SongFacts]) -> SlotResult {
     match result {
         SlotResult::Imported {
@@ -977,6 +1021,7 @@ fn listing(result: SlotResult, songs: &[SongFacts]) -> SlotResult {
             untagged,
             replaced,
             not_replaced,
+            slots,
             ..
         } => SlotResult::Imported {
             applied,
@@ -984,6 +1029,7 @@ fn listing(result: SlotResult, songs: &[SongFacts]) -> SlotResult {
             listed: Some(songs.to_vec()),
             replaced,
             not_replaced,
+            slots,
         },
         // Never waits for Navidrome.
         other @ SlotResult::AlreadyInLibrary { .. } => other,
@@ -1038,6 +1084,7 @@ mod tests {
         DownloadEvent, DownloadProgress, DownloadQuery, DownloadState, IndexState, JobSlot,
     };
     use shared::failure::{FailureCode, Stage, UserActionCode};
+    use shared::transfers::{song_status, SongStatus};
     use soulbeet::navidrome::models::NativeSong;
     use soulbeet::navidrome::ScanStatus;
     use soulbeet::{DriverChoice, ImportMode, ImportedItem};
@@ -1114,12 +1161,11 @@ mod tests {
     fn a_scan_already_running_at_the_first_look_is_waited_out_and_not_believed() {
         let first = waiting(1_000);
         assert!(
-            matches!(next_step(&first, &status(true, "2026-11-15T10:00:00Z", 9, ""), false, given_up(1_000, 1_005)), Step::Wait(w) if w == first)
+            matches!(next_step(&first, &status(true, "2026-11-15T10:00:00Z", 9, ""), given_up(1_000, 1_005)), Step::Wait(w) if w == first)
         );
         let Step::StartScan(started) = next_step(
             &first,
             &status(false, "2026-11-15T10:02:00Z", 4, ""),
-            false,
             given_up(1_000, 1_010),
         ) else {
             panic!("the first idle look starts a scan")
@@ -1135,7 +1181,6 @@ mod tests {
             next_step(
                 &started,
                 &status(false, "2026-11-15T10:02:00Z", 4, ""),
-                false,
                 given_up(1_000, 1_015)
             ),
             Step::Wait(_)
@@ -1144,7 +1189,6 @@ mod tests {
             match next_step(
                 &started,
                 &status(false, "2026-11-15T10:03:00Z", 3, ""),
-                false,
                 given_up(1_000, 1_080)
             ) {
                 Step::Fail(f) => f,
@@ -1160,7 +1204,6 @@ mod tests {
         let Step::StartScan(started) = next_step(
             &waiting(1_000),
             &status(false, "2026-11-15T10:02:00Z", -20, LOCKED),
-            false,
             given_up(1_000, 1_005),
         ) else {
             panic!()
@@ -1169,7 +1212,6 @@ mod tests {
             next_step(
                 &started,
                 &status(false, "2026-11-15T10:02:00Z", -20, LOCKED),
-                false,
                 given_up(1_000, 1_010)
             ),
             Step::Wait(_)
@@ -1178,7 +1220,6 @@ mod tests {
         let Step::Fail(f) = next_step(
             &started,
             &status(false, "2026-11-15T10:02:00Z", -30, LOCKED),
-            false,
             given_up(1_000, 1_015),
         ) else {
             panic!("a scan that began after the import failed")
@@ -1198,7 +1239,6 @@ mod tests {
         let Step::StartScan(started) = next_step(
             &waiting(1_000),
             &status(false, "2026-11-15T10:02:00Z", 4, ""),
-            false,
             given_up(1_000, 1_005),
         ) else {
             panic!()
@@ -1209,7 +1249,6 @@ mod tests {
             next_step(
                 &started,
                 &status(false, "2026-11-15T10:02:00Z", 1, ""),
-                false,
                 given_up(1_000, 1_010)
             ),
             Step::Wait(_)
@@ -1218,7 +1257,6 @@ mod tests {
         let Step::Fail(f) = next_step(
             &started,
             &status(false, "2026-11-15T10:02:00Z", -30, ""),
-            false,
             given_up(1_000, 1_015),
         ) else {
             panic!("a scan that began after the import failed")
@@ -1235,7 +1273,7 @@ mod tests {
     }
 
     #[test]
-    fn the_wait_ends_listed_or_given_up() {
+    fn a_wait_without_a_scan_is_given_up_after_its_time() {
         let started = IndexWait {
             baseline: Some(ScanBaseline {
                 last_scan: at("2026-11-15T10:02:00Z"),
@@ -1247,16 +1285,6 @@ mod tests {
             next_step(
                 &started,
                 &status(false, "2026-11-15T10:02:00Z", 4, ""),
-                true,
-                given_up(1_000, 1_010)
-            ),
-            Step::Listed
-        ));
-        assert!(matches!(
-            next_step(
-                &started,
-                &status(false, "2026-11-15T10:02:00Z", 4, ""),
-                false,
                 given_up(1_000, 1_000 + INDEX_GIVE_UP_SECS - 1)
             ),
             Step::Wait(_)
@@ -1264,7 +1292,6 @@ mod tests {
         let Step::Fail(f) = next_step(
             &started,
             &status(false, "2026-11-15T10:02:00Z", 4, ""),
-            false,
             given_up(1_000, 1_000 + INDEX_GIVE_UP_SECS),
         ) else {
             panic!()
@@ -1381,6 +1408,38 @@ mod tests {
         }
     }
 
+    /// What beets applied, as its import's slots hold it before Navidrome lists it.
+    fn applied(items: &[ImportedItem], slots: Option<Vec<JobSlot>>) -> SlotResult {
+        SlotResult::Imported {
+            applied: items.to_vec(),
+            untagged: false,
+            listed: None,
+            replaced: vec![],
+            not_replaced: vec![],
+            slots,
+        }
+    }
+
+    fn slot(slot: u32) -> JobSlot {
+        JobSlot {
+            job: "j1".into(),
+            slot,
+        }
+    }
+
+    /// Whether Navidrome lists the one song of `wait`.
+    async fn is_listed(db: &SqlitePool, navi: &NavidromeStub, wait: &IndexWait) -> bool {
+        let import = Import {
+            wait: wait.clone(),
+            rows: vec![],
+            results: vec![(slot(0), applied(&wait.items, None))],
+            since: 0,
+        };
+        let (songs, error) = listed(db, &navi.client(), &import).await;
+        assert!(error.is_none(), "{error:?}");
+        songs.len() == 1
+    }
+
     #[tokio::test]
     async fn another_copy_of_the_recording_is_not_the_imported_file() {
         let library = tempfile::tempdir().unwrap();
@@ -1395,7 +1454,7 @@ mod tests {
                 &song_json("Zzqx Artist/Best Of/01 Song Number 1.mp3", 4),
             ],
         );
-        assert!(listed(&db, &navi.client(), &wait).await.unwrap().is_none());
+        assert!(!is_listed(&db, &navi, &wait).await);
         navi.answer(
             "/api/song",
             &[&song_json(
@@ -1403,7 +1462,7 @@ mod tests {
                 4,
             )],
         );
-        assert!(listed(&db, &navi.client(), &wait).await.unwrap().is_some());
+        assert!(is_listed(&db, &navi, &wait).await);
     }
 
     #[tokio::test]
@@ -1430,7 +1489,7 @@ mod tests {
             "/api/song",
             &[&format!("[{}]", first.join(",")), &format!("[{second}]")],
         );
-        assert!(listed(&db, &navi.client(), &wait).await.unwrap().is_some());
+        assert!(is_listed(&db, &navi, &wait).await);
         assert_eq!(song_lookups(&navi).len(), 2);
         assert_eq!(NavidromeLibraryRow::get_in(&db, 1).await.unwrap(), None);
     }
@@ -1501,11 +1560,23 @@ mod tests {
     /// Records the import of `row`'s slot ending as the import queue's finish() records an
     /// import of `wait`'s items: waiting for Navidrome, with what beets applied as its result.
     fn imported_as(ledger: &Ledger, row: DownloadProgress, wait: IndexWait) {
-        let row = DownloadProgress {
-            index: Some(IndexState::Waiting),
-            ..row
-        };
-        let slot = row.job.clone().unwrap();
+        import_done(ledger, vec![row], wait, None);
+    }
+
+    /// `imported_as` for the rows of one import, whose items are the files of `slots`.
+    fn import_done(
+        ledger: &Ledger,
+        rows: Vec<DownloadProgress>,
+        wait: IndexWait,
+        slots: Option<Vec<JobSlot>>,
+    ) {
+        let rows: Vec<DownloadProgress> = (rows.into_iter())
+            .map(|row| DownloadProgress {
+                index: Some(IndexState::Waiting),
+                ..row
+            })
+            .collect();
+        let of = |row: &DownloadProgress| row.job.clone().unwrap();
         ledger.record(JobEvent::ImportDone(Box::new(ImportDone {
             import: StoredImport {
                 stamps: None,
@@ -1518,20 +1589,13 @@ mod tests {
                 choice: DriverChoice::Auto,
                 duplicates: DuplicateRule::Guarded,
                 last_run: None,
-                rows: vec![(slot.clone(), row.clone())],
+                rows: rows.iter().map(|row| (of(row), row.clone())).collect(),
             },
-            rows: vec![row],
             next: JobState::Indexing,
-            results: vec![(
-                slot,
-                SlotResult::Imported {
-                    applied: wait.items.clone(),
-                    untagged: false,
-                    listed: None,
-                    replaced: vec![],
-                    not_replaced: vec![],
-                },
-            )],
+            results: (rows.iter())
+                .map(|row| (of(row), applied(&wait.items, slots.clone())))
+                .collect(),
+            rows,
             index: Some(wait),
         })));
     }
@@ -1540,6 +1604,24 @@ mod tests {
     /// imported and waiting as `wait`, its row as finish() sends it.
     async fn indexing(
         wait: IndexWait,
+    ) -> (
+        Ledger,
+        SqlitePool,
+        broadcast::Receiver<DownloadEvent>,
+        UserId,
+    ) {
+        let (ledger, db, rx, user) = queued_job(1).await;
+        let row = DownloadProgress::queued("t-01".into(), "peer_a".into(), "01.mp3".into(), 4)
+            .with_state(DownloadState::Imported)
+            .with_job(slot(0));
+        imported_as(&ledger, row, wait);
+        ledger.settled().await;
+        (ledger, db, rx, user)
+    }
+
+    /// A user of its own with job j1 of `slots` files.
+    async fn queued_job(
+        slots: u32,
     ) -> (
         Ledger,
         SqlitePool,
@@ -1572,20 +1654,308 @@ mod tests {
             )
             .await
             .unwrap();
-        let slot = JobSlot {
-            job: "j1".into(),
-            slot: 0,
-        };
         ledger.record(JobEvent::Picked {
             job: "j1".into(),
-            items: vec![(0, item("peer_a", "Song Number 1", "01.mp3"))],
+            items: (0..slots)
+                .map(|n| (n, item("peer_a", "Song Number 1", &format!("{n}.mp3"))))
+                .collect(),
         });
-        let row = DownloadProgress::queued("t-01".into(), "peer_a".into(), "01.mp3".into(), 4)
-            .with_state(DownloadState::Imported)
-            .with_job(slot);
-        imported_as(&ledger, row, wait);
         ledger.settled().await;
         (ledger, db, rx, user)
+    }
+
+    /// The songs of the album job j1, in slot order.
+    const ALBUM: [&str; 3] = ["Lantern", "Harbour", "Evergreen"];
+
+    /// `title`'s file in the library folder, `n` bytes longer than the one before.
+    fn album_file(title: &str) -> (String, u64) {
+        let n = ALBUM.iter().position(|it| *it == title).unwrap() as u64;
+        (format!("Zzqx Artist/Qzz Album/{title}.mp3"), 4 + n)
+    }
+
+    /// Navidrome lists `title`, or does not.
+    fn lists(navi: &NavidromeStub, title: &str) {
+        let (path, size) = album_file(title);
+        let song = song_json(&path, size)
+            .replace("f2c4d1a8b0e94c37a6d5e8b1c2a3f405", &format!("id-{title}"))
+            .replace("Song Number 1", title);
+        navi.answer_when("/api/song", title, 200, &song);
+    }
+
+    /// Navidrome's status when its last scan ended at `minute` past ten.
+    fn scanned_at(navi: &NavidromeStub, minute: u32) {
+        let status = IDLE.replace("10:02:00Z", &format!("10:{minute:02}:00Z"));
+        navi.answer("/rest/getScanStatus", &[&status]);
+    }
+
+    /// Job j1, whose three files one import brought into `library`, waiting for Navidrome. beets
+    /// applied them in another order than their slots, and named them when `named`.
+    async fn album(
+        library: &Path,
+        named: bool,
+    ) -> (
+        Ledger,
+        SqlitePool,
+        broadcast::Receiver<DownloadEvent>,
+        UserId,
+    ) {
+        let order = [2, 0, 1];
+        let items: Vec<ImportedItem> = (order.iter())
+            .map(|&n| {
+                let (path, size) = album_file(ALBUM[n]);
+                std::fs::create_dir_all(library.join(&path).parent().unwrap()).unwrap();
+                std::fs::write(library.join(&path), vec![b'a'; size as usize]).unwrap();
+                set_mtime(&library.join(&path), mtime());
+                ImportedItem {
+                    path: path.into(),
+                    recording_mbid: None,
+                    artist: "Zzqx Artist".into(),
+                    title: ALBUM[n].into(),
+                    album: "Qzz Album".into(),
+                    beets_id: None,
+                    release_mbid: None,
+                    match_per_mille: None,
+                }
+            })
+            .collect();
+        let wait = IndexWait {
+            library: library.to_path_buf(),
+            items,
+            ..waiting(1_000)
+        };
+        let slots = named.then(|| order.iter().map(|&n| slot(n as u32)).collect());
+        let (ledger, db, rx, user) = queued_job(ALBUM.len() as u32).await;
+        let rows: Vec<DownloadProgress> = (ALBUM.iter().zip(0..))
+            .map(|(title, n)| DownloadProgress {
+                index: Some(IndexState::Waiting),
+                ..DownloadProgress::queued(title.to_string(), "peer_a".into(), title.to_string(), 4)
+                    .with_state(DownloadState::Imported)
+                    .with_job(slot(n))
+            })
+            .collect();
+        import_done(&ledger, rows, wait, slots);
+        ledger.settled().await;
+        (ledger, db, rx, user)
+    }
+
+    /// Where the songs of j1 stand, in slot order.
+    async fn standing(db: &SqlitePool) -> Vec<SongStatus> {
+        (store::tracks_of(db, "j1").await.unwrap().iter())
+            .map(|track| song_status(track.row.as_ref().unwrap()))
+            .collect()
+    }
+
+    /// The titles Navidrome was asked for since the last call.
+    fn titles_asked(navi: &NavidromeStub, before: &mut usize) -> Vec<&'static str> {
+        let asked = song_lookups(navi).split_off(*before);
+        *before += asked.len();
+        (asked.iter())
+            .filter_map(|target| ALBUM.into_iter().find(|title| target.contains(title)))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_song_the_library_does_not_list_leaves_the_others_of_its_album_in_the_library() {
+        use SongStatus::{Adding, InLibrary, NeedsAttention};
+        let library = tempfile::tempdir().unwrap();
+        let (ledger, db, _rx, user) = album(library.path(), true).await;
+        let navi = NavidromeStub::start();
+        navi.answer("/api/song", &["[]"]);
+        navi.answer("/rest/getUser", &[&user_body(true)]);
+        lists(&navi, "Lantern");
+        lists(&navi, "Evergreen");
+        let navidrome = NavidromeFor(Ok(navi.client()));
+        let mut runner = IndexRunner::default();
+        let mut asked = 0;
+
+        scanned_at(&navi, 2);
+        index_round(&db, &ledger, &navidrome, &mut runner, 1_005).await;
+        ledger.settled().await;
+        assert_eq!(standing(&db).await, [InLibrary, Adding, InLibrary]);
+        assert_eq!(
+            titles_asked(&navi, &mut asked),
+            ["Evergreen", "Lantern", "Harbour"]
+        );
+        // One scan more after the first that did not find it.
+        for (minute, status) in [(5, Adding), (8, NeedsAttention)] {
+            scanned_at(&navi, minute);
+            let now = 1_005 + i64::from(minute);
+            index_round(&db, &ledger, &navidrome, &mut runner, now).await;
+            ledger.settled().await;
+            assert_eq!(standing(&db).await, [InLibrary, status, InLibrary]);
+            assert_eq!(titles_asked(&navi, &mut asked), ["Harbour"]);
+        }
+
+        lists(&navi, "Harbour");
+        looked_for((&ledger, &db, &user), &navi, &["Harbour"], 2_000).await;
+        assert_eq!(standing(&db).await, [InLibrary; 3]);
+        assert_eq!(titles_asked(&navi, &mut asked), ["Harbour"]);
+        let songs: Vec<Vec<String>> = (store::tracks_of(&db, "j1").await.unwrap())
+            .into_iter()
+            .map(|track| match track.result {
+                Some(SlotResult::Imported {
+                    listed: Some(songs),
+                    ..
+                }) => songs.into_iter().map(|song| song.song_id).collect(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        let first = ["id-Evergreen", "id-Lantern"].map(String::from).to_vec();
+        assert_eq!(songs, [first.clone(), vec!["id-Harbour".into()], first]);
+        assert_eq!(acquired(&db).await, ["Evergreen", "Harbour", "Lantern"]);
+    }
+
+    /// The titles recorded as downloaded.
+    async fn acquired(db: &SqlitePool) -> Vec<String> {
+        sqlx::query_scalar("SELECT title FROM fast_acquisitions ORDER BY title")
+            .fetch_all(db)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_restart_goes_on_with_the_songs_of_an_album_the_library_does_not_list_yet() {
+        use SongStatus::{Adding, InLibrary};
+        let library = tempfile::tempdir().unwrap();
+        let (ledger, db, mut rx, _) = album(library.path(), true).await;
+        let navi = NavidromeStub::start();
+        navi.answer("/api/song", &["[]"]);
+        navi.answer("/rest/getUser", &[&user_body(true)]);
+        lists(&navi, "Lantern");
+        let navidrome = NavidromeFor(Ok(navi.client()));
+        scanned_at(&navi, 2);
+        index_round(&db, &ledger, &navidrome, &mut IndexRunner::default(), 1_005).await;
+        ledger.settled().await;
+        assert_eq!(standing(&db).await, [InLibrary, Adding, Adding]);
+        while rx.try_recv().is_ok() {}
+        let mut asked = song_lookups(&navi).len();
+
+        let restarted = Ledger::start(db.clone());
+        lists(&navi, "Harbour");
+        lists(&navi, "Evergreen");
+        scanned_at(&navi, 5);
+        index_round(
+            &db,
+            &restarted,
+            &navidrome,
+            &mut IndexRunner::default(),
+            9_000,
+        )
+        .await;
+        restarted.settled().await;
+        assert_eq!(standing(&db).await, [InLibrary; 3]);
+        assert_eq!(titles_asked(&navi, &mut asked), ["Evergreen", "Harbour"]);
+        let sent: Vec<String> = std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(|event| match event {
+                DownloadEvent::Progress(rows) => rows,
+                _ => vec![],
+            })
+            .map(|row| row.item)
+            .collect();
+        assert!(!sent.contains(&"Lantern".to_string()), "{sent:?}");
+        assert_eq!(acquired(&db).await, ["Evergreen", "Harbour", "Lantern"]);
+    }
+
+    /// Asks for `titles` of j1 again at `now`, and has `navi` looked at once.
+    async fn looked_for(
+        (ledger, db, user): (&Ledger, &SqlitePool, &UserId),
+        navi: &NavidromeStub,
+        titles: &[&str],
+        now: i64,
+    ) {
+        let looks = (titles.iter())
+            .map(|title| LibraryLook {
+                job_id: "j1".into(),
+                item: title.to_string(),
+            })
+            .collect();
+        look_again(ledger, user, looks, now).await.unwrap();
+        let navidrome = NavidromeFor(Ok(navi.client()));
+        index_round(db, ledger, &navidrome, &mut IndexRunner::default(), now + 1).await;
+        ledger.settled().await;
+    }
+
+    #[tokio::test]
+    async fn an_album_whose_files_are_not_known_waits_for_all_its_songs() {
+        use SongStatus::{Adding, InLibrary, NeedsAttention};
+        let library = tempfile::tempdir().unwrap();
+        // As versions before this one stored it.
+        let (ledger, db, _rx, user) = album(library.path(), false).await;
+        let navi = NavidromeStub::start();
+        navi.answer("/api/song", &["[]"]);
+        navi.answer("/rest/getUser", &[&user_body(true)]);
+        lists(&navi, "Lantern");
+        lists(&navi, "Evergreen");
+        let navidrome = NavidromeFor(Ok(navi.client()));
+        let mut runner = IndexRunner::default();
+        for (minute, status) in [(2, Adding), (5, Adding), (8, NeedsAttention)] {
+            scanned_at(&navi, minute);
+            let now = 1_005 + i64::from(minute);
+            index_round(&db, &ledger, &navidrome, &mut runner, now).await;
+            ledger.settled().await;
+            assert_eq!(standing(&db).await, [status; 3]);
+        }
+        lists(&navi, "Harbour");
+        looked_for((&ledger, &db, &user), &navi, &ALBUM, 2_000).await;
+        assert_eq!(standing(&db).await, [InLibrary; 3]);
+        assert_eq!(acquired(&db).await, ["Evergreen", "Harbour", "Lantern"]);
+    }
+
+    #[tokio::test]
+    async fn an_older_version_run_in_between_loses_no_song_of_an_album() {
+        use SongStatus::{Adding, InLibrary, NeedsAttention};
+        let library = tempfile::tempdir().unwrap();
+        let (ledger, db, _rx, user) = album(library.path(), true).await;
+        let navi = NavidromeStub::start();
+        navi.answer("/api/song", &["[]"]);
+        navi.answer("/rest/getUser", &[&user_body(true)]);
+        lists(&navi, "Evergreen");
+        let navidrome = NavidromeFor(Ok(navi.client()));
+        scanned_at(&navi, 2);
+        index_round(&db, &ledger, &navidrome, &mut IndexRunner::default(), 1_005).await;
+        ledger.settled().await;
+        assert_eq!(standing(&db).await, [Adding, Adding, InLibrary]);
+        // What the older version writes of a result it read.
+        sqlx::query("UPDATE job_tracks SET result = json_remove(result, '$.imported.slots')")
+            .execute(&db)
+            .await
+            .unwrap();
+        lists(&navi, "Lantern");
+        let mut runner = IndexRunner::default();
+        for (minute, status) in [(5, Adding), (8, NeedsAttention)] {
+            scanned_at(&navi, minute);
+            let now = 1_005 + i64::from(minute);
+            index_round(&db, &ledger, &navidrome, &mut runner, now).await;
+            ledger.settled().await;
+            assert_eq!(standing(&db).await, [status, status, InLibrary]);
+        }
+        lists(&navi, "Harbour");
+        looked_for((&ledger, &db, &user), &navi, &ALBUM[..2], 2_000).await;
+        assert_eq!(standing(&db).await, [InLibrary; 3]);
+    }
+
+    #[tokio::test]
+    async fn songs_found_before_navidrome_stopped_answering_are_in_the_library() {
+        use SongStatus::{Adding, InLibrary, NeedsAttention};
+        let library = tempfile::tempdir().unwrap();
+        let (ledger, db, _rx, _) = album(library.path(), true).await;
+        let navi = NavidromeStub::start();
+        lists(&navi, "Evergreen");
+        lists(&navi, "Harbour");
+        navi.answer_with_status("/api/song", &[(500, "down")]);
+        let navidrome = NavidromeFor(Ok(navi.client()));
+        let mut runner = IndexRunner::default();
+        scanned_at(&navi, 2);
+        index_round(&db, &ledger, &navidrome, &mut runner, 1_005).await;
+        ledger.settled().await;
+        assert_eq!(standing(&db).await, [Adding, Adding, InLibrary]);
+        let late = 1_005 + INDEX_GIVE_UP_SECS;
+        index_round(&db, &ledger, &navidrome, &mut runner, late).await;
+        ledger.settled().await;
+        assert_eq!(
+            standing(&db).await,
+            [NeedsAttention, NeedsAttention, InLibrary]
+        );
     }
 
     /// Slot 0 of job j1's stored result.
@@ -1625,6 +1995,7 @@ mod tests {
             listed: None,
             replaced: replaced.clone(),
             not_replaced: vec!["s2".into()],
+            slots: None,
         };
         assert_eq!(
             listing(imported, &[]),
@@ -1634,6 +2005,7 @@ mod tests {
                 listed: Some(vec![]),
                 replaced,
                 not_replaced: vec!["s2".into()],
+                slots: None,
             }
         );
     }

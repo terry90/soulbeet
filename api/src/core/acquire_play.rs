@@ -1983,6 +1983,7 @@ mod tests {
                     listed: Some(vec![song_facts]),
                     replaced: vec![],
                     not_replaced: vec![],
+                    slots: None,
                 },
             )],
         });

@@ -1833,8 +1833,14 @@ impl Shared {
 
                     let done_imp_rows = rows_for_done(&imp_rows, &settled_job, &outcome);
                     if let Some(import) = settled_job.stored() {
-                        let done =
-                            ledger_end(library, import, done_imp_rows.clone(), &outcome, false);
+                        let done = ledger_end(
+                            library,
+                            import,
+                            done_imp_rows.clone(),
+                            &outcome,
+                            item_slots(job, &outcome.result),
+                            false,
+                        );
                         self.deps.record(JobEvent::ImportDone(Box::new(done)));
                     }
 
@@ -1901,8 +1907,14 @@ impl Shared {
                             // whenever skipped files remain so retries survive restart and stay
                             // protected from the orphan reaper, while still recording IndexWait
                             // and triggering a Navidrome scan for the imported items.
-                            let mut done =
-                                ledger_end(library, import, rows.clone(), &outcome, has_remaining);
+                            let mut done = ledger_end(
+                                library,
+                                import,
+                                rows.clone(),
+                                &outcome,
+                                item_slots(job, &outcome.result),
+                                has_remaining,
+                            );
                             if has_remaining {
                                 done.next = ledger::JobState::NeedsDecision;
                                 if done.index.is_some() {
@@ -1982,7 +1994,8 @@ impl Shared {
             if let Some(owner) = &job.owner {
                 let rows = rows_for_done(&owner.rows, &job, &outcome);
                 if let Some(import) = job.stored() {
-                    let done = ledger_end(library, import, rows.clone(), &outcome, keep);
+                    let slots = item_slots(&job, &outcome.result);
+                    let done = ledger_end(library, import, rows.clone(), &outcome, slots, keep);
                     self.deps.record(JobEvent::ImportDone(Box::new(done)));
                 }
                 if copy_only_imported {
@@ -2352,15 +2365,47 @@ fn last_run(job: &ImportJob, result: &ImportResult) -> KeptRun {
     }
 }
 
+/// The slot of `job` each item of `result` is the file of, in the items' order. None unless beets
+/// names a file of its own among the job's for every item.
+fn item_slots(job: &ImportJob, result: &ImportResult) -> Option<Vec<JobSlot>> {
+    let ImportOutcome::Imported { items, .. } = &result.outcome else {
+        return None;
+    };
+    let rows = &job.owner.as_ref()?.rows;
+    let named = result.imported_source_paths.len();
+    if items.is_empty() || named != items.len() || rows.len() != job.files.len() {
+        return None;
+    }
+    let mut files: HashMap<PathBuf, JobSlot> = (job.files.iter().zip(rows))
+        .filter_map(|(file, row)| Some((where_it_was(file), row.job.clone()?)))
+        .collect();
+    (result.imported_source_paths.iter())
+        .map(|file| files.remove(&where_it_was(file)))
+        .collect()
+}
+
+/// `file` without the links of its folder, or as it is when the folder is gone. beets may have moved
+/// the file itself.
+fn where_it_was(file: &Path) -> PathBuf {
+    let folder = file
+        .parent()
+        .and_then(|dir| std::fs::canonicalize(dir).ok());
+    match (folder, file.file_name()) {
+        (Some(folder), Some(name)) => folder.join(name),
+        _ => file.to_path_buf(),
+    }
+}
+
 /// How `import` ended for the ledger, its `rows` sent: the state its slots go
 /// to after `done`'s outcome, kept for a retry when `keep`, the index wait of an
 /// import into `library`, and each slot's result, an imported one with what the run
-/// replaced.
+/// replaced and, in `slots`, whose file each of its items is.
 fn ledger_end(
     library: &Path,
     import: StoredImport,
     rows: Vec<DownloadProgress>,
     done: &JobOutcome,
+    slots: Option<Vec<JobSlot>>,
     keep: bool,
 ) -> ImportDone {
     let outcome = &done.result.outcome;
@@ -2399,6 +2444,7 @@ fn ledger_end(
                     listed: None,
                     replaced: done.replaced.clone(),
                     not_replaced: done.not_replaced.clone(),
+                    slots: slots.clone(),
                 };
                 (slot.clone(), result)
             })
@@ -3208,6 +3254,7 @@ mod tests {
                     listed: None,
                     replaced: vec![],
                     not_replaced: vec![],
+                    slots: None,
                 },
             )]
         };
@@ -3255,6 +3302,63 @@ mod tests {
                     .map(|w| (w.library.clone(), w.items.len())),
                 (next == LedgerState::Indexing).then(|| (std::fs::canonicalize(&lib).unwrap(), 1))
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_import_keeps_whose_file_each_of_its_items_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let batch = tmp.path().join("dl/Winter Songs [3333cccc]");
+        let songs = ["a", "b", "c"];
+        // The items in beets' order, the files it names for them, those it skipped, and whose they are.
+        type Case<'a> = (&'a [usize], &'a [usize], &'a [usize], Option<Vec<u32>>);
+        let cases: [Case; 5] = [
+            (&[2, 0, 1], &[2, 0, 1], &[], Some(vec![2, 0, 1])),
+            (&[2, 0], &[2, 0], &[1], Some(vec![2, 0])),
+            (&[2, 0, 1], &[], &[], None),
+            (&[2, 0, 1], &[2, 0, 0], &[], None),
+            (&[], &[], &[], None),
+        ];
+        for (n, (items, named, skipped, expected)) in cases.into_iter().enumerate() {
+            let files = songs.map(|song| file(&batch, &format!("{song}.flac")));
+            let paths = |of: &[usize]| of.iter().map(|&at| files[at].clone()).collect::<Vec<_>>();
+            let (queue, stub, deps) = queue(StubImporter::new());
+            stub.script(ImportResult {
+                outcome: ImportOutcome::Imported {
+                    untagged: false,
+                    warnings: vec![],
+                    items: (items.iter())
+                        .map(|&at| ImportedItem {
+                            path: format!("Marrow Choir/{}.flac", songs[at]).into(),
+                            ..holy_night()
+                        })
+                        .collect(),
+                    failure: None,
+                },
+                imported_source_paths: paths(named),
+                skipped_source_paths: paths(skipped),
+                ..imported()
+            });
+            let lib = tmp.path().join(format!("lib-{n}"));
+            let mut album = owned(job(batch.clone(), &lib), &alice(), &songs);
+            album.mode = ImportMode::Album;
+            album.files = files.to_vec();
+            album.placement = ImportPlacement::CopyOnly;
+            finish(queue.submit(album).await).await;
+            let done = (deps.ledger_events().into_iter())
+                .find_map(|event| match event {
+                    JobEvent::ImportDone(done) if !done.results.is_empty() => Some(done),
+                    _ => None,
+                })
+                .expect("an import that ended");
+            for (_, result) in &done.results {
+                let SlotResult::Imported { slots, .. } = result else {
+                    panic!("{result:?}")
+                };
+                let slots = (slots.as_ref())
+                    .map(|slots| slots.iter().map(|slot| slot.slot).collect::<Vec<_>>());
+                assert_eq!(slots, expected, "{n}");
+            }
         }
     }
 

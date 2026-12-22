@@ -240,10 +240,10 @@ pub struct IndexWait {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SlotResult {
-    /// beets imported `applied`, in its order. `listed` holds the song Navidrome lists for each
-    /// applied item, in `applied` order, once the index wait found them all; None while it waits
-    /// and for a user without Navidrome. A song's rating, star and play count are as of the
-    /// listing.
+    /// beets imported `applied`, in its order. `listed` holds the songs Navidrome lists for the
+    /// slots whose wait ended together, in `applied` order; None while the slot waits, when
+    /// Navidrome does not list its file, and for a user without Navidrome. A song's rating, star
+    /// and play count are as of the listing.
     Imported {
         applied: Vec<ImportedItem>,
         untagged: bool,
@@ -254,6 +254,11 @@ pub enum SlotResult {
         /// A replacing import's previewed songs whose copy it did not delete (D9).
         #[serde(default)]
         not_replaced: Vec<String>,
+        /// The slot each applied item is the file of, in `applied` order. None when beets named no
+        /// file for an item, and for an import stored before this was kept: each of its slots waits
+        /// for every item.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slots: Option<Vec<JobSlot>>,
     },
     /// beets skipped the slot's files as `existing`, the library's own copies.
     AlreadyInLibrary { existing: Vec<ImportedItem> },
@@ -2134,6 +2139,7 @@ mod tests {
             listed: None,
             replaced: vec![],
             not_replaced: vec![],
+            slots: None,
         };
         ledger.record(JobEvent::ImportDone(Box::new(ImportDone {
             import: import(0, "01.flac"),
@@ -2203,6 +2209,55 @@ mod tests {
             rows.iter().map(|r| r.state.clone()).collect::<Vec<_>>(),
             vec![DownloadState::Imported, DownloadState::ImportSkipped]
         );
+    }
+
+    #[test]
+    fn an_import_result_is_read_by_the_versions_before_and_after_its_slots() {
+        /// SlotResult as versions without `slots` have it.
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Earlier {
+            Imported {
+                applied: Vec<ImportedItem>,
+                untagged: bool,
+                listed: Option<Vec<SongFacts>>,
+                #[serde(default)]
+                replaced: Vec<Replacement>,
+                #[serde(default)]
+                not_replaced: Vec<String>,
+            },
+            AlreadyInLibrary {
+                existing: Vec<ImportedItem>,
+            },
+        }
+        // As a version without `slots` stored it.
+        let stored = r#"{"imported":{"applied":[{"path":"Zzqx Artist/Qzz Album/01 One.flac","recording_mbid":null,"artist":"Zzqx Artist","title":"One","beets_id":null,"release_mbid":null,"album":"Qzz Album","match_per_mille":null}],"untagged":false,"listed":null,"replaced":[],"not_replaced":[]}}"#;
+        let result: SlotResult = serde_json::from_str(stored).unwrap();
+        assert_eq!(serde_json::to_string(&result).unwrap(), stored);
+        let SlotResult::Imported {
+            applied,
+            slots: None,
+            ..
+        } = result
+        else {
+            panic!("{result:?}")
+        };
+        let slot = JobSlot {
+            job: "j1".into(),
+            slot: 1,
+        };
+        let now = SlotResult::Imported {
+            applied: applied.clone(),
+            untagged: false,
+            listed: None,
+            replaced: vec![],
+            not_replaced: vec![],
+            slots: Some(vec![slot]),
+        };
+        let written = serde_json::to_string(&now).unwrap();
+        assert_eq!(serde_json::from_str::<SlotResult>(&written).unwrap(), now);
+        let earlier: Earlier = serde_json::from_str(&written).unwrap();
+        assert_eq!(serde_json::to_string(&earlier).unwrap(), stored);
     }
 
     #[tokio::test]
@@ -3540,6 +3595,7 @@ mod tests {
                     listed: None,
                     replaced: vec![],
                     not_replaced: vec![],
+                    slots: None,
                 },
             )],
         })));
@@ -3631,6 +3687,7 @@ mod tests {
                         listed: None,
                         replaced: vec![],
                         not_replaced: vec![],
+                        slots: None,
                     },
                 )],
                 rows: vec![row.clone()],

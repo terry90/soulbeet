@@ -3232,6 +3232,7 @@ mod tests {
                         outcome: ReplacementOutcome::Replaced,
                     }],
                     not_replaced: vec![],
+                    slots: None,
                 },
             )],
         });
@@ -3965,6 +3966,7 @@ mod tests {
                         },
                     }],
                     not_replaced: vec![],
+                    slots: None,
                 },
             )],
         });
@@ -4101,6 +4103,7 @@ mod tests {
                         outcome: ReplacementOutcome::Replaced,
                     }],
                     not_replaced: vec![],
+                    slots: None,
                 },
             )],
         });
@@ -4315,6 +4318,7 @@ mod tests {
                         outcome: ReplacementOutcome::Replaced,
                     }],
                     not_replaced: vec![],
+                    slots: None,
                 },
             )],
         });
@@ -5007,6 +5011,7 @@ mod tests {
                         outcome: ReplacementOutcome::Replaced,
                     }],
                     not_replaced: vec![],
+                    slots: None,
                 },
             )],
         });
