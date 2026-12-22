@@ -1666,6 +1666,10 @@ pub async fn library_stats(pool: &SqlitePool) -> CoreResult<LibraryStats> {
         playlist_count: playlist_count.max(0) as u64,
         starred_track_count: starred_track_count.max(0) as u64,
         pending_discovery_count: pending_discovery_count.max(0) as u64,
+        read_whole: get_cursor(pool, crate::sync::CURSOR_LAST_FULL_SYNC).await?.is_some(),
+        navidrome: get_cursor(pool, crate::sync::CURSOR_NAVIDROME_LINK)
+            .await?
+            .and_then(|link| serde_json::from_str(&link).ok()),
     })
 }
 

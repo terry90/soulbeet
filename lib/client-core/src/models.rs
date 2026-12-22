@@ -535,6 +535,30 @@ pub struct LibraryStats {
     pub playlist_count: u64,
     pub starred_track_count: u64,
     pub pending_discovery_count: u64,
+    /// Whether the whole library was read from the server once. Until then no songs means nothing.
+    pub read_whole: bool,
+    /// `None` until the server has said it.
+    pub navidrome: Option<NavidromeLink>,
+}
+
+/// What the server said about the listener's Navidrome when it was last asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NavidromeLink {
+    Linked,
+    NotLinked,
+    /// The server has no Navidrome at all.
+    NotSetUp,
+}
+
+impl NavidromeLink {
+    pub(crate) fn of(boot: &ClientBootstrapDto) -> Self {
+        match &boot.navidrome {
+            Some(_) => Self::Linked,
+            None if boot.capabilities.navidrome_missing => Self::NotSetUp,
+            None => Self::NotLinked,
+        }
+    }
 }
 
 /// Sort key for paginated local library track listings.

@@ -22,9 +22,9 @@ use client_core::error::CoreError;
 use client_core::models::{
     AudioQualityProfile, AutoBrowseGroupKind, CachePolicy, ClientConfig, ConnectClientMessageDto,
     ConnectCommandDto, ConnectDeviceDto, ConnectRepeatMode, ConnectServerEventDto, DevicePlatform,
-    LocalAlbum, LocalArtist, LocalPlaylist, LocalTrack, NavidromeCredentials, OutboxMutation,
-    PersistedPlaybackSession, PinTarget, PlaybackSnapshotDto, PlaybackSource, RemoteCatalogAlbum,
-    SoulbeetAuth, TrackListQuery, TrackSort, VoiceMatchKind,
+    LocalAlbum, LocalArtist, LocalPlaylist, LocalTrack, NavidromeCredentials, NavidromeLink,
+    OutboxMutation, PersistedPlaybackSession, PinTarget, PlaybackSnapshotDto, PlaybackSource,
+    RemoteCatalogAlbum, SoulbeetAuth, TrackListQuery, TrackSort, VoiceMatchKind,
 };
 use client_core::sync::CURSOR_PROMOTE_THRESHOLD;
 use client_core::{
@@ -43,6 +43,8 @@ use tokio::sync::{Mutex, Notify};
 mod car_moods;
 #[path = "engine/discovery_play.rs"]
 mod discovery_play;
+#[path = "engine/library_read.rs"]
+mod library_read;
 
 #[derive(Default)]
 struct StubState {
@@ -58,6 +60,7 @@ struct StubState {
     bootstrap_hits: AtomicUsize,
     bootstrap_entered: Notify,
     bootstrap_returns_no_navidrome: AtomicBool,
+    no_navidrome_at_all: AtomicBool,
     hide_extra_playlist: AtomicBool,
     download_returns_json_error: AtomicBool,
     cover_art_returns_json_error: AtomicBool,
@@ -179,6 +182,14 @@ async fn handle_bootstrap(
             "username": "alice",
             "is_admin": false,
             "navidrome": navidrome,
+            "capabilities": {
+                "acquire_and_play": false,
+                "connect_ws": false,
+                "lyrics_fetch": false,
+                "discovery": false,
+                "multi_listener_guard": false,
+                "navidrome_missing": st.no_navidrome_at_all.load(Ordering::SeqCst)
+            },
             "promote_threshold": 4,
             "auto_delete_enabled": true,
             "discovery_enabled": true

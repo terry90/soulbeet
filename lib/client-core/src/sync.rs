@@ -23,11 +23,12 @@ use crate::error::{CoreError, CoreResult};
 use crate::locale::{normalize_preference_input, LocaleState, CURSOR_UI_LOCALE_DIRTY};
 use crate::models::{
     ClientBootstrapDto, LocalAlbum, LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack,
-    NavidromeCredentials, SoulbeetAuth, SyncReport,
+    NavidromeCredentials, NavidromeLink, SoulbeetAuth, SyncReport,
 };
 use crate::subsonic::{SubsonicAlbumDetail, SubsonicClient, SubsonicSong};
 
-const CURSOR_LAST_FULL_SYNC: &str = "last_full_sync_unix";
+pub(crate) const CURSOR_LAST_FULL_SYNC: &str = "last_full_sync_unix";
+pub(crate) const CURSOR_NAVIDROME_LINK: &str = "navidrome_link";
 pub const CURSOR_LAST_FULL_RECONCILE: &str = "last_full_reconcile_unix";
 pub const FULL_RECONCILE_INTERVAL_SECS: i64 = 86_400;
 const CURSOR_LAST_ALBUM_CREATED: &str = "last_album_created_at";
@@ -390,6 +391,8 @@ impl SyncEngine {
             },
         )
         .await?;
+        let link = serde_json::to_string(&NavidromeLink::of(&dto))?;
+        set_cursor(&self.pool, CURSOR_NAVIDROME_LINK, &link).await?;
 
         let current = self.soulbeet_auth.read().await;
         let mut sync = self.locale.sync.lock().await;

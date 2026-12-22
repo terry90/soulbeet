@@ -868,6 +868,7 @@ mod tests {
                     discovery: true,
                     multi_listener_guard: true,
                     sonic_analysis: false,
+                    navidrome_missing: false,
                 },
                 promote_threshold: 4,
                 auto_delete_enabled: false,
