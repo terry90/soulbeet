@@ -661,6 +661,9 @@
   .mr-2 {
     margin-right: calc(var(--spacing) * 2);
   }
+  .mr-\[8px\] {
+    margin-right: 8px;
+  }
   .-mb-2 {
     margin-bottom: calc(var(--spacing) * -2);
   }
@@ -3403,6 +3406,9 @@
   .text-right {
     text-align: right;
   }
+  .align-\[calc\(0\.35em-8px\)\] {
+    vertical-align: calc(0.35em - 8px);
+  }
   .align-middle {
     vertical-align: middle;
   }
@@ -4797,6 +4803,16 @@
       --tw-brightness: brightness(125%);
       filter: var(--tw-blur, ) var(--tw-brightness, ) var(--tw-contrast, ) var(--tw-grayscale, ) var(--tw-hue-rotate, ) var(--tw-invert, ) var(--tw-saturate, ) var(--tw-sepia, ) var(--tw-drop-shadow, );
     }
+    .not-aria-disabled\:hover\:border-beet-border-strong:not([aria-disabled="true"]):hover {
+      border-color: var(--color-beet-border-strong);
+    }
+    .not-aria-disabled\:hover\:bg-beet-surface-high:not([aria-disabled="true"]):hover {
+      background-color: var(--color-beet-surface-high);
+    }
+    .not-aria-disabled\:hover\:brightness-105:not([aria-disabled="true"]):hover {
+      --tw-brightness: brightness(105%);
+      filter: var(--tw-blur, ) var(--tw-brightness, ) var(--tw-contrast, ) var(--tw-grayscale, ) var(--tw-hue-rotate, ) var(--tw-invert, ) var(--tw-saturate, ) var(--tw-sepia, ) var(--tw-drop-shadow, );
+    }
     .hover\:before\:bg-beet-surface-high\/45:hover::before {
       content: var(--tw-content);
       background-color: color-mix(in srgb, #26133d 45%, transparent);
@@ -4893,6 +4909,9 @@
   }
   .active\:bg-beet-surface:active {
     background-color: var(--color-beet-surface);
+  }
+  .not-aria-disabled\:active\:scale-\[0\.98\]:not([aria-disabled="true"]):active {
+    scale: 0.98;
   }
   @media (hover: hover) {
     .enabled\:hover\:border-beet-border-default:enabled:hover {
