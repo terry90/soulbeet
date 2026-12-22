@@ -493,6 +493,18 @@ pub struct LibrarySongsPage {
     pub total: u64,
 }
 
+/// What a listener wrote about a playlist. The playlists that Soulbeet fills itself carry its mark
+/// in the same place, and a copy with that mark would be taken for the mix.
+pub fn listener_comment(comment: &str) -> Option<&str> {
+    let comment = comment.trim();
+    let lower = comment.to_ascii_lowercase();
+    let marked = lower.starts_with("soulbeet:")
+        || ["soulbeet:contextual:", "soulbeet:i18n:", "soulbeet discovery"]
+            .iter()
+            .any(|mark| lower.contains(mark));
+    (!comment.is_empty() && !marked).then_some(comment)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -552,5 +564,22 @@ mod tests {
 
         let decoded: LibrarySongsQuery = serde_json::from_str("{}").unwrap();
         assert_eq!(decoded, query);
+    }
+
+    #[test]
+    fn a_comment_with_the_mark_of_a_mix_is_not_the_listeners() {
+        assert_eq!(listener_comment("  For long drives "), Some("For long drives"));
+        assert_eq!(listener_comment("Soulbeet found these"), Some("Soulbeet found these"));
+        for marked in [
+            "",
+            "  ",
+            "soulbeet:contextual:rainy_day",
+            "soulbeet:contextual:drive offline_priority",
+            "Rain | Soulbeet:Contextual:rainy_day",
+            "soulbeet:i18n:mix.taste_island.core.1",
+            "Soulbeet discovery (Adventurous)",
+        ] {
+            assert_eq!(listener_comment(marked), None, "{marked}");
+        }
     }
 }
