@@ -1,6 +1,6 @@
 use crate::{
-    format_duration, use_i18n, ArtFallbackKind, CoverImage, IconPause, IconPlay, PlaybackStatus,
-    PlayerContext, PlaylistArtwork,
+    format_duration, use_i18n, ArtFallbackKind, CoverImage, IconPause, IconPlay, PlaybackFailure,
+    PlaybackStatus, PlayerContext, PlaylistArtwork,
 };
 use dioxus::prelude::*;
 use shared::{endless::QueueItemOrigin, resume::ResumePoint};
@@ -122,6 +122,17 @@ impl Card {
         true
     }
 
+    /// There is nothing to go on with: the player just found out that this song was removed.
+    pub fn removed(&self, player: PlayerContext) -> bool {
+        let signal = player.state_signal();
+        let state = signal.read();
+        state.status == PlaybackStatus::Error(PlaybackFailure::Missing)
+            && state
+                .current_track
+                .as_ref()
+                .is_some_and(|t| t.id == self.point.song_id)
+    }
+
     pub fn current(&self, player: PlayerContext) -> bool {
         let signal = player.state_signal();
         let state = signal.read();
@@ -229,6 +240,43 @@ pub fn ResumeCard(card: Card, on_play: EventHandler<()>, children: Element) -> E
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{PlayerState, PlayerTrack};
+
+    #[test]
+    fn a_removed_song_is_not_offered_again() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let card = |song: &str| Card {
+                point: ResumePoint {
+                    song_id: song.into(),
+                    ..Default::default()
+                },
+                title: "Paper Lanterns".into(),
+                subtitle: String::new(),
+                cover: None,
+                slug: None,
+            };
+            let mut failed = PlayerState::default();
+            failed.current_track = Some(PlayerTrack {
+                id: "gone".into(),
+                ..Default::default()
+            });
+            failed.status = PlaybackStatus::Error(PlaybackFailure::Missing);
+            let mut state = Signal::new(failed);
+            let player = PlayerContext::new(
+                state,
+                Signal::new(0.0),
+                Signal::new(0.0),
+                Memo::new(|| false),
+                Callback::new(|_| ()),
+            );
+            assert!(card("gone").removed(player));
+            assert!(!card("other").removed(player));
+            state.write().status = PlaybackStatus::Error(PlaybackFailure::Server);
+            assert!(!card("gone").removed(player));
+        });
+    }
+
     #[test]
     fn only_a_real_play_can_save_a_pause_and_ticks_are_coalesced() {
         let mut sampler = Sampler::default();

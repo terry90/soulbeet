@@ -123,7 +123,8 @@ pub fn HomeView() -> Element {
         }
     });
 
-    let cards = use_resume_cards(studio, player);
+    let mut cards = use_resume_cards(studio, player);
+    cards.retain(|card| !card.removed(player));
     let mut play_request = use_signal(|| 0u64);
     let play_card = use_callback(move |card: Card| {
         let request = play_request.peek().wrapping_add(1);
