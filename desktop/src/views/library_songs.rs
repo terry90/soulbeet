@@ -119,24 +119,27 @@ pub(super) fn LibrarySongsPanel(list: LibrarySongs) -> Element {
         )
     };
     rsx! {
-        SongListTools { list }
-        div { aria_busy: songs.pending().then_some("true"),
-            if songs.songs().is_empty() {
-                SongListEmpty {
-                    list,
-                    waiting: studio.core.read().is_none() && studio.core_error.read().is_none(),
-                    ListMessage { icon, title, line, room_for: t.library_load_tracks_failed() }
-                }
-            } else {
-                div {
-                    class: "space-y-1",
-                    role: "list",
-                    aria_label: if settled { t.library_tracks_aria() } else { t.library_previous_tracks_aria() },
-                    for track in songs.songs() {
-                        SongRowHere { key: "{track.id}", list, track: track.clone(), held: !settled }
+        // One child for the page, which puts space between its children.
+        div {
+            SongListTools { list }
+            div { aria_busy: songs.pending().then_some("true"),
+                if songs.songs().is_empty() {
+                    SongListEmpty {
+                        list,
+                        waiting: studio.core.read().is_none() && studio.core_error.read().is_none(),
+                        ListMessage { icon, title, line, room_for: t.library_load_tracks_failed() }
                     }
+                } else {
+                    div {
+                        class: "space-y-1",
+                        role: "list",
+                        aria_label: if settled { t.library_tracks_aria() } else { t.library_previous_tracks_aria() },
+                        for track in songs.songs() {
+                            SongRowHere { key: "{track.id}", list, track: track.clone(), held: !settled }
+                        }
+                    }
+                    SongListMore { list }
                 }
-                SongListMore { list }
             }
         }
     }
