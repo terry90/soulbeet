@@ -17,8 +17,8 @@ use shared::events::{CurationPatch, DomainRevisions, StateDomain};
 use shared::navidrome::DiscoveryProgress;
 use shared::notifications::UserNotificationDto;
 use shared::transfers::{
-    attention_count, can_stop, is_active, song_name, song_status, transfer_cards, LookEnd,
-    LooksSeen, SongStatus, TransferCard, TransferRefusal,
+    attention_count, can_stop, is_active, song_name, song_status, transfer_cards, ListedSongs,
+    LookEnd, LooksSeen, SongStatus, TransferCard, TransferRefusal,
 };
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, watch, Mutex as TokioMutex, RwLock};
@@ -239,6 +239,11 @@ impl TransfersClient {
 
     pub async fn snapshot(&self) -> TransferSnapshot {
         self.inner.write().await.snapshot()
+    }
+
+    /// The songs on the list, to find those a catalog names.
+    pub async fn listed_songs(&self) -> ListedSongs {
+        ListedSongs::of(self.inner.read().await.raw_rows.values())
     }
 
     /// Connects to `ws(s)://<soulbeet_base_url>/api/downloads/updates?snapshot=true` and runs a

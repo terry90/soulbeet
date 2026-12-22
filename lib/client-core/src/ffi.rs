@@ -41,8 +41,9 @@ use shared::download::{
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessResponse, EndlessTrack};
 use shared::failure::FailureCode;
 use shared::transfers::{
-    find_card, history_items, problem, song_key, CheckOffer, LookEnd, SongResult, TransferAction,
-    TransferCard, TransferNote, TransferProblem, TransferRefusal, TransferSection,
+    find_card, history_items, misses_in_library, problem, song_key, CheckOffer, LookEnd,
+    SongResult, TransferAction, TransferCard, TransferNote, TransferProblem, TransferRefusal,
+    TransferSection,
 };
 
 // ============================================================================
@@ -3297,6 +3298,9 @@ pub enum FfiAcquireAndPlayStage {
     Failed {
         code: String,
         message: String,
+        /// Whether the song was imported and does not show. Its download is on the list, and says
+        /// the rest.
+        misses_in_library: bool,
     },
 }
 
@@ -3342,6 +3346,7 @@ impl From<AcquireAndPlayStage> for FfiAcquireAndPlayStage {
             },
             AcquireAndPlayStage::Failed { failure } => Self::Failed {
                 code: failure.code.as_str().to_string(),
+                misses_in_library: misses_in_library(&failure),
                 message: failure.message,
             },
         }
@@ -5538,6 +5543,41 @@ impl SoulbeetCoreHandle {
         let core = self.core.clone();
         self.run_async(async move { Ok(core.transfer_snapshot().await.into()) })
             .await
+    }
+
+    /// What the list of transfers says of these songs of a catalog, in their order. None for one
+    /// that is not on it.
+    pub async fn listed_songs(
+        &self,
+        songs: Vec<FfiOnlineTrackMatch>,
+    ) -> Result<Vec<Option<FfiTransferState>>, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move {
+            let listed = core.listed_songs().await;
+            let states = songs.iter().map(|song| {
+                let album = Some(song.album.trim()).filter(|album| !album.is_empty());
+                let status = listed.status(&song.artist, &song.title, album)?;
+                Some(TransferState::from(status).into())
+            });
+            Ok(states.collect())
+        })
+        .await
+    }
+
+    /// Whether songs of an album of a catalog were imported and do not show, so that downloading
+    /// the album would bring them a second time.
+    pub async fn misses_songs_of(
+        &self,
+        album: FfiOnlineAlbumMatch,
+        songs: Vec<FfiOnlineTrackMatch>,
+    ) -> Result<bool, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move {
+            let songs = (songs.iter()).map(|song| (song.artist.as_str(), song.title.as_str()));
+            let listed = core.listed_songs().await;
+            Ok(listed.misses_songs_of(&album.artist, &album.title, songs))
+        })
+        .await
     }
 
     /// Stops the downloads of `items`, one after the other.

@@ -1163,6 +1163,7 @@ internal fun RemoteTrackRow(
     val isManualChoice = acquireState is TrackAcquireState.NeedsManualChoice
     val message = when (acquireState) {
         is TrackAcquireState.NeedsAttention -> stringResource(R.string.activity_badge_attention)
+        is TrackAcquireState.Imported -> stringResource(R.string.downloads_state_imported)
         is TrackAcquireState.Failed -> acquireState.message.takeIf { it.isNotBlank() }
         else -> null
     }
@@ -1185,7 +1186,7 @@ internal fun RemoteTrackRow(
         is TrackAcquireState.InLibrary -> colors.leafSurface
         is TrackAcquireState.NeedsManualChoice, is TrackAcquireState.NeedsAttention -> colors.goldSurface
         is TrackAcquireState.Failed -> colors.crimsonSurface
-        null -> colors.surfaceHigh
+        TrackAcquireState.Imported, null -> colors.surfaceHigh
     }
     val pillBorder = when (acquireState) {
         is TrackAcquireState.InFlight -> colors.accentText.copy(alpha = 0.45f)
@@ -1194,20 +1195,23 @@ internal fun RemoteTrackRow(
         is TrackAcquireState.NeedsAttention,
         -> colors.gold.copy(alpha = 0.50f)
         is TrackAcquireState.Failed -> colors.crimsonText.copy(alpha = 0.45f)
-        null -> colors.borderDefault
+        TrackAcquireState.Imported, null -> colors.borderDefault
     }
     val pillContentColor = when (acquireState) {
         is TrackAcquireState.InFlight -> colors.accentText
         is TrackAcquireState.InLibrary -> colors.leafText
         is TrackAcquireState.NeedsManualChoice, is TrackAcquireState.NeedsAttention -> colors.gold
         is TrackAcquireState.Failed -> colors.crimsonText
+        TrackAcquireState.Imported -> colors.textSecondary
         null -> colors.textPrimary
     }
     val pillLabel = when (acquireState) {
         is TrackAcquireState.InFlight -> acquireState.stageLabel
         is TrackAcquireState.InLibrary -> stringResource(R.string.android_common_in_library)
         is TrackAcquireState.NeedsManualChoice -> stringResource(R.string.android_search_pick_source)
-        is TrackAcquireState.NeedsAttention -> stringResource(R.string.android_transfers_title)
+        is TrackAcquireState.NeedsAttention,
+        TrackAcquireState.Imported,
+        -> stringResource(R.string.android_transfers_title)
         is TrackAcquireState.Failed -> stringResource(R.string.android_common_retry)
         null -> stringResource(R.string.android_search_acquire)
     }
@@ -1351,6 +1355,7 @@ internal fun RemoteTrackRow(
                             tint = colors.crimsonText,
                             modifier = Modifier.size(14.dp),
                         )
+                        TrackAcquireState.Imported -> Unit
                         null -> Icon(
                             imageVector = Icons.Filled.CloudDownload,
                             contentDescription = null,
@@ -1399,12 +1404,14 @@ internal fun RemoteAlbumDetailSheet(
     val albumDownloadState = state.effectiveAlbumDownloadState(album)
     val statusBannerMsg = when (albumDownloadState) {
         is AlbumDownloadState.NeedsAttention -> stringResource(R.string.activity_badge_attention)
+        is AlbumDownloadState.Imported -> stringResource(R.string.downloads_state_imported)
         is AlbumDownloadState.Failed -> albumDownloadState.message
         else -> detail.downloadMessage
     }
     val statusBannerVisible = !statusBannerMsg.isNullOrBlank() && albumDownloadState !is AlbumDownloadState.InLibrary
     val (bannerSurface, bannerText) = when {
         albumDownloadState is AlbumDownloadState.NeedsAttention -> colors.goldSurface to colors.gold
+        albumDownloadState is AlbumDownloadState.Imported -> colors.surfaceHigh to colors.textSecondary
         albumDownloadState is AlbumDownloadState.Failed || detail.downloadIsError ->
             colors.crimsonSurface to colors.crimsonText
         else -> colors.leafSurface to colors.leafText
@@ -1551,6 +1558,7 @@ internal fun RemoteAlbumDetailSheet(
                         albumDownloadState is AlbumDownloadState.InLibrary -> colors.leafSurface
                         albumDownloadState is AlbumDownloadState.NeedsManualChoice ||
                             albumDownloadState is AlbumDownloadState.NeedsAttention -> colors.goldSurface
+                        albumDownloadState is AlbumDownloadState.Imported -> colors.surfaceHigh
                         albumDownloadState is AlbumDownloadState.Failed -> colors.crimsonSurface
                         else -> colors.leafSolid
                     }
@@ -1559,6 +1567,7 @@ internal fun RemoteAlbumDetailSheet(
                         albumDownloadState is AlbumDownloadState.InLibrary -> colors.leafText
                         albumDownloadState is AlbumDownloadState.NeedsManualChoice ||
                             albumDownloadState is AlbumDownloadState.NeedsAttention -> colors.gold
+                        albumDownloadState is AlbumDownloadState.Imported -> colors.textPrimary
                         albumDownloadState is AlbumDownloadState.Failed -> colors.crimsonText
                         else -> colors.leafInk
                     }
@@ -1568,6 +1577,7 @@ internal fun RemoteAlbumDetailSheet(
                         albumDownloadState is AlbumDownloadState.NeedsManualChoice ||
                             albumDownloadState is AlbumDownloadState.NeedsAttention ->
                             BorderStroke(1.dp, colors.gold.copy(alpha = 0.50f))
+                        albumDownloadState is AlbumDownloadState.Imported -> BorderStroke(1.dp, colors.borderDefault)
                         albumDownloadState is AlbumDownloadState.Failed -> BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.45f))
                         else -> null
                     }
@@ -1644,6 +1654,12 @@ internal fun RemoteAlbumDetailSheet(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
+                                is AlbumDownloadState.Imported -> Text(
+                                    text = stringResource(R.string.android_transfers_title),
+                                    style = buttonText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                                 is AlbumDownloadState.Failed -> {
                                     Icon(
                                         imageVector = Icons.Filled.Refresh,
@@ -1689,7 +1705,11 @@ internal fun RemoteAlbumDetailSheet(
                                 }
                             }
                         }
-                        if (albumDownloadState !is AlbumDownloadState.NeedsManualChoice) {
+                        // Another download would bring songs a second time that are there already.
+                        val offersSources = albumDownloadState !is AlbumDownloadState.NeedsManualChoice &&
+                            albumDownloadState !is AlbumDownloadState.NeedsAttention &&
+                            albumDownloadState !is AlbumDownloadState.Imported
+                        if (offersSources) {
                             Button(
                                 onClick = onDownloadOptions,
                                 colors = ButtonDefaults.buttonColors(

@@ -351,7 +351,10 @@ sealed interface TrackAcquireState {
     ) : TrackAcquireState
 
     /** Downloaded, and what is left to do with it is on the Transfers list. */
-    data class NeedsAttention(val download: InFlight) : TrackAcquireState
+    data class NeedsAttention(val download: InFlight? = null) : TrackAcquireState
+
+    /** Imported by a server that does not say whether the library shows it. */
+    data object Imported : TrackAcquireState
 
     data class Failed(
         val message: String,
@@ -385,7 +388,10 @@ sealed interface AlbumDownloadState {
     ) : AlbumDownloadState
 
     /** Downloaded, and what is left to do with it is on the Transfers list. */
-    data class NeedsAttention(val download: InFlight) : AlbumDownloadState
+    data class NeedsAttention(val download: InFlight? = null) : AlbumDownloadState
+
+    /** Imported by a server that does not say whether the library shows it. */
+    data class Imported(val download: InFlight) : AlbumDownloadState
 
     data class Failed(
         val message: String,
@@ -425,11 +431,13 @@ private fun FfiTransferSnapshot.waitsForListener(item: FfiTransferItem): Boolean
         FfiTransferAction.TRY_AGAIN in item.menu ||
         groups.any { it.keptItem == item.item }
 
+/** Whether the library shows it, as far as is known. */
+private val FfiTransferItem.isInLibrary: Boolean
+    get() = state == FfiTransferState.IN_LIBRARY || state == FfiTransferState.ALREADY_IN_LIBRARY
+
 /** Whether nothing is left to do for it, as far as is known. */
 private val FfiTransferItem.isImported: Boolean
-    get() = state == FfiTransferState.IN_LIBRARY ||
-        state == FfiTransferState.ALREADY_IN_LIBRARY ||
-        state == FfiTransferState.IMPORTED
+    get() = isInLibrary || state == FfiTransferState.IMPORTED
 
 private val FfiTransferItem.isOnItsWayIn: Boolean
     get() = state == FfiTransferState.WAITING ||
@@ -698,6 +706,10 @@ data class AppUiState(
     val remoteSearchError: String? = null,
     val trackAcquireStates: Map<String, TrackAcquireState> = emptyMap(),
     val ownedRemoteTrackIds: Map<String, String> = emptyMap(),
+    /** What the Transfers list says of the catalog songs on the screen, by [acquireTrackKey]. */
+    val listedSongs: Map<String, FfiTransferState> = emptyMap(),
+    /** The [albumDownloadKey] of the catalog album on the screen while songs of it do not show. */
+    val missedAlbum: String? = null,
     val albumDownloadStates: Map<String, AlbumDownloadState> = emptyMap(),
     // Library
     val libraryCategory: LibraryCategory = LibraryCategory.PLAYLISTS,
@@ -1001,20 +1013,44 @@ data class AppUiState(
         if (!ownedId.isNullOrBlank()) {
             return TrackAcquireState.InLibrary(ownedId)
         }
-        val isOffTheList = explicit is TrackAcquireState.NeedsAttention &&
-            transferSnapshot?.connected == true && transferSnapshot.itemsOf(explicit.download).isEmpty()
+        when (listedSongs[key]) {
+            FfiTransferState.NEEDS_ATTENTION, FfiTransferState.NEEDS_MATCH ->
+                return explicit as? TrackAcquireState.NeedsAttention ?: TrackAcquireState.NeedsAttention()
+            FfiTransferState.IMPORTED -> return TrackAcquireState.Imported
+            else -> Unit
+        }
+        val download = (explicit as? TrackAcquireState.NeedsAttention)?.download
+        val isOffTheList = download != null &&
+            transferSnapshot?.connected == true && transferSnapshot.itemsOf(download).isEmpty()
         return explicit.takeUnless { isOffTheList }
     }
 
     fun effectiveAlbumDownloadState(album: FfiOnlineAlbumMatch): AlbumDownloadState? {
         val key = albumDownloadKey(album)
         val explicit = albumDownloadStates[key]
-        val isOffTheList = explicit is AlbumDownloadState.NeedsAttention &&
-            transferSnapshot?.connected == true && transferSnapshot.groupOf(explicit.download) == null
-        if (explicit != null && !isOffTheList) return explicit
+        if (key == missedAlbum && explicit !is AlbumDownloadState.InFlight) {
+            return explicit as? AlbumDownloadState.NeedsAttention ?: AlbumDownloadState.NeedsAttention()
+        }
+        val download = when (explicit) {
+            is AlbumDownloadState.NeedsAttention -> explicit.download
+            is AlbumDownloadState.Imported -> explicit.download
+            else -> null
+        }
+        val isOffTheList = download != null &&
+            transferSnapshot?.connected == true && transferSnapshot.groupOf(download) == null
         val localMatch = findMatchingLocalAlbum(albums, album.artist, album.title)
-        return localMatch?.let { AlbumDownloadState.InLibrary(albumId = it.id) }
+            ?.let { AlbumDownloadState.InLibrary(albumId = it.id) }
+        if (explicit is AlbumDownloadState.Imported && localMatch != null) return localMatch
+        return if (explicit != null && !isOffTheList) explicit else localMatch
     }
+
+    /** The catalog songs on the screen. */
+    internal val catalogSongs: List<FfiOnlineTrackMatch>
+        get() = searchResults?.onlineTracks.orEmpty() +
+            remoteArtistDetail?.detail?.topTracks.orEmpty() +
+            remoteAlbumDetail?.let { detail ->
+                detail.tracks.map { if (it.album.isBlank()) it.copy(album = detail.album.title) else it }
+            }.orEmpty()
     val needsAttentionTransfersCount: Int
         get() = transferSnapshot?.needsAttentionCount?.toInt() ?: 0
     val pendingDiscoveryCount: Int get() = triageDeck.size
@@ -1538,6 +1574,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     reconcileAcquisitionsFromTransferSnapshot(snap)
                 }
             }
+        }
+        viewModelScope.launch {
+            _uiState
+                .map { Triple(it.catalogSongs, it.remoteAlbumDetail, it.transferSnapshot?.groups) }
+                .distinctUntilChanged()
+                .collectLatest { (songs, detail, _) -> findOnTransfersList(songs, detail) }
         }
         viewModelScope.launch {
             connectController.isConnectingTransfersWs.collect { connecting ->
@@ -7413,7 +7455,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return
                 }
             }
-            is AlbumDownloadState.NeedsAttention -> {
+            is AlbumDownloadState.NeedsAttention, is AlbumDownloadState.Imported -> {
                 setShowTransfersSheet(true)
                 return
             }
@@ -7633,7 +7675,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 openDownloadOptions(key, existing)
                 return
             }
-            is TrackAcquireState.NeedsAttention -> {
+            is TrackAcquireState.NeedsAttention, TrackAcquireState.Imported -> {
                 setShowTransfersSheet(true)
                 return
             }
@@ -7929,6 +7971,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (reqId.isNotEmpty()) {
                     localAcquireRequestIds.remove(reqId)
                 }
+                if (stage.missesInLibrary) {
+                    _uiState.update { it.copy(trackAcquireStates = it.trackAcquireStates - key) }
+                    return
+                }
                 val friendly = friendlyAcquireFailureMessage(stage.message)
                 _uiState.update { state ->
                     state.copy(
@@ -8060,6 +8106,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Asks the core what the list says of the catalog songs, by the one rule all apps share. */
+    private suspend fun findOnTransfersList(
+        songs: List<FfiOnlineTrackMatch>,
+        detail: RemoteAlbumDetailUi?,
+    ) {
+        val core = coreClientProvider().takeUnless { songs.isEmpty() && detail == null }
+        val states = core?.let {
+            withContext(ioDispatcher) { runCatching { it.listedSongs(songs) }.getOrNull() }
+        }.orEmpty()
+        val listed = songs.zip(states).mapNotNull { (song, state) -> state?.let { acquireTrackKey(song) to it } }.toMap()
+        val isMissed = core != null && detail != null && withContext(ioDispatcher) {
+            runCatching { core.missesSongsOf(detail.album, detail.tracks) }.getOrDefault(false)
+        }
+        val missedAlbum = detail?.takeIf { isMissed }?.let { albumDownloadKey(it.album) }
+        _uiState.update { it.copy(listedSongs = listed, missedAlbum = missedAlbum) }
+    }
+
     internal fun reconcileAcquisitionsFromTransferSnapshot(
         snapshot: FfiTransferSnapshot,
         nowMs: Long = System.currentTimeMillis(),
@@ -8078,7 +8141,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         for ((key, current) in trackStates) {
             val value = when (current) {
                 is TrackAcquireState.InFlight -> current
-                is TrackAcquireState.NeedsAttention -> current.download
+                is TrackAcquireState.NeedsAttention -> current.download ?: continue
                 else -> continue
             }
             val batchId = value.batchId?.takeIf { it.isNotBlank() }
@@ -8158,7 +8221,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         for ((key, current) in albumStates) {
             val value = when (current) {
                 is AlbumDownloadState.InFlight -> current
-                is AlbumDownloadState.NeedsAttention -> current.download
+                is AlbumDownloadState.NeedsAttention -> current.download ?: continue
+                is AlbumDownloadState.Imported -> current.download
                 else -> continue
             }
             val batchId = value.batchId?.takeIf { it.isNotBlank() }
@@ -8170,7 +8234,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 emptyList()
             }
             if (group == null && matchedItems.isEmpty()) {
-                if (current is AlbumDownloadState.NeedsAttention) continue
+                if (current !is AlbumDownloadState.InFlight) continue
                 if (snapshot.connected) {
                     val elapsedMs = nowMs - value.startedAtMs
                     val hasServerKey = batchId != null || trackedKeys.isNotEmpty()
@@ -8207,6 +8271,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 !allCancelled
 
             when {
+                allInLibrary && matchedItems.any { it.state == FfiTransferState.IMPORTED } -> {
+                    if (current !is AlbumDownloadState.Imported) {
+                        nextAlbums[key] = AlbumDownloadState.Imported(value)
+                        albumsChanged = true
+                        shouldSyncLibrary = true
+                    }
+                }
                 allInLibrary -> {
                     val localMatch = findMatchingLocalAlbum(state.albums, value.artist, value.albumTitle)
                     nextAlbums[key] = AlbumDownloadState.InLibrary(albumId = localMatch?.id)
@@ -12237,6 +12308,7 @@ internal fun findAlbumDownloadByBatchId(
             is AlbumDownloadState.InFlight -> st.batchId == batchId
             is AlbumDownloadState.NeedsManualChoice -> st.batchId == batchId
             is AlbumDownloadState.InLibrary,
+            is AlbumDownloadState.Imported,
             is AlbumDownloadState.NeedsAttention,
             is AlbumDownloadState.Failed,
             -> false

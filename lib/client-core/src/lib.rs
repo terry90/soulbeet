@@ -38,6 +38,7 @@ pub use crate::transfers::{
     TransferEvent, TransferItem, TransferSnapshot, TransferState, TransfersClient,
 };
 pub use shared::endless::{EndlessFeel, EndlessRequest, EndlessResponse, EndlessTrack};
+pub use shared::transfers::ListedSongs;
 
 uniffi::setup_scaffolding!();
 
@@ -1230,6 +1231,11 @@ impl SoulbeetCore {
 
     pub async fn transfer_snapshot(&self) -> TransferSnapshot {
         self.transfers.snapshot().await
+    }
+
+    /// The songs on the list, to find those a catalog names.
+    pub async fn listed_songs(&self) -> ListedSongs {
+        self.transfers.listed_songs().await
     }
 
     pub async fn stop_downloads(&self, items: &[String]) -> CoreResult<()> {
