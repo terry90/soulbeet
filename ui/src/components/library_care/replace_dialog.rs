@@ -337,6 +337,7 @@ mod tests {
             artist: String::new(),
             album: String::new(),
             file_name: String::new(),
+            place: None,
         };
         let files: Vec<_> = (0..23)
             .map(|_| file(CareAsset::Artwork))

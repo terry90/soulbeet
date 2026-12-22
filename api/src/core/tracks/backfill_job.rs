@@ -82,7 +82,7 @@ impl CancellationToken {
 struct ActiveBackfillJob {
     status: BackfillJobStatus,
     cancel: CancellationToken,
-    /// What this listener's runs since the server started found nothing for.
+    /// What this listener's runs since the server started looked up in vain.
     tried: TriedLookups,
 }
 
@@ -205,8 +205,8 @@ pub(crate) struct ChosenSongs {
     pub waiting: usize,
 }
 
-/// Lookups that found nothing, by what was looked up.
-type TriedLookups = HashSet<(CareAsset, String)>;
+/// Lookups that found nothing or failed, with when each was last tried.
+type TriedLookups = HashMap<(CareAsset, String), Instant>;
 
 /// Resolves a `CareTrackSelection` into a deduplicated, bounded list of Navidrome song IDs
 /// belonging to the caller's scope. What `tried` holds comes last, so runs that find nothing for
@@ -316,9 +316,11 @@ pub(crate) async fn resolve_selection_song_ids(
                 let songs = report.missing_lyrics.into_iter();
                 missing.extend(songs.map(|issue| (CareAsset::Lyrics, issue.song_id)));
             }
-            let (known, fresh): (Vec<_>, Vec<_>) = missing
+            let (mut known, fresh): (Vec<_>, Vec<_>) = missing
                 .into_iter()
-                .partition(|lookup| tried.contains(lookup));
+                .partition(|lookup| tried.contains_key(lookup));
+            // The longest ago first, so that every song has its turn again.
+            known.sort_by_key(|lookup| tried.get(lookup).copied());
             for (_, id) in fresh {
                 push_unique(&mut ordered, &mut seen, id);
             }
@@ -491,6 +493,7 @@ impl Work {
             lyrics_not_found: 0,
             waiting,
             kept_changed: 0,
+            kept_better: 0,
             missed: Vec::new(),
         }
     }
@@ -498,7 +501,7 @@ impl Work {
 
 fn already_running() -> Failure {
     Failure::new(
-        FailureCode::InvalidInput,
+        FailureCode::AlreadyRunning,
         Stage::Input,
         RetryAdvice::SameSourceLater,
         "A cover art and lyrics update is already running for your account.",
@@ -749,10 +752,11 @@ impl Job {
             self.status.missed.push(missed);
         }
 
+        let wanted = [self.status.artwork, self.status.lyrics];
         if let Some(job) = BACKFILL_JOBS.write().await.get_mut(&self.ctx.user_id) {
-            for (asset, status) in assets {
-                if status == Some(NotFound) {
-                    job.tried.insert((asset, summary.song_id.clone()));
+            for ((asset, status), wanted) in assets.into_iter().zip(wanted) {
+                if unsettled(status) || (failed && wanted) {
+                    (job.tried).insert((asset, summary.song_id.clone()), Instant::now());
                 }
             }
         }
@@ -866,11 +870,12 @@ impl Job {
             let item = match &outcome {
                 Replaced::Written => BackfillItemStatus::Written,
                 Replaced::NotFound => BackfillItemStatus::NotFound,
-                Replaced::Changed => BackfillItemStatus::Skipped,
+                Replaced::Changed | Replaced::NoBetter => BackfillItemStatus::Skipped,
                 Replaced::Failed(_) => BackfillItemStatus::Error,
             };
             let written = usize::from(outcome == Replaced::Written);
             self.status.kept_changed += usize::from(outcome == Replaced::Changed);
+            self.status.kept_better += usize::from(outcome == Replaced::NoBetter);
             let mut summary = BackfillEntrySummary {
                 song_id: file.shown.song_id,
                 title: file.shown.title,
@@ -962,8 +967,58 @@ mod tests {
     use crate::core::jobs::runner::Acquire;
     use crate::core::test_ctx;
     use crate::core::tracks::extras::{FetchedArt, FetchedLyrics};
-    use crate::core::tracks::replacement::{review_library_in, review_songs_in, REVIEW_LIFETIME};
+    use crate::core::tracks::replacement::{
+        review_library_in, review_songs_in, reviewed_picture, REVIEW_LIFETIME,
+    };
     use crate::test_navidrome::{NavidromeFor, NavidromeStub};
+
+    /// A picture of `side` by `side` pixels.
+    fn picture(side: u32) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(side, side)
+            .write_to(&mut out, image::ImageFormat::Jpeg)
+            .unwrap();
+        out.into_inner()
+    }
+
+    /// Finds these for every song.
+    struct Finds {
+        art: Result<Option<Vec<u8>>, &'static str>,
+        lyrics: Result<Option<&'static str>, &'static str>,
+    }
+
+    #[async_trait]
+    impl ExtrasFetcher for Finds {
+        async fn fetch_cover_art(
+            &self,
+            _: Option<&str>,
+            _: Option<&str>,
+            _: &str,
+            _: &str,
+        ) -> Result<Option<FetchedArt>, String> {
+            let art = |bytes| FetchedArt {
+                bytes,
+                ext: "jpg",
+                source: "coverartarchive:test".into(),
+            };
+            Ok(self.art.clone()?.map(art))
+        }
+
+        async fn fetch_lyrics(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+            _: Option<u32>,
+        ) -> Result<Option<FetchedLyrics>, String> {
+            let lyrics = |content: &str| FetchedLyrics {
+                content: content.into(),
+                synced: content.starts_with('['),
+                source: "lrclib".into(),
+            };
+            Ok(self.lyrics?.map(lyrics))
+        }
+    }
 
     struct TestExtrasFetcher {
         delay: Duration,
@@ -1003,7 +1058,7 @@ mod tests {
             }
             self.art_calls.fetch_add(1, Ordering::SeqCst);
             Ok(Some(FetchedArt {
-                bytes: vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3],
+                bytes: picture(8),
                 ext: "jpg",
                 source: "coverartarchive:test".into(),
             }))
@@ -1342,7 +1397,7 @@ mod tests {
         .unwrap();
         assert_eq!(started.state, BackfillJobState::Running);
 
-        // Concurrent second start for the same user must be refused with InvalidInput (409).
+        // A second start for the same user is refused while the first one runs.
         let dup_err = start_backfill_job_with(
             lib.db.clone(),
             lib.fake.clone(),
@@ -1363,7 +1418,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert_eq!(dup_err.code, FailureCode::InvalidInput);
+        assert_eq!(dup_err.code, FailureCode::AlreadyRunning);
 
         // Cancel cleanly while running.
         let cancelled_ack = cancel_for_user(&ctx.id()).await.unwrap();
@@ -1664,6 +1719,24 @@ mod tests {
         );
     }
 
+    /// Lets Navidrome list the first `n` songs of `uid` as the library has them now.
+    fn tell_of_songs(lib: &Library, uid: &str, n: usize, stub: &NavidromeStub) {
+        let songs: Vec<_> = (0..n)
+            .map(|i| {
+                let song = lib.record(&format!("{uid}-{i}"));
+                serde_json::json!({
+                    "id": song.id, "title": song.title, "artist": song.artist,
+                    "album": song.album, "albumArtist": song.album_artist,
+                    "albumId": song.album_id, "path": song.path,
+                    "libraryPath": song.library_path, "libraryId": 1, "suffix": "flac",
+                    "size": song.size, "updatedAt": "2026-01-01T00:00:00Z", "missing": false
+                })
+            })
+            .collect();
+        stub.answer("/api/song", &[&serde_json::Value::Array(songs).to_string()]);
+        stub.header("/api/song", "X-Total-Count", &n.to_string());
+    }
+
     /// A listener with two albums: one has two covers and lyrics for its first song, one nothing.
     struct Shelf {
         lib: Library,
@@ -1687,22 +1760,19 @@ mod tests {
             shelf.put("A/cover.jpg", b"old-art");
             shelf.put("A/folder.jpg", b"second-art");
             shelf.put("A/x.lrc", b"old-lyrics");
-            let songs: Vec<_> = (0..3)
-                .map(|i| {
-                    let song = shelf.lib.record(&format!("{}-{i}", shelf.uid));
-                    serde_json::json!({
-                        "id": song.id, "title": song.title, "artist": song.artist,
-                        "album": song.album, "albumArtist": song.album_artist,
-                        "albumId": song.album_id, "path": song.path,
-                        "libraryPath": song.library_path, "libraryId": 1, "suffix": "flac",
-                        "size": song.size, "updatedAt": "2026-01-01T00:00:00Z", "missing": false
-                    })
-                })
-                .collect();
-            let body = serde_json::Value::Array(songs).to_string();
-            shelf.stub.answer("/api/song", &[&body]);
-            shelf.stub.header("/api/song", "X-Total-Count", "3");
+            tell_of_songs(&shelf.lib, &shelf.uid, 3, &shelf.stub);
             shelf
+        }
+
+        /// Moves song `i` to another album.
+        fn put_on_album(&self, i: usize, album: &str) {
+            let song = NativeSong {
+                album: album.into(),
+                album_id: album.into(),
+                ..self.lib.record(&format!("{}-{i}", self.uid))
+            };
+            self.lib.fake.file(song, album);
+            tell_of_songs(&self.lib, &self.uid, 3, &self.stub);
         }
 
         fn at(&self, file: &str) -> PathBuf {
@@ -1726,6 +1796,7 @@ mod tests {
                     folder_id: None,
                     artwork: true,
                     lyrics: true,
+                    offset: 0,
                 },
             )
             .await
@@ -1800,7 +1871,7 @@ mod tests {
         assert_eq!(started.total, 1);
         let done = wait_until_terminal(&shelf.uid).await;
         assert_eq!((done.artwork_written, done.lyrics_written), (1, 0));
-        assert_eq!(shelf.read("A/cover.jpg"), [0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3]);
+        assert_eq!(shelf.read("A/cover.jpg"), picture(8));
         assert_eq!(shelf.read("A/folder.jpg"), b"second-art");
         assert_eq!(shelf.read("A/x.lrc"), b"old-lyrics");
         assert!(!shelf.at("A/y.lrc").exists() && !shelf.at("B/cover.jpg").exists());
@@ -1823,6 +1894,104 @@ mod tests {
         assert!(shelf.review().await.files.is_empty());
         assert_eq!(shelf.read("A/x.lrc"), b"old-lyrics");
         clear_for_user(&shelf.uid).await;
+    }
+
+    #[tokio::test]
+    async fn a_cover_beside_songs_of_several_albums_is_not_offered() {
+        let shelf = Shelf::new("rp-mixed").await;
+        let offered = |review: ReplacementReview| {
+            let names = review.files.into_iter().map(|f| f.file_name);
+            names.collect::<Vec<_>>()
+        };
+        assert_eq!(offered(shelf.review().await), ["cover.jpg", "x.lrc"]);
+        shelf.put_on_album(1, "Another Album");
+        assert_eq!(offered(shelf.review().await), ["x.lrc"]);
+        // A song that cannot be replaced itself still counts.
+        shelf.put("A/y.flac", b"tagged since the last Navidrome scan");
+        assert_eq!(offered(shelf.review().await), ["x.lrc"]);
+
+        let (guard, ctx) = (shelf.lib.guard(), test_ctx(&shelf.uid));
+        let navi = NavidromeFor(Ok(shelf.stub.client()));
+        let songs = [format!("{}-0", shelf.uid)];
+        let app = shelf.lib.app("rp-mixed-g1", &shelf.uid, true).await;
+        let review = review_songs_in(&guard, &navi, &ctx, app, &songs, true, true).await;
+        assert_eq!(offered(review.unwrap()), ["x.lrc"]);
+    }
+
+    #[tokio::test]
+    async fn discs_with_covers_of_their_own_are_told_apart() {
+        let shelf = Shelf::new("rp-discs").await;
+        shelf.put("B/cover.jpg", b"second disc");
+        let review = shelf.review().await;
+        let covers: Vec<_> = (review.files.iter())
+            .filter(|f| f.asset == CareAsset::Artwork)
+            .map(|f| (f.title.as_str(), f.place.as_deref()))
+            .collect();
+        let discs = [("Winter Songs", Some("A")), ("Winter Songs", Some("B"))];
+        assert_eq!(covers, discs);
+    }
+
+    #[tokio::test]
+    async fn a_poorer_version_never_takes_the_place_of_a_better_one() {
+        let shelf = Shelf::new("rp-poorer").await;
+        let (large, timed) = (picture(40), b"[00:01.00] Old words");
+        shelf.put("A/cover.jpg", &large);
+        shelf.put("A/x.lrc", timed);
+        let review = all_of(&shelf.review().await);
+        let poorer = Finds {
+            art: Ok(Some(picture(20))),
+            lyrics: Ok(Some("New words without times")),
+        };
+        shelf
+            .confirm_as(&shelf.uid, Arc::new(poorer), review, Instant::now())
+            .await
+            .unwrap();
+        let done = wait_until_terminal(&shelf.uid).await;
+        assert_eq!((done.artwork_written, done.lyrics_written), (0, 0));
+        assert_eq!(
+            (done.kept_better, done.errors, done.missed.len()),
+            (2, 0, 0)
+        );
+        assert_eq!(shelf.read("A/cover.jpg"), large);
+        assert_eq!(shelf.read("A/x.lrc"), timed);
+        clear_for_user(&shelf.uid).await;
+    }
+
+    #[tokio::test]
+    async fn the_picture_of_a_row_is_the_reviewed_file_for_its_listener_only() {
+        use axum::http::{header, StatusCode};
+        let shelf = Shelf::new("rp-picture").await;
+        shelf.put("A/cover.jpg", &picture(400));
+        let review = shelf.review().await;
+        let id = review.review_id.clone().unwrap();
+        let ask = |user: &str, id: &str, file: &str| {
+            let user = test_ctx(user).id();
+            crate::cover_art::reviewed_cover(user, (id.to_string(), file.to_string()))
+        };
+        let shown = ask(&shelf.uid, &id, "0").await;
+        assert_eq!(shown.status(), StatusCode::OK);
+        assert_eq!(shown.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(shown.headers()[header::CONTENT_TYPE], "image/jpeg");
+        let bytes = axum::body::to_bytes(shown.into_body(), usize::MAX).await;
+        let small = image::load_from_memory(&bytes.unwrap()).unwrap();
+        assert_eq!((small.width(), small.height()), (160, 160));
+
+        for (user, id, file) in [
+            ("bob", id.as_str(), "0"),
+            (&shelf.uid, "another", "0"),
+            (&shelf.uid, &id, "1"),
+            (&shelf.uid, &id, "../../A/cover.jpg"),
+        ] {
+            let refused = ask(user, id, file).await;
+            assert_eq!(refused.status(), StatusCode::NOT_FOUND, "{user} {file}");
+            assert_eq!(refused.headers()[header::CACHE_CONTROL], "no-store");
+        }
+        let late = Instant::now() + REVIEW_LIFETIME;
+        let expired = reviewed_picture(test_ctx(&shelf.uid).id(), id.clone(), "0".into(), late);
+        assert!(expired.await.is_none());
+        shelf.put("A/cover.jpg", &picture(300));
+        let changed = ask(&shelf.uid, &id, "0").await;
+        assert_eq!(changed.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
@@ -2006,7 +2175,7 @@ mod tests {
         .await
         .unwrap();
         let busy = shelf.confirm(review.clone()).await.unwrap_err();
-        assert_eq!(busy.code, FailureCode::InvalidInput);
+        assert_eq!(busy.code, FailureCode::AlreadyRunning);
         wait_until_terminal(&shelf.uid).await;
         shelf.untouched();
         shelf.confirm(review).await.unwrap();
@@ -2017,32 +2186,14 @@ mod tests {
 
     #[tokio::test]
     async fn nothing_found_or_a_link_in_place_of_the_file_keeps_what_is_there() {
-        struct Nothing;
-        #[async_trait]
-        impl ExtrasFetcher for Nothing {
-            async fn fetch_cover_art(
-                &self,
-                _: Option<&str>,
-                _: Option<&str>,
-                _: &str,
-                _: &str,
-            ) -> Result<Option<FetchedArt>, String> {
-                Ok(None)
-            }
-            async fn fetch_lyrics(
-                &self,
-                _: &str,
-                _: &str,
-                _: Option<&str>,
-                _: Option<u32>,
-            ) -> Result<Option<FetchedLyrics>, String> {
-                Err("LRCLIB returned HTTP 503".into())
-            }
-        }
+        let nothing = Finds {
+            art: Ok(None),
+            lyrics: Err("LRCLIB returned HTTP 503"),
+        };
         let shelf = Shelf::new("rp-none").await;
         let review = all_of(&shelf.review().await);
         shelf
-            .confirm_as(&shelf.uid, Arc::new(Nothing), review, Instant::now())
+            .confirm_as(&shelf.uid, Arc::new(nothing), review, Instant::now())
             .await
             .unwrap();
         let done = wait_until_terminal(&shelf.uid).await;
@@ -2069,6 +2220,7 @@ mod tests {
                 folder_id: Some("bob-music".into()),
                 artwork: true,
                 lyrics: true,
+                offset: 0,
             },
         )
         .await;
@@ -2077,32 +2229,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_song_with_new_lyrics_and_no_cover_still_counts_the_missing_cover() {
-        struct LyricsOnly;
-        #[async_trait]
-        impl ExtrasFetcher for LyricsOnly {
-            async fn fetch_cover_art(
-                &self,
-                _: Option<&str>,
-                _: Option<&str>,
-                _: &str,
-                _: &str,
-            ) -> Result<Option<FetchedArt>, String> {
-                Ok(None)
-            }
-            async fn fetch_lyrics(
-                &self,
-                _: &str,
-                _: &str,
-                _: Option<&str>,
-                _: Option<u32>,
-            ) -> Result<Option<FetchedLyrics>, String> {
-                Ok(Some(FetchedLyrics {
-                    content: "words".into(),
-                    synced: false,
-                    source: "lrclib".into(),
-                }))
-            }
-        }
+        let lyrics_only = Finds {
+            art: Ok(None),
+            lyrics: Ok(Some("words")),
+        };
         let lib = Library::new().await;
         let names: Vec<String> = (0..60).map(|i| format!("{:02}/{i}.flac", i / 2)).collect();
         let files: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -2114,7 +2244,7 @@ mod tests {
             lib.fake.clone(),
             Arc::new(NavidromeFor(Ok(stub.client()))),
             acq.queue.clone(),
-            Arc::new(LyricsOnly),
+            Arc::new(lyrics_only),
             None,
             test_ctx(&uid),
             BackfillRequest {
@@ -2150,21 +2280,8 @@ mod tests {
         let n = names.len();
         let files: Vec<&str> = names.iter().map(String::as_str).collect();
         let uid = lib.listener(prefix, &files).await;
-        let songs: Vec<_> = (0..n)
-            .map(|i| {
-                let song = lib.record(&format!("{uid}-{i}"));
-                serde_json::json!({
-                    "id": song.id, "title": song.title, "artist": song.artist,
-                    "album": song.album, "albumArtist": song.album_artist,
-                    "albumId": song.album_id, "path": song.path,
-                    "libraryPath": song.library_path, "libraryId": 1, "suffix": "flac",
-                    "size": song.size, "updatedAt": "2026-01-01T00:00:00Z", "missing": false
-                })
-            })
-            .collect();
         let stub = NavidromeStub::start();
-        stub.answer("/api/song", &[&serde_json::Value::Array(songs).to_string()]);
-        stub.header("/api/song", "X-Total-Count", &n.to_string());
+        tell_of_songs(&lib, &uid, n, &stub);
         (lib, uid, stub)
     }
 
@@ -2242,28 +2359,6 @@ mod tests {
 
     #[tokio::test]
     async fn songs_without_a_match_make_room_for_the_ones_not_looked_up_yet() {
-        struct Nothing;
-        #[async_trait]
-        impl ExtrasFetcher for Nothing {
-            async fn fetch_cover_art(
-                &self,
-                _: Option<&str>,
-                _: Option<&str>,
-                _: &str,
-                _: &str,
-            ) -> Result<Option<FetchedArt>, String> {
-                Ok(None)
-            }
-            async fn fetch_lyrics(
-                &self,
-                _: &str,
-                _: &str,
-                _: Option<&str>,
-                _: Option<u32>,
-            ) -> Result<Option<FetchedLyrics>, String> {
-                Ok(None)
-            }
-        }
         let (lib, uid, stub) = bare_library("bf-turns", &in_albums(140)).await;
         let (acq, _) = Acquire::for_test(lib.db.clone());
         let run = |req| {
@@ -2272,7 +2367,10 @@ mod tests {
                 lib.fake.clone(),
                 Arc::new(NavidromeFor(Ok(stub.client()))),
                 acq.queue.clone(),
-                Arc::new(Nothing),
+                Arc::new(Finds {
+                    art: Ok(None),
+                    lyrics: Ok(None),
+                }),
                 None,
                 test_ctx(&uid),
                 req,
@@ -2298,6 +2396,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_song_has_its_turn_again_and_again_even_after_failures() {
+        for (case, lyrics) in [("none", Ok(None)), ("fails", Err("LRCLIB is down"))] {
+            let (lib, uid, stub) = bare_library(&format!("bf-again-{case}"), &in_albums(140)).await;
+            let (acq, _) = Acquire::for_test(lib.db.clone());
+            let mut reached = Vec::new();
+            for _ in 0..4 {
+                start_backfill_job_with(
+                    lib.db.clone(),
+                    lib.fake.clone(),
+                    Arc::new(NavidromeFor(Ok(stub.client()))),
+                    acq.queue.clone(),
+                    Arc::new(Finds {
+                        art: Ok(None),
+                        lyrics,
+                    }),
+                    None,
+                    test_ctx(&uid),
+                    all_missing(false, true),
+                    Duration::ZERO,
+                )
+                .await
+                .unwrap();
+                let done = wait_until_terminal(&uid).await;
+                assert_eq!(done.missed.len(), 100, "{case}");
+                reached.push(done.missed.into_iter().map(|song| song.song_id));
+            }
+            for _ in 0..2 {
+                let two_runs: HashSet<String> = reached.drain(..2).flatten().collect();
+                assert_eq!(two_runs.len(), 140, "{case}");
+            }
+            clear_for_user(&uid).await;
+        }
+    }
+
+    #[tokio::test]
     async fn an_app_replaces_only_from_its_own_review_and_while_it_may() {
         let shelf = Shelf::new("rp-app").await;
         let ctx = test_ctx(&shelf.uid);
@@ -2305,7 +2438,8 @@ mod tests {
         let app = shelf.lib.app("rp-app-g1", &shelf.uid, true).await;
         let other = shelf.lib.app("rp-app-g2", &shelf.uid, true).await;
         let songs = [format!("{}-0", shelf.uid), "s1".to_string()];
-        let review = review_songs_in(&guard, &ctx, app.clone(), &songs, true, true)
+        let navi = NavidromeFor(Ok(shelf.stub.client()));
+        let review = review_songs_in(&guard, &navi, &ctx, app.clone(), &songs, true, true)
             .await
             .unwrap();
         assert_eq!(review.files.len(), 2, "alice's song s1 is not theirs");
@@ -2329,7 +2463,7 @@ mod tests {
             async move { replace_one(guard, queue, fetcher, ctx, app, &file).await }
         };
         assert_eq!(replace(files[0].clone()).await, Replaced::Written);
-        assert_eq!(shelf.read("A/cover.jpg"), [0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3]);
+        assert_eq!(shelf.read("A/cover.jpg"), picture(8));
         sqlx::query("UPDATE oauth_grants SET allow_delete = 0 WHERE id = 'rp-app-g1'")
             .execute(&shelf.lib.db)
             .await

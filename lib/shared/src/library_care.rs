@@ -258,6 +258,9 @@ pub struct BackfillJobStatus {
     /// Reviewed files that changed after the review and were left alone.
     #[serde(default)]
     pub kept_changed: usize,
+    /// Reviewed files that are at least as good as what was found, so they were left alone.
+    #[serde(default)]
+    pub kept_better: usize,
     /// Every song with a miss or a failed lookup, sent once the run ends. A cover that several
     /// songs share is named once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -281,6 +284,9 @@ pub struct ReplacementReviewRequest {
     pub folder_id: Option<String>,
     pub artwork: bool,
     pub lyrics: bool,
+    /// How many files of the whole list to pass over, for the part after the last one read.
+    #[serde(default)]
+    pub offset: usize,
 }
 
 /// One existing file in a replacement review. A cover carries its album, lyrics their song.
@@ -294,6 +300,9 @@ pub struct ReplacementFile {
     pub artist: String,
     pub album: String,
     pub file_name: String,
+    /// What tells this file from others with the same title and artist, such as the disc's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
 }
 
 /// The files a listener is about to look at. The server keeps where they are and what they were.
@@ -306,6 +315,12 @@ pub struct ReplacementReview {
     pub files: Vec<ReplacementFile>,
     /// All existing files in scope, more than `files` only past [`MAX_REPLACEMENT_REVIEW`].
     pub total: usize,
+    /// How many of them come before `files`.
+    #[serde(default)]
+    pub offset: usize,
+    /// Files left out because their storage cannot replace a file safely.
+    #[serde(default)]
+    pub unsupported: usize,
 }
 
 /// The files picked from one review, the only way to replace anything. Works once.

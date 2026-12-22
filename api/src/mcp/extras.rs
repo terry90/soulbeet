@@ -71,7 +71,7 @@ pub(crate) const FETCH_ARTWORK_AND_LYRICS: ToolSpec = ToolSpec {
     title: "Fetch cover art and lyrics",
     description: |calls_a_minute| {
         let common = common_codes(calls_a_minute);
-        format!("Fetches missing album cover art (cover.jpg or cover.png from Cover Art Archive via MusicBrainz, fetched once per album directory) and/or synced or plain lyrics ({{stem}}.lrc from LRCLIB) for up to {SONGS_PER_CALL} songs (song_ids) or one whole album (album_id, up to {ALBUM_MAX_TRACKS} tracks), writing files atomically inside the user's owned library folders and triggering a Navidrome scan when files are written. Both artwork and lyrics default to true (at least one must be true). Pass dry_run: true to preview what would be fetched and written without writing any files. By default (overwrite: false), existing cover art and .lrc files are skipped (already_present) and the call is purely additive so it does not require the file-management switch. Existing files are replaced in two steps, both of which require 'Allow managing library files (delete, move, re-tag)' switched on for this app in Settings > Account > Connected apps: call with overwrite: true and dry_run: true to get will_replace (the exact existing files) and a review_id valid for {} minutes, show the user that list, and only after their explicit yes call again with that review_id alone. The review works once, for this user and this app, and replaces only the files it lists; a file that changed since, or that nothing was found for, is kept. overwrite: true with dry_run: false is always refused. Failure codes: {common}, {NAVIDROME_CODES}, permission_not_granted, unknown_handle, already_running, partial, and per song unknown_handle, invalid_input, delete_path_unresolved, delete_outside_library, delete_not_a_track, delete_changed_since_preview, delete_failed.", REVIEW_LIFETIME.as_secs() / 60)
+        format!("Fetches missing album cover art (cover.jpg or cover.png from Cover Art Archive via MusicBrainz, fetched once per album directory) and/or synced or plain lyrics ({{stem}}.lrc from LRCLIB) for up to {SONGS_PER_CALL} songs (song_ids) or one whole album (album_id, up to {ALBUM_MAX_TRACKS} tracks), writing files atomically inside the user's owned library folders and triggering a Navidrome scan when files are written. Both artwork and lyrics default to true (at least one must be true). Pass dry_run: true to preview what would be fetched and written without writing any files. By default (overwrite: false), existing cover art and .lrc files are skipped (already_present) and the call is purely additive so it does not require the file-management switch. Existing files are replaced in two steps, both of which require 'Allow managing library files (delete, move, re-tag)' switched on for this app in Settings > Account > Connected apps: call with overwrite: true and dry_run: true to get will_replace (the exact existing files; a cover beside songs of several albums is left out, and storage_unsupported counts files whose storage cannot replace a file safely) and a review_id valid for {} minutes, show the user that list, and only after their explicit yes call again with that review_id and no other argument than request_key. The review works once, for this user and this app, and replaces only the files it lists; a file that changed since, that nothing was found for, or that is better than what was found (more pixels, timed lyrics) is kept. overwrite: true with dry_run: false is always refused. Failure codes: {common}, {NAVIDROME_CODES}, permission_not_granted, unknown_handle, already_running, partial, and per song unknown_handle, invalid_input, delete_path_unresolved, delete_outside_library, delete_not_a_track, delete_changed_since_preview, delete_failed.", REVIEW_LIFETIME.as_secs() / 60)
     },
     input_schema: concat!(
         r#"{"type": "object", "additionalProperties": false, "properties": {"song_ids": {"type": "array", "minItems": 1, "maxItems": 25, "uniqueItems": true, "items": {"type": "string", "minLength": 1}}, "album_id": {"type": "string", "minLength": 1}, "artwork": {"type": "boolean"}, "lyrics": {"type": "boolean"}, "dry_run": {"type": "boolean"}, "overwrite": {"type": "boolean"}, "review_id": {"type": "string", "minLength": 1}, "#,
@@ -222,15 +222,18 @@ async fn fetch_artwork_and_lyrics(
     let read = || {
         let song_ids = args.opt_strings("song_ids", SONGS_PER_CALL)?;
         let album_id = args.opt_string("album_id")?;
-        let artwork = args.opt_bool("artwork")?.unwrap_or(true);
-        let lyrics = args.opt_bool("lyrics")?.unwrap_or(true);
-        let dry_run = args.opt_bool("dry_run")?.unwrap_or(false);
-        let overwrite = args.opt_bool("overwrite")?.unwrap_or(false);
+        let [artwork, lyrics, dry_run, overwrite] = [
+            args.opt_bool("artwork")?,
+            args.opt_bool("lyrics")?,
+            args.opt_bool("dry_run")?,
+            args.opt_bool("overwrite")?,
+        ];
         let review_id = args.opt_string("review_id")?;
         let key = request_key(&args)?;
         args.finish()?;
         if let Some(review_id) = review_id {
-            if song_ids.is_some() || album_id.is_some() || dry_run {
+            let flags = [artwork, lyrics, dry_run, overwrite];
+            if song_ids.is_some() || album_id.is_some() || flags != [None; 4] {
                 return Err(args.refuse(
                     "review_id",
                     "a review_id on its own: the review already names the files it replaces",
@@ -239,6 +242,7 @@ async fn fetch_artwork_and_lyrics(
             return Ok(ExtrasCall::Replace(review_id, key));
         }
         let selection = read_selection(&args, song_ids, album_id)?;
+        let (artwork, lyrics) = (artwork.unwrap_or(true), lyrics.unwrap_or(true));
         if !artwork && !lyrics {
             return Err(args.refuse("artwork", "at least one of artwork or lyrics set to true"));
         }
@@ -247,8 +251,8 @@ async fn fetch_artwork_and_lyrics(
                 selection,
                 artwork,
                 lyrics,
-                dry_run,
-                overwrite,
+                dry_run: dry_run.unwrap_or(false),
+                overwrite: overwrite.unwrap_or(false),
             },
             key,
         ))
@@ -291,6 +295,7 @@ async fn fetch_artwork_and_lyrics(
                     .collect();
                 match review_songs_in(
                     &guard,
+                    state.navidrome.as_ref(),
                     &caller.ctx,
                     origin_of(caller),
                     &ids,
@@ -371,6 +376,7 @@ fn review_fields(review: &ReplacementReview) -> Map<String, Value> {
             json!(review.expires_in_secs),
         ),
         ("will_replace".to_string(), json!(review.files)),
+        ("storage_unsupported".to_string(), json!(review.unsupported)),
         ("next".to_string(), json!(next)),
     ])
 }
@@ -461,10 +467,11 @@ fn replaced_entry(file: &ReplacementFile, outcome: Replaced) -> ItemResult {
         unreachable!("ReplacementFile serializes as a JSON object");
     };
     let failure = match outcome {
-        Replaced::Written | Replaced::NotFound => {
+        Replaced::Written | Replaced::NotFound | Replaced::NoBetter => {
             let status = match outcome {
                 Replaced::Written => "replaced",
-                _ => "not_found",
+                Replaced::NotFound => "not_found",
+                _ => "no_better_version",
             };
             facts.insert("status".to_string(), json!(status));
             return ItemResult::Done(facts);
@@ -551,8 +558,23 @@ mod tests {
         );
         let made_up = error_of(&app, &token, json!({"review_id": "made-up"})).await;
         assert_eq!(made_up["code"], "delete_changed_since_preview");
-        let mixed = json!({"review_id": "x", "song_ids": ["s1"]});
-        assert_eq!(error_of(&app, &token, mixed).await["code"], "invalid_input");
+        for (argument, value) in [
+            ("song_ids", json!(["s1"])),
+            ("album_id", json!("al1")),
+            ("artwork", json!(false)),
+            ("lyrics", json!(false)),
+            ("lyrics", json!(true)),
+            ("dry_run", json!(false)),
+            ("overwrite", json!(true)),
+        ] {
+            let mixed = json!({"review_id": "made-up", argument: value});
+            let error = error_of(&app, &token, mixed).await;
+            assert_eq!(
+                (&error["code"], &error["facts"]["field"]),
+                (&json!("invalid_input"), &json!("review_id")),
+                "{argument}"
+            );
+        }
 
         let lib = Library::new().await;
         let (app, token) = app_on_library(&lib, false).await;

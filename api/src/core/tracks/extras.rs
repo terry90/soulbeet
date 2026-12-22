@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,7 @@ use super::{
 };
 use crate::auth::UserCtx;
 use crate::core::database_failure;
+use crate::core::delete_guard::unlink::{remove_leftovers, NEW_FILE};
 use crate::core::delete_guard::{paths, rules, Guard};
 use crate::core::index::NavidromeOf;
 use crate::core::library::{album_not_found, SongFacts};
@@ -33,6 +34,8 @@ use crate::models::discovery_playlist::DiscoveryTrackRow;
 const USER_AGENT: &str = "Soulbeet/0.10.0";
 /// HTTP timeout per upstream metadata/art/lyrics request.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
+/// As [`FETCH_TIMEOUT`] for a cover in full size.
+const FULL_ART_TIMEOUT: Duration = Duration::from_secs(60);
 /// Hard cap on downloaded cover art image size (10 MiB).
 const MAX_ART_BYTES: usize = 10 * 1024 * 1024;
 /// Hard cap on LRCLIB JSON response body size (512 KiB).
@@ -124,6 +127,18 @@ pub(crate) trait ExtrasFetcher: Send + Sync {
         artist: &str,
         album: &str,
     ) -> Result<Option<FetchedArt>, String>;
+
+    /// As [`Self::fetch_cover_art`], in the largest size there is.
+    async fn fetch_full_cover(
+        &self,
+        release_mbid: Option<&str>,
+        recording_mbid: Option<&str>,
+        artist: &str,
+        album: &str,
+    ) -> Result<Option<FetchedArt>, String> {
+        self.fetch_cover_art(release_mbid, recording_mbid, artist, album)
+            .await
+    }
 
     async fn fetch_lyrics(
         &self,
@@ -275,59 +290,111 @@ impl LiveExtrasFetcher {
         ))
     }
 
-    async fn fetch_caa(&self, release_mbid: &str) -> Result<Option<FetchedArt>, String> {
+    /// The front cover of a release: a small one for a gap, else the largest that can be had.
+    async fn fetch_caa(
+        &self,
+        release_mbid: &str,
+        full_size: bool,
+    ) -> Result<Option<FetchedArt>, String> {
         let mbid = release_mbid.trim();
         if mbid.is_empty() || mbid.contains(['/', '\\', '?', '#']) {
             return Ok(None);
         }
-        for suffix in ["front-500", "front"] {
-            let url = format!("{}/release/{mbid}/{suffix}", self.caa_base);
-            let mut resp = self
-                .caa_client
-                .get(&url)
-                .send()
-                .await
-                .map_err(|e| format!("Cover Art Archive request failed: {e}"))?;
-            let status = resp.status();
-            if status == reqwest::StatusCode::NOT_FOUND {
-                continue;
+        if !full_size {
+            return match self.fetch_front(mbid, "front-500", FETCH_TIMEOUT).await? {
+                None => self.fetch_front(mbid, "front", FETCH_TIMEOUT).await,
+                found => Ok(found),
+            };
+        }
+        let mut found = self.fetch_front(mbid, "front", FULL_ART_TIMEOUT).await;
+        for smaller in ["front-1200", "front-500"] {
+            if found.is_err() {
+                found = self.fetch_front(mbid, smaller, FETCH_TIMEOUT).await;
             }
-            if !status.is_success() {
+        }
+        found
+    }
+
+    async fn fetch_front(
+        &self,
+        mbid: &str,
+        suffix: &str,
+        timeout: Duration,
+    ) -> Result<Option<FetchedArt>, String> {
+        let url = format!("{}/release/{mbid}/{suffix}", self.caa_base);
+        let mut resp = self
+            .caa_client
+            .get(&url)
+            .timeout(timeout)
+            .send()
+            .await
+            .map_err(|e| format!("Cover Art Archive request failed: {e}"))?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            return Err(format!(
+                "Cover Art Archive returned HTTP {}",
+                status.as_u16()
+            ));
+        }
+        if let Some(len) = resp.content_length() {
+            if len as usize > MAX_ART_BYTES {
                 return Err(format!(
-                    "Cover Art Archive returned HTTP {}",
-                    status.as_u16()
+                    "Cover art exceeds {} byte size limit ({len} bytes)",
+                    MAX_ART_BYTES
                 ));
             }
-            if let Some(len) = resp.content_length() {
-                if len as usize > MAX_ART_BYTES {
-                    return Err(format!(
-                        "Cover art exceeds {} byte size limit ({len} bytes)",
-                        MAX_ART_BYTES
-                    ));
-                }
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("Failed reading cover art body: {e}"))?
+        {
+            if bytes.len().saturating_add(chunk.len()) > MAX_ART_BYTES {
+                return Err(format!(
+                    "Cover art exceeds {} byte size limit",
+                    MAX_ART_BYTES
+                ));
             }
-            let mut bytes = Vec::new();
-            while let Some(chunk) = resp
-                .chunk()
-                .await
-                .map_err(|e| format!("Failed reading cover art body: {e}"))?
-            {
-                if bytes.len().saturating_add(chunk.len()) > MAX_ART_BYTES {
-                    return Err(format!(
-                        "Cover art exceeds {} byte size limit",
-                        MAX_ART_BYTES
-                    ));
-                }
-                bytes.extend_from_slice(&chunk);
+            bytes.extend_from_slice(&chunk);
+        }
+        let Some(ext) = detect_image_ext(&bytes) else {
+            return Err(
+                "Cover Art Archive returned an unsupported image format (expected JPEG or PNG)"
+                    .into(),
+            );
+        };
+        Ok(Some(FetchedArt {
+            bytes,
+            ext,
+            source: format!("coverartarchive:{mbid}"),
+        }))
+    }
+
+    async fn find_cover(
+        &self,
+        release_mbid: Option<&str>,
+        recording_mbid: Option<&str>,
+        (artist, album): (&str, &str),
+        full_size: bool,
+    ) -> Result<Option<FetchedArt>, String> {
+        if let Some(rid) = release_mbid.map(str::trim).filter(|s| !s.is_empty()) {
+            return self.fetch_caa(rid, full_size).await;
+        }
+        if let Some(rec) = recording_mbid.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(rid) = self.release_mbid_for_recording(rec).await? {
+                return self.fetch_caa(&rid, full_size).await;
             }
-            let Some(ext) = detect_image_ext(&bytes) else {
-                return Err("Cover Art Archive returned an unsupported image format (expected JPEG or PNG)".into());
-            };
-            return Ok(Some(FetchedArt {
-                bytes,
-                ext,
-                source: format!("coverartarchive:{mbid}"),
-            }));
+            return Ok(None);
+        }
+        let candidates = self.search_release_mbids(artist, album).await?;
+        for rid in candidates {
+            if let Some(art) = self.fetch_caa(&rid, full_size).await? {
+                return Ok(Some(art));
+            }
         }
         Ok(None)
     }
@@ -413,22 +480,19 @@ impl ExtrasFetcher for LiveExtrasFetcher {
         artist: &str,
         album: &str,
     ) -> Result<Option<FetchedArt>, String> {
-        if let Some(rid) = release_mbid.map(str::trim).filter(|s| !s.is_empty()) {
-            return self.fetch_caa(rid).await;
-        }
-        if let Some(rec) = recording_mbid.map(str::trim).filter(|s| !s.is_empty()) {
-            if let Some(rid) = self.release_mbid_for_recording(rec).await? {
-                return self.fetch_caa(&rid).await;
-            }
-            return Ok(None);
-        }
-        let candidates = self.search_release_mbids(artist, album).await?;
-        for rid in candidates {
-            if let Some(art) = self.fetch_caa(&rid).await? {
-                return Ok(Some(art));
-            }
-        }
-        Ok(None)
+        self.find_cover(release_mbid, recording_mbid, (artist, album), false)
+            .await
+    }
+
+    async fn fetch_full_cover(
+        &self,
+        release_mbid: Option<&str>,
+        recording_mbid: Option<&str>,
+        artist: &str,
+        album: &str,
+    ) -> Result<Option<FetchedArt>, String> {
+        self.find_cover(release_mbid, recording_mbid, (artist, album), true)
+            .await
     }
 
     async fn fetch_lyrics(
@@ -926,6 +990,7 @@ pub(super) async fn look_up_cover(
     folder_root: &Path,
     file: &Path,
     song: &NativeSong,
+    full_size: bool,
 ) -> Result<Option<FetchedArt>, String> {
     let named = |id: Option<&str>| id.filter(|s| !s.trim().is_empty()).map(ToString::to_string);
     let beets = queue.inspect_file(folder_root, file).await.ok().flatten();
@@ -937,14 +1002,12 @@ pub(super) async fn look_up_cover(
     } else {
         &song.album_artist
     };
-    fetcher
-        .fetch_cover_art(
-            release_mbid.as_deref(),
-            recording_mbid.as_deref(),
-            artist,
-            &song.album,
-        )
-        .await
+    let (release, recording) = (release_mbid.as_deref(), recording_mbid.as_deref());
+    match full_size {
+        true => fetcher.fetch_full_cover(release, recording, artist, &song.album),
+        false => fetcher.fetch_cover_art(release, recording, artist, &song.album),
+    }
+    .await
 }
 
 /// Looks online for the lyrics of `song`.
@@ -1205,9 +1268,15 @@ pub(crate) async fn fetch_artwork_and_lyrics_with_options(
 
     for track in checked {
         let sidecar_path = track.file.clone();
-        let sidecars = tokio::task::spawn_blocking(move || find_sidecars(&sidecar_path))
-            .await
-            .unwrap_or_default();
+        let written_to = (!req.dry_run).then(|| (track.folder_root.clone(), track.dir.clone()));
+        let sidecars = tokio::task::spawn_blocking(move || {
+            if let Some((folder, dir)) = written_to {
+                remove_leftovers(&folder, &dir, SystemTime::now());
+            }
+            find_sidecars(&sidecar_path)
+        })
+        .await
+        .unwrap_or_default();
 
         let cached_art = shared_art_by_dir
             .as_deref()
@@ -1250,6 +1319,7 @@ pub(crate) async fn fetch_artwork_and_lyrics_with_options(
                         &track.folder_root,
                         &track.file,
                         &track.song,
+                        false,
                     )
                     .await
                     {
@@ -1493,18 +1563,37 @@ pub(crate) async fn fetch_artwork_and_lyrics_with_options(
     })
 }
 
+/// How finely lyrics are timed: 0 not at all, 1 by line, 2 by word.
+pub(super) fn timing(text: &str) -> u8 {
+    let by_word = (text.split('<').skip(1))
+        .filter_map(|rest| rest.split_once('>'))
+        .any(|(tag, _)| parse_lrc_timestamp_ms(tag).is_some());
+    match parse_lrc(text, true, None, None).synced {
+        false => 0,
+        true => 1 + u8::from(by_word),
+    }
+}
+
 /// Writes `bytes` to `target` only while nothing has that name, else ErrorKind::AlreadyExists.
 /// The content is written to a hidden `.tmp` sibling and linked into place, so Navidrome's watcher
 /// never sees half a file. Storage without hard links gets a plain exclusive create.
 pub(crate) fn write_new_file(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_new_file_with(target, bytes, |from, to| std::fs::hard_link(from, to))
+}
+
+fn write_new_file_with(
+    target: &Path,
+    bytes: &[u8],
+    link: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let Some(parent) = target.parent() else {
         return Err(std::io::Error::new(
             ErrorKind::InvalidInput,
             "Target path has no parent directory",
         ));
     };
-    let tmp = parent.join(format!(".soulbeet-extras-{}.tmp", uuid::Uuid::new_v4()));
-    let linked = create_exclusive(&tmp, bytes).and_then(|()| std::fs::hard_link(&tmp, target));
+    let tmp = parent.join(format!("{NEW_FILE}{}.tmp", uuid::Uuid::new_v4()));
+    let linked = create_exclusive(&tmp, bytes).and_then(|()| link(&tmp, target));
     let _ = std::fs::remove_file(&tmp);
     match linked {
         Err(e) if e.kind() != ErrorKind::AlreadyExists => create_exclusive(target, bytes),
@@ -1803,6 +1892,73 @@ mod tests {
         .unwrap_err();
 
         assert_eq!(err.code, FailureCode::InvalidInput);
+    }
+
+    #[test]
+    fn a_new_file_needs_no_hard_links_and_never_takes_a_taken_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("cover.jpg");
+        let no_links = |_: &Path, _: &Path| Err(ErrorKind::Unsupported.into());
+        write_new_file_with(&target, b"found", no_links).unwrap();
+        for refused in [
+            write_new_file_with(&target, b"again", no_links),
+            write_new_file(&target, b"again"),
+        ] {
+            assert_eq!(refused.unwrap_err().kind(), ErrorKind::AlreadyExists);
+        }
+        assert_eq!(std::fs::read(&target).unwrap(), b"found");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn lyrics_are_timed_by_line_by_word_or_not_at_all() {
+        for (text, timed) in [
+            ("Hello world", 0),
+            ("[ar: Someone]\nHello <3 world", 0),
+            ("[00:01.00] Hello world", 1),
+            ("[00:01.00] <00:01.00> Hello <00:01.50> world", 2),
+        ] {
+            assert_eq!(timing(text), timed, "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_gap_gets_a_small_cover_and_a_replacement_the_largest_there_is() {
+        use axum::extract::Path as At;
+        use axum::http::StatusCode;
+
+        let cover = |last: u8| Ok::<_, StatusCode>(vec![0xFF, 0xD8, 0xFF, last]);
+        let app = axum::Router::new().route(
+            "/release/{release}/{size}",
+            axum::routing::get(
+                move |At((release, size)): At<(String, String)>| async move {
+                    match (release.as_str(), size.as_str()) {
+                        ("huge", "front") => Ok(vec![0xFF; MAX_ART_BYTES + 1]),
+                        ("busy", "front" | "front-1200") => Err(StatusCode::SERVICE_UNAVAILABLE),
+                        ("full", "front") => cover(1),
+                        ("full" | "huge", "front-1200") => cover(2),
+                        ("full" | "huge" | "busy", "front-500") => cover(3),
+                        _ => Err(StatusCode::NOT_FOUND),
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let fetcher = LiveExtrasFetcher::with_bases(base.clone(), base.clone(), base);
+        for (release, gap, replacement) in [
+            ("full", Some(3), Some(1)),
+            ("huge", Some(3), Some(2)),
+            ("busy", Some(3), Some(3)),
+            ("none", None, None),
+        ] {
+            let id = Some(release);
+            let small = fetcher.fetch_cover_art(id, None, "", "").await.unwrap();
+            let large = fetcher.fetch_full_cover(id, None, "", "").await.unwrap();
+            let last = |art: Option<FetchedArt>| art.map(|art| art.bytes[3]);
+            assert_eq!((last(small), last(large)), (gap, replacement), "{release}");
+        }
     }
 
     #[test]

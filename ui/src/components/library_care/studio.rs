@@ -435,6 +435,7 @@ pub fn LibraryCarePage(
                     folder_id: folder.peek().clone(),
                     artwork: covers,
                     lyrics,
+                    offset: 0,
                 }));
             }
         }

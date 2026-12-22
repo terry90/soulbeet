@@ -40,6 +40,7 @@ pub(super) fn run(job_id: &str, state: BackfillJobState) -> BackfillJobStatus {
         lyrics_not_found: 0,
         waiting: 0,
         kept_changed: 0,
+        kept_better: 0,
         missed: Vec::new(),
     }
 }
@@ -452,6 +453,7 @@ fn file(id: &str, asset: CareAsset) -> ReplacementFile {
         artist: "Hollow Pines".into(),
         album: "Night Garden".into(),
         file_name: "cover.jpg".into(),
+        place: None,
     }
 }
 
@@ -460,6 +462,8 @@ fn review(id: &str, files: Vec<ReplacementFile>) -> ReplacementReview {
         review_id: (!files.is_empty()).then(|| id.into()),
         expires_in_secs: 600,
         total: files.len(),
+        offset: 0,
+        unsupported: 0,
         files,
     }
 }
