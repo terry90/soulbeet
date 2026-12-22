@@ -628,6 +628,9 @@
   .mt-\[16px\] {
     margin-top: 16px;
   }
+  .mt-\[20px\] {
+    margin-top: 20px;
+  }
   .mt-auto {
     margin-top: auto;
   }
@@ -1458,6 +1461,9 @@
   }
   .max-w-\[240px\] {
     max-width: 240px;
+  }
+  .max-w-\[384px\] {
+    max-width: 384px;
   }
   .max-w-\[400px\] {
     max-width: 400px;
@@ -3081,6 +3087,9 @@
   .px-\[20px\] {
     padding-inline: 20px;
   }
+  .px-\[24px\] {
+    padding-inline: 24px;
+  }
   .px-\[var\(--side\)\] {
     padding-inline: var(--side);
   }
@@ -3155,6 +3164,9 @@
   }
   .py-\[20px\] {
     padding-block: 20px;
+  }
+  .py-\[48px\] {
+    padding-block: 48px;
   }
   .pt-0\.5 {
     padding-top: calc(var(--spacing) * 0.5);
@@ -4987,6 +4999,9 @@
   }
   .aria-disabled\:opacity-45[aria-disabled="true"] {
     opacity: 45%;
+  }
+  .aria-disabled\:opacity-50[aria-disabled="true"] {
+    opacity: 50%;
   }
   .aria-expanded\:bg-beet-surface[aria-expanded="true"] {
     background-color: var(--color-beet-surface);
