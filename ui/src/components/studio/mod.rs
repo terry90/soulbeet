@@ -2,6 +2,7 @@
 //!
 //! Designed to be shared identically between `web` (`dioxus-web`) and `desktop` (`dioxus-desktop`).
 
+pub mod collection_actions;
 pub mod command_palette;
 pub mod cover_image;
 pub mod i18n;
@@ -15,6 +16,7 @@ pub mod shell;
 pub mod shortcuts_modal;
 pub mod undo_queue;
 
+pub use collection_actions::{CollectionActions, CollectionCircle};
 pub use command_palette::{
     filter_palette_commands, should_ignore_shortcut_target, CommandPalette, PaletteCategory,
     PaletteCommand,
@@ -32,7 +34,10 @@ pub use lyrics::{
     find_active_lyric_line, normalize_track_lyrics, parse_lrc_lines, LyricsPanel,
     NormalizedLyricLine,
 };
-pub use menu::{focus_studio_menu_item, restore_focus_to_trigger, MenuTriggerRef, StudioMenu};
+pub use menu::{
+    restore_focus_to_trigger, use_close_menu, MenuTone, MenuTriggerRef, StudioMenu,
+    StudioMenuButton, StudioMenuDivider, StudioMenuItem,
+};
 pub use player_bar::{ConnectHubStatus, StudioPlayerBar};
 pub use right_drawer::{use_is_overlay_viewport, DrawerTab, StudioRightDrawer};
 pub use share_modal::{ShareButton, ShareModal, ShareModalTarget};

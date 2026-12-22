@@ -144,9 +144,29 @@ From Studio Search, clicking play on a track you do not yet own runs the 1-tap A
 3. Live stage events (`Acquiring -> Importing -> Indexing -> Ready`) stream over the user WebSocket, and playback starts automatically once Navidrome indexes the file.
 4. New accounts automatically look for better copies of eligible downloads. In **Settings > My Library > Download quality**, you can limit replacements to favorites and kept songs or turn them off. Music imported with **Leave files untouched** is excluded. See [automatic quality upgrades](discovery.md#automatic-quality-upgrades).
 
+### Albums, playlists and mixes
+
+Every album, playlist and mix has **Play**, **Shuffle** and three dots for everything else. Desktop and Android add a round button that keeps the music on that device:
+
+| Button | What it means | What it does |
+|---|---|---|
+| Arrow | Nothing is kept here. | Keeps every song offline. |
+| Clock | Another download comes first. | Stops the download. |
+| Ring | Songs are downloading. The ring shows how many are done. | Stops the download. |
+| Warning sign | Some songs could not be downloaded. | Downloads the rest. |
+| Green cloud with a check | Every song is kept. | Removes the offline copy. Your library keeps the music. |
+
+- **Album:** add it to the queue or a playlist, share it, look at its other **Editions** or delete it. In a wide browser window, **Editions** has a button of its own. Sharing, editions and deletion need the server.
+- **Playlist:** edit, duplicate or delete it. Smart playlists can only be duplicated.
+- **Mix:** refresh it or save it as a playlist.
+
+When the window is too short for the menu, it opens as a sheet.
+
 ### Multi-Listener Deletion Guard
 
 On shared Navidrome servers, deleting or dropping a library track runs the Multi-Listener Deletion Guard before touching disk. Any track starred, rated above 1 star, or kept in a playlist by another household listener is protected. When a track is protected or cannot be verified safely, the UI opens a guard preview modal explaining which listeners or checks blocked deletion.
+
+**Delete Album** opens this check first. You cannot confirm anything until the server has answered. If the check fails, nothing is deleted.
 
 When you choose **Hide from my mixes**, the music stays in the library for everyone. Soulbeet removes the song from your favorites and sets your rating to one star. If you hide an album, this applies to every song on it.
 

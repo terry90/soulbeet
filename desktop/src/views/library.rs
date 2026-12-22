@@ -14,10 +14,11 @@ use soulbeet_i18n::{format as i18n_format, use_i18n, Translator};
 use ui::{
     classify_local_playlist_category, format_duration, normalize_mix_slug,
     resolve_playlist_mix_sleeve_slug, use_player, ArtFallbackKind, ConfirmModal, CoverImage,
-    IconChevronDown, IconChevronLeft, IconChevronUp, IconCloudCheck, IconDownload, IconListPlus,
-    IconPlay, IconPlus, IconRefreshCw, IconSearch, IconShuffle, IconSlidersHorizontal, IconTrash2,
-    IconX, Modal, PlayerTrack, PlaylistArtwork, PlaylistCategory, SelectOption, StudioSelect,
-    TrackRow, TrackRowState,
+    CollectionActions, IconChevronDown, IconChevronLeft, IconChevronUp, IconCloudCheck, IconCopy,
+    IconDownload, IconListPlus, IconPencil, IconPlay, IconPlus, IconRefreshCw, IconSearch,
+    IconShuffle, IconTrash2, IconX, MenuTone, Modal, PlayerTrack, PlaylistArtwork,
+    PlaylistCategory, SelectOption, StudioMenuDivider, StudioMenuItem, StudioSelect, TrackRow,
+    TrackRowState,
 };
 
 fn desktop_playlist_cover_url(pl: &LocalPlaylist) -> Option<String> {
@@ -43,6 +44,7 @@ use crate::desktop_state::{
     use_desktop_studio, DesktopLibraryTab, DesktopPlaylist, StarredPlay,
 };
 use crate::local_album::{play_local_album, LocalAlbumCard, LocalAlbumDetail};
+use crate::offline_button::OfflineButton;
 
 const TRACKS_PAGE_SIZE: u32 = 100;
 const TRACKS_PLAY_ALL_CAP: usize = 5000;
@@ -94,7 +96,10 @@ fn track_sort_options(t: Translator) -> Vec<SelectOption> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PlaylistFormMode {
-    Create,
+    Create {
+        initial_name: String,
+        song_ids: Vec<String>,
+    },
     Edit {
         playlist_id: String,
         initial_name: String,
@@ -441,7 +446,12 @@ pub fn LibraryView() -> Element {
                             t.library_desktop_create_pl_tip()
                         },
                         class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold hover:brightness-105 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter]",
-                        onclick: move |_| playlist_form.set(Some(PlaylistFormMode::Create)),
+                        onclick: move |_| {
+                            playlist_form.set(Some(PlaylistFormMode::Create {
+                                initial_name: String::new(),
+                                song_ids: Vec::new(),
+                            }));
+                        },
                         IconPlus { size: 13 }
                         span { "{t.playlists_new_title()}" }
                     }
@@ -760,6 +770,16 @@ pub fn LibraryView() -> Element {
                                     let edit_comment = pl_comment.clone();
                                     let del_id = pl_id.clone();
                                     let del_name = pl_name.clone();
+                                    let copy_name = pl_name.clone();
+                                    let copy_comment = visible_comment.clone();
+                                    let saved = pl_tracks.iter().filter(|t| t.is_offline_cached).count();
+                                    let playable = if offline_only { saved } else { pl_tracks.len() };
+                                    let song_ids: Vec<String> = pl_tracks
+                                        .iter()
+                                        .map(|t| t.id.clone())
+                                        .filter(|id| !id.trim().is_empty())
+                                        .collect();
+                                    let refresh_slug = matched_mix.map(|mix| mix.slug.clone());
                                     let total_secs: u32 = pl_tracks
                                         .iter()
                                         .filter_map(|t| t.duration_secs)
@@ -781,85 +801,79 @@ pub fn LibraryView() -> Element {
 
                                     rsx! {
                                         // Playlist Header Card
-                                        div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4 space-y-3",
-                                            div { class: "flex flex-wrap items-start justify-between gap-3",
-                                                div { class: "flex items-center gap-3.5 min-w-0 flex-1",
-                                                    div { class: "w-20 h-20 sm:w-24 sm:h-24 rounded-[10px] overflow-hidden border border-beet-border-subtle shrink-0 flex items-center justify-center",
-                                                        PlaylistArtwork {
-                                                            mix_slug,
-                                                            cover_art_url: pl_cover_url,
-                                                            alt: pl_name.clone(),
-                                                            svg_id_prefix: format!("desk-pl-hdr-{pl_id}"),
-                                                            icon_size: 32,
-                                                            is_active: true,
+                                        div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-[24px]",
+                                            div { class: "flex items-center gap-5",
+                                                div { class: "w-20 h-20 sm:w-24 sm:h-24 rounded-[10px] overflow-hidden border border-beet-border-subtle shrink-0 flex items-center justify-center",
+                                                    PlaylistArtwork {
+                                                        mix_slug,
+                                                        cover_art_url: pl_cover_url,
+                                                        alt: pl_name.clone(),
+                                                        svg_id_prefix: format!("desk-pl-hdr-{pl_id}"),
+                                                        icon_size: 32,
+                                                        is_active: true,
+                                                    }
+                                                }
+                                                div { class: "flex-1 min-w-0 space-y-1",
+                                                    div { class: "flex items-center gap-2 flex-wrap",
+                                                        h3 { class: "text-[18px] font-bold text-beet-text-primary truncate",
+                                                            "{pl_name}"
+                                                        }
+                                                        if let Some(tag) = category.badge_label_localized(t) {
+                                                            span { class: "px-1.5 py-0.5 rounded bg-beet-surface-high border border-beet-border-subtle tabular-nums-mono text-[10px] font-semibold tracking-wider text-beet-text-tertiary",
+                                                                "{tag}"
+                                                            }
                                                         }
                                                     }
-                                                    div { class: "min-w-0 space-y-1",
-                                                        div { class: "flex items-center gap-2 flex-wrap",
-                                                            h3 { class: "text-[18px] font-bold text-beet-text-primary truncate",
-                                                                "{pl_name}"
-                                                            }
-                                                            if let Some(tag) = category.badge_label_localized(t) {
-                                                                span { class: "px-1.5 py-0.5 rounded bg-beet-surface-high border border-beet-border-subtle tabular-nums-mono text-[10px] font-semibold tracking-wider text-beet-text-tertiary",
-                                                                    "{tag}"
-                                                                }
-                                                            }
-                                                        }
-                                                        {
-                                                            let track_count_label = t.library_track_count_upper(pl_tracks.len() as u64);
-                                                            if pl_tracks.is_empty() {
-                                                                if let Some(prep_mix) = matched_preparing_mix {
-                                                                    let prep_text = if prep_mix.is_actively_preparing() {
-                                                                        ui::studio::i18n::format_mix_prep_status_localized(prep_mix, t)
-                                                                            .unwrap_or_else(|| t.library_desktop_prep_upper().to_string())
-                                                                    } else if prep_mix.is_queued() {
-                                                                        t.library_desktop_queued_prep_upper().to_string()
-                                                                    } else {
-                                                                        t.library_desktop_awaiting_fill_upper().to_string()
-                                                                    };
-                                                                    let prep_cls = if prep_mix.is_actively_preparing() || prep_mix.is_queued() {
-                                                                        "text-beet-accent-text"
-                                                                    } else {
-                                                                        "text-beet-text-secondary"
-                                                                    };
-                                                                    rsx! {
-                                                                        p { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider {prep_cls}",
-                                                                            "{prep_text}"
-                                                                        }
-                                                                    }
+                                                    {
+                                                        let track_count_label = t.library_track_count_upper(pl_tracks.len() as u64);
+                                                        if pl_tracks.is_empty() {
+                                                            if let Some(prep_mix) = matched_preparing_mix {
+                                                                let prep_text = if prep_mix.is_actively_preparing() {
+                                                                    ui::studio::i18n::format_mix_prep_status_localized(prep_mix, t)
+                                                                        .unwrap_or_else(|| t.library_desktop_prep_upper().to_string())
+                                                                } else if prep_mix.is_queued() {
+                                                                    t.library_desktop_queued_prep_upper().to_string()
                                                                 } else {
-                                                                    rsx! {
-                                                                        p { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                                                                            "{track_count_label}"
-                                                                        }
+                                                                    t.library_desktop_awaiting_fill_upper().to_string()
+                                                                };
+                                                                let prep_cls = if prep_mix.is_actively_preparing() || prep_mix.is_queued() {
+                                                                    "text-beet-accent-text"
+                                                                } else {
+                                                                    "text-beet-text-secondary"
+                                                                };
+                                                                rsx! {
+                                                                    p { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider {prep_cls}",
+                                                                        "{prep_text}"
                                                                     }
                                                                 }
                                                             } else {
                                                                 rsx! {
                                                                     p { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                                                                        if total_secs > 0 {
-                                                                            "{track_count_label} · {format_duration(total_secs)}"
-                                                                        } else {
-                                                                            "{track_count_label}"
-                                                                        }
+                                                                        "{track_count_label}"
+                                                                    }
+                                                                }
+                                                            }
+                                                        } else {
+                                                            rsx! {
+                                                                p { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
+                                                                    if total_secs > 0 {
+                                                                        "{track_count_label} · {format_duration(total_secs)}"
+                                                                    } else {
+                                                                        "{track_count_label}"
                                                                     }
                                                                 }
                                                             }
                                                         }
-                                                        if let Some(ref desc) = visible_comment {
-                                                            p { class: "text-[12px] text-beet-text-secondary",
-                                                                "{desc}"
-                                                            }
+                                                    }
+                                                    if let Some(ref desc) = visible_comment {
+                                                        p { class: "text-[12px] text-beet-text-secondary",
+                                                            "{desc}"
                                                         }
                                                     }
-                                                }
-
-                                                div { class: "flex flex-wrap items-center gap-2 shrink-0",
-                                                    if !pl_tracks.is_empty() {
-                                                        button {
-                                                            r#type: "button",
-                                                            class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold hover:brightness-105 cursor-pointer",
-                                                            onclick: move |_| {
+                                                    div { class: "pt-[12px]",
+                                                        CollectionActions {
+                                                            disabled: playable == 0,
+                                                            on_play: move |()| {
                                                                 studio.play_collection_from_source(
                                                                     player,
                                                                     play_all.clone(),
@@ -869,13 +883,7 @@ pub fn LibraryView() -> Element {
                                                                     Some(src_pid_play.clone()),
                                                                 );
                                                             },
-                                                            IconPlay { size: 12, filled: true }
-                                                            span { "{t.player_play()}" }
-                                                        }
-                                                        button {
-                                                            r#type: "button",
-                                                            class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 text-[12px] font-medium cursor-pointer",
-                                                            onclick: move |_| {
+                                                            on_shuffle: move |()| {
                                                                 studio.shuffle_collection_from_source(
                                                                     player,
                                                                     shuffle_all.clone(),
@@ -884,34 +892,83 @@ pub fn LibraryView() -> Element {
                                                                     Some(src_pid_shuffle.clone()),
                                                                 );
                                                             },
-                                                            IconShuffle { size: 12 }
-                                                            span { "{t.player_shuffle()}" }
-                                                        }
-                                                    }
-                                                    if is_editable {
-                                                        button {
-                                                            r#type: "button",
-                                                            disabled: !can_edit_playlists,
-                                                            class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none text-[12px] font-medium cursor-pointer",
-                                                            onclick: move |_| {
-                                                                playlist_form.set(Some(PlaylistFormMode::Edit {
-                                                                    playlist_id: edit_id.clone(),
-                                                                    initial_name: edit_name.clone(),
-                                                                    initial_comment: edit_comment.clone(),
-                                                                }));
+                                                            extra: rsx! {
+                                                                OfflineButton {
+                                                                    target: PinTarget::Playlist(pl_id.clone()),
+                                                                    name: pl_name.clone(),
+                                                                    kept: pl_item.is_pinned,
+                                                                    saved,
+                                                                    total: pl_tracks.len(),
+                                                                }
                                                             },
-                                                            IconSlidersHorizontal { size: 12 }
-                                                            span { "{t.library_desktop_edit()}" }
-                                                        }
-                                                        button {
-                                                            r#type: "button",
-                                                            disabled: !can_edit_playlists,
-                                                            class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none text-[12px] font-medium cursor-pointer transition-colors",
-                                                            onclick: move |_| {
-                                                                delete_confirm.set(Some((del_id.clone(), del_name.clone())));
+                                                            menu_label: if category.is_soulbeet_mix() {
+                                                                t.mix_detail_actions_menu_aria().to_string()
+                                                            } else {
+                                                                t.library_playlist_actions().to_string()
                                                             },
-                                                            IconTrash2 { size: 12 }
-                                                            span { "{t.library_desktop_delete()}" }
+                                                            busy: refresh_slug.is_some() && *studio.collections.refreshing_mix.read() == refresh_slug,
+                                                            title: pl_name.clone(),
+                                                            if category.is_soulbeet_mix() {
+                                                                if let Some(slug) = refresh_slug.clone() {
+                                                                    StudioMenuItem {
+                                                                        icon: rsx! { IconRefreshCw { size: 16 } },
+                                                                        label: t.mix_detail_refresh_mix(),
+                                                                        disabled: !has_server || offline_only,
+                                                                        on_pick: move |()| studio.refresh_mix(slug.clone()),
+                                                                    }
+                                                                }
+                                                                StudioMenuItem {
+                                                                    icon: rsx! { IconListPlus { size: 16 } },
+                                                                    label: t.mix_detail_save_as_playlist(),
+                                                                    disabled: !can_edit_playlists || song_ids.is_empty(),
+                                                                    on_pick: move |()| {
+                                                                        playlist_form.set(Some(PlaylistFormMode::Create {
+                                                                            initial_name: copy_name.clone(),
+                                                                            song_ids: song_ids.clone(),
+                                                                        }));
+                                                                    },
+                                                                }
+                                                            } else {
+                                                                if is_editable {
+                                                                    StudioMenuItem {
+                                                                        icon: rsx! { IconPencil { size: 16 } },
+                                                                        label: t.library_rename_edit(),
+                                                                        disabled: !can_edit_playlists,
+                                                                        on_pick: move |()| {
+                                                                            playlist_form.set(Some(PlaylistFormMode::Edit {
+                                                                                playlist_id: edit_id.clone(),
+                                                                                initial_name: edit_name.clone(),
+                                                                                initial_comment: edit_comment.clone(),
+                                                                            }));
+                                                                        },
+                                                                    }
+                                                                }
+                                                                StudioMenuItem {
+                                                                    icon: rsx! { IconCopy { size: 16 } },
+                                                                    label: t.library_duplicate(),
+                                                                    disabled: !can_edit_playlists,
+                                                                    on_pick: move |()| {
+                                                                        studio.create_playlist(
+                                                                            t.library_copy_suffix(&copy_name),
+                                                                            copy_comment.clone(),
+                                                                            Some(false),
+                                                                            Some(song_ids.clone()),
+                                                                            true,
+                                                                            None,
+                                                                        );
+                                                                    },
+                                                                }
+                                                                if is_editable {
+                                                                    StudioMenuDivider {}
+                                                                    StudioMenuItem {
+                                                                        icon: rsx! { IconTrash2 { size: 16 } },
+                                                                        label: t.library_delete_playlist(),
+                                                                        tone: MenuTone::Danger,
+                                                                        disabled: !can_edit_playlists,
+                                                                        on_pick: move |()| delete_confirm.set(Some((del_id.clone(), del_name.clone()))),
+                                                                    }
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -1161,6 +1218,7 @@ pub fn LibraryView() -> Element {
                                 on_open_artist: move |(artist_id, _): (String, String)| {
                                     studio.open_artist_detail(artist_id);
                                 },
+                                on_gone: move |()| studio.selected_album_id.set(None),
                             }
                         }
                     } else {
@@ -2000,12 +2058,12 @@ pub fn LibraryView() -> Element {
                         };
                         let close_editor = EventHandler::new(move |_| playlist_form.set(None));
                         match mode_out {
-                            PlaylistFormMode::Create => {
+                            PlaylistFormMode::Create { song_ids, .. } => {
                                 studio.create_playlist(
                                     name,
                                     comment_opt,
                                     public,
-                                    None,
+                                    (!song_ids.is_empty()).then_some(song_ids),
                                     true,
                                     Some(close_editor),
                                 );
@@ -2054,10 +2112,10 @@ fn PlaylistEditorModal(
 ) -> Element {
     let t = use_i18n();
     let (heading, submit_label, init_name, init_comment, is_create_mode) = match &mode {
-        PlaylistFormMode::Create => (
+        PlaylistFormMode::Create { initial_name, .. } => (
             t.playlists_new_title(),
             t.playlists_create_playlist(),
-            String::new(),
+            initial_name.clone(),
             String::new(),
             true,
         ),

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use shared::client::{AlbumDeleteGuardPreview, DeleteGuardPreview};
+use shared::client::DeleteGuardPreview;
 #[cfg(test)]
 use shared::download::DownloadProgress;
 use shared::download::{AcquireAndPlayRequest, AcquireAndPlayStage, DownloadableGroup};
@@ -107,21 +107,6 @@ pub struct ManualChoiceModalState {
 pub struct GuardModalState {
     pub track: PlayerTrack,
     pub preview: DeleteGuardPreview,
-    pub busy: bool,
-}
-
-/// Loading placeholder while `curation_album_guard_preview` evaluates an album's tracks.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AlbumGuardLoading {
-    pub album_id: String,
-    pub album_name: String,
-    pub artist: String,
-}
-
-/// Active Album Multi-Listener Delete Guard confirmation modal state.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AlbumGuardModalState {
-    pub preview: AlbumDeleteGuardPreview,
     pub busy: bool,
 }
 

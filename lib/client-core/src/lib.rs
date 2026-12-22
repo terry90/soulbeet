@@ -1,6 +1,7 @@
 mod audio_storage;
 pub mod auto_browse;
 pub mod cache;
+mod collections;
 pub mod connect;
 pub mod db;
 mod discovery_play;

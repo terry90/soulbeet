@@ -23,11 +23,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueuePlayNext
 import androidx.compose.material.icons.filled.Refresh
@@ -37,13 +38,12 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsNone
+import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -56,12 +56,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -95,9 +92,11 @@ import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ArtworkFallbackKind
 import org.soulbeet.app.ui.components.ChangingWords
+import org.soulbeet.app.ui.components.DotsMenu
 import org.soulbeet.app.ui.components.EqualWidthActions
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.ListMessage
+import org.soulbeet.app.ui.components.MenuEntry
 import org.soulbeet.app.ui.components.SheetContent
 import org.soulbeet.app.ui.components.SheetList
 import org.soulbeet.app.ui.components.TrackArtwork
@@ -2117,7 +2116,6 @@ private fun SharedBatchTrackRow(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    var menuExpanded by remember(track.shareId) { mutableStateOf(false) }
     val isReady = track.status == FfiShareBatchTrackStatus.READY && !track.songId.isNullOrBlank()
     val durationText = remember(track.durationS) {
         track.durationS?.toLong()?.takeIf { it > 0L }?.let { FormattingUtils.formatDurationSecs(it) }
@@ -2196,69 +2194,21 @@ private fun SharedBatchTrackRow(
                         tint = colors.leafText,
                     )
                 }
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        enabled = enabled,
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.MoreVert,
-                            contentDescription = stringResource(R.string.android_common_more_options_item_cd, track.title),
-                            tint = colors.textSecondary,
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                        containerColor = colors.surfaceHigh,
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.android_common_play_next), style = type.bodySm, color = colors.textPrimary) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Filled.QueuePlayNext,
-                                    contentDescription = null,
-                                    tint = colors.textSecondary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onPlayNext()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.android_common_add_to_queue), style = type.bodySm, color = colors.textPrimary) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.QueueMusic,
-                                    contentDescription = null,
-                                    tint = colors.textSecondary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onAddToQueue()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.android_common_add_to_playlist), style = type.bodySm, color = colors.textPrimary) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
-                                    contentDescription = null,
-                                    tint = colors.leafText,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onAddToPlaylist()
-                            },
-                        )
-                    }
+                DotsMenu(
+                    label = stringResource(R.string.android_common_more_options_item_cd, track.title),
+                    title = track.title,
+                    subtitle = track.artist,
+                    enabled = enabled,
+                ) {
+                    MenuEntry(Icons.Rounded.QueuePlayNext, stringResource(R.string.android_common_play_next), onPlayNext)
+                    MenuEntry(
+                        Icons.AutoMirrored.Rounded.PlaylistPlay, stringResource(R.string.android_common_add_to_queue),
+                        onAddToQueue,
+                    )
+                    MenuEntry(
+                        Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.android_common_add_to_playlist),
+                        onAddToPlaylist,
+                    )
                 }
             }
         }

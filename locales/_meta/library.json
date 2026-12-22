@@ -108,6 +108,9 @@
     "max_chars": 66,
     "context": "Single line under Your Sound in the web and desktop command palette"
   },
+  "share.title_album": {
+    "android": "app"
+  },
   "whats_new.title": {
     "protected_terms": [
       "Soulbeet"
@@ -869,11 +872,20 @@
   "search.others_queued": {
     "android": "app"
   },
+  "search.editions_btn": {
+    "android": "app"
+  },
   "search.deeper_mb_active": {
     "protected_terms": ["MusicBrainz"]
   },
   "search.deeper_mb_btn": {
     "protected_terms": ["MusicBrainz"]
+  },
+  "search.loading_editions": {
+    "android": "app"
+  },
+  "search.no_editions_title": {
+    "android": "app"
   },
   "search.no_editions_body": {
     "protected_terms": ["MusicBrainz"]
@@ -1028,6 +1040,12 @@
       "Navidrome"
     ]
   },
+  "library.copy_suffix": {
+    "android": "app"
+  },
+  "library.duplicate": {
+    "android": "app"
+  },
   "library.banner_update_msg": {
     "protected_terms": [
       "Soulbeet"
@@ -1108,6 +1126,26 @@
       "Soulbeet"
     ]
   },
+  "library.offline_keep": {
+    "context": "Round button beside Shuffle. Saves an album, playlist or mix on this device",
+    "android": "app"
+  },
+  "library.offline_waiting": {
+    "context": "The same button while the songs wait for another download",
+    "android": "app"
+  },
+  "library.offline_loading": {
+    "context": "The same button while songs are being saved. The numbers count songs",
+    "android": "app"
+  },
+  "library.offline_incomplete": {
+    "context": "The same button when some songs could not be saved. It tries them again",
+    "android": "app"
+  },
+  "library.offline_remove": {
+    "context": "The same button when every song is saved on this device. The library keeps the music",
+    "android": "app"
+  },
   "library.desktop_connect_share_alb": {
     "protected_terms": [
       "Soulbeet"
@@ -1184,6 +1222,16 @@
   "guard.album_protected_body": {
     "slot": "body",
     "context": "Explain that hiding an album affects every song on it",
+    "android": "app"
+  },
+  "guard.checking_album": {
+    "android": "app"
+  },
+  "guard.checking_album_body": {
+    "android": "app"
+  },
+  "guard.check_failed": {
+    "context": "Short message when an album could not be checked for other listeners before deleting it",
     "android": "app"
   },
   "modal.applying": {

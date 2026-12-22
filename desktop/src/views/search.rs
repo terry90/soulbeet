@@ -543,6 +543,9 @@ pub fn SearchView() -> Element {
                             on_open_artist: move |(artist_id, artist_name): (String, String)| {
                                 open_local_artist(artist_id, artist_name);
                             },
+                            on_gone: move |()| {
+                                detail_stack.write().pop();
+                            },
                         }
                     }
                 }
@@ -1622,7 +1625,7 @@ fn LocalArtistDetailPanel(
 }
 
 #[component]
-fn RemoteAlbumDetailPanel(
+pub(crate) fn RemoteAlbumDetailPanel(
     detail: RemoteAlbumDetail,
     acquiring_map: HashMap<String, AcquireStageBadge>,
     downloading_albums: HashMap<String, RemoteAlbumDownloadState>,

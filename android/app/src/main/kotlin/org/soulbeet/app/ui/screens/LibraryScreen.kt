@@ -3,7 +3,6 @@ package org.soulbeet.app.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +29,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -39,12 +40,15 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material.icons.outlined.OfflinePin
+import androidx.compose.material.icons.outlined.Album
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.Schedule
@@ -52,8 +56,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -96,13 +98,20 @@ import org.soulbeet.app.LibraryCategory
 import org.soulbeet.app.PinDownloadProgress
 import org.soulbeet.app.R
 import org.soulbeet.app.TriageCardItem
+import org.soulbeet.app.ui.components.roomForSongs
 import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.CollectionActions
+import org.soulbeet.app.ui.components.DotsMenu
 import org.soulbeet.app.ui.components.FloatingNotice
+import org.soulbeet.app.ui.components.MenuDivider
+import org.soulbeet.app.ui.components.MenuEntry
+import org.soulbeet.app.ui.components.MenuTone
+import org.soulbeet.app.ui.components.OfflineCircle
 import org.soulbeet.app.ui.components.SheetList
 import org.soulbeet.app.ui.components.sheetSection
 import org.soulbeet.app.ui.localizedLabel
@@ -110,7 +119,6 @@ import org.soulbeet.app.ui.localizedMixTitle
 import org.soulbeet.app.ui.localizedPreparationStatusLabel
 import org.soulbeet.app.ui.components.ArtworkFallbackKind
 import org.soulbeet.app.ui.components.LibraryRefreshBox
-import org.soulbeet.app.ui.components.OfflineDownloadActionButton
 import org.soulbeet.app.ui.components.OfflineDownloadIconButton
 import org.soulbeet.app.ui.components.PlaylistArtwork
 import org.soulbeet.app.ui.components.PreparingPulseDot
@@ -1506,6 +1514,12 @@ internal fun ContainerDetailSheet(
     onRenamePlaylist: (name: String, comment: String?) -> Unit,
     onDeletePlaylist: () -> Boolean,
     onDeleteAlbum: () -> Unit = {},
+    /** Goes on with an offline copy that is not complete. */
+    onKeepOffline: () -> Unit = {},
+    onAddAllToQueue: () -> Unit = {},
+    onAddAllToPlaylist: () -> Unit = {},
+    onOpenEditions: () -> Unit = {},
+    onDuplicatePlaylist: () -> Unit = {},
     notice: UiNotice? = state.notice,
     onDismissNotice: () -> Unit = {},
     playlistMutationInFlight: Boolean = state.playlistMutationInFlight,
@@ -1514,7 +1528,6 @@ internal fun ContainerDetailSheet(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var showOverflowMenu by remember(detail.id) { mutableStateOf(false) }
     var showRenameDialog by remember(detail.id) { mutableStateOf(false) }
     var showDeleteConfirm by remember(detail.id) { mutableStateOf(false) }
     var showAllArtistTracks by remember(detail.id) { mutableStateOf(false) }
@@ -1595,210 +1608,44 @@ internal fun ContainerDetailSheet(
                             )
                         }
                     }
-                    if (detail.isStaticUserPlaylist) {
-                        if (playlistMutationInFlight) {
-                            Box(
-                                modifier = Modifier.size(48.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp,
-                                    color = colors.leafText,
-                                    trackColor = colors.surfaceHighest,
-                                )
-                            }
-                        } else {
-                            Box {
-                                IconButton(
-                                    onClick = { showOverflowMenu = true },
-                                    enabled = !playlistMutationInFlight,
-                                    modifier = Modifier.size(48.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.MoreVert,
-                                        contentDescription = stringResource(R.string.android_library_playlist_actions_cd),
-                                        tint = colors.textSecondary,
-                                    )
-                                }
-                                DropdownMenu(
-                                    expanded = showOverflowMenu,
-                                    onDismissRequest = { showOverflowMenu = false },
-                                    containerColor = colors.surfaceHigh,
-                                ) {
-                                    DropdownMenuItem(
-                                        enabled = !playlistMutationInFlight,
-                                        text = {
-                                            Text(
-                                                text = stringResource(R.string.android_library_rename_edit),
-                                                style = type.bodySm,
-                                                color = colors.textPrimary,
-                                            )
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Filled.Edit,
-                                                contentDescription = null,
-                                                tint = colors.leafText,
-                                            )
-                                        },
-                                        onClick = {
-                                            showOverflowMenu = false
-                                            showRenameDialog = true
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        enabled = !playlistMutationInFlight,
-                                        text = {
-                                            Text(
-                                                text = stringResource(R.string.android_library_delete_playlist),
-                                                style = type.bodySm,
-                                                color = colors.crimsonText,
-                                            )
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Filled.DeleteOutline,
-                                                contentDescription = null,
-                                                tint = colors.crimsonText,
-                                            )
-                                        },
-                                        onClick = {
-                                            showOverflowMenu = false
-                                            showDeleteConfirm = true
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    } else if (detail.kind == ContainerKind.ALBUM) {
-                        Box {
-                            IconButton(
-                                onClick = { showOverflowMenu = true },
-                                enabled = !state.isLoadingGuard && !state.albumDeleteInFlight,
-                                modifier = Modifier.size(48.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.MoreVert,
-                                    contentDescription = stringResource(R.string.android_library_album_actions_cd),
-                                    tint = colors.textSecondary,
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showOverflowMenu,
-                                onDismissRequest = { showOverflowMenu = false },
-                                containerColor = colors.surfaceHigh,
-                            ) {
-                                DropdownMenuItem(
-                                    enabled = !state.config.offlineOnly && !state.albumDeleteInFlight,
-                                    text = {
-                                        Text(
-                                            text = stringResource(R.string.android_library_delete_album),
-                                            style = type.bodySm,
-                                            color = colors.crimsonText,
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Filled.DeleteOutline,
-                                            contentDescription = null,
-                                            tint = colors.crimsonText,
-                                        )
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        onDeleteAlbum()
-                                    },
-                                )
-                            }
-                        }
-                    }
                 }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Button(
-                        onClick = onPlayAll,
-                        enabled = detail.tracks.isNotEmpty() && !detail.isLoading,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.leafSolid,
-                            contentColor = colors.leafInk,
-                        ),
-                        shape = SoulbeetShapes.full,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.android_common_play_all),
-                            style = type.body,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-
-                    OutlinedButton(
-                        onClick = onShuffleAll,
-                        enabled = detail.tracks.isNotEmpty() && !detail.isLoading,
-                        shape = SoulbeetShapes.full,
-                        border = BorderStroke(1.dp, colors.borderDefault),
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Shuffle,
-                            contentDescription = null,
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.android_common_shuffle),
-                            style = type.bodySm,
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-
-                    if (detail.pinTarget != null) {
-                        OfflineDownloadActionButton(
-                            isPinned = detail.isPinned,
-                            downloadProgress = downloadProgress,
-                            onClick = onTogglePin,
-                            downloadedLabel = stringResource(R.string.android_common_downloaded),
-                            idleLabel = stringResource(R.string.android_common_download),
-                        )
-                    }
-
-                    if (detail.kind == ContainerKind.ALBUM && detail.tracks.any { !it.isDiscovery }) {
-                        OutlinedButton(
-                            onClick = { onShareAlbum(detail) },
-                            shape = SoulbeetShapes.full,
-                            border = BorderStroke(1.dp, colors.borderDefault),
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Share,
-                                contentDescription = null,
-                                tint = colors.textPrimary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = stringResource(R.string.android_common_share),
-                                style = type.bodySm,
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                softWrap = false,
+                val ready = detail.tracks.isNotEmpty() && !detail.isLoading
+                CollectionActions(
+                    enabled = ready,
+                    onPlay = onPlayAll,
+                    onShuffle = onShuffleAll,
+                    offline = detail.pinTarget?.let {
+                        {
+                            OfflineCircle(
+                                kept = detail.isPinned,
+                                progress = downloadProgress,
+                                enabled = ready || detail.isPinned || downloadProgress != null,
+                                onToggle = onTogglePin,
+                                onRest = onKeepOffline,
                             )
                         }
-                    }
-                }
+                    },
+                    dots = if (detail.kind == ContainerKind.ARTIST) {
+                        null
+                    } else {
+                        {
+                            ContainerMenu(
+                                detail = detail,
+                                online = !state.config.offlineOnly,
+                                busy = playlistMutationInFlight,
+                                onAddAllToQueue = onAddAllToQueue,
+                                onAddAllToPlaylist = onAddAllToPlaylist,
+                                onShareAlbum = { onShareAlbum(detail) },
+                                onOpenEditions = onOpenEditions,
+                                onDeleteAlbum = onDeleteAlbum,
+                                onEditPlaylist = { showRenameDialog = true },
+                                onDuplicatePlaylist = onDuplicatePlaylist,
+                                onDeletePlaylist = { showDeleteConfirm = true },
+                            )
+                        }
+                    },
+                )
             }
 
             if (detail.isLoading && detail.tracks.isEmpty()) {
@@ -1806,6 +1653,7 @@ internal fun ContainerDetailSheet(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .roomForSongs(detail.songCount, between = 6.dp)
                             .padding(vertical = 32.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -2101,6 +1949,74 @@ internal fun ContainerDetailSheet(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun ContainerMenu(
+    detail: ContainerDetailUi,
+    online: Boolean,
+    busy: Boolean,
+    onAddAllToQueue: () -> Unit,
+    onAddAllToPlaylist: () -> Unit,
+    onShareAlbum: () -> Unit,
+    onOpenEditions: () -> Unit,
+    onDeleteAlbum: () -> Unit,
+    onEditPlaylist: () -> Unit,
+    onDuplicatePlaylist: () -> Unit,
+    onDeletePlaylist: () -> Unit,
+) {
+    val isAlbum = detail.kind == ContainerKind.ALBUM
+    val hasTracks = detail.tracks.isNotEmpty()
+    DotsMenu(
+        label = stringResource(
+            if (isAlbum) R.string.android_library_album_actions_cd else R.string.android_library_playlist_actions_cd,
+        ),
+        title = detail.title,
+        subtitle = detail.artist.takeIf { isAlbum },
+        circle = true,
+        enabled = !detail.isLoading,
+        busy = busy,
+    ) {
+        if (isAlbum) {
+            MenuEntry(
+                Icons.AutoMirrored.Rounded.PlaylistPlay, stringResource(R.string.android_common_add_to_queue),
+                onAddAllToQueue, enabled = hasTracks,
+            )
+            MenuEntry(
+                Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.android_common_add_to_playlist),
+                onAddAllToPlaylist, enabled = hasTracks,
+            )
+            MenuEntry(
+                Icons.Outlined.Share, stringResource(R.string.share_title_album),
+                onShareAlbum, enabled = online && detail.tracks.any { !it.isDiscovery },
+            )
+            MenuEntry(
+                Icons.Outlined.Album, stringResource(R.string.search_editions_btn),
+                onOpenEditions, tone = MenuTone.ACCENT, enabled = online,
+            )
+            MenuDivider()
+            MenuEntry(
+                Icons.Outlined.DeleteOutline, stringResource(R.string.android_library_delete_album),
+                onDeleteAlbum, tone = MenuTone.DANGER, enabled = online && hasTracks,
+            )
+            return@DotsMenu
+        }
+        if (detail.isStaticUserPlaylist) {
+            MenuEntry(
+                Icons.Outlined.Edit, stringResource(R.string.android_library_rename_edit), onEditPlaylist, enabled = online,
+            )
+        }
+        MenuEntry(
+            Icons.Outlined.ContentCopy, stringResource(R.string.library_duplicate), onDuplicatePlaylist, enabled = online,
+        )
+        if (detail.isStaticUserPlaylist) {
+            MenuDivider()
+            MenuEntry(
+                Icons.Outlined.DeleteOutline, stringResource(R.string.android_library_delete_playlist),
+                onDeletePlaylist, tone = MenuTone.DANGER, enabled = online,
+            )
+        }
     }
 }
 

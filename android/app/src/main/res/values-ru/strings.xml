@@ -244,6 +244,7 @@
     <string name="android_library_delete_playlist_q">Удалить плейлист?</string>
     <string name="android_library_desc_short">УБЫВ</string>
     <string name="android_library_edit_playlist">Изменить плейлист</string>
+    <string name="android_library_editions_failed">Не удалось загрузить издания</string>
     <string name="android_library_empty_album_tracks">В этом альбоме нет треков.</string>
     <string name="android_library_empty_albums">Альбомы ещё не синхронизированы.</string>
     <string name="android_library_empty_artist_tracks">Нет треков этого исполнителя.</string>
@@ -1170,10 +1171,25 @@
         <item quantity="many">Альбом останется в медиатеке. Вы уберёте из избранного %1$d треков и поставите каждому 1 звезду.</item>
         <item quantity="other">Альбом останется в медиатеке. Вы уберёте из избранного %1$d трека и поставите каждому 1 звезду.</item>
     </plurals>
+    <string name="guard_check_failed">Не удалось проверить альбом. Ничего не удалено.</string>
+    <string name="guard_checking_album">Проверка файлов альбома...</string>
+    <string name="guard_checking_album_body">Проверка треков на диске и в плейлистах...</string>
     <string name="guard_hide_from_mixes">Скрыть из миксов</string>
     <string name="guard_protected_body">Трек останется в медиатеке. Вы уберёте его из избранного и поставите ему 1 звезду.</string>
     <string name="library_added_to_playlist_toast">Добавлено в «%1$s»</string>
+    <string name="library_copy_suffix">%1$s (копия)</string>
     <string name="library_created_playlist_toast">Плейлист «%1$s» создан</string>
+    <string name="library_duplicate">Дублировать</string>
+    <string name="library_offline_incomplete">Загрузить остальное (%1$s из %2$s)</string>
+    <string name="library_offline_keep">Сохранить офлайн</string>
+    <string name="library_offline_loading">Остановить загрузку (%1$s из %2$s)</string>
+    <string name="library_offline_remove">Удалить офлайн-копию</string>
+    <string name="library_offline_waiting">Остановить загрузку (в очереди)</string>
+    <string name="mix_detail_actions_menu_aria">Действия с миксом</string>
+    <string name="mix_detail_refresh_failed_toast">Ошибка обновления: %1$s</string>
+    <string name="mix_detail_refresh_mix">Обновить микс</string>
+    <string name="mix_detail_refreshed_toast">Микс обновлен</string>
+    <string name="mix_detail_save_as_playlist">Сохранить как плейлист</string>
     <string name="modal_applying">Применение...</string>
     <string name="modal_back">Назад</string>
     <string name="modal_cancel">Отмена</string>
@@ -1199,6 +1215,7 @@
     <string name="search_download_aria">Загрузить</string>
     <string name="search_download_n">Загрузить (%1$d)</string>
     <string name="search_download_options">Параметры загрузки</string>
+    <string name="search_editions_btn">Издания</string>
     <string name="search_filter_all">Все</string>
     <string name="search_filters">Фильтры</string>
     <string name="search_filters_active">Фильтры, активно: %1$s</string>
@@ -1210,6 +1227,7 @@
         <item quantity="other">Для %1$d треков</item>
     </plurals>
     <string name="search_free_slot">Свободный слот</string>
+    <string name="search_loading_editions">Загрузка официальных аудиоизданий...</string>
     <string name="search_lossy_from">С потерями, от %1$s</string>
     <string name="search_lossy_hidden_note">Из-за выбранного качества загрузок в разделе «Настройки &gt; Моя медиатека» скрыты источники, где есть только обычное качество.</string>
     <plurals name="search_n_sources">
@@ -1219,6 +1237,7 @@
         <item quantity="other">%1$d источников</item>
     </plurals>
     <string name="search_no_direct_source">Ни один активный источник загрузки не поддерживает прямой поиск.</string>
+    <string name="search_no_editions_title">Другие аудиоиздания не найдены</string>
     <string name="search_no_folder_download">Перед загрузкой выберите папку с музыкой в разделе «Настройки &gt; Моя медиатека».</string>
     <string name="search_no_other_source_song">Этого трека нет в других источниках</string>
     <string name="search_no_other_source_songs">Этих треков нет в других источниках</string>
@@ -1408,6 +1427,7 @@
     <string name="share_added_queue_single">Добавлено в очередь</string>
     <string name="share_playing_next_single">Будет следующим</string>
     <string name="share_target_label">Импорт в Soulbeet</string>
+    <string name="share_title_album">Поделиться альбомом</string>
     <plurals name="vibe_modal_song_count">
         <item quantity="one">%1$d трек</item>
         <item quantity="few">%1$d трека</item>

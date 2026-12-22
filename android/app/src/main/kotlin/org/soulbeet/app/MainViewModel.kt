@@ -38,6 +38,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.soulbeet.app.data.AcquireAndPlayOutcome
 import org.soulbeet.app.data.AlbumCurationResultUi
 import org.soulbeet.app.data.AlbumDeleteGuardPreviewUi
+import org.soulbeet.app.data.AlbumEditionUi
 import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.app.data.CachedShareNotificationPayload
 import org.soulbeet.app.data.CoarseLocationProvider
@@ -262,11 +263,15 @@ data class ContainerDetailUi(
     val kind: ContainerKind,
     val title: String,
     val subtitle: String,
+    /** Of an album, without the year [subtitle] adds. */
+    val artist: String = "",
     val comment: String? = null,
     val coverArtId: String?,
     val pinTarget: FfiPinTarget?,
     val isPinned: Boolean,
     val tracks: List<FfiTrack>,
+    /** How many [tracks] to expect while they load. */
+    val songCount: Int = 0,
     val artistAlbums: List<FfiAlbum> = emptyList(),
     val artistTopTracks: List<FfiTrack> = emptyList(),
     val slug: String? = null,
@@ -284,6 +289,27 @@ internal fun computeArtistTopTracks(tracks: List<FfiTrack>, limit: Int = 5): Lis
             .thenByDescending { it.playCount }
             .thenBy { it.title.lowercase() },
     ).take(limit)
+
+/** Songs on their way into a playlist. */
+data class PlaylistAddition(val title: String, val artist: String, val songIds: List<String>)
+
+/** An album the listener asked to delete. [preview] is null while the server checks who else listens to it. */
+data class AlbumDeletionUi(
+    val albumId: String,
+    val albumName: String,
+    val artist: String,
+    val preview: AlbumDeleteGuardPreviewUi? = null,
+)
+
+/** The editions of an album of the library. */
+data class AlbumEditionsUi(
+    val albumId: String,
+    val title: String,
+    val artist: String,
+    /** Null while they load. */
+    val editions: List<AlbumEditionUi>? = null,
+    val failed: Boolean = false,
+)
 
 data class MixDetailUi(
     val mix: ContextualMixUi,
@@ -709,15 +735,16 @@ data class AppUiState(
     val inlineMixPreview: InlineMixPreviewUi? = null,
     val selectedContainer: ContainerDetailUi? = null,
     val selectedMixDetail: MixDetailUi? = null,
-    val addToPlaylistTrack: FfiTrack? = null,
+    val refreshingMixSlug: String? = null,
+    val albumEditions: AlbumEditionsUi? = null,
+    val addToPlaylist: PlaylistAddition? = null,
     val playlistMutationInFlight: Boolean = false,
     val deletingPlaylistId: String? = null,
     val remoteAlbumDetail: RemoteAlbumDetailUi? = null,
     val remoteArtistDetail: RemoteArtistDetailUi? = null,
     val guardSheetPreview: DeleteGuardPreviewUi? = null,
-    val albumGuardSheetPreview: AlbumDeleteGuardPreviewUi? = null,
+    val albumDeletion: AlbumDeletionUi? = null,
     val albumDeleteInFlight: Boolean = false,
-    val isLoadingGuard: Boolean = false,
     val pendingDrop: PendingDropAction? = null,
     val shareSheet: ShareSheetUiState? = null,
     val shareHistory: ShareHistoryUiState = ShareHistoryUiState(),
@@ -1062,7 +1089,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     internal var shareNotificationStateStore: ShareNotificationStateStore =
         soulbeetApp?.shareNotificationStateStore ?: ShareNotificationStateStore(appContext)
     private val discoveryCache = DiscoveryCacheStore(application)
-    private val apiClient = SoulbeetApiClient()
+    internal var apiClient = SoulbeetApiClient()
     private val ownsMediaAndConnect: Boolean = soulbeetApp == null
     private val mediaBridge: MediaControllerBridge =
         soulbeetApp?.mediaBridge ?: MediaControllerBridge(appContext)
@@ -3518,7 +3545,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     state.foregroundShareBanner
                 },
-                addToPlaylistTrack = null,
+                addToPlaylist = null,
                 sharedBatch = SharedBatchUiState(
                     isOpen = true,
                     batchId = cleanBatchId,
@@ -5818,6 +5845,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Fills a mix again. Its songs stay until the new ones are there. */
+    fun refreshMix(slug: String) {
+        val cfg = _uiState.value.config
+        if (cfg.offlineOnly || !cfg.isConfigured || _uiState.value.refreshingMixSlug != null) return
+        val session = sessionGen.get()
+        _uiState.update { it.copy(refreshingMixSlug = slug) }
+        viewModelScope.launch {
+            val texts = LocalizedContext.wrapSaved(appContext)
+            try {
+                val done = apiClient.refreshContextualMix(cfg, slug)
+                if (sessionGen.get() != session) return@launch
+                val mix = done.getOrNull()
+                if (mix == null) {
+                    android.util.Log.w("SoulbeetMix", "Refreshing $slug failed", done.exceptionOrNull())
+                    val reason = texts.getString(R.string.errors_try_again)
+                    showNotice(texts.getString(R.string.mix_detail_refresh_failed_toast, reason), isError = true)
+                    return@launch
+                }
+                contextualMixesGen.incrementAndGet()
+                val tracks = resolveMixTracks(mix).getOrNull()
+                if (sessionGen.get() != session) return@launch
+                _uiState.update { state ->
+                    state.copy(
+                        contextualMixes = state.contextualMixes.map { if (it.slug == slug) mix else it },
+                        selectedMixDetail = state.selectedMixDetail?.let { open ->
+                            if (open.mix.slug == slug) {
+                                open.copy(mix = mix, tracks = tracks ?: open.tracks, isLoading = false, error = null)
+                            } else {
+                                open
+                            }
+                        },
+                    )
+                }
+                syncDiscoveryProgressPolling()
+                showConfirmation(texts.getString(R.string.mix_detail_refreshed_toast))
+            } finally {
+                _uiState.update { it.copy(refreshingMixSlug = null) }
+            }
+        }
+    }
+
     fun closeMixDetail() {
         mixDetailJob?.cancel()
         mixDetailGen.incrementAndGet()
@@ -6435,7 +6503,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun requestLibraryTrackRemoval(songId: String, title: String, artist: String) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingGuard = true) }
             val cfg = _uiState.value.config
             fun fallback(reason: Int) = DeleteGuardPreviewUi(
                 songId = songId,
@@ -6458,7 +6525,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     fallback(R.string.android_guard_check_failed)
                 }
             }
-            _uiState.update { it.copy(isLoadingGuard = false, guardSheetPreview = preview) }
+            _uiState.update { it.copy(guardSheetPreview = preview) }
         }
     }
 
@@ -6466,9 +6533,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(guardSheetPreview = null) }
     }
 
-    /**
-     * Fetches the pre-delete summary for an album and opens `AlbumDeleteGuardSheet`.
-     */
+    /** Opens the deletion sheet at once. It offers nothing before the server has checked the album. */
     fun requestAlbumDeletion(albumId: String, albumName: String, artistName: String) {
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
@@ -6478,27 +6543,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.albumDeleteInFlight) return
         albumGuardPreviewJob?.cancel()
         val gen = albumGuardPreviewGen.incrementAndGet()
+        _uiState.update { it.copy(albumDeletion = AlbumDeletionUi(albumId, albumName, artistName)) }
         albumGuardPreviewJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingGuard = true) }
             val outcome = apiClient.fetchAlbumGuardPreview(cfg, albumId, albumName, artistName)
+            // Cancelled, or another album is asked for by now.
             if (albumGuardPreviewGen.get() != gen) return@launch
-            outcome.fold(
-                onSuccess = { preview ->
-                    _uiState.update {
-                        it.copy(
-                            isLoadingGuard = false,
-                            albumGuardSheetPreview = preview,
-                        )
-                    }
-                },
-                onFailure = { err ->
-                    _uiState.update { it.copy(isLoadingGuard = false) }
-                    showNotice(
-                        err.localizedMessage ?: "Could not inspect album for deletion",
-                        isError = true,
-                    )
-                },
-            )
+            val preview = outcome.getOrNull()?.takeIf { it.albumId == albumId }
+            _uiState.update { it.copy(albumDeletion = it.albumDeletion?.copy(preview = preview).takeIf { preview != null }) }
+            if (preview == null) {
+                showNotice(LocalizedContext.wrapSaved(appContext).getString(R.string.guard_check_failed), isError = true)
+            }
         }
     }
 
@@ -6507,12 +6561,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         albumGuardPreviewJob?.cancel()
         albumGuardPreviewJob = null
         albumGuardPreviewGen.incrementAndGet()
-        _uiState.update { it.copy(isLoadingGuard = false, albumGuardSheetPreview = null) }
+        _uiState.update { it.copy(albumDeletion = null) }
     }
 
     fun confirmAlbumDeletion(preview: AlbumDeleteGuardPreviewUi) {
         if (preview.isHardBlocked) {
-            _uiState.update { it.copy(albumGuardSheetPreview = null) }
+            _uiState.update { it.copy(albumDeletion = null) }
             return
         }
         val cfg = _uiState.value.config
@@ -6594,7 +6648,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                             }
                             state.copy(
-                                albumGuardSheetPreview = null,
+                                albumDeletion = null,
                                 albumDeleteInFlight = false,
                                 albums = if (fullAlbumRemoved) {
                                     state.albums.filterNot { it.id == preview.albumId }
@@ -8618,7 +8672,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             unpinJob.start()
             return
         }
+        keepOffline(target, label)
+    }
 
+    /** Also goes on with a download that ended before it had every song. */
+    fun keepOffline(target: FfiPinTarget, label: String) {
+        val core = SoulbeetCoreProvider.getOrNull() ?: return
         // Optimistically show downloading state immediately on tap.
         val priorJob = pinOperationJobs[target]
         priorJob?.cancel()
@@ -8736,6 +8795,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     pinTarget = target,
                     isPinned = state.pinnedTargets.any { it.target == target },
                     tracks = emptyList(),
+                    songCount = playlist.songCount.toInt(),
                     slug = playlist.slug,
                     playlistKind = playlist.kind,
                     isLoading = true,
@@ -8797,10 +8857,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     kind = ContainerKind.ALBUM,
                     title = album.name,
                     subtitle = subtitle,
+                    artist = album.artistName,
                     coverArtId = album.coverArtId,
                     pinTarget = target,
                     isPinned = state.pinnedTargets.any { it.target == target },
                     tracks = emptyList(),
+                    songCount = album.songCount.toInt(),
                     isLoading = true,
                 ),
             )
@@ -8830,6 +8892,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         kind = ContainerKind.ALBUM,
                         title = album.name,
                         subtitle = subtitle,
+                        artist = album.artistName,
                         coverArtId = album.coverArtId,
                         pinTarget = target,
                         isPinned = state.pinnedTargets.any { it.target == target },
@@ -8911,6 +8974,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var albumEditionsJob: Job? = null
+    private var knownEditions: AlbumEditionsUi? = null
+
     fun closeContainerDetail() {
         containerDetailJob?.cancel()
         containerDetailJob = null
@@ -8918,7 +8984,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         albumGuardPreviewJob?.cancel()
         albumGuardPreviewJob = null
         albumGuardPreviewGen.incrementAndGet()
-        _uiState.update { it.copy(selectedContainer = null, isLoadingGuard = false) }
+        albumEditionsJob?.cancel()
+        _uiState.update { it.copy(selectedContainer = null, albumDeletion = null, albumEditions = null) }
+    }
+
+    /** Shows the editions of an album. A second look shows the same list, a failed one tries again. */
+    fun openAlbumEditions(albumId: String, title: String, artist: String) {
+        val cfg = _uiState.value.config
+        if (cfg.offlineOnly || !cfg.isConfigured) return
+        albumEditionsJob?.cancel()
+        val known = knownEditions?.takeIf { it.albumId == albumId }
+        _uiState.update { state ->
+            // The message stays while a failed lookup is tried again.
+            val failed = state.albumEditions?.takeIf { it.albumId == albumId }?.failed == true
+            state.copy(albumEditions = known ?: AlbumEditionsUi(albumId, title, artist, failed = failed))
+        }
+        if (known != null) return
+        albumEditionsJob = viewModelScope.launch {
+            val found = apiClient.fetchAlbumEditions(cfg, artist, title)
+            val answer = AlbumEditionsUi(albumId, title, artist, found.getOrDefault(emptyList()), found.isFailure)
+            if (found.isSuccess) knownEditions = answer
+            _uiState.update { if (it.albumEditions?.albumId == albumId) it.copy(albumEditions = answer) else it }
+        }
+    }
+
+    fun dismissAlbumEditions() {
+        albumEditionsJob?.cancel()
+        _uiState.update { it.copy(albumEditions = null) }
+    }
+
+    fun openAlbumEdition(edition: AlbumEditionUi) {
+        val artist = _uiState.value.albumEditions?.artist.orEmpty()
+        dismissAlbumEditions()
+        openRemoteAlbum(edition.asAlbum(artist))
     }
 
     // =========================================================================
@@ -8935,19 +9033,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openAddToPlaylist(track: FfiTrack) {
+    fun openAddToPlaylist(track: FfiTrack) = addSongsToPlaylist(track.title, track.artistName, listOf(track.id))
+
+    fun addSongsToPlaylist(title: String, artist: String, songIds: List<String>) {
         if (_uiState.value.notice?.isConfirmation == true) dismissNotice()
-        _uiState.update { it.copy(addToPlaylistTrack = track) }
+        _uiState.update { it.copy(addToPlaylist = PlaylistAddition(title, artist, songIds.filter(String::isNotBlank))) }
     }
 
     fun dismissAddToPlaylist() {
-        _uiState.update { it.copy(addToPlaylistTrack = null) }
+        _uiState.update { it.copy(addToPlaylist = null) }
     }
 
     fun createPlaylist(
         name: String,
         comment: String? = null,
-        initialTrack: FfiTrack? = null,
+        songIds: List<String> = emptyList(),
     ) {
         val trimmedName = name.trim()
         if (trimmedName.isEmpty()) {
@@ -8967,13 +9067,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     name = trimmedName,
                     comment = comment?.trim()?.takeIf { it.isNotEmpty() },
                     public = null,
-                    songIds = initialTrack?.let { listOf(it.id) },
+                    songIds = songIds.ifEmpty { null },
                 )
                 result.fold(
                     onSuccess = { created ->
                         _uiState.update {
                             it.copy(
-                                addToPlaylistTrack = if (initialTrack != null) null else it.addToPlaylistTrack,
+                                addToPlaylist = if (songIds.isNotEmpty()) null else it.addToPlaylist,
                             )
                         }
                         showConfirmation(
@@ -9122,7 +9222,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
-    fun addTrackToPlaylist(playlist: FfiPlaylist, track: FfiTrack) {
+    fun addToPlaylist(playlist: FfiPlaylist, songs: PlaylistAddition) {
         val cfg = _uiState.value.config
         if (!isOwnedStaticUserPlaylist(playlist, cfg.username)) {
             showNotice("Only playlists you own can be edited", isError = true)
@@ -9135,10 +9235,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!tryAcquirePlaylistMutation()) return
         viewModelScope.launch {
             try {
-                val result = apiClient.addPlaylistTracks(cfg, playlist.id, listOf(track.id))
+                val result = apiClient.addPlaylistTracks(cfg, playlist.id, songs.songIds)
                 result.fold(
                     onSuccess = {
-                        _uiState.update { it.copy(addToPlaylistTrack = null) }
+                        _uiState.update { it.copy(addToPlaylist = null) }
                         showConfirmation(
                             LocalizedContext.wrapSaved(appContext).getString(R.string.library_added_to_playlist_toast, playlist.name),
                         )

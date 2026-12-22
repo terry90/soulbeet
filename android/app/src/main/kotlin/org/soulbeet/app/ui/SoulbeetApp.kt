@@ -63,6 +63,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -113,6 +114,7 @@ import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.CompactStarBadge
 import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
+import org.soulbeet.app.ui.components.LocalPageEnd
 import org.soulbeet.app.ui.components.MultiListenerGuardSheet
 import org.soulbeet.app.ui.components.MiniPlayerMint
 import org.soulbeet.app.ui.components.PickNoticeCard
@@ -126,6 +128,7 @@ import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.UndoDropSnackbar
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.screens.AddToPlaylistSheet
+import org.soulbeet.app.ui.screens.AlbumEditionsSheet
 import org.soulbeet.app.ui.screens.ConnectDevicesSheet
 import org.soulbeet.app.ui.screens.ContainerDetailSheet
 import org.soulbeet.app.ui.screens.DiscoverScreen
@@ -324,11 +327,12 @@ private fun MainStudioShell(
         state.notificationsInbox.isOpen ||
         state.shareHistory.isOpen ||
         state.shareSheet != null ||
-        state.albumGuardSheetPreview != null ||
+        state.albumDeletion != null ||
+        state.albumEditions != null ||
         state.guardSheetPreview != null ||
         state.remoteAlbumDetail != null ||
         state.remoteArtistDetail != null ||
-        state.addToPlaylistTrack != null ||
+        state.addToPlaylist != null ||
         state.selectedContainer != null ||
         state.selectedMixDetail != null ||
         state.showChangePasswordDialog ||
@@ -347,12 +351,13 @@ private fun MainStudioShell(
             vibeStudioState.showSaveMixSheet || vibeStudioState.editingMix != null -> viewModel.dismissLivingMixEditor()
             sourcePick != null ->
                 if (state.showTransfersSheet) viewModel.setShowTransfersSheet(false) else viewModel.sourcePicks.hide()
-            state.addToPlaylistTrack != null -> viewModel.dismissAddToPlaylist()
+            state.addToPlaylist != null -> viewModel.dismissAddToPlaylist()
             state.sharedBatch.isOpen -> viewModel.closeSharedBatch()
             state.notificationsInbox.isOpen -> viewModel.closeNotificationsInbox()
             state.shareHistory.isOpen -> viewModel.closeShareHistory()
             state.shareSheet != null -> if (!state.shareSheet.isSubmitting) viewModel.closeShareSheet()
-            state.albumGuardSheetPreview != null -> if (!state.albumDeleteInFlight) viewModel.dismissAlbumGuardSheet()
+            state.albumEditions != null -> viewModel.dismissAlbumEditions()
+            state.albumDeletion != null -> if (!state.albumDeleteInFlight) viewModel.dismissAlbumGuardSheet()
             state.guardSheetPreview != null -> viewModel.dismissGuardSheet()
             state.remoteAlbumDetail != null -> viewModel.closeRemoteAlbum()
             state.remoteArtistDetail != null -> viewModel.closeRemoteArtist()
@@ -448,7 +453,7 @@ private fun MainStudioShell(
             }
         },
     ) { contentPadding ->
-        Box(Modifier.fillMaxSize()) {
+        CompositionLocalProvider(LocalPageEnd provides contentPadding.calculateBottomPadding()) {
             when (state.selectedTab) {
                 AppTab.HOME -> {
                     val quickPlayLabel = stringResource(R.string.android_home_quick_play)
@@ -838,6 +843,11 @@ private fun MainStudioShell(
             },
             onSteer = { option -> viewModel.steerSeasonalPack(mixDetail.mix.slug, option) },
             onTogglePin = viewModel::togglePin,
+            onKeepOffline = viewModel::keepOffline,
+            onRefreshMix = { viewModel.refreshMix(mixDetail.mix.slug) },
+            onSaveAsPlaylist = { name, comment ->
+                viewModel.createPlaylist(name, comment, mixDetail.tracks.map { it.id })
+            },
             onStarTrack = { track -> viewModel.toggleStarTrack(track.id, track.starred) },
             onAddToPlaylist = viewModel::openAddToPlaylist,
             onShareTrack = viewModel::openShareTrack,
@@ -851,6 +861,7 @@ private fun MainStudioShell(
     }
 
     state.selectedContainer?.let { detail ->
+        val copyName = stringResource(R.string.library_copy_suffix, detail.title)
         ContainerDetailSheet(
             detail = detail,
             state = state,
@@ -934,6 +945,17 @@ private fun MainStudioShell(
             onTogglePin = {
                 detail.pinTarget?.let { target -> viewModel.togglePin(target, detail.title) }
             },
+            onKeepOffline = {
+                detail.pinTarget?.let { target -> viewModel.keepOffline(target, detail.title) }
+            },
+            onAddAllToQueue = { viewModel.enqueueTracksLast(detail.tracks, sourceLabel = detail.title) },
+            onAddAllToPlaylist = {
+                viewModel.addSongsToPlaylist(detail.title, detail.artist, detail.tracks.map { it.id })
+            },
+            onOpenEditions = { viewModel.openAlbumEditions(detail.id, detail.title, detail.artist) },
+            onDuplicatePlaylist = {
+                viewModel.createPlaylist(copyName, detail.comment, detail.tracks.map { it.id })
+            },
             onStarTrack = { track -> viewModel.toggleStarTrack(track.id, track.starred) },
             onAddToPlaylist = viewModel::openAddToPlaylist,
             onShareTrack = viewModel::openShareTrack,
@@ -957,7 +979,7 @@ private fun MainStudioShell(
                 viewModel.deletePlaylist(detail.id, detail.title)
             },
             onDeleteAlbum = {
-                viewModel.requestAlbumDeletion(detail.id, detail.title, detail.subtitle)
+                viewModel.requestAlbumDeletion(detail.id, detail.title, detail.artist)
             },
         )
     }
@@ -1036,12 +1058,23 @@ private fun MainStudioShell(
         )
     }
 
-    state.albumGuardSheetPreview?.let { preview ->
+    state.albumEditions?.let { album ->
+        AlbumEditionsSheet(
+            album = album,
+            onDismiss = viewModel::dismissAlbumEditions,
+            onPick = viewModel::openAlbumEdition,
+            onRetry = { viewModel.openAlbumEditions(album.albumId, album.title, album.artist) },
+            notice = state.notice,
+            onDismissNotice = viewModel::dismissNotice,
+        )
+    }
+
+    state.albumDeletion?.let { deletion ->
         AlbumDeleteGuardSheet(
-            preview = preview,
+            deletion = deletion,
             busy = state.albumDeleteInFlight,
             onDismiss = viewModel::dismissAlbumGuardSheet,
-            onConfirm = { viewModel.confirmAlbumDeletion(preview) },
+            onConfirm = { deletion.preview?.let(viewModel::confirmAlbumDeletion) },
         )
     }
 
@@ -1107,18 +1140,18 @@ private fun MainStudioShell(
         )
     }
 
-    state.addToPlaylistTrack?.let { track ->
+    state.addToPlaylist?.let { songs ->
         AddToPlaylistSheet(
-            track = track,
+            songs = songs,
             playlists = state.editableUserPlaylists,
             artAuthority = viewModel.artAuthority,
             isBusy = state.playlistMutationInFlight,
             notice = state.notice,
             onDismissNotice = viewModel::dismissNotice,
             onDismiss = viewModel::dismissAddToPlaylist,
-            onSelectPlaylist = { playlist -> viewModel.addTrackToPlaylist(playlist, track) },
+            onSelectPlaylist = { playlist -> viewModel.addToPlaylist(playlist, songs) },
             onCreatePlaylistWithTrack = { name, comment ->
-                viewModel.createPlaylist(name = name, comment = comment, initialTrack = track)
+                viewModel.createPlaylist(name, comment, songs.songIds)
             },
         )
     }

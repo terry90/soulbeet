@@ -399,6 +399,7 @@
   "android_library_delete_playlist": "Supprimer la Playlist",
   "android_library_album_actions_cd": "Actions de l'album",
   "android_library_delete_album": "Supprimer l'album",
+  "android_library_editions_failed": "Impossible de charger les éditions",
   "android_library_empty_playlist_tracks": "Aucun titre dans cette playlist.",
   "android_library_empty_album_tracks": "Aucun titre dans cet album.",
   "android_library_empty_artist_tracks": "Aucun titre pour cet artiste.",

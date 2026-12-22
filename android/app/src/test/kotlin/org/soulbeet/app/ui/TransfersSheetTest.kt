@@ -1,7 +1,5 @@
 package org.soulbeet.app.ui
 
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.view.WindowManager
 import android.view.inspector.WindowInspector
 import androidx.activity.ComponentDialog
@@ -75,7 +73,6 @@ import org.soulbeet.core.FfiTransferSection
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiTransferState
 import org.soulbeet.corebindings.CoreClient
-import java.io.File
 
 internal val noTransferDetails = FfiTransferDetails(
     results = emptyList(), service = null, sources = emptyList(), sizeBytes = 0uL, speedBps = 0.0,
@@ -245,38 +242,6 @@ class TransfersSheetTest {
         compose.focusSheet()
     }
 
-    private fun save(name: String) {
-        val dir = System.getenv("SOULBEET_SCREENSHOT_DIR") ?: return
-        val bitmap = drawn()
-        File(dir).mkdirs()
-        File(dir, "android-$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-    }
-
-    /** Robolectric gives every window the origin, so the menu and the dialog are put in place here. */
-    private fun drawn(): Bitmap {
-        compose.waitForIdle()
-        return compose.runOnIdle {
-            val views = WindowInspector.getGlobalWindowViews()
-            val screen = views.maxBy { it.height }
-            val bitmap = Bitmap.createBitmap(screen.width, screen.height, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
-            for (view in views) {
-                val params = view.layoutParams as WindowManager.LayoutParams
-                val isDialog = params.type == WindowManager.LayoutParams.TYPE_APPLICATION && view.height < screen.height
-                if (isDialog) canvas.drawColor(0x99000000.toInt())
-                canvas.save()
-                if (isDialog) {
-                    canvas.translate((screen.width - view.width) / 2f, (screen.height - view.height) / 2f)
-                } else {
-                    canvas.translate(params.x.toFloat(), params.y.toFloat())
-                }
-                view.draw(canvas)
-                canvas.restore()
-            }
-            bitmap
-        }
-    }
-
     /** Where another colour starts among [size] pixels, in dp. */
     private fun edges(size: Int, colorAt: (Int) -> Int): List<Float> =
         (1 until size).filter { colorAt(it) != colorAt(it - 1) }.map { it / 2f }
@@ -284,7 +249,7 @@ class TransfersSheetTest {
     /** What the card of [title] shows is 14 dp from its edge on every side, and its button 14 dp below its row. */
     private fun assertOneMargin(title: String, button: String? = null) {
         val name = compose.onNodeWithText(title, useUnmergedTree = true).performScrollTo().getUnclippedBoundsInRoot()
-        val sheet = drawn()
+        val sheet = compose.drawScreen()
         // Beside the icon in the tile, before its round corner.
         val down = edges(sheet.height) { sheet.getPixel(2 * (20 + 14 + 34), it) }
         val tileBottom = down.first { it > name.bottom.value }
@@ -341,7 +306,7 @@ class TransfersSheetTest {
     @Test
     fun everyDownloadIsUnderOneHeadingInTheOrderOfTheOtherClients() {
         show(nightGarden, lowWater, quietAntenna, paperLanterns, nightSwim)
-        save("transfers-mixed")
+        compose.saveScreen("transfers-mixed")
         val order = tops(
             "Needs a match", "Night Garden", "Failed", "Low Water", "In progress", "Quiet Antenna",
             "Completed", "Paper Lanterns", "Night Swim",
@@ -356,7 +321,7 @@ class TransfersSheetTest {
     @Test
     fun clearHistoryTakesWhatIsUnderCompletedAndNothingElse() {
         show(nightGarden, paperLanterns)
-        save("transfers")
+        compose.saveScreen("transfers")
         compose.onNodeWithText("4 tracks").assertIsDisplayed()
         compose.onNodeWithText("Clear history").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
         compose.runOnIdle { assertEquals(listOf("clear [Paper Lanterns.flac]"), asked) }
@@ -372,13 +337,13 @@ class TransfersSheetTest {
             note = FfiTransferNote.AlreadyIn(1u),
         )
         show(album)
-        save("transfers-partial")
+        compose.saveScreen("transfers-partial")
         compose.onNodeWithText("1 already in your library").assertIsDisplayed()
         compose.onNodeWithText("Completed").assertDoesNotExist()
         compose.onNodeWithText("Clear history").assertDoesNotExist()
         compose.onNodeWithText(names[0]).assertDoesNotExist()
         compose.onNodeWithText("Night Garden").performClick()
-        save("transfers-songs")
+        compose.saveScreen("transfers-songs")
         names.take(3).forEach { compose.onNodeWithText(it).performScrollTo().assertIsDisplayed() }
         compose.onNodeWithText("In library").assertIsDisplayed()
     }
@@ -386,7 +351,7 @@ class TransfersSheetTest {
     @Test
     fun withoutHistoryThereIsNothingToClear() {
         show(nightGarden, glasshouse)
-        save("transfers-failed")
+        compose.saveScreen("transfers-failed")
         compose.onNodeWithText("Clear history").assertDoesNotExist()
         compose.onNodeWithText("The source went offline").assertIsDisplayed()
         compose.onNodeWithText("Remove from list").performScrollTo().performClick()
@@ -399,7 +364,7 @@ class TransfersSheetTest {
         compose.onNodeWithContentDescription("Cancel album downloads: Copper Season")
             .assertHeightIsAtLeast(48.dp).performClick()
         compose.onNodeWithText("Copper Season").performClick()
-        save("transfers-loading")
+        compose.saveScreen("transfers-loading")
         compose.onNodeWithText("44%").assertIsDisplayed()
         compose.onNodeWithContentDescription("Cancel download: Low Furnace").performClick()
         compose.onNodeWithContentDescription("Cancel download: Brass Orchard").assertDoesNotExist()
@@ -442,12 +407,12 @@ class TransfersSheetTest {
             removable = listOf("Brass Orchard.flac"),
         )
         show(album, paperLanterns)
-        save("transfers-failed-loading")
+        compose.saveScreen("transfers-failed-loading")
         compose.onNodeWithText("The source went offline ·").assertIsDisplayed()
         compose.onNodeWithText("3 still downloading").assertIsDisplayed()
         compose.onNodeWithContentDescription("More options for Copper Season").performClick()
         compose.focusSheet()
-        save("menu-failed-loading")
+        compose.saveScreen("menu-failed-loading")
         compose.onNodeWithText("Discard downloaded files…").assertDoesNotExist()
         compose.onNodeWithText("Cancel album downloads").performClick()
         compose.runOnIdle { assertEquals(listOf("stop [Kiln Weather, Low Furnace, Salt Lamp]"), asked) }
@@ -459,7 +424,7 @@ class TransfersSheetTest {
         for ((group, heading) in listOf(nightGarden to "Needs a match", glasshouse to "Failed")) {
             compose.runOnIdle { state.value = listing(group) }
             val line = compose.onNodeWithText(heading).performScrollTo().getUnclippedBoundsInRoot()
-            val sheet = drawn()
+            val sheet = compose.drawScreen()
             val rows = (2 * line.top.value).toInt() until (2 * line.bottom.value).toInt()
             val icon = (1 until sheet.width).first { x -> rows.any { sheet.getPixel(x, it) != sheet.getPixel(0, it) } }
             assertEquals("icon of $heading", 20f, icon / 2f, 0.5f)
@@ -558,7 +523,7 @@ class TransfersSheetTest {
                     if (!listFirst) lose()
                 }
                 compose.focusSheet()
-                save("transfers-files-gone")
+                compose.saveScreen("transfers-files-gone")
                 compose.onNodeWithText("Could not be added to your library").assertIsDisplayed()
                 val reason = compose.onAllNodesWithText(
                     "The downloaded files are gone or have changed. Download the music again.",
@@ -578,7 +543,7 @@ class TransfersSheetTest {
         assertEquals(1, menus.fetchSemanticsNodes().size)
         compose.onNodeWithContentDescription("More options for Night Garden").performScrollTo().performClick()
         compose.focusSheet()
-        save("menu")
+        compose.saveScreen("menu")
         compose.onNodeWithText("Nothing is deleted until you confirm.").assertIsDisplayed()
         compose.onNodeWithText("Discard downloaded files…").performClick()
         compose.runOnIdle { assertEquals(listOf("review Cold Frame.flac Night Garden"), asked) }
@@ -648,7 +613,7 @@ class TransfersSheetTest {
         compose.runOnIdle { assertEquals(listOf("import Low Water.flac ${FfiImportChoice.Auto}"), asked) }
         compose.onNodeWithContentDescription("More options for Low Water").performClick()
         compose.focusSheet()
-        save("menu-failed")
+        compose.saveScreen("menu-failed")
         val order = tops("Choose match", "Import with current tags", "Details", "Discard downloaded files…")
         assertEquals(order.sorted(), order)
         compose.onNodeWithText("Choose match").performClick()
@@ -683,7 +648,7 @@ class TransfersSheetTest {
         // It is about the download, not about the place it has on the list.
         compose.runOnIdle { state.value = listing(paperLanterns) }
         compose.focusSheet()
-        save("details")
+        compose.saveScreen("details")
         for (text in listOf(
             "Details for Night Garden", "Cold Frame: Could not be added to your library", said,
             "Greenhouse Radio: In library", "Soulseek", "vinyl_attic", "61 MB", "/downloads/Night Garden", "Skipping.",
@@ -722,7 +687,7 @@ class TransfersSheetTest {
                 ),
             )
         }
-        save("transfers-refused")
+        compose.saveScreen("transfers-refused")
         compose.onNodeWithText("Could not reach the server.").assertIsDisplayed()
         compose.onNodeWithText("Choose match").assertIsDisplayed()
 
@@ -734,7 +699,7 @@ class TransfersSheetTest {
         picker(
             finding.copy(choices = FfiMatchChoices(FfiMatchKind.ALBUM, listOf(match), missingTags = false)),
         )
-        save("transfers-matches")
+        compose.saveScreen("transfers-matches")
         compose.onNodeWithText("Use").performScrollTo().performClick()
         compose.onNodeWithText("Hide matches").performScrollTo().performClick()
         compose.runOnIdle {
@@ -785,7 +750,7 @@ class TransfersSheetTest {
         compose.waitForIdle()
         val reason = compose.onNodeWithText(refusal.reason).assertIsDisplayed()
         assertEquals(reason.fetchSemanticsNode().size.height.toFloat(), reason.fetchSemanticsNode().boundsInRoot.height)
-        save("transfers-match-refused")
+        compose.saveScreen("transfers-match-refused")
         val order = listOf("Shellac", "Bootleg", refusal.reason, "MusicBrainz").map {
             compose.onNodeWithText(it, substring = true, useUnmergedTree = true).fetchSemanticsNode().positionInRoot.y
         }
@@ -810,7 +775,7 @@ class TransfersSheetTest {
     fun anImportThatIsOnItsWayIsNotSentAgain() {
         show(lowWater)
         compose.runOnIdle { state.value = listing(lowWater.copy(importSent = true)) }
-        save("transfers-importing")
+        compose.saveScreen("transfers-importing")
         compose.onNodeWithText("Try again").assertDoesNotExist()
         compose.onNodeWithText("Importing…").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(emptyList<String>(), asked) }
@@ -831,7 +796,7 @@ class TransfersSheetTest {
                 stoppingTransfers = emptySet(), transferRefusals = songs.associateWith { refusal },
             )
         }
-        save("transfers-stop-refused")
+        compose.saveScreen("transfers-stop-refused")
         compose.onNodeWithText(refusal.reason).assertIsDisplayed()
         compose.onNodeWithContentDescription(ring).performClick()
         compose.runOnIdle { assertEquals(listOf("stop [Kiln Weather, Low Furnace]"), asked) }
@@ -846,7 +811,7 @@ class TransfersSheetTest {
                 note = FfiTransferNote.Downloading(62u), percent = 62, lossyService = "YouTube Music",
             ),
         )
-        save("transfers-lossy")
+        compose.saveScreen("transfers-lossy")
         val mark = compose.onNodeWithText("LOSSY · YOUTUBE MUSIC", useUnmergedTree = true).getUnclippedBoundsInRoot()
         val artist = compose.onNodeWithText("Fen", useUnmergedTree = true).getUnclippedBoundsInRoot()
         assertEquals((artist.top + artist.bottom).value / 2, (mark.top + mark.bottom).value / 2, 0.5f)
@@ -897,8 +862,8 @@ class TransfersSheetTest {
     private fun assertLargeTextKeepsItsMargin(name: String, clear: String, cancelled: String) {
         RuntimeEnvironment.setFontScale(2f)
         show(nightSwim, paperLanterns)
-        save("large-$name")
-        val sheet = drawn()
+        compose.saveScreen("large-$name")
+        val sheet = compose.drawScreen()
         val width = sheet.width / 2f
         for (text in listOf(clear, cancelled)) {
             val shown = compose.onNodeWithText(text, useUnmergedTree = true).performScrollTo()
@@ -929,7 +894,7 @@ class TransfersSheetTest {
         show(nightGarden, paperLanterns)
         review(DiscardStep.Checking)
         review(DiscardStep.Review("s1", files))
-        save("review")
+        compose.saveScreen("review")
         compose.onNodeWithText("Delete 4 downloaded files for Night Garden?").assertIsDisplayed()
         files.forEach { compose.onNodeWithText(it).performScrollTo().assertIsDisplayed() }
         compose.onNodeWithText("Keep files").assertIsFocused().assertHeightIsAtLeast(48.dp)
@@ -967,7 +932,7 @@ class TransfersSheetTest {
     fun whatIsLeftIsNamed() {
         show(nightGarden)
         review(DiscardStep.Left(3, files.take(1)))
-        save("review-left")
+        compose.saveScreen("review-left")
         compose.onNodeWithText("1 file could not be deleted").assertIsDisplayed()
         compose.onNodeWithText(files.first()).assertIsDisplayed()
         compose.onNodeWithText("Close").assertIsFocused()
@@ -978,7 +943,7 @@ class TransfersSheetTest {
     @Config(qualifiers = "en-w800dp-h1280dp-xhdpi")
     fun onATabletTheButtonStandsBesideItsAlbum() {
         show(nightGarden, lowWater, quietAntenna, paperLanterns)
-        save("transfers-tablet")
+        compose.saveScreen("transfers-tablet")
         val album = compose.onNodeWithText("Night Garden").fetchSemanticsNode().boundsInRoot
         val button = compose.onAllNodesWithText("Choose match")[0].fetchSemanticsNode().boundsInRoot
         assertTrue("$album $button", button.left > album.right && button.top < album.bottom)
@@ -988,12 +953,12 @@ class TransfersSheetTest {
     @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
     fun theConsequencesStayAboveTheActionsOnANarrowGermanPhone() {
         show(nightGarden, paperLanterns)
-        save("transfers-de-320")
+        compose.saveScreen("transfers-de-320")
         // No room for the words, so the check stands for them.
         compose.onNodeWithText("In Mediathek").assertDoesNotExist()
         compose.onNodeWithContentDescription("In Mediathek").performScrollTo().assertIsDisplayed()
         review(DiscardStep.Review("s1", files))
-        save("review-de-320")
+        compose.saveScreen("review-de-320")
         val (keep, delete) = tops("Dateien behalten", "4 Dateien löschen")
         assertTrue("$keep $delete", keep < delete)
     }

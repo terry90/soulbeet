@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,19 +21,16 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -57,9 +53,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.MixDetailUi
+import org.soulbeet.app.PlaylistAddition
 import org.soulbeet.app.R
+import org.soulbeet.app.ui.components.roomForSongs
 import org.soulbeet.app.UiNotice
+import org.soulbeet.app.ui.components.CollectionActions
+import org.soulbeet.app.ui.components.DotsMenu
 import org.soulbeet.app.ui.components.FloatingNotice
+import org.soulbeet.app.ui.components.MenuEntry
+import org.soulbeet.app.ui.components.OfflineCircle
 import org.soulbeet.app.ui.components.SheetList
 import org.soulbeet.app.ui.components.sheetSection
 import org.soulbeet.app.ui.localizedCompactPreparationPillLabel
@@ -74,7 +76,6 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.MixSleeveBackdrop
-import org.soulbeet.app.ui.components.OfflineDownloadActionButton
 import org.soulbeet.app.ui.components.PlaylistArtwork
 import org.soulbeet.app.ui.components.PreparingPulseDot
 import org.soulbeet.app.ui.components.PreparingStatusChip
@@ -100,6 +101,10 @@ internal fun MixDetailSheet(
     onPlayIndex: (Int) -> Unit,
     onSteer: (CultureSteeringOption) -> Unit,
     onTogglePin: (FfiPinTarget, String) -> Unit,
+    /** Goes on with an offline copy that is not complete. */
+    onKeepOffline: (FfiPinTarget, String) -> Unit = { _, _ -> },
+    onRefreshMix: () -> Unit = {},
+    onSaveAsPlaylist: (name: String, comment: String?) -> Unit = { _, _ -> },
     onStarTrack: (FfiTrack) -> Unit,
     onAddToPlaylist: (FfiTrack) -> Unit,
     onShareTrack: (FfiTrack) -> Unit,
@@ -134,6 +139,22 @@ internal fun MixDetailSheet(
     }
     val isPinned = state.pinnedTargets.any { it.target == pinTarget }
     val downloadProgress = state.pinningTargets[pinTarget]
+    var showSaveDialog by remember(mix.slug) { mutableStateOf(false) }
+
+    if (showSaveDialog) {
+        PlaylistFormDialog(
+            title = stringResource(R.string.android_common_new_playlist),
+            confirmLabel = stringResource(R.string.android_common_create),
+            initialName = mixTitle,
+            initialComment = "",
+            isBusy = state.playlistMutationInFlight,
+            onDismiss = { showSaveDialog = false },
+            onConfirm = { name, comment ->
+                showSaveDialog = false
+                onSaveAsPlaylist(name, comment)
+            },
+        )
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -244,66 +265,37 @@ internal fun MixDetailSheet(
                     }
                 }
 
-                // Primary Controls: Play, Shuffle, Pin Offline
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Button(
-                        onClick = onPlayAll,
-                        enabled = hasTracks,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.leafSolid,
-                            contentColor = colors.leafInk,
-                            disabledContainerColor = colors.surfaceHigh,
-                            disabledContentColor = colors.textDisabled,
-                        ),
-                        shape = SoulbeetShapes.full,
-                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.android_common_play), style = type.body, maxLines = 1, softWrap = false)
-                    }
-
-                    OutlinedButton(
-                        onClick = onShuffle,
-                        enabled = hasTracks,
-                        shape = SoulbeetShapes.full,
-                        border = BorderStroke(
-                            1.dp,
-                            if (hasTracks) colors.borderDefault else colors.borderSubtle,
-                        ),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = colors.textPrimary,
-                            disabledContentColor = colors.textDisabled,
-                        ),
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        val shuffleTint = if (hasTracks) colors.textPrimary else colors.textDisabled
-                        Icon(
-                            imageVector = Icons.Filled.Shuffle,
-                            contentDescription = null,
-                            tint = shuffleTint,
-                            modifier = Modifier.size(18.dp),
+                CollectionActions(
+                    enabled = hasTracks,
+                    onPlay = onPlayAll,
+                    onShuffle = onShuffle,
+                    offline = {
+                        OfflineCircle(
+                            kept = isPinned,
+                            progress = downloadProgress,
+                            enabled = hasTracks || isPinned || downloadProgress != null,
+                            onToggle = { onTogglePin(pinTarget, mixTitle) },
+                            onRest = { onKeepOffline(pinTarget, mixTitle) },
                         )
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.android_common_shuffle), style = type.bodySm, color = shuffleTint, maxLines = 1, softWrap = false)
-                    }
-
-                    OfflineDownloadActionButton(
-                        isPinned = isPinned,
-                        downloadProgress = downloadProgress,
-                        onClick = { onTogglePin(pinTarget, mixTitle) },
-                        enabled = hasTracks || isPinned || downloadProgress != null,
-                        downloadedLabel = stringResource(R.string.android_common_downloaded),
-                        idleLabel = stringResource(R.string.android_common_download),
-                    )
-                }
+                    },
+                    dots = {
+                        DotsMenu(
+                            label = stringResource(R.string.mix_detail_actions_menu_aria),
+                            title = mixTitle,
+                            circle = true,
+                            busy = state.refreshingMixSlug == mix.slug,
+                        ) {
+                            MenuEntry(
+                                Icons.Outlined.Refresh, stringResource(R.string.mix_detail_refresh_mix),
+                                onRefreshMix, enabled = !state.config.offlineOnly,
+                            )
+                            MenuEntry(
+                                Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.mix_detail_save_as_playlist),
+                                { showSaveDialog = true }, enabled = hasTracks && !state.config.offlineOnly,
+                            )
+                        }
+                    },
+                )
 
                 // Seasonal Culture Steering Pills
                 if (mix.kind == "seasonal" || localPct != null) {
@@ -353,9 +345,9 @@ internal fun MixDetailSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .roomForSongs(mix.trackCount, between = 4.dp)
                             .padding(vertical = 28.dp),
                         horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         CircularProgressIndicator(
                             color = colors.leafSolid,
@@ -548,7 +540,7 @@ private fun MixPreparingStatusCard(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AddToPlaylistSheet(
-    track: FfiTrack,
+    songs: PlaylistAddition,
     playlists: List<FfiPlaylist>,
     artAuthority: String,
     isBusy: Boolean,
@@ -571,9 +563,9 @@ internal fun AddToPlaylistSheet(
         scrimColor = colors.scrim,
     ) {
         FloatingNotice(notice, onDismissNotice)
-        SheetList(rowSpacing = 6.dp, contentKey = track.id) {
+        SheetList(rowSpacing = 6.dp, contentKey = songs) {
             item {
-                PlaylistPickerHeader(track, isBusy, onCreate = { showCreateDialog = true })
+                PlaylistPickerHeader(songs, isBusy, onCreate = { showCreateDialog = true })
             }
             if (playlists.isEmpty()) {
                 item {
@@ -650,7 +642,7 @@ internal fun AddToPlaylistSheet(
 }
 
 @Composable
-private fun PlaylistPickerHeader(track: FfiTrack, isBusy: Boolean, onCreate: () -> Unit) {
+private fun PlaylistPickerHeader(songs: PlaylistAddition, isBusy: Boolean, onCreate: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     Column(
@@ -664,7 +656,7 @@ private fun PlaylistPickerHeader(track: FfiTrack, isBusy: Boolean, onCreate: () 
                 color = colors.textPrimary,
             )
             Text(
-                text = "${track.title} · ${track.artistName}",
+                text = "${songs.title} · ${songs.artist}",
                 style = type.bodySm,
                 color = colors.textSecondary,
                 maxLines = 1,

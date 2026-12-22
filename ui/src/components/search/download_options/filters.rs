@@ -7,8 +7,8 @@ use soulbeet_i18n::use_i18n;
 use super::controller::PickHandle;
 use super::words::sort_name;
 use crate::{
-    restore_focus_to_trigger, IconCheck, IconChevronDown, IconSlidersHorizontal, MenuTriggerRef,
-    StudioMenu,
+    use_close_menu, IconCheck, IconChevronDown, IconSlidersHorizontal, MenuTriggerRef, StudioMenu,
+    StudioMenuDivider,
 };
 
 const PILL: &str = "rounded-full border inline-flex items-center whitespace-nowrap transition-colors cursor-pointer";
@@ -64,6 +64,8 @@ pub(super) fn FilterButton(pick: PickHandle, filters: Filters, title: &'static s
                 r#type: "button",
                 aria_haspopup: "menu",
                 aria_expanded: open(),
+                // The menu ends with the button, not with its icon.
+                "data-menu-circle": "",
                 aria_label: "{name}",
                 title: icon_only.then(|| name.clone()),
                 class: "{PILL} {tone} h-[44px] text-[14px] font-semibold",
@@ -118,6 +120,7 @@ pub(super) fn FilterLine(pick: PickHandle, filters: Filters) -> Element {
                     r#type: "button",
                     aria_haspopup: "menu",
                     aria_expanded: open(),
+                    "data-menu-circle": "",
                     class: pill(false),
                     onmounted: move |e| trigger.set(Some(MenuTriggerRef(e.data()))),
                     onclick: move |_| open.toggle(),
@@ -143,13 +146,6 @@ fn FilterMenu(
     on_close: EventHandler,
 ) -> Element {
     let t = use_i18n();
-    let chosen = {
-        let trigger = trigger.clone();
-        move || {
-            on_close.call(());
-            restore_focus_to_trigger(trigger.clone());
-        }
-    };
     let services: Vec<(Option<String>, String, Option<usize>)> =
         [(None, t.search_filter_all().to_string(), None)]
             .into_iter()
@@ -165,7 +161,7 @@ fn FilterMenu(
     rsx! {
         StudioMenu {
             aria_label: if sources { t.search_filters().to_string() } else { t.search_sort_sources_aria().to_string() },
-            popover_class: "absolute right-0 top-full mt-[4px] z-50 w-[min(288px,calc(100vw-28px))] max-h-[60dvh] overflow-y-auto studio-scrollbar".to_string(),
+            popover_class: "w-[288px]",
             trigger_el: trigger,
             on_close: move |_| on_close.call(()),
             div { role: "group", aria_label: t.search_sort_label(),
@@ -177,18 +173,12 @@ fn FilterMenu(
                         key: "{sort:?}",
                         name: sort_name(t, sort),
                         chosen: filters.sort == sort,
-                        on_choose: {
-                            let chosen = chosen.clone();
-                            move |()| {
-                                pick.set_sort(sort);
-                                chosen();
-                            }
-                        },
+                        on_choose: move |()| pick.set_sort(sort),
                     }
                 }
             }
             if sources {
-                div { role: "separator", class: "my-[6px] border-t border-beet-border-default" }
+                StudioMenuDivider {}
                 div { role: "group", aria_label: t.downloads_label_source(),
                     p { class: TITLE, aria_hidden: "true", "{t.downloads_label_source()}" }
                     for (id, name, sources) in services {
@@ -197,13 +187,7 @@ fn FilterMenu(
                             chosen: filters.service == id,
                             name,
                             sources,
-                            on_choose: {
-                                let chosen = chosen.clone();
-                                move |()| {
-                                    pick.set_service(id.clone());
-                                    chosen();
-                                }
-                            },
+                            on_choose: move |()| pick.set_service(id.clone()),
                         }
                     }
                 }
@@ -219,13 +203,17 @@ fn Entry(
     #[props(default)] sources: Option<usize>,
     on_choose: EventHandler,
 ) -> Element {
+    let close = use_close_menu();
     rsx! {
         button {
             r#type: "button",
             role: "menuitemradio",
             aria_checked: chosen,
             class: "w-full min-h-[44px] flex items-center gap-[12px] px-[10px] rounded-[8px] text-left text-[14px] font-medium leading-[20px] text-beet-text-primary hover:bg-beet-surface-highest focus:bg-beet-surface-highest transition-colors cursor-pointer",
-            onclick: move |_| on_choose.call(()),
+            onclick: move |_| {
+                close.call(());
+                on_choose.call(());
+            },
             span { class: "w-[16px] shrink-0 text-beet-accent-text",
                 if chosen {
                     IconCheck { size: 16 }

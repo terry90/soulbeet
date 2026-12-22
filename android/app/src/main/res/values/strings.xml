@@ -244,6 +244,7 @@
     <string name="android_library_delete_playlist_q">Delete Playlist?</string>
     <string name="android_library_desc_short">DESC</string>
     <string name="android_library_edit_playlist">Edit Playlist</string>
+    <string name="android_library_editions_failed">Couldn’t load the editions</string>
     <string name="android_library_empty_album_tracks">No tracks in this album.</string>
     <string name="android_library_empty_albums">No albums synced yet.</string>
     <string name="android_library_empty_artist_tracks">No tracks for this artist.</string>
@@ -1114,10 +1115,25 @@
         <item quantity="one">The album stays in the library. You’ll remove %1$d song from your favorites and rate it 1 star.</item>
         <item quantity="other">The album stays in the library. You’ll remove all %1$d songs from your favorites and rate each one 1 star.</item>
     </plurals>
+    <string name="guard_check_failed">Couldn’t check the album. Nothing was deleted.</string>
+    <string name="guard_checking_album">Checking album files...</string>
+    <string name="guard_checking_album_body">Verifying tracks on disk and in playlists...</string>
     <string name="guard_hide_from_mixes">Hide from my mixes</string>
     <string name="guard_protected_body">The song stays in the library. You’ll remove it from your favorites and set your rating to 1 star.</string>
     <string name="library_added_to_playlist_toast">Added to \"%1$s\"</string>
+    <string name="library_copy_suffix">%1$s (Copy)</string>
     <string name="library_created_playlist_toast">Created playlist \"%1$s\"</string>
+    <string name="library_duplicate">Duplicate</string>
+    <string name="library_offline_incomplete">Download the rest (%1$s of %2$s)</string>
+    <string name="library_offline_keep">Keep offline</string>
+    <string name="library_offline_loading">Stop download (%1$s of %2$s)</string>
+    <string name="library_offline_remove">Remove offline copy</string>
+    <string name="library_offline_waiting">Stop download (waiting)</string>
+    <string name="mix_detail_actions_menu_aria">Mix actions</string>
+    <string name="mix_detail_refresh_failed_toast">Refresh failed: %1$s</string>
+    <string name="mix_detail_refresh_mix">Refresh Mix</string>
+    <string name="mix_detail_refreshed_toast">Mix refreshed</string>
+    <string name="mix_detail_save_as_playlist">Save as Playlist</string>
     <string name="modal_applying">Applying...</string>
     <string name="modal_back">Back</string>
     <string name="modal_cancel">Cancel</string>
@@ -1139,6 +1155,7 @@
     <string name="search_download_aria">Download</string>
     <string name="search_download_n">Download (%1$d)</string>
     <string name="search_download_options">Download options</string>
+    <string name="search_editions_btn">Editions</string>
     <string name="search_filter_all">All</string>
     <string name="search_filters">Filters</string>
     <string name="search_filters_active">Filters, %1$s active</string>
@@ -1148,6 +1165,7 @@
         <item quantity="other">For %1$d songs</item>
     </plurals>
     <string name="search_free_slot">Free slot</string>
+    <string name="search_loading_editions">Loading official audio editions...</string>
     <string name="search_lossy_from">Lossy, from %1$s</string>
     <string name="search_lossy_hidden_note">Your download quality choice in Settings &gt; My Library hides sources that only offer standard quality.</string>
     <plurals name="search_n_sources">
@@ -1155,6 +1173,7 @@
         <item quantity="other">%1$d sources</item>
     </plurals>
     <string name="search_no_direct_source">No enabled download source supports direct search.</string>
+    <string name="search_no_editions_title">No alternate audio editions found</string>
     <string name="search_no_folder_download">Choose a music folder in Settings &gt; My Library before downloading.</string>
     <string name="search_no_other_source_song">No other source has this song</string>
     <string name="search_no_other_source_songs">No other source has these songs</string>
@@ -1304,6 +1323,7 @@
     <string name="share_added_queue_single">Added to queue</string>
     <string name="share_playing_next_single">Playing next</string>
     <string name="share_target_label">Import to Soulbeet</string>
+    <string name="share_title_album">Share Album</string>
     <plurals name="vibe_modal_song_count">
         <item quantity="one">%1$d song</item>
         <item quantity="other">%1$d songs</item>

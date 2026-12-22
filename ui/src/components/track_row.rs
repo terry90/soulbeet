@@ -1,18 +1,15 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use dioxus::prelude::*;
 use shared::download::AcquireAndPlayStage;
 use shared::transfers::TransferProblem;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 
 use crate::{
-    restore_focus_to_trigger, IconCheck, IconChevronDown, IconChevronUp, IconClock, IconDisc3,
-    IconHeart, IconInfo, IconListMusic, IconListPlus, IconLoader, IconMoreHorizontal, IconMusic,
-    IconPlay, IconPlus, IconRefreshCw, IconShare2, IconSlidersHorizontal, IconStar, IconThumbsDown,
-    IconTrash2, IconUser, IconWifiOff, MenuTriggerRef, StarStrip, StarStripSize, StudioMenu,
+    use_close_menu, IconCheck, IconChevronDown, IconChevronUp, IconClock, IconDisc3, IconHeart,
+    IconInfo, IconListMusic, IconListPlus, IconLoader, IconMusic, IconPlay, IconPlus,
+    IconRefreshCw, IconShare2, IconSlidersHorizontal, IconStar, IconThumbsDown, IconTrash2,
+    IconUser, IconWifiOff, MenuTone, StarStrip, StarStripSize, StudioMenuButton,
+    StudioMenuDivider, StudioMenuItem,
 };
-
-static NEXT_TRACK_TRIGGER_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Mount one more page as scrolling reaches the end. Playback always uses the full list.
 #[component]
@@ -214,47 +211,6 @@ pub fn format_discovery_badge_localized(days_remaining: Option<u32>, t: Translat
     }
 }
 
-/// Minimum vertical viewport clearance below the trigger button before flipping
-/// the row overflow menu upward.
-const OVERFLOW_MENU_FLIP_CLEARANCE_PX: f64 = 320.0;
-
-/// Returns `true` when space below `trigger_bottom` in a viewport of height
-/// `viewport_height` is smaller than [`OVERFLOW_MENU_FLIP_CLEARANCE_PX`].
-pub fn should_flip_menu_upward(trigger_bottom: f64, viewport_height: f64) -> bool {
-    trigger_bottom.is_finite()
-        && viewport_height.is_finite()
-        && viewport_height > 0.0
-        && (viewport_height - trigger_bottom) < OVERFLOW_MENU_FLIP_CLEARANCE_PX
-}
-
-/// Synchronously reads `(trigger_bottom, viewport_height)` on Web before opening
-/// the menu so rows near the bottom flip upward on the very first painted frame.
-#[cfg(target_arch = "wasm32")]
-fn measure_trigger_bottom_sync(trigger_id: &str) -> Option<(f64, f64)> {
-    use wasm_bindgen::JsCast;
-
-    #[wasm_bindgen::prelude::wasm_bindgen]
-    extern "C" {
-        type RectLike;
-        #[wasm_bindgen(method, getter)]
-        fn bottom(this: &RectLike) -> f64;
-
-        type ElementWithRect;
-        #[wasm_bindgen(method, js_name = getBoundingClientRect)]
-        fn get_bounding_client_rect_like(this: &ElementWithRect) -> RectLike;
-    }
-    let window = web_sys::window()?;
-    let vh = window.inner_height().ok()?.as_f64()?;
-    let doc = window.document()?;
-    let el: ElementWithRect = doc.get_element_by_id(trigger_id)?.unchecked_into();
-    Some((el.get_bounding_client_rect_like().bottom(), vh))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn measure_trigger_bottom_sync(_trigger_id: &str) -> Option<(f64, f64)> {
-    None
-}
-
 /// Canonical track-number gutter cell for all numbered track lists.
 ///
 /// Uses a centered, fixed-width (`w-6`, 24px) tabular-nums slot instead of
@@ -310,62 +266,11 @@ pub fn TrackRow(
     #[props(default)] on_move_up: Option<EventHandler<()>>,
     #[props(default)] on_move_down: Option<EventHandler<()>>,
     #[props(default)] on_remove_from_playlist: Option<EventHandler<()>>,
-    #[props(default)] open_upward: bool,
     #[props(default)] class: String,
 ) -> Element {
     let t = use_i18n();
     let mut failed_art_url = use_signal(|| None::<String>);
-    let mut menu_open = use_signal(|| false);
-    let mut trigger_el = use_signal(|| None::<MenuTriggerRef>);
-    let trigger_id = use_hook(|| {
-        format!(
-            "track-row-menu-btn-{}",
-            NEXT_TRACK_TRIGGER_ID.fetch_add(1, Ordering::Relaxed)
-        )
-    });
-    let mut flip_upward = use_signal(|| false);
-    let mut flip_gen = use_signal(|| 0u64);
-    let mut close_menu = move || {
-        let next = flip_gen.peek().wrapping_add(1);
-        flip_gen.set(next);
-        menu_open.set(false);
-        flip_upward.set(false);
-    };
-    let trigger_id_open = trigger_id.clone();
-    let open_menu = use_callback(move |force_upward: bool| {
-        let gen = flip_gen.peek().wrapping_add(1);
-        flip_gen.set(gen);
-        if force_upward {
-            flip_upward.set(true);
-            menu_open.set(true);
-            return;
-        }
-        if let Some((bottom, vh)) = measure_trigger_bottom_sync(&trigger_id_open) {
-            flip_upward.set(should_flip_menu_upward(bottom, vh));
-            menu_open.set(true);
-            return;
-        }
-        flip_upward.set(false);
-        menu_open.set(true);
-        if let Some(MenuTriggerRef(el)) = trigger_el.read().clone() {
-            spawn(async move {
-                let rect_bottom = el
-                    .get_client_rect()
-                    .await
-                    .ok()
-                    .map(|r| r.origin.y + r.size.height);
-                let viewport_h = document::eval("return window.innerHeight;")
-                    .await
-                    .ok()
-                    .and_then(|v| v.as_f64());
-                if *flip_gen.peek() == gen && *menu_open.peek() {
-                    if let (Some(bottom), Some(vh)) = (rect_bottom, viewport_h) {
-                        flip_upward.set(should_flip_menu_upward(bottom, vh));
-                    }
-                }
-            });
-        }
-    });
+    let menu_open = use_signal(|| false);
 
     let is_offline_unavailable = matches!(state, TrackRowState::OfflineUnavailable);
     let is_acquiring = matches!(
@@ -849,248 +754,104 @@ pub fn TrackRow(
 
                 // Unified `...` overflow menu when row actions exist; standalone Info button otherwise
                 if has_overflow_menu {
-                    div {
-                        class: "relative",
-                        button {
-                            id: "{trigger_id}",
-                            r#type: "button",
-                            aria_haspopup: "menu",
-                            aria_expanded: if menu_open() { "true" } else { "false" },
-                            aria_label: t.track_row_more_actions_for(&title),
-                            title: t.track_row_more_actions(),
-                            class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] sm:min-w-[32px] sm:min-h-[32px] sm:w-[32px] sm:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors duration-150 cursor-pointer",
-                            onmounted: move |evt| {
-                                trigger_el.set(Some(MenuTriggerRef(evt.data())));
-                            },
-                            onkeydown: move |evt: KeyboardEvent| {
-                                if evt.key() == Key::ArrowDown && !menu_open() {
-                                    evt.prevent_default();
-                                    evt.stop_propagation();
-                                    open_menu.call(open_upward);
-                                } else if evt.key() == Key::Escape && menu_open() {
-                                    evt.prevent_default();
-                                    evt.stop_propagation();
-                                    close_menu();
-                                    restore_focus_to_trigger(trigger_el.read().clone());
-                                }
-                            },
-                            onclick: move |evt: MouseEvent| {
-                                evt.stop_propagation();
-                                if *menu_open.peek() {
-                                    close_menu();
-                                } else {
-                                    open_menu.call(open_upward);
-                                }
-                            },
-                            IconMoreHorizontal { size: 16 }
-                        }
-
+                    StudioMenuButton {
+                        label: t.track_row_more_actions_for(&title),
+                        class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] sm:min-w-[32px] sm:min-h-[32px] sm:w-[32px] sm:h-[32px] rounded-[8px] text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high",
+                        size: 16,
+                        title: title.clone(),
+                        subtitle: artist.clone(),
+                        header: on_rate.map(|on_rate| rsx! {
+                            RateInMenu {
+                                label: t.player_rate_track(&title),
+                                rating: current_rating,
+                                on_rate,
+                            }
+                        }),
+                        open: menu_open,
                         if menu_open() {
-                            {
-                                let menu_pos = if open_upward || flip_upward() {
-                                    "bottom-full mb-1"
-                                } else {
-                                    "top-full mt-1"
-                                };
-                                let rating_header = on_rate.map(|rate_cb| {
-                                    let rate_label = t.player_rate_track(&title);
-                                    let strip_label = rate_label.clone();
-                                    rsx! {
-                                        div {
-                                            role: "group",
-                                            aria_label: "{rate_label}",
-                                            class: "flex items-center justify-between gap-2 px-2.5 py-2 border-b border-beet-border-subtle mb-1",
-                                            span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                                                "{t.track_row_rate_short()}"
-                                            }
-                                            StarStrip {
-                                                rating: current_rating,
-                                                size: StarStripSize::Compact,
-                                                on_rate: move |next| {
-                                                    rate_cb.call(next);
-                                                    close_menu();
-                                                },
-                                                aria_label: strip_label,
-                                            }
-                                        }
-                                    }
-                                });
-                                rsx! {
-                                    StudioMenu {
-                                        aria_label: t.track_row_actions_for(&title),
-                                        popover_class: format!(
-                                            "absolute right-0 {menu_pos} z-50 w-56 max-h-[70vh] overflow-y-auto studio-scrollbar"
-                                        ),
-                                        header: rating_header,
-                                        trigger_el: trigger_el.read().clone(),
-                                        on_close: move |_| close_menu(),
-
-                                        if let Some(play_next_cb) = on_play_next {
-                                            button {
-                                                r#type: "button",
-                                                role: "menuitem",
-                                                class: "w-full min-h-[38px] flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                                                onclick: move |_| {
-                                                    play_next_cb.call(());
-                                                    close_menu();
-                                                },
-                                                IconPlay { size: 14, class: "text-beet-text-secondary".to_string() }
-                                                span { "{t.player_play_next()}" }
-                                            }
-                                        }
-
-                                        if let Some(add_q_cb) = on_add_to_queue {
-                                            button {
-                                                r#type: "button",
-                                                role: "menuitem",
-                                                class: "w-full min-h-[38px] flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                                                onclick: move |_| {
-                                                    add_q_cb.call(());
-                                                    close_menu();
-                                                },
-                                                IconListMusic { size: 14, class: "text-beet-text-secondary".to_string() }
-                                                span { "{t.player_add_to_queue()}" }
-                                            }
-                                        }
-
-                                        if let Some(add_pl_cb) = on_add_to_playlist {
-                                            button {
-                                                r#type: "button",
-                                                role: "menuitem",
-                                                class: "w-full min-h-[38px] flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                                                onclick: move |_| {
-                                                    add_pl_cb.call(());
-                                                    close_menu();
-                                                },
-                                                IconListPlus { size: 14, class: "text-beet-text-secondary".to_string() }
-                                                span { "{t.track_row_add_to_playlist()}" }
-                                            }
-                                        }
-
-                                        if matches!(state, TrackRowState::Owned { .. }) {
-                                            if let Some(share_cb) = on_share {
-                                                button {
-                                                    r#type: "button",
-                                                    role: "menuitem",
-                                                    class: "w-full min-h-[38px] flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                                                    onclick: move |_| {
-                                                        share_cb.call(());
-                                                        close_menu();
-                                                    },
-                                                    IconShare2 { size: 14, class: "text-beet-leaf-text".to_string() }
-                                                    span { "{t.track_row_share_with_user()}" }
-                                                }
-                                            }
-                                        }
-
-                                        if let Some(artist_cb) = on_artist_click {
-                                            button {
-                                                r#type: "button",
-                                                role: "menuitem",
-                                                class: "w-full min-h-[38px] flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                                                onclick: move |_| {
-                                                    artist_cb.call(artist_for_menu.clone());
-                                                    close_menu();
-                                                },
-                                                IconUser { size: 14, class: "text-beet-text-secondary".to_string() }
-                                                span { "{t.track_row_go_to_artist()}" }
-                                            }
-                                        }
-
-                                        if let (Some(album_cb), Some(alb)) = (on_album_click, album_for_menu) {
-                                            button {
-                                                r#type: "button",
-                                                role: "menuitem",
-                                                class: "w-full min-h-[38px] flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                                                onclick: move |_| {
-                                                    album_cb.call(alb.clone());
-                                                    close_menu();
-                                                },
-                                                IconDisc3 { size: 14, class: "text-beet-text-secondary".to_string() }
-                                                span { "{t.track_row_go_to_album()}" }
-                                            }
-                                        }
-
-                                        if let Some(inspect_cb) = on_inspect {
-                                            button {
-                                                r#type: "button",
-                                                role: "menuitem",
-                                                class: "w-full min-h-[38px] flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                                                onclick: move |_| {
-                                                    inspect_cb.call(());
-                                                    close_menu();
-                                                },
-                                                IconInfo { size: 14, class: "text-beet-text-secondary".to_string() }
-                                                span { "{t.player_track_inspector()}" }
-                                            }
-                                        }
-
-                                        if on_move_up.is_some()
-                                            || on_move_down.is_some()
-                                            || on_remove_from_playlist.is_some()
-                                            || can_delete_from_library
-                                        {
-                                            div { class: "my-1 border-t border-beet-border-subtle" }
-                                        }
-
-                                        if let Some(up_cb) = on_move_up {
-                                            button {
-                                                r#type: "button",
-                                                role: "menuitem",
-                                                class: "w-full min-h-[38px] flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                                                onclick: move |_| {
-                                                    up_cb.call(());
-                                                    close_menu();
-                                                },
-                                                IconChevronUp { size: 14, class: "text-beet-text-secondary".to_string() }
-                                                span { "{t.track_row_move_up()}" }
-                                            }
-                                        }
-
-                                        if let Some(down_cb) = on_move_down {
-                                            button {
-                                                r#type: "button",
-                                                role: "menuitem",
-                                                class: "w-full min-h-[38px] flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                                                onclick: move |_| {
-                                                    down_cb.call(());
-                                                    close_menu();
-                                                },
-                                                IconChevronDown { size: 14, class: "text-beet-text-secondary".to_string() }
-                                                span { "{t.track_row_move_down()}" }
-                                            }
-                                        }
-
-                                        if let Some(rm_cb) = on_remove_from_playlist {
-                                            button {
-                                                r#type: "button",
-                                                role: "menuitem",
-                                                class: "w-full min-h-[38px] flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-[13px] text-beet-crimson-text hover:bg-beet-crimson-surface text-left cursor-pointer transition-colors",
-                                                onclick: move |_| {
-                                                    rm_cb.call(());
-                                                    close_menu();
-                                                },
-                                                IconTrash2 { size: 14 }
-                                                span { "{t.track_row_remove_from_playlist()}" }
-                                            }
-                                        }
-
-                                        if can_delete_from_library {
-                                            if let Some(drop_cb) = on_drop {
-                                                button {
-                                                    r#type: "button",
-                                                    role: "menuitem",
-                                                    class: "w-full min-h-[38px] flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-[13px] text-beet-crimson-text hover:bg-beet-crimson-surface text-left cursor-pointer transition-colors",
-                                                    onclick: move |_| {
-                                                        drop_cb.call(());
-                                                        close_menu();
-                                                    },
-                                                    IconTrash2 { size: 14 }
-                                                    span { "{t.player_delete_from_library()}" }
-                                                }
-                                            }
-                                        }
-                                    }
+                            if let Some(play_next_cb) = on_play_next {
+                                StudioMenuItem {
+                                    icon: rsx! { IconPlay { size: 16 } },
+                                    label: t.player_play_next(),
+                                    on_pick: move |()| play_next_cb.call(()),
+                                }
+                            }
+                            if let Some(add_q_cb) = on_add_to_queue {
+                                StudioMenuItem {
+                                    icon: rsx! { IconListMusic { size: 16 } },
+                                    label: t.player_add_to_queue(),
+                                    on_pick: move |()| add_q_cb.call(()),
+                                }
+                            }
+                            if let Some(add_pl_cb) = on_add_to_playlist {
+                                StudioMenuItem {
+                                    icon: rsx! { IconListPlus { size: 16 } },
+                                    label: t.track_row_add_to_playlist(),
+                                    on_pick: move |()| add_pl_cb.call(()),
+                                }
+                            }
+                            if let Some(share_cb) = on_share.filter(|_| can_share) {
+                                StudioMenuItem {
+                                    icon: rsx! { IconShare2 { size: 16 } },
+                                    label: t.track_row_share_with_user(),
+                                    on_pick: move |()| share_cb.call(()),
+                                }
+                            }
+                            if let Some(artist_cb) = on_artist_click {
+                                StudioMenuItem {
+                                    icon: rsx! { IconUser { size: 16 } },
+                                    label: t.track_row_go_to_artist(),
+                                    on_pick: move |()| artist_cb.call(artist_for_menu.clone()),
+                                }
+                            }
+                            if let (Some(album_cb), Some(alb)) = (on_album_click, album_for_menu) {
+                                StudioMenuItem {
+                                    icon: rsx! { IconDisc3 { size: 16 } },
+                                    label: t.track_row_go_to_album(),
+                                    on_pick: move |()| album_cb.call(alb.clone()),
+                                }
+                            }
+                            if let Some(inspect_cb) = on_inspect {
+                                StudioMenuItem {
+                                    icon: rsx! { IconInfo { size: 16 } },
+                                    label: t.player_track_inspector(),
+                                    on_pick: move |()| inspect_cb.call(()),
+                                }
+                            }
+                            if on_move_up.is_some() || on_move_down.is_some() {
+                                StudioMenuDivider {}
+                            }
+                            if let Some(up_cb) = on_move_up {
+                                StudioMenuItem {
+                                    icon: rsx! { IconChevronUp { size: 16 } },
+                                    label: t.track_row_move_up(),
+                                    on_pick: move |()| up_cb.call(()),
+                                }
+                            }
+                            if let Some(down_cb) = on_move_down {
+                                StudioMenuItem {
+                                    icon: rsx! { IconChevronDown { size: 16 } },
+                                    label: t.track_row_move_down(),
+                                    on_pick: move |()| down_cb.call(()),
+                                }
+                            }
+                            if on_remove_from_playlist.is_some() || can_delete_from_library {
+                                StudioMenuDivider {}
+                            }
+                            if let Some(rm_cb) = on_remove_from_playlist {
+                                StudioMenuItem {
+                                    icon: rsx! { IconTrash2 { size: 16 } },
+                                    label: t.track_row_remove_from_playlist(),
+                                    tone: MenuTone::Danger,
+                                    on_pick: move |()| rm_cb.call(()),
+                                }
+                            }
+                            if let Some(drop_cb) = on_drop.filter(|_| can_delete_from_library) {
+                                StudioMenuItem {
+                                    icon: rsx! { IconTrash2 { size: 16 } },
+                                    label: t.player_delete_from_library(),
+                                    tone: MenuTone::Danger,
+                                    on_pick: move |()| drop_cb.call(()),
                                 }
                             }
                         }
@@ -1118,6 +879,33 @@ pub fn TrackRow(
                 }
             }
         }
+    }
+}
+
+/// The rating of a song, above the entries of its menu.
+#[component]
+fn RateInMenu(label: String, rating: u8, on_rate: EventHandler<u8>) -> Element {
+    let t = use_i18n();
+    let close = use_close_menu();
+    rsx! {
+        div {
+            role: "group",
+            aria_label: "{label}",
+            class: "flex items-center justify-between gap-[8px] px-[10px] min-h-[44px] shrink-0",
+            span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
+                "{t.track_row_rate_short()}"
+            }
+            StarStrip {
+                rating,
+                size: StarStripSize::Compact,
+                on_rate: move |next| {
+                    close.call(());
+                    on_rate.call(next);
+                },
+                aria_label: label.clone(),
+            }
+        }
+        StudioMenuDivider {}
     }
 }
 
@@ -1396,35 +1184,6 @@ mod tests {
     }
 
     #[test]
-    fn overflow_menu_flips_upward_when_near_viewport_bottom_or_forced() {
-        assert!(should_flip_menu_upward(620.0, 800.0));
-        assert!(!should_flip_menu_upward(400.0, 800.0));
-        assert!(!should_flip_menu_upward(f64::NAN, 800.0));
-        assert!(!should_flip_menu_upward(620.0, 0.0));
-
-        let mut dom = VirtualDom::new(|| {
-            rsx! {
-                TrackRow {
-                    title: "Bottom Track".to_string(),
-                    artist: "Artist".to_string(),
-                    on_play_next: |_| {},
-                    open_upward: true,
-                }
-            }
-        });
-        let clicks = crate::listeners(&mut dom, "click");
-        let trigger = *clicks.last().expect("overflow trigger click listener");
-        crate::click(&mut dom, trigger);
-        let html = dioxus_ssr::render(&dom);
-        assert!(html.contains("role=\"menu\""), "{html}");
-        assert!(html.contains("bottom-full mb-1"), "{html}");
-        assert!(html.contains("max-h-[70vh] overflow-y-auto"), "{html}");
-        assert!(html.contains("rounded-[12px]"), "{html}");
-        assert!(html.contains("rounded-[8px]"), "{html}");
-        assert!(html.contains("min-h-[38px]"), "{html}");
-    }
-
-    #[test]
     fn owned_track_overflow_menu_renders_delete_from_library() {
         let mut dom = VirtualDom::new(|| {
             rsx! {
@@ -1446,6 +1205,38 @@ mod tests {
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("role=\"menu\""), "{html}");
         assert!(html.contains("Delete from Library"), "{html}");
+    }
+
+    #[test]
+    fn what_takes_a_song_away_stands_last_behind_a_line_of_its_own() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                TrackRow {
+                    title: "Owned Song".to_string(),
+                    artist: "Artist".to_string(),
+                    state: TrackRowState::Owned {
+                        is_offline_cached: false,
+                        starred: false,
+                        rating: 0,
+                    },
+                    on_play_next: |_| {},
+                    on_move_down: |_| {},
+                    on_remove_from_playlist: |_| {},
+                    on_drop: |_| {},
+                }
+            }
+        });
+        let trigger = *crate::listeners(&mut dom, "click").last().unwrap();
+        crate::click(&mut dom, trigger);
+        let html = dioxus_ssr::render(&dom);
+        let at = |text: &str| html.find(text).unwrap_or_else(|| panic!("{text} in {html}"));
+        let lines: Vec<_> = html.match_indices("role=\"separator\"").map(|(i, _)| i).collect();
+        let [moves, danger] = lines[..] else {
+            panic!("one line before the moves, one before the red entries: {html}")
+        };
+        assert!(at("Play Next") < moves && moves < at("Move Down"), "{html}");
+        assert!(at("Move Down") < danger && danger < at("Remove from Playlist"), "{html}");
+        assert!(at("Remove from Playlist") < at("Delete from Library"), "{html}");
     }
 
     #[test]

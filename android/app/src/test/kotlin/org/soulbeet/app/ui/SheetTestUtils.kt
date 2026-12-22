@@ -29,11 +29,10 @@ internal fun ComposeTestRule.assertNoticeAbove(target: SemanticsNodeInteraction,
     }
 }
 
-/** Saves what is on the screen when SOULBEET_SCREENSHOT_DIR is set. Robolectric gives every window the origin. */
-internal fun ComposeTestRule.saveScreen(name: String) {
-    val dir = System.getenv("SOULBEET_SCREENSHOT_DIR") ?: return
+/** What is on the screen, with every window where Android puts it. Robolectric gives all of them the origin. */
+internal fun ComposeTestRule.drawScreen(): Bitmap {
     waitForIdle()
-    runOnIdle {
+    return runOnIdle {
         val views = WindowInspector.getGlobalWindowViews()
         val screen = views.maxBy { it.height }
         val bitmap = Bitmap.createBitmap(screen.width, screen.height, Bitmap.Config.ARGB_8888)
@@ -51,7 +50,14 @@ internal fun ComposeTestRule.saveScreen(name: String) {
             view.draw(canvas)
             canvas.restore()
         }
-        File(dir).mkdirs()
-        File(dir, "android-$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap
     }
+}
+
+/** Saves [drawScreen] as android-[name].png when SOULBEET_SCREENSHOT_DIR is set. */
+internal fun ComposeTestRule.saveScreen(name: String) {
+    val dir = System.getenv("SOULBEET_SCREENSHOT_DIR") ?: return
+    val bitmap = drawScreen()
+    File(dir).mkdirs()
+    File(dir, "android-$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
 }

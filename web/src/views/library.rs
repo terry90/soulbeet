@@ -1,7 +1,7 @@
 //! Studio Library view: Playlists browser, Tracks catalog, Albums grid, Artists index,
 //! Starred list, Pending Discovery tracks, and Library Stats overview.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use dioxus::prelude::*;
 use shared::navidrome::{
@@ -11,12 +11,12 @@ use soulbeet_i18n::format::format_number;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 use ui::{
     dashboard::StatsOverview, friendly_error, normalize_mix_slug, resolve_playlist_mix_sleeve_slug,
-    restore_focus_to_trigger, use_player, web_cover_art_url, ArtFallbackKind, ConfirmModal,
+    use_player, web_cover_art_url, ArtFallbackKind, ConfirmModal,
     CoverImage, IconChevronDown, IconChevronUp, IconFolderInput, IconListMusic, IconListPlus,
-    IconLoader, IconMoreHorizontal, IconPencil, IconPlay, IconPlus, IconRefreshCw, IconSearch,
-    IconShuffle, IconTrash2, IconX, LibraryCareStudio, LibraryImportModal, MenuTriggerRef,
-    PlayerTrack, PlaylistArtwork, PlaylistCategory, PlaylistImportModal, SelectOption, StudioMenu,
-    StudioSelect, TrackRow, TrackRowState,
+    IconLoader, IconPencil, IconPlay, IconPlus, IconRefreshCw, IconSearch,
+    IconShuffle, IconTrash2, IconX, LibraryCareStudio, LibraryImportModal, MenuTone,
+    PlayerTrack, PlaylistArtwork, PlaylistCategory, PlaylistImportModal, SelectOption, StudioMenuButton,
+    StudioMenuDivider, StudioMenuItem, StudioSelect, TrackRow, TrackRowState,
 };
 
 use crate::auth::use_auth;
@@ -24,6 +24,7 @@ use crate::navidrome_web::{
     fetch_album_list, fetch_album_tracks, fetch_artists, fetch_playlist_tracks, AlbumListSort,
     SubsonicAlbumSummary, SubsonicArtistSummary, SubsonicPlaylistSummary, ALBUM_LIST_PAGE_SIZE,
 };
+use crate::views::album_card_menu::AlbumCardMenu;
 use crate::views::SearchRouteQuery;
 use crate::web_player::use_studio;
 use crate::Route;
@@ -439,10 +440,6 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
     let mut artists_filter = use_signal(String::new);
     let mut import_modal_open = use_signal(|| false);
     let mut library_import_modal_open = use_signal(|| false);
-    let mut open_album_menu = use_signal(|| None::<String>);
-    let mut album_menu_triggers =
-        use_hook(|| CopyValue::new(HashMap::<String, MenuTriggerRef>::new()));
-    let mut open_playlist_menu = use_signal(|| None::<String>);
     let mut delete_playlist_target = use_signal(|| None::<(String, String)>);
     let mut deleting_playlist = use_signal(|| false);
     let on_view_activity = use_callback(move |()| {
@@ -1475,9 +1472,6 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                                 !pl.is_smart && !pl.category.is_soulbeet_mix();
                                                             let pl_for_edit = (*pl).clone();
                                                             let pl_for_delete = (pl.id.clone(), pl.name.clone());
-                                                            let pid_menu = pl.id.clone();
-                                                            let menu_is_open = open_playlist_menu.read().as_deref()
-                                                                == Some(pl.id.as_str());
                                                             let on_edit = is_static_editable.then(|| {
                                                                 EventHandler::new(move |()| {
                                                                     studio.open_edit_playlist(
@@ -1505,15 +1499,6 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                                     playlist: (*pl).clone(),
                                                                     mix_slug,
                                                                     is_active: pl_is_active,
-                                                                    menu_open: menu_is_open,
-                                                                    on_toggle_menu: move |()| {
-                                                                        if open_playlist_menu.peek().as_deref() == Some(pid_menu.as_str()) {
-                                                                            open_playlist_menu.set(None);
-                                                                        } else {
-                                                                            open_playlist_menu.set(Some(pid_menu.clone()));
-                                                                        }
-                                                                    },
-                                                                    on_close_menu: move |()| open_playlist_menu.set(None),
                                                                     on_open: move |pid: String| {
                                                                         navigator.push(Route::PlaylistDetailPage { id: pid });
                                                                     },
@@ -1818,16 +1803,8 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                         {
                                             let aid_play = alb.id.clone();
                                             let name_play = alb.name.clone();
-                                            let aid_mount = alb.id.clone();
-                                            let aid_menu_btn = alb.id.clone();
-                                            let aid_menu_key = alb.id.clone();
-                                            let aid_menu_play = alb.id.clone();
-                                            let name_menu_play = alb.name.clone();
-                                            let aid_del = alb.id.clone();
-                                            let name_del = alb.name.clone();
-                                            let artist_del = alb.artist.clone();
-                                            let is_menu_open = open_album_menu.read().as_deref() == Some(alb.id.as_str());
-                                            let trigger_ref = album_menu_triggers.read().get(&alb.id).cloned();
+                                            let aid_menu = alb.id.clone();
+                                            let name_menu = alb.name.clone();
                                             rsx! {
                                                 article {
                                                     key: "lib-alb-{alb.id}",
@@ -1859,73 +1836,14 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                             }
                                                             p { class: "text-[12px] text-beet-text-secondary truncate", "{alb.artist}" }
                                                         }
-                                                        div { class: "relative shrink-0",
-                                                            button {
-                                                                r#type: "button",
-                                                                aria_haspopup: "menu",
-                                                                aria_expanded: if is_menu_open { "true" } else { "false" },
-                                                                aria_label: t.track_row_actions_for(&alb.name),
-                                                                title: t.track_row_actions_for(&alb.name),
-                                                                class: "relative z-10 min-w-[32px] min-h-[32px] w-[32px] h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
-                                                                onmounted: move |evt| {
-                                                                    album_menu_triggers.write().insert(aid_mount.clone(), MenuTriggerRef(evt.data()));
-                                                                },
-                                                                onkeydown: move |evt: KeyboardEvent| {
-                                                                    if evt.key() == Key::ArrowDown && !is_menu_open {
-                                                                        evt.prevent_default();
-                                                                        open_album_menu.set(Some(aid_menu_key.clone()));
-                                                                    } else if evt.key() == Key::Escape && is_menu_open {
-                                                                        evt.prevent_default();
-                                                                        open_album_menu.set(None);
-                                                                        restore_focus_to_trigger(album_menu_triggers.read().get(&aid_menu_key).cloned());
-                                                                    }
-                                                                },
-                                                                onclick: move |_| {
-                                                                    if open_album_menu.peek().as_deref() == Some(aid_menu_btn.as_str()) {
-                                                                        open_album_menu.set(None);
-                                                                    } else {
-                                                                        open_album_menu.set(Some(aid_menu_btn.clone()));
-                                                                    }
-                                                                },
-                                                                IconMoreHorizontal { size: 16 }
-                                                            }
-                                                            if is_menu_open {
-                                                                StudioMenu {
-                                                                    aria_label: t.library_options_for(&alb.name),
-                                                                    popover_class: "absolute right-0 top-full mt-1 z-50 w-44".to_string(),
-                                                                    trigger_el: trigger_ref,
-                                                                    on_close: move |_| open_album_menu.set(None),
-                                                                    button {
-                                                                        r#type: "button",
-                                                                        role: "menuitem",
-                                                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                                                                        onclick: move |_| {
-                                                                            open_album_menu.set(None);
-                                                                            play_album_now.call((aid_menu_play.clone(), name_menu_play.clone()));
-                                                                        },
-                                                                        IconPlay { size: 14, class: "text-beet-text-secondary".to_string() }
-                                                                        span { "{t.library_play_album()}" }
-                                                                    }
-                                                                    div { class: "my-1 border-t border-beet-border-subtle" }
-                                                                    button {
-                                                                        r#type: "button",
-                                                                        role: "menuitem",
-                                                                        disabled: offline_only,
-                                                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-crimson-text hover:bg-beet-crimson-surface text-left cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none",
-                                                                        onclick: move |_| {
-                                                                            open_album_menu.set(None);
-                                                                            studio.drop_album(
-                                                                                auth,
-                                                                                aid_del.clone(),
-                                                                                name_del.clone(),
-                                                                                artist_del.clone(),
-                                                                            );
-                                                                        },
-                                                                        IconTrash2 { size: 14 }
-                                                                        span { "{t.guard_delete_album_btn()}" }
-                                                                    }
-                                                                }
-                                                            }
+                                                        AlbumCardMenu {
+                                                            id: alb.id.clone(),
+                                                            name: alb.name.clone(),
+                                                            artist: alb.artist.clone(),
+                                                            offline: offline_only,
+                                                            on_play: move |()| {
+                                                                play_album_now.call((aid_menu.clone(), name_menu.clone()));
+                                                            },
                                                         }
                                                     }
                                                 }
@@ -2745,9 +2663,6 @@ fn PlaylistGridCard(
     #[props(default)] preparing_label: Option<String>,
     #[props(default)] preparing_active: bool,
     #[props(default)] preparing_queued: bool,
-    #[props(default)] menu_open: bool,
-    #[props(default)] on_toggle_menu: Option<EventHandler<()>>,
-    #[props(default)] on_close_menu: Option<EventHandler<()>>,
     on_open: EventHandler<String>,
     on_play: EventHandler<(String, String)>,
     #[props(default)] on_edit: Option<EventHandler<()>>,
@@ -2762,8 +2677,7 @@ fn PlaylistGridCard(
     let category = playlist.category;
     let track_count_label = t.library_track_count_upper(u64::from(playlist.song_count));
     let cover_art_url = playlist.cover_art_url(300);
-    let has_menu = on_toggle_menu.is_some() && (on_edit.is_some() || on_delete.is_some());
-    let mut menu_trigger_el = use_signal(|| None::<MenuTriggerRef>);
+    let has_menu = on_edit.is_some() || on_delete.is_some();
     let clean_prep = preparing_label
         .as_deref()
         .map(str::trim)
@@ -2877,90 +2791,30 @@ fn PlaylistGridCard(
                     }
                 }
                 if has_menu {
-                    div { class: "relative",
-                        button {
-                            r#type: "button",
-                            aria_haspopup: "menu",
-                            aria_expanded: if menu_open { "true" } else { "false" },
-                            aria_label: t.track_row_actions_for(&playlist.name),
-                            title: t.track_row_actions_for(&playlist.name),
-                            class: "relative z-10 min-w-[32px] min-h-[32px] w-[32px] h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
-                            onmounted: move |evt| menu_trigger_el.set(Some(MenuTriggerRef(evt.data()))),
-                            onkeydown: move |evt: KeyboardEvent| {
-                                if evt.key() == Key::ArrowDown && !menu_open {
-                                    evt.prevent_default();
-                                    if let Some(cb) = on_toggle_menu {
-                                        cb.call(());
-                                    }
-                                } else if evt.key() == Key::Escape && menu_open {
-                                    evt.prevent_default();
-                                    if let Some(cb) = on_close_menu {
-                                        cb.call(());
-                                    }
-                                    restore_focus_to_trigger(menu_trigger_el.read().clone());
-                                }
-                            },
-                            onclick: move |_| {
-                                if let Some(cb) = on_toggle_menu {
-                                    cb.call(());
-                                }
-                            },
-                            IconMoreHorizontal { size: 16 }
+                    StudioMenuButton {
+                        label: t.track_row_actions_for(&playlist.name),
+                        class: "relative z-10 min-w-[32px] min-h-[32px] w-[32px] h-[32px] rounded-[8px] text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest",
+                        size: 16,
+                        title: playlist.name.clone(),
+                        StudioMenuItem {
+                            icon: rsx! { IconPlay { size: 16 } },
+                            label: t.library_play_playlist(),
+                            on_pick: move |()| on_play.call((pid_menu_play.clone(), name_menu_play.clone())),
                         }
-                        if menu_open {
-                            StudioMenu {
-                                aria_label: t.library_options_for(&playlist.name),
-                                popover_class: "absolute right-0 top-full mt-1 z-50 w-48".to_string(),
-                                trigger_el: menu_trigger_el.read().clone(),
-                                on_close: move |_| {
-                                    if let Some(cb) = on_close_menu {
-                                        cb.call(());
-                                    }
-                                },
-                                button {
-                                    r#type: "button",
-                                    role: "menuitem",
-                                    class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                                    onclick: move |_| {
-                                        if let Some(cb) = on_close_menu {
-                                            cb.call(());
-                                        }
-                                        on_play.call((pid_menu_play.clone(), name_menu_play.clone()));
-                                    },
-                                    IconPlay { size: 14, class: "text-beet-text-secondary".to_string() }
-                                    span { "{t.library_play_playlist()}" }
-                                }
-                                if let Some(edit_cb) = on_edit {
-                                    button {
-                                        r#type: "button",
-                                        role: "menuitem",
-                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                                        onclick: move |_| {
-                                            if let Some(cb) = on_close_menu {
-                                                cb.call(());
-                                            }
-                                            edit_cb.call(());
-                                        },
-                                        IconPencil { size: 14, class: "text-beet-text-secondary".to_string() }
-                                        span { "{t.library_rename_edit()}" }
-                                    }
-                                }
-                                if let Some(del_cb) = on_delete {
-                                    div { class: "my-1 border-t border-beet-border-subtle" }
-                                    button {
-                                        r#type: "button",
-                                        role: "menuitem",
-                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-crimson-text hover:bg-beet-crimson-surface text-left cursor-pointer transition-colors",
-                                        onclick: move |_| {
-                                            if let Some(cb) = on_close_menu {
-                                                cb.call(());
-                                            }
-                                            del_cb.call(());
-                                        },
-                                        IconTrash2 { size: 14 }
-                                        span { "{t.library_delete_playlist()}" }
-                                    }
-                                }
+                        if let Some(on_edit) = on_edit {
+                            StudioMenuItem {
+                                icon: rsx! { IconPencil { size: 16 } },
+                                label: t.library_rename_edit(),
+                                on_pick: on_edit,
+                            }
+                        }
+                        if let Some(on_delete) = on_delete {
+                            StudioMenuDivider {}
+                            StudioMenuItem {
+                                icon: rsx! { IconTrash2 { size: 16 } },
+                                label: t.library_delete_playlist(),
+                                tone: MenuTone::Danger,
+                                on_pick: on_delete,
                             }
                         }
                     }

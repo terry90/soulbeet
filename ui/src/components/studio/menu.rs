@@ -1,11 +1,14 @@
-//! Accessible WAI-ARIA overflow menu popover with roving keyboard navigation
-//! (`ArrowDown`, `ArrowUp`, `Home`, `End`) and `Escape` focus return to the trigger button.
+//! Overflow menus: the dots, the menu they open and its entries. `menu.js` places the open menu and
+//! moves its focus.
 
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
+use soulbeet_i18n::use_i18n;
+
+use crate::{IconLoader, IconMoreHorizontal, IconX};
 
 static NEXT_MENU_ID: AtomicUsize = AtomicUsize::new(0);
 
@@ -20,55 +23,8 @@ impl PartialEq for MenuTriggerRef {
     }
 }
 
-/// Moves focus to a visible, enabled entry inside `menu_id`.
-/// `action` is one of `"first"`, `"last"`, `"next"`, or `"prev"`.
-pub fn focus_studio_menu_item(menu_id: &str, action: &str) {
-    let script = format!(
-        r#"(() => {{
-            const root = document.getElementById("{menu_id}");
-            if (!root) return;
-            const items = Array.from(
-                root.querySelectorAll('[role^="menuitem"]:not([disabled]):not([aria-disabled="true"])')
-            ).filter((el) => el.offsetParent !== null);
-            if (!items.length) return;
-            const idx = items.indexOf(document.activeElement);
-            let next = 0;
-            const act = "{action}";
-            if (act === "first") next = 0;
-            else if (act === "last") next = items.length - 1;
-            else if (act === "next") next = idx >= 0 ? (idx + 1) % items.length : 0;
-            else if (act === "prev") next = idx >= 0 ? (idx - 1 + items.length) % items.length : items.length - 1;
-            items[next]?.focus({{ preventScroll: true }});
-        }})()"#
-    );
-    document::eval(&script);
-}
-
-/// Opens the menu upwards when its end would be cut off or covered and there is room above, and
-/// otherwise scrolls it into view.
-fn menu_placement_script(menu_id: &str) -> String {
-    format!(
-        r#"(() => {{
-            const box = document.getElementById("{menu_id}")?.closest("[data-menu-surface]");
-            if (!box) return;
-            const shows = (edge) => {{
-                const {{ left, width, top, bottom }} = box.getBoundingClientRect();
-                const y = edge === "top" ? top + 2 : bottom - 2;
-                return box.contains(document.elementFromPoint(left + width / 2, y));
-            }};
-            if (shows("bottom")) return;
-            const {{ top, bottom, marginTop, marginBottom }} = box.style;
-            Object.assign(box.style, {{ top: "auto", bottom: "100%", marginTop: "0", marginBottom: "0.25rem" }});
-            if (shows("top")) return;
-            Object.assign(box.style, {{ top, bottom, marginTop, marginBottom }});
-            box.scrollIntoView({{ block: "nearest" }});
-        }})()"#
-    )
-}
-
-fn open_studio_menu(menu_id: &str) {
-    document::eval(&menu_placement_script(menu_id));
-    focus_studio_menu_item(menu_id, "first");
+fn open_menu_script(menu_id: &str) -> String {
+    format!("const id = \"{menu_id}\";\n{}", include_str!("menu.js"))
 }
 
 /// Restores keyboard focus to a previously mounted menu trigger element.
@@ -81,125 +37,238 @@ pub fn restore_focus_to_trigger(trigger_el: Option<MenuTriggerRef>) {
     }
 }
 
-/// Reusable overflow menu popover backing all Midnight Studio `...` menus.
+#[derive(Clone, Copy)]
+struct OpenMenu {
+    close: Callback<()>,
+}
+
+/// Closes the menu the calling component is in.
+pub fn use_close_menu() -> Callback<()> {
+    use_context::<OpenMenu>().close
+}
+
+/// The open menu of a button with `aria-haspopup="menu"`, which has to be next to it or around it.
 ///
-/// Supports `ArrowDown` / `ArrowUp` / `Home` / `End` roving focus across enabled
-/// `menuitem` and `menuitemradio` descendants and closes on `Escape` while returning focus to
-/// `trigger_el`. When `header` is provided (for example, `TrackRow`'s rating
-/// `StarStrip`), it renders as a sibling above `role="menu"` inside the visual
-/// popover container so interactive widgets like `role="radiogroup"` are never
-/// nested inside `role="menu"`.
+/// It hangs 4 px under the button, or above it, ends where the dots do, and becomes a sheet where it
+/// has no room. It lies over the whole page, so nothing cuts it off and only one is open. `header`
+/// stays outside `role="menu"`, for controls such as the rating.
 #[component]
 pub fn StudioMenu(
     aria_label: String,
-    #[props(default = "absolute right-0 top-full mt-1 z-50 min-w-52 max-w-[min(18rem,90vw)]".to_string())]
-    popover_class: String,
+    /// Names what the entries act on, in the sheet.
+    #[props(default)]
+    title: Option<String>,
+    #[props(default)] subtitle: Option<String>,
+    #[props(default = "w-max".to_string())] popover_class: String,
     #[props(default)] header: Option<Element>,
     #[props(default)] trigger_el: Option<MenuTriggerRef>,
     on_close: EventHandler<()>,
     children: Element,
 ) -> Element {
-    let menu_id = use_hook(|| format!("studio-menu-{}", NEXT_MENU_ID.fetch_add(1, Ordering::Relaxed)));
-    let menu_id_mount = menu_id.clone();
-    let menu_id_key = menu_id.clone();
-    let trigger_for_menu = trigger_el.clone();
-    let trigger_for_outer = trigger_el.clone();
-
-    let handle_menu_keydown = move |evt: KeyboardEvent| {
-        match evt.key() {
-            Key::ArrowDown => {
-                evt.prevent_default();
-                evt.stop_propagation();
-                focus_studio_menu_item(&menu_id_key, "next");
-            }
-            Key::ArrowUp => {
-                evt.prevent_default();
-                evt.stop_propagation();
-                focus_studio_menu_item(&menu_id_key, "prev");
-            }
-            Key::Home => {
-                evt.prevent_default();
-                evt.stop_propagation();
-                focus_studio_menu_item(&menu_id_key, "first");
-            }
-            Key::End => {
-                evt.prevent_default();
-                evt.stop_propagation();
-                focus_studio_menu_item(&menu_id_key, "last");
-            }
-            Key::Escape => {
-                evt.prevent_default();
-                evt.stop_propagation();
-                on_close.call(());
-                restore_focus_to_trigger(trigger_for_menu.clone());
-            }
-            Key::Enter => {
-                evt.stop_propagation();
-            }
-            Key::Character(ref s) if s == " " => {
-                evt.stop_propagation();
-            }
-            _ => {}
-        }
-    };
-
-    let surface_class = format!(
-        "{popover_class} rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5"
-    );
+    let id = use_hook(|| format!("studio-menu-{}", NEXT_MENU_ID.fetch_add(1, Ordering::Relaxed)));
+    let close = use_callback(move |()| on_close.call(()));
+    use_context_provider(|| OpenMenu { close });
+    let dismiss = use_callback(move |()| {
+        close.call(());
+        restore_focus_to_trigger(trigger_el.clone());
+    });
+    let id_mount = id.clone();
+    let title = title.unwrap_or_else(|| aria_label.clone());
 
     rsx! {
         div {
-            class: "fixed inset-0 z-40",
-            aria_hidden: "true",
+            id: "{id}",
+            popover: "manual",
+            class: "group/menu fixed inset-0 z-50 w-full h-full max-w-none max-h-none m-0 border-0 overflow-hidden bg-transparent text-inherit text-left data-[form=sheet]:bg-beet-sunken/75 pt-[calc(var(--beet-window-top,0px)+env(safe-area-inset-top,0px))] pb-[calc(var(--beet-window-edge,0px)+env(safe-area-inset-bottom,0px))] pl-[calc(var(--beet-window-edge,0px)+env(safe-area-inset-left,0px))] pr-[calc(var(--beet-window-edge,0px)+env(safe-area-inset-right,0px))]",
+            onmounted: move |_| {
+                document::eval(&open_menu_script(&id_mount));
+            },
             onclick: move |evt: MouseEvent| {
                 evt.stop_propagation();
-                on_close.call(());
+                dismiss.call(());
             },
-        }
-        if let Some(header_el) = header {
+            onkeydown: move |evt: KeyboardEvent| {
+                if evt.key() == Key::Escape {
+                    evt.prevent_default();
+                    evt.stop_propagation();
+                    dismiss.call(());
+                }
+            },
             div {
-                class: "{surface_class}",
                 "data-menu-surface": "",
+                class: "absolute {popover_class} flex flex-col p-[6px] rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl group-data-[form=sheet]/menu:rounded-t-[16px] group-data-[form=sheet]/menu:rounded-b-none group-data-[form=sheet]/menu:border-x-0 group-data-[form=sheet]/menu:border-b-0 md:group-data-[form=sheet]/menu:border group-data-[form=sheet]/menu:pb-[calc(16px+env(safe-area-inset-bottom,0px))] md:group-data-[form=sheet]/menu:rounded-b-[16px] md:group-data-[form=sheet]/menu:pb-[16px]",
                 onclick: move |evt: MouseEvent| evt.stop_propagation(),
-                onkeydown: move |evt: KeyboardEvent| {
-                    if evt.key() == Key::Escape {
-                        evt.prevent_default();
-                        evt.stop_propagation();
-                        on_close.call(());
-                        restore_focus_to_trigger(trigger_for_outer.clone());
+                div { id: "{id}-title", class: "hidden group-data-[form=sheet]/menu:block shrink-0 -mx-[6px] mb-[6px] pl-[16px] pr-[56px] pt-[10px] pb-[12px] border-b border-beet-border-default",
+                    if let Some(subtitle) = subtitle.filter(|s| !s.is_empty()) {
+                        p { class: "text-[13px] leading-[18px] text-beet-text-secondary truncate", "{subtitle}" }
                     }
-                },
-                {header_el}
+                    p { class: "text-[17px] leading-[24px] font-semibold text-beet-text-primary line-clamp-2 [overflow-wrap:anywhere]", "{title}" }
+                }
+                SheetClose {}
+                {header}
                 div {
-                    id: "{menu_id}",
                     role: "menu",
                     aria_label: "{aria_label}",
-                    class: "space-y-0.5",
-                    onmounted: move |_| open_studio_menu(&menu_id_mount),
-                    onkeydown: handle_menu_keydown,
+                    tabindex: "-1",
+                    class: "min-h-0 outline-none group-data-[form=sheet]/menu:overflow-y-auto studio-scrollbar",
                     {children}
                 }
             }
-        } else {
-            div {
-                id: "{menu_id}",
-                role: "menu",
-                aria_label: "{aria_label}",
-                class: "{surface_class} space-y-0.5",
-                "data-menu-surface": "",
-                onclick: move |evt: MouseEvent| evt.stop_propagation(),
-                onmounted: move |_| open_studio_menu(&menu_id_mount),
-                onkeydown: handle_menu_keydown,
-                {children}
+        }
+    }
+}
+
+#[component]
+fn SheetClose() -> Element {
+    let t = use_i18n();
+    rsx! {
+        // Its cross, not its target, ends on the margin.
+        button {
+            r#type: "button",
+            aria_label: t.modal_close(),
+            class: "hidden group-data-[form=sheet]/menu:inline-flex group/close absolute top-[10px] right-[-1px] w-[44px] h-[44px] items-center justify-center text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
+            // The script that makes the sheet closes it.
+            "data-menu-close": "",
+            span { class: "w-[32px] h-[32px] rounded-full inline-flex items-center justify-center group-hover/close:bg-beet-surface-highest transition-colors",
+                IconX { size: 18 }
             }
         }
+    }
+}
+
+/// The dots that open a menu. Whoever has to know whether it is open passes `open`.
+#[component]
+pub fn StudioMenuButton(
+    label: String,
+    class: String,
+    #[props(default = 18)] size: u32,
+    /// The dots sit in a circle, and the menu ends with it. Without one it ends where the dots do.
+    #[props(default)]
+    circle: bool,
+    #[props(default)] disabled: bool,
+    /// Something chosen in the menu is under way.
+    #[props(default)]
+    busy: bool,
+    #[props(default)] title: Option<String>,
+    #[props(default)] subtitle: Option<String>,
+    #[props(default)] header: Option<Element>,
+    #[props(default)] open: Option<Signal<bool>>,
+    children: Element,
+) -> Element {
+    let own = use_signal(|| false);
+    let mut open = open.unwrap_or(own);
+    let mut trigger = use_signal(|| None::<MenuTriggerRef>);
+
+    rsx! {
+        div { class: "shrink-0 inline-flex",
+            button {
+                r#type: "button",
+                disabled,
+                aria_haspopup: "menu",
+                aria_expanded: open(),
+                aria_label: "{label}",
+                aria_busy: busy,
+                aria_disabled: busy,
+                title: "{label}",
+                "data-menu-circle": if circle { "" },
+                class: "inline-flex items-center justify-center cursor-pointer aria-disabled:cursor-wait disabled:opacity-50 disabled:cursor-not-allowed transition-colors {class}",
+                onmounted: move |evt| trigger.set(Some(MenuTriggerRef(evt.data()))),
+                onkeydown: move |evt: KeyboardEvent| {
+                    if evt.key() == Key::ArrowDown && !busy {
+                        evt.prevent_default();
+                        evt.stop_propagation();
+                        open.set(true);
+                    }
+                },
+                onclick: move |evt: MouseEvent| {
+                    evt.stop_propagation();
+                    if !busy {
+                        open.toggle();
+                    }
+                },
+                if busy {
+                    IconLoader { size }
+                } else {
+                    IconMoreHorizontal { size }
+                }
+            }
+            if open() {
+                StudioMenu {
+                    aria_label: label.clone(),
+                    title,
+                    subtitle,
+                    header,
+                    trigger_el: trigger(),
+                    on_close: move |_| open.set(false),
+                    {children}
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MenuTone {
+    #[default]
+    Plain,
+    Accent,
+    /// Takes something away. Last in its menu, behind a [`StudioMenuDivider`].
+    Danger,
+}
+
+#[component]
+pub fn StudioMenuItem(
+    icon: Element,
+    #[props(into)] label: String,
+    #[props(default)] hint: Option<String>,
+    /// Stands at the right end, where its place is kept while it is empty.
+    #[props(default)]
+    count: Option<String>,
+    #[props(default)] tone: MenuTone,
+    #[props(default)] disabled: bool,
+    on_pick: EventHandler<()>,
+) -> Element {
+    let close = use_close_menu();
+    let (icon_tone, text_tone) = match tone {
+        MenuTone::Plain => ("text-beet-text-secondary", "text-beet-text-primary"),
+        MenuTone::Accent => ("text-beet-accent-text", "text-beet-accent-text"),
+        MenuTone::Danger => ("text-beet-crimson-text", "text-beet-crimson-text"),
+    };
+    rsx! {
+        button {
+            r#type: "button",
+            role: "menuitem",
+            disabled,
+            class: "w-full flex items-start gap-[12px] px-[10px] py-[12px] group-data-[form=sheet]/menu:py-[14px] rounded-[8px] text-left text-[14px] leading-[20px] font-medium {text_tone} hover:bg-beet-surface-highest focus-visible:bg-beet-surface-highest focus-visible:ring-inset transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent",
+            onclick: move |_| {
+                close.call(());
+                on_pick.call(());
+            },
+            span { class: "h-[20px] inline-flex items-center shrink-0 {icon_tone}", {icon} }
+            span { class: "min-w-0 flex-1",
+                span { class: "block", "{label}" }
+                if let Some(hint) = hint {
+                    span { class: "block text-[12px] leading-[17px] font-normal text-beet-text-secondary", "{hint}" }
+                }
+            }
+            if let Some(count) = count {
+                span { class: "min-w-[16px] shrink-0 text-right tabular-nums-mono text-[12px] font-normal", "{count}" }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn StudioMenuDivider() -> Element {
+    rsx! {
+        div { role: "separator", class: "mx-[10px] my-[6px] border-t border-beet-border-default" }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::simple::{listeners, press_escape};
+    use crate::components::simple::{click, click_and_find, listeners, press_escape};
     use std::cell::Cell;
 
     /// A trigger that is focused once the page answers, as the desktop webview does.
@@ -259,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn a_menu_without_room_below_is_placed_by_its_whole_surface() {
+    fn a_menu_leaves_its_place_to_the_script_and_lies_over_the_page() {
         let html = |header: Option<Element>| {
             let mut dom = VirtualDom::new_with_props(
                 |header: Option<Element>| {
@@ -275,16 +344,67 @@ mod tests {
             dioxus_ssr::render(&dom)
         };
         for html in [html(None), html(Some(rsx! { p { "Rating" } }))] {
+            assert!(html.contains(r#"popover="manual""#), "{html}");
             let surface = crate::opening_tag(&html, "data-menu-surface");
-            assert!(surface.contains("absolute right-0 top-full"), "{surface}");
+            for position in ["top-full", "right-0", "left-0", "mt-"] {
+                assert!(!surface.contains(position), "{position} in {surface}");
+            }
         }
-        let script = menu_placement_script("studio-menu-7");
-        let flips = script.find(r#"bottom: "100%""#).unwrap();
-        assert!(
-            script.find(r#"shows("bottom")"#).unwrap() < flips,
-            "{script}"
-        );
-        assert!(flips < script.find("scrollIntoView").unwrap(), "{script}");
+        assert!(open_menu_script("studio-menu-7").starts_with("const id = \"studio-menu-7\";"));
+    }
+
+    #[test]
+    fn the_dots_open_a_menu_whose_entry_closes_it_before_it_acts() {
+        thread_local! {
+            static PICKED: Cell<u32> = const { Cell::new(0) };
+        }
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                StudioMenuButton { label: "Album actions", class: "",
+                    StudioMenuItem {
+                        icon: rsx! {},
+                        label: "Add to Queue",
+                        on_pick: |()| PICKED.set(PICKED.get() + 1),
+                    }
+                    StudioMenuDivider {}
+                    StudioMenuItem {
+                        icon: rsx! {},
+                        label: "Delete Album",
+                        tone: MenuTone::Danger,
+                        disabled: true,
+                        on_pick: |()| {},
+                    }
+                }
+            }
+        });
+        let dots = listeners(&mut dom, "click")[0];
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains(r#"role="menu""#), "{html}");
+        assert!(crate::opening_tag(&html, "aria-haspopup").contains("aria-expanded=false"));
+
+        let clicks = click_and_find(&mut dom, dots, "click");
+        let html = dioxus_ssr::render(&dom);
+        assert!(crate::opening_tag(&html, "aria-haspopup").contains("aria-expanded=true"));
+        assert!(html.contains("Add to Queue"), "{html}");
+        // The layer, its box, then the entries.
+        click(&mut dom, clicks[2]);
+        assert_eq!(PICKED.get(), 1);
+        assert!(!dioxus_ssr::render(&dom).contains("Add to Queue"));
+    }
+
+    #[test]
+    fn busy_dots_keep_their_button_and_open_nothing() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                StudioMenuButton { label: "Mix actions", class: "w-[44px]", busy: true, p { "Refresh" } }
+            }
+        });
+        let dots = listeners(&mut dom, "click")[0];
+        click(&mut dom, dots);
+        let html = dioxus_ssr::render(&dom);
+        let button = crate::opening_tag(&html, "aria-haspopup");
+        assert!(button.contains("aria-busy=true") && button.contains("w-[44px]"), "{html}");
+        assert!(html.contains("animate-spin") && !html.contains("Refresh"), "{html}");
     }
 
     #[test]

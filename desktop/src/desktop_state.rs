@@ -65,10 +65,13 @@ use crate::media_controls::{
 use crate::mini_player::open_mini_player_window;
 use crate::views::ActivityTab;
 
+mod collections;
 mod history;
 pub(crate) mod lyrics;
 mod silent_sync;
 
+pub use collections::{Collections, OfflineCopy, PlaylistAddition};
+use collections::OfflineWork;
 use history::ScrobbleTracker;
 
 /// Authentication scheme persisted for Soulbeet server calls.
@@ -2411,6 +2414,7 @@ impl PinDownloads {
         &self,
         core: &SoulbeetCore,
         target: &PinTarget,
+        mut left: impl FnMut(usize),
     ) -> Result<Option<(usize, usize)>, CoreError> {
         {
             let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
@@ -2421,6 +2425,7 @@ impl PinDownloads {
         let (_, source) = target.as_db_pair();
         let mut completed = 0;
         for id in &missing {
+            left(missing.len() - completed);
             if self.cancelled.load(Ordering::Relaxed) || core.is_offline_only() {
                 return Ok(None);
             }
@@ -2537,7 +2542,7 @@ pub struct DesktopStudio {
     pub selected_playlist_id: Signal<Option<String>>,
     pub selected_album_id: Signal<Option<String>>,
     pub selected_artist_id: Signal<Option<String>>,
-    pub add_to_playlist_track: Signal<Option<PlayerTrack>>,
+    pub collections: Collections,
     pub share_modal: Signal<Option<ShareModalTarget>>,
     pub share_submitting: Signal<bool>,
     pub playlist_mutating: Signal<bool>,
@@ -2738,7 +2743,7 @@ fn refusal_reason(t: ui::Translator, error: &CoreError) -> String {
     }
 }
 
-fn discard_error(t: ui::Translator, error: &CoreError) -> String {
+pub(crate) fn discard_error(t: ui::Translator, error: &CoreError) -> String {
     match error {
         CoreError::Http(_) | CoreError::Offline(_) => t.errors_server_unreachable().into(),
         _ => t.errors_try_again().into(),
@@ -3043,11 +3048,6 @@ impl DesktopStudio {
                 studio.active_section.set(StudioNavSection::Search);
             }
         });
-    }
-
-    pub fn open_add_to_playlist(&mut self, track: PlayerTrack) {
-        self.notices.clear_confirmation();
-        self.add_to_playlist_track.set(Some(track));
     }
 
     pub fn show_notice(&mut self, message: impl Into<String>) {
@@ -7200,15 +7200,37 @@ impl DesktopStudio {
                     }
                 },
             };
+            if !studio.is_current_core(&core) {
+                return;
+            }
+            let work = studio.collections;
+            for target in &targets {
+                work.set_offline_work(target, Some(OfflineWork::Waiting));
+            }
             let mut changed = false;
-            for target in targets {
+            let mut open = targets.into_iter();
+            while let Some(target) = open.next() {
                 let _guard = downloads.serial.lock().await;
-                if core.is_offline_only() || !studio.is_current_core(&core) {
+                if !studio.is_current_core(&core) {
                     return;
                 }
+                if core.is_offline_only() {
+                    work.set_offline_work(&target, None);
+                    continue;
+                }
+                let progress = |left| {
+                    if studio.is_current_core(&core) {
+                        work.set_offline_work(&target, Some(OfflineWork::Loading { left }));
+                    }
+                };
                 let (completed, remaining) =
-                    match downloads.download_pinned_tracks(&core, &target).await {
-                        Ok(None) => continue,
+                    match downloads.download_pinned_tracks(&core, &target, progress).await {
+                        Ok(None) => {
+                            if studio.is_current_core(&core) {
+                                work.set_offline_work(&target, None);
+                            }
+                            continue;
+                        }
                         Ok(Some(result)) => result,
                         Err(CoreError::AudioStorageFull) => {
                             if !studio.is_current_core(&core) {
@@ -7218,12 +7240,18 @@ impl DesktopStudio {
                                 let t = studio.settings_translator();
                                 studio.show_notice(t.settings_desktop_storage_full());
                             }
+                            for target in std::iter::once(target).chain(open) {
+                                work.set_offline_work(&target, Some(OfflineWork::Failed));
+                            }
                             // The batch can have finished earlier songs before reaching the limit.
                             changed = true;
                             break;
                         }
                         Err(err) => {
                             tracing::warn!("Failed to check offline pin: {err}");
+                            if studio.is_current_core(&core) {
+                                work.set_offline_work(&target, Some(OfflineWork::Failed));
+                            }
                             continue;
                         }
                     };
@@ -7231,6 +7259,14 @@ impl DesktopStudio {
                     return;
                 }
                 changed |= completed > 0;
+                work.set_offline_work(
+                    &target,
+                    Some(if remaining > 0 {
+                        OfflineWork::Failed
+                    } else {
+                        OfflineWork::Loading { left: 0 }
+                    }),
+                );
                 if let Some((_, label)) = &requested {
                     if remaining > 0 {
                         studio.show_notice(format!(
@@ -7249,6 +7285,7 @@ impl DesktopStudio {
         let Some(core) = self.core.peek().clone() else {
             return;
         };
+        self.collections.set_offline_work(&target, Some(OfflineWork::Waiting));
         let mut studio = *self;
         spawn_studio_task(self.pin_downloads, async move {
             if !studio.is_current_core(&core) {
@@ -8172,6 +8209,7 @@ impl DesktopStudio {
                 Ok(core) => {
                     let core = Arc::new(core);
                     studio.pin_downloads.peek().cancel(None);
+                    studio.collections.clear();
                     studio.in_flight_triage.write().clear();
                     studio.optimistic_kept.write().clear();
                     studio.pending_drops.set(PendingDropQueue::new());
@@ -8368,7 +8406,7 @@ impl DesktopStudio {
         self.selected_playlist_id.set(None);
         self.selected_album_id.set(None);
         self.selected_artist_id.set(None);
-        self.add_to_playlist_track.set(None);
+        self.collections.clear();
         self.share_modal.set(None);
         self.share_submitting.set(false);
         self.playlist_mutating.set(false);
@@ -9882,7 +9920,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let selected_playlist_id = use_signal(|| None::<String>);
     let selected_album_id = use_signal(|| None::<String>);
     let selected_artist_id = use_signal(|| None::<String>);
-    let add_to_playlist_track = use_signal(|| None::<PlayerTrack>);
+    let collections = collections::use_collections();
     let share_modal = use_signal(|| None::<ShareModalTarget>);
     let share_submitting = use_signal(|| false);
     let playlist_mutating = use_signal(|| false);
@@ -10063,7 +10101,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         selected_playlist_id,
         selected_album_id,
         selected_artist_id,
-        add_to_playlist_track,
+        collections,
         share_modal,
         share_submitting,
         playlist_mutating,
@@ -12660,7 +12698,7 @@ mod tests {
             let downloads = PinDownloads::default();
             let _guard = downloads.serial.lock().await;
             let (result, ()) = tokio::join!(
-                downloads.download_pinned_tracks(&core, &album),
+                downloads.download_pinned_tracks(&core, &album, |_| {}),
                 serve_download(&listener, || {
                     downloads.cancel((!account_switch).then_some(&album));
                 })
@@ -12679,7 +12717,7 @@ mod tests {
         policy.max_bytes = 4;
         core.set_cache_policy(policy.clone()).await.unwrap();
         let (first, ()) = tokio::join!(
-            downloads.download_pinned_tracks(&core, &album),
+            downloads.download_pinned_tracks(&core, &album, |_| {}),
             serve_download(&listener, || {})
         );
         assert!(matches!(first, Err(CoreError::AudioStorageFull)));
@@ -12687,7 +12725,7 @@ mod tests {
         policy.max_bytes = 8;
         core.set_cache_policy(policy).await.unwrap();
         let (resumed, ()) = tokio::join!(
-            downloads.download_pinned_tracks(&core, &album),
+            downloads.download_pinned_tracks(&core, &album, |_| {}),
             serve_download(&listener, || {})
         );
         assert_eq!(resumed.unwrap(), Some((1, 0)));
@@ -12704,11 +12742,13 @@ mod tests {
         });
         let downloads = PinDownloads::default();
         let _guard = downloads.serial.lock().await;
+        let mut lefts = Vec::new();
         let result = downloads
-            .download_pinned_tracks(&core, &album)
+            .download_pinned_tracks(&core, &album, |left| lefts.push(left))
             .await
             .unwrap();
         assert_eq!(result, Some((2, 0)));
+        assert_eq!(lefts, [2, 1]);
         server.await.unwrap();
         core.pin(&PinTarget::Track("b".into())).await.unwrap();
         core.unpin(&album).await.unwrap();

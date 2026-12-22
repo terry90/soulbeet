@@ -445,6 +445,7 @@
   "android_library_delete_playlist": "Удалить плейлист",
   "android_library_album_actions_cd": "Действия с альбомом",
   "android_library_delete_album": "Удалить альбом",
+  "android_library_editions_failed": "Не удалось загрузить издания",
   "android_library_empty_playlist_tracks": "В этом плейлисте нет треков.",
   "android_library_empty_album_tracks": "В этом альбоме нет треков.",
   "android_library_empty_artist_tracks": "Нет треков этого исполнителя.",

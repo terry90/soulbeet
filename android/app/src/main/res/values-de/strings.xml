@@ -244,6 +244,7 @@
     <string name="android_library_delete_playlist_q">Playlist löschen?</string>
     <string name="android_library_desc_short">AB</string>
     <string name="android_library_edit_playlist">Playlist bearbeiten</string>
+    <string name="android_library_editions_failed">Ausgaben konnten nicht geladen werden</string>
     <string name="android_library_empty_album_tracks">Keine Titel in diesem Album.</string>
     <string name="android_library_empty_albums">Noch keine Alben synchronisiert.</string>
     <string name="android_library_empty_artist_tracks">Keine Titel für diesen Künstler.</string>
@@ -1114,10 +1115,25 @@
         <item quantity="one">Das Album bleibt in der Mediathek. Du entfernst %1$d Song aus deinen Favoriten und bewertest ihn mit 1 Stern.</item>
         <item quantity="other">Das Album bleibt in der Mediathek. Du entfernst alle %1$d Songs aus deinen Favoriten und bewertest jeden mit 1 Stern.</item>
     </plurals>
+    <string name="guard_check_failed">Das Album konnte nicht geprüft werden. Es wurde nichts gelöscht.</string>
+    <string name="guard_checking_album">Albumdateien werden geprüft...</string>
+    <string name="guard_checking_album_body">Titel auf der Festplatte und in Playlists werden geprüft...</string>
     <string name="guard_hide_from_mixes">Aus Mixen ausblenden</string>
     <string name="guard_protected_body">Der Song bleibt in der Mediathek. Du entfernst ihn aus deinen Favoriten und bewertest ihn mit 1 Stern.</string>
     <string name="library_added_to_playlist_toast">Zu „%1$s“ hinzugefügt</string>
+    <string name="library_copy_suffix">%1$s (Kopie)</string>
     <string name="library_created_playlist_toast">Playlist „%1$s“ erstellt</string>
+    <string name="library_duplicate">Duplizieren</string>
+    <string name="library_offline_incomplete">Rest herunterladen (%1$s von %2$s)</string>
+    <string name="library_offline_keep">Offline behalten</string>
+    <string name="library_offline_loading">Download stoppen (%1$s von %2$s)</string>
+    <string name="library_offline_remove">Offline-Kopie entfernen</string>
+    <string name="library_offline_waiting">Download stoppen (wartet)</string>
+    <string name="mix_detail_actions_menu_aria">Mix-Aktionen</string>
+    <string name="mix_detail_refresh_failed_toast">Aktualisierung fehlgeschlagen: %1$s</string>
+    <string name="mix_detail_refresh_mix">Mix aktualisieren</string>
+    <string name="mix_detail_refreshed_toast">Mix aktualisiert</string>
+    <string name="mix_detail_save_as_playlist">Als Playlist speichern</string>
     <string name="modal_applying">Wird angewendet...</string>
     <string name="modal_back">Zurück</string>
     <string name="modal_cancel">Abbrechen</string>
@@ -1139,6 +1155,7 @@
     <string name="search_download_aria">Herunterladen</string>
     <string name="search_download_n">Herunterladen (%1$d)</string>
     <string name="search_download_options">Download-Optionen</string>
+    <string name="search_editions_btn">Ausgaben</string>
     <string name="search_filter_all">Alle</string>
     <string name="search_filters">Filter</string>
     <string name="search_filters_active">Filter, %1$s aktiv</string>
@@ -1148,6 +1165,7 @@
         <item quantity="other">Für %1$d Titel</item>
     </plurals>
     <string name="search_free_slot">Freier Slot</string>
+    <string name="search_loading_editions">Offizielle Audioausgaben werden geladen...</string>
     <string name="search_lossy_from">Verlustbehaftet, von %1$s</string>
     <string name="search_lossy_hidden_note">Die unter Einstellungen &gt; Meine Mediathek gewählte Downloadqualität blendet Quellen aus, die nur Standardqualität anbieten.</string>
     <plurals name="search_n_sources">
@@ -1155,6 +1173,7 @@
         <item quantity="other">%1$d Quellen</item>
     </plurals>
     <string name="search_no_direct_source">Keine aktive Download-Quelle unterstützt die Direktsuche.</string>
+    <string name="search_no_editions_title">Keine alternativen Audioausgaben gefunden</string>
     <string name="search_no_folder_download">Wähle vor dem Download unter Einstellungen &gt; Meine Mediathek einen Musikordner aus.</string>
     <string name="search_no_other_source_song">Keine andere Quelle hat diesen Titel</string>
     <string name="search_no_other_source_songs">Keine andere Quelle hat diese Titel</string>
@@ -1304,6 +1323,7 @@
     <string name="share_added_queue_single">Zur Warteschlange hinzugefügt</string>
     <string name="share_playing_next_single">Läuft als Nächstes</string>
     <string name="share_target_label">In Soulbeet importieren</string>
+    <string name="share_title_album">Album teilen</string>
     <plurals name="vibe_modal_song_count">
         <item quantity="one">%1$d Titel</item>
         <item quantity="other">%1$d Titel</item>
