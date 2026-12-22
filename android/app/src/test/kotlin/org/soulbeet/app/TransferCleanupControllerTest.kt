@@ -96,6 +96,13 @@ class TransferCleanupControllerTest {
         opensDetails = true, details = noTransferDetails, removable = emptyList(),
     )
 
+    private fun listed(vararg items: FfiTransferItem, kept: String? = null, connected: Boolean = true) =
+        FfiTransferSnapshot(
+            connected = connected, items = items.toList(), history = emptyList(),
+            groups = items.map { transferGroup(it, kept.takeIf { _ -> it.item == kept }) },
+            activeCount = 0u, needsAttentionCount = 0u,
+        )
+
     private fun review(scope: String) = FfiDiscardReply.Review(scope = scope, items = listOf(kept), files = files)
 
     @Test
@@ -112,7 +119,7 @@ class TransferCleanupControllerTest {
     @Test
     fun aSongIsStoppedOnceAndItsRowSaysWhyThatWasRefused() = runTest {
         val h = Harness(this)
-        h.state.update { it.copy(showTransfersSheet = true) }
+        h.state.update { it.copy(showTransfersSheet = true, transferSnapshot = listed(connected = true)) }
         h.stops += suspend { throw FfiException.TransferRefused(FfiTransferRefusal.MOVED_ON, gone = false) }
         val songs = listOf("a", "b").map { song(it) }
         h.controller.stop(songs)
@@ -134,12 +141,20 @@ class TransferCleanupControllerTest {
     }
 
     @Test
-    fun aRefusedStopIsANoticeOnceTheListIsClosed() = runTest {
+    fun aRefusedStopIsANoticeWhileNoCardCanSayIt() = runTest {
         val h = Harness(this)
+        val songs = listOf(song("a"), song("b"))
         h.stops += suspend { throw FfiException.ServerHttp(500u, "panic at main.rs") }
-        h.controller.stop(listOf(song("a"), song("b")))
+        h.controller.stop(songs)
         advanceUntilIdle()
         assertEquals(listOf("again"), h.notices)
+
+        // An open list has no cards either while it is not connected.
+        h.state.update { it.copy(showTransfersSheet = true, transferSnapshot = listed(connected = false)) }
+        h.stops += suspend { throw FfiException.Http("no route") }
+        h.controller.stop(songs)
+        advanceUntilIdle()
+        assertEquals(listOf("again", "again"), h.notices)
     }
 
     @Test
@@ -148,11 +163,6 @@ class TransferCleanupControllerTest {
         val stop = TransferRefusal(TransferRequest.STOP, "again")
         val import = TransferRefusal(TransferRequest.IMPORT, "no fit")
         val state = AppUiState(transferRefusals = mapOf("a.flac" to stop, "k.flac" to import))
-        fun listed(vararg items: FfiTransferItem, kept: String?, connected: Boolean = true) = FfiTransferSnapshot(
-            connected = connected, items = items.toList(), history = emptyList(),
-            groups = items.map { transferGroup(it, kept.takeIf { _ -> it.item == kept }) },
-            activeCount = 0u, needsAttentionCount = 0u,
-        )
         val asked = state.withTransfers(listed(loading, song("k"), kept = "k.flac"))
         assertEquals(state.transferRefusals, asked.transferRefusals)
         val over = loading.copy(state = FfiTransferState.CANCELLED, canCancel = false)

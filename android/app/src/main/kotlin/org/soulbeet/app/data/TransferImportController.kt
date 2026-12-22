@@ -1,5 +1,6 @@
 package org.soulbeet.app.data
 
+import androidx.annotation.StringRes
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -62,14 +63,14 @@ class TransferImportController(
     }
 
     private fun refuse(item: String, asked: TransferRequest, error: Throwable) {
-        val refusal = TransferRefusal(asked, transferRefusal(error, text))
+        val refusal = TransferRefusal(asked, text(refusalText(error)))
         val isGone = error is FfiException.TransferRefused && error.gone
         if (isGone) {
             closeMatchesOf(item)
         } else {
             updateState { it.copy(transferRefusals = it.transferRefusals + (item to refusal)) }
         }
-        if (isGone || !readState().showTransfersSheet) onRefused(refusal.reason)
+        if (isGone || !readState().showsTransferCards) onRefused(refusal.reason)
     }
 
     private fun closeMatchesOf(item: String) {
@@ -90,20 +91,22 @@ class TransferImportController(
 }
 
 /** Why a request about a download failed. The words a server sends with its refusal are English. */
-internal fun transferRefusal(error: Throwable, text: (Int) -> String): String = text(
-    when (error) {
-        is FfiException.TransferRefused -> when (error.reason) {
-            FfiTransferRefusal.MOVED_ON -> R.string.downloads_refused_moved_on
-            FfiTransferRefusal.FILES_GONE -> R.string.downloads_refused_files_gone
-            FfiTransferRefusal.MATCH_UNUSABLE -> R.string.downloads_refused_match
-            FfiTransferRefusal.LINK_UNUSABLE -> R.string.downloads_refused_link
-            FfiTransferRefusal.INPUT_UNUSABLE -> R.string.downloads_refused_input
-            FfiTransferRefusal.SOURCE_GONE -> R.string.downloads_refused_source_gone
-            FfiTransferRefusal.OTHER -> R.string.errors_try_again
-        }
-        is FfiException.ServerHttp ->
-            if (error.status.toInt() == 401) R.string.errors_session_expired else R.string.errors_try_again
-        is FfiException.Http, is FfiException.Offline -> R.string.errors_server_unreachable
-        else -> R.string.errors_try_again
-    },
-)
+@StringRes
+internal fun refusalText(error: Throwable): Int = when (error) {
+    is FfiException.TransferRefused -> when (error.reason) {
+        FfiTransferRefusal.MOVED_ON -> R.string.downloads_refused_moved_on
+        FfiTransferRefusal.FILES_GONE -> R.string.downloads_refused_files_gone
+        FfiTransferRefusal.MATCH_UNUSABLE -> R.string.downloads_refused_match
+        FfiTransferRefusal.LINK_UNUSABLE -> R.string.downloads_refused_link
+        FfiTransferRefusal.INPUT_UNUSABLE -> R.string.downloads_refused_input
+        FfiTransferRefusal.SOURCE_GONE -> R.string.downloads_refused_source_gone
+        FfiTransferRefusal.OTHER -> R.string.errors_try_again
+    }
+    is FfiException.ServerHttp ->
+        if (error.status.toInt() == 401) R.string.errors_session_expired else R.string.errors_try_again
+    is FfiException.Http, is FfiException.Offline -> R.string.errors_server_unreachable
+    else -> R.string.errors_try_again
+}
+
+/** The cards, with the reasons on them, show only while the server is connected. */
+internal val AppUiState.showsTransferCards get() = showTransfersSheet && transferSnapshot?.connected == true

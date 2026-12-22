@@ -909,6 +909,23 @@ test.describe('the songs of a playlist on Imports', () => {
     });
   }
 
+  test('a reason stays while other downloads move on', async ({ context, page }) => {
+    await page.route('**/api/playlists/import/jobs', (route) => route.fulfill({ json: [song('needs_decision')] }));
+    await page.route('**/api/playlists/import/jobs/decide', (route) =>
+      route.fulfill({ status: 409, json: refusal('import_choice_invalid', 'candidate a1 does not fit') }));
+    const send = await openTransfers(context, page, '/activity?tab=imports');
+    send([row('Amber.flac', 'InProgress')]);
+    await pick(page, say('downloads.current_tags'));
+    const reason = page.getByRole('main').getByText(say('downloads.refused_match'));
+    await expect(reason).toBeVisible();
+    for (const percent of [60, 70]) {
+      send([row('Amber.flac', 'InProgress', { percent })]);
+      await expect(page.getByRole('tab', { name: 'Transfers' })).toContainText('1');
+      await page.waitForTimeout(200);
+      await expect(reason).toBeVisible();
+    }
+  });
+
   test('a song that was asked for waits until its new state is there, also when the page is opened again', async ({
     context,
     page,

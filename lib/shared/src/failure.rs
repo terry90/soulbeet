@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// Longest `Cause.raw` kept, in characters.
 pub const RAW_MAX_CHARS: usize = 2000;
@@ -16,6 +16,15 @@ pub struct Failure {
     pub retry: RetryAdvice,
     pub retry_after_seconds: Option<u32>,
     pub user_action: Option<UserAction>,
+}
+
+/// Reads a failure this version knows, so that one of a later server does not hide what it is part
+/// of.
+pub(crate) fn one_that_is_known<'de, D: Deserializer<'de>>(
+    from: D,
+) -> Result<Option<Failure>, D::Error> {
+    let told = Option::<serde_json::Value>::deserialize(from)?;
+    Ok(told.and_then(|told| Failure::deserialize(told).ok()))
 }
 
 impl Failure {
@@ -889,6 +898,26 @@ mod tests {
         )
         .with_retry_after(7);
         assert_eq!(f.retry_after_seconds, Some(7));
+    }
+
+    #[test]
+    fn a_reason_of_a_later_server_does_not_hide_the_row_it_is_on() {
+        let reason = serde_json::json!({
+            "code": "from_a_later_server", "stage": "import", "message": "new", "retry": "per_item",
+        });
+        let job: crate::playlist_import::ImportJobSummary =
+            serde_json::from_value(serde_json::json!({
+                "job_id": "j1", "batch_id": "b", "artist": "Mira Vale", "title": "Low Water",
+                "state": "failed", "error": "new", "failure": reason,
+            }))
+            .unwrap();
+        assert_eq!((job.error.as_deref(), job.failure), (Some("new"), None));
+        let row: crate::download::DownloadProgress = serde_json::from_value(serde_json::json!({
+            "id": "1", "source": "p", "item": "a.flac", "size": 1, "transferred": 0,
+            "state": { "Failed": "new" }, "percent": 0.0, "error": null, "failure": reason,
+        }))
+        .unwrap();
+        assert_eq!(row.failure, None);
     }
 
     #[test]

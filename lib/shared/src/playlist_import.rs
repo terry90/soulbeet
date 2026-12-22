@@ -163,8 +163,12 @@ pub struct ImportJobSummary {
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// Why it failed, typed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Why it failed, typed. None too for a reason of a later server, which `error` still says.
+    #[serde(
+        default,
+        deserialize_with = "crate::failure::one_that_is_known",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub failure: Option<Failure>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidates: Vec<ImportJobCandidate>,

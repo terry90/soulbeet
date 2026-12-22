@@ -1121,7 +1121,11 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                     candidate_index,
                 ));
                 if let Some(Err(e)) = ask_for_job(&job_id, request).await {
-                    studio.show_toast(t.activity_err_update_job(source_refusal(&e, t)));
+                    let reason = match candidate_index {
+                        Some(_) => source_refusal(&e, t),
+                        None => transfer_refusal(&e, t),
+                    };
+                    studio.show_toast(t.activity_err_update_job(reason));
                 }
             });
         });

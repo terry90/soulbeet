@@ -19,6 +19,7 @@ import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiMatchKind
 import org.soulbeet.core.FfiTransferRefusal
+import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.corebindings.CoreClient
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -39,12 +40,17 @@ class TransferImportControllerTest {
         R.string.errors_try_again to "again",
     )
 
+    private val connected = FfiTransferSnapshot(
+        connected = true, items = emptyList(), groups = emptyList(), history = emptyList(),
+        activeCount = 0u, needsAttentionCount = 0u,
+    )
+
     private inner class Harness(scope: TestScope) {
         val asked = mutableListOf<String>()
         val refused = mutableListOf<String>()
         val finds = ArrayDeque<suspend () -> FfiMatchChoices>()
         val imports = ArrayDeque<suspend () -> Unit>()
-        val state = MutableStateFlow(AppUiState(showTransfersSheet = true))
+        val state = MutableStateFlow(AppUiState(showTransfersSheet = true, transferSnapshot = connected))
         val core = object : CoreClient by ConnectRemoteControlTest.StubCoreClient(emptyMap()) {
             override suspend fun fetchImportChoices(item: String): FfiMatchChoices {
                 asked += "find $item"
@@ -172,15 +178,20 @@ class TransferImportControllerTest {
     }
 
     @Test
-    fun aRefusedImportIsANoticeOnceTheListIsClosed() = runTest {
-        val h = Harness(this)
-        h.imports += suspend {
-            h.state.update { it.copy(showTransfersSheet = false) }
-            throw FfiException.TransferRefused(FfiTransferRefusal.OTHER, gone = false)
+    fun aRefusedImportIsANoticeWhileNoCardCanSayIt() = runTest {
+        for (hide in listOf<(AppUiState) -> AppUiState>(
+            { it.copy(showTransfersSheet = false) },
+            { it.copy(transferSnapshot = connected.copy(connected = false)) },
+        )) {
+            val h = Harness(this)
+            h.imports += suspend {
+                h.state.update(hide)
+                throw FfiException.TransferRefused(FfiTransferRefusal.OTHER, gone = false)
+            }
+            h.controller.import(kept, FfiImportChoice.AsIs)
+            advanceUntilIdle()
+            assertEquals(listOf("again"), h.refused)
         }
-        h.controller.import(kept, FfiImportChoice.AsIs)
-        advanceUntilIdle()
-        assertEquals(listOf("again"), h.refused)
     }
 
     @Test

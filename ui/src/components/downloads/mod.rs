@@ -612,13 +612,15 @@ pub fn source_refusal(error: &ServerFnError, t: Translator) -> String {
 
 /// Why an import with `choice` failed. The words a server sends with its refusal are English.
 pub fn import_refusal(error: &ServerFnError, choice: &ImportChoice, t: Translator) -> String {
-    refusal_with(error, t, |refusal| refusal.of_choice(choice))
+    refusal_with(error, t, |details| {
+        TransferRefusal::of(details).of_choice(choice)
+    })
 }
 
 fn refusal_with(
     error: &ServerFnError,
     t: Translator,
-    of_request: impl Fn(TransferRefusal) -> TransferRefusal,
+    read: impl Fn(&serde_json::Value) -> TransferRefusal,
 ) -> String {
     // It also logs the error itself.
     let friendly = friendly_error_in(error, t);
@@ -628,8 +630,8 @@ fn refusal_with(
             details,
             ..
         } => {
-            let refusal = (details.as_ref()).map_or(TransferRefusal::Other, TransferRefusal::of);
-            refusal_text(t, of_request(refusal)).to_string()
+            let refusal = (details.as_ref()).map_or(TransferRefusal::Other, read);
+            refusal_text(t, refusal).to_string()
         }
         ServerFnError::ServerError { code, .. } if *code != 401 => t.errors_try_again().to_string(),
         _ => friendly,

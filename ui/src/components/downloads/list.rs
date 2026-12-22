@@ -239,18 +239,24 @@ pub fn TransferList(
         focused.set(None);
         focus(list.peek().clone());
     }
-    // A download that starts over starts without the reasons of the last one.
+    // A download that starts over starts without the reasons of the last one. A list knows only
+    // the rows it has had: Imports has others than the drawer.
+    let mut had = use_hook(|| CopyValue::new(HashSet::<String>::new()));
     use_effect(use_reactive((&rows,), move |(rows,)| {
+        let mut had = had.write();
+        had.extend(rows.iter().map(|row| row.key.clone()));
         let is_over = |key: &String, refusal: &Refusal| {
-            !rows
-                .iter()
-                .any(|row| row.key == *key && refusal.asked.is_offered(row))
+            had.contains(key)
+                && !rows
+                    .iter()
+                    .any(|row| row.key == *key && refusal.asked.is_offered(row))
         };
-        if handlers.stop.is_some() && REFUSED.peek().iter().any(|(key, r)| is_over(key, r)) {
+        if REFUSED.peek().iter().any(|(key, r)| is_over(key, r)) {
             REFUSED
                 .write()
                 .retain(|key, refusal| !is_over(key, refusal));
         }
+        had.retain(|key| rows.iter().any(|row| row.key == *key));
     }));
     let mut rows = rows;
     rows.sort_by_key(|row| row.section);

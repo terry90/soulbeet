@@ -72,7 +72,7 @@ class TransferCleanupController(
         }
         scope.launch {
             val refused = withContext(ioDispatcher) { runCatching { core.stopDownloads(asked) }.exceptionOrNull() }
-            val refusal = refused?.let { TransferRefusal(TransferRequest.STOP, transferRefusal(it, text)) }
+            val refusal = refused?.let { TransferRefusal(TransferRequest.STOP, text(refusalText(it))) }
             updateState { state ->
                 state.copy(
                     stoppingTransfers = state.stoppingTransfers - asked.toSet(),
@@ -80,7 +80,7 @@ class TransferCleanupController(
                         ?: state.transferRefusals,
                 )
             }
-            if (refusal != null && !readState().showTransfersSheet) onStopRefused(refusal.reason)
+            if (refusal != null && !readState().showsTransferCards) onStopRefused(refusal.reason)
         }
     }
 

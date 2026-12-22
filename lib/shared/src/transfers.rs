@@ -148,29 +148,27 @@ pub enum TransferRefusal {
 impl TransferRefusal {
     /// Reads the details a server sends with its refusal.
     pub fn of(details: &serde_json::Value) -> Self {
-        let failure = Failure::deserialize(details)
-            .or_else(|_| ImportRefusal::deserialize(details).map(|refusal| refusal.failure));
-        match failure.map(|failure| (failure.code, failure.stage)) {
-            Ok((FailureCode::UnknownHandle | FailureCode::WrongJobState, _)) => Self::MovedOn,
-            Ok((
+        match refused_for(details) {
+            Some((FailureCode::UnknownHandle | FailureCode::WrongJobState, _)) => Self::MovedOn,
+            Some((
                 FailureCode::ImportFilesGone
                 | FailureCode::SourceFileChanged
                 | FailureCode::ServerRestarted,
                 _,
             )) => Self::FilesGone,
-            Ok((FailureCode::ImportChoiceInvalid, Stage::Input)) => Self::MatchUnusable,
-            Ok((FailureCode::InvalidInput, Stage::Input)) => Self::InputUnusable,
-            Ok((FailureCode::ExpiredHandle, _)) => Self::SourceGone,
+            Some((FailureCode::ImportChoiceInvalid, Stage::Input)) => Self::MatchUnusable,
+            Some((FailureCode::InvalidInput, Stage::Input)) => Self::InputUnusable,
+            Some((FailureCode::ExpiredHandle, _)) => Self::SourceGone,
             _ => Self::Other,
         }
     }
 
-    /// Why a source was refused. The server does not say whether it is the source or the song that
-    /// it does not know, and a list that shows the source has the song.
-    pub fn of_source(self) -> Self {
-        match self {
-            Self::MovedOn => Self::SourceGone,
-            refusal => refusal,
+    /// Reads why a source was refused. The server does not say whether it is the source or the
+    /// song that it does not know, and a list that shows the source has the song.
+    pub fn of_source(details: &serde_json::Value) -> Self {
+        match refused_for(details) {
+            Some((FailureCode::UnknownHandle, _)) => Self::SourceGone,
+            _ => Self::of(details),
         }
     }
 
@@ -181,6 +179,13 @@ impl TransferRefusal {
             _ => self,
         }
     }
+}
+
+fn refused_for(details: &serde_json::Value) -> Option<(FailureCode, Stage)> {
+    Failure::deserialize(details)
+        .or_else(|_| ImportRefusal::deserialize(details).map(|refusal| refusal.failure))
+        .map(|failure| (failure.code, failure.stage))
+        .ok()
 }
 
 /// The line under a download's name.
@@ -1013,11 +1018,16 @@ mod tests {
 
     #[test]
     fn a_source_that_is_not_known_any_more_asks_for_another_search() {
-        assert_eq!(
-            TransferRefusal::MovedOn.of_source(),
-            TransferRefusal::SourceGone
-        );
-        assert_eq!(TransferRefusal::Other.of_source(), TransferRefusal::Other);
+        for (code, reason) in [
+            (FailureCode::UnknownHandle, TransferRefusal::SourceGone),
+            (FailureCode::ExpiredHandle, TransferRefusal::SourceGone),
+            // Another device took one already, so another search would load the song twice.
+            (FailureCode::WrongJobState, TransferRefusal::MovedOn),
+            (FailureCode::BackendUnreachable, TransferRefusal::Other),
+        ] {
+            let details = serde_json::to_value(failure(code, Stage::Input)).unwrap();
+            assert_eq!(TransferRefusal::of_source(&details), reason, "{code:?}");
+        }
     }
 
     #[test]

@@ -473,7 +473,7 @@ pub struct DownloadProgress {
     pub retryable: bool,
     /// Why the row failed or was skipped, typed; on an imported row, the step after the import
     /// that failed, which its note also says
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::failure::one_that_is_known")]
     pub failure: Option<Failure>,
     /// Which kind of skip an ImportSkipped row is
     #[serde(default)]
