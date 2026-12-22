@@ -125,12 +125,12 @@ const place = () => {
     const first = rows[0], last = rows[rows.length - 1];
     const wanted = drag.at - drag.from + list.scrollTop - drag.scroll;
     const dy = Math.max(first.top - own.top, Math.min(last.top + last.height - own.top - own.height, wanted));
-    const now = middle(own) + dy;
+    const now = middle(own) + wanted;
     let to = own.slot;
     for (const other of rows) {
         if (other === own) continue;
-        const down = other.slot > own.slot && now > middle(other);
-        const up = other.slot < own.slot && now < middle(other);
+        const down = other.slot > own.slot && now >= middle(other);
+        const up = other.slot < own.slot && now <= middle(other);
         if (down) to = Math.max(to, other.slot);
         if (up) to = Math.min(to, other.slot);
         const shift = down ? -(own.height + GAP) : up ? own.height + GAP : 0;
