@@ -32,7 +32,7 @@ use tracing_subscriber::EnvFilter;
 use ui::{
     classify_local_playlist_category, use_player, AlbumDeleteGuardModal, CommandPalette, DrawerTab,
     IconCheck, IconDisc3, IconListMusic, IconLoader, IconMusic, IconPlus, IconShare2, Modal,
-    MultiListenerGuardModal, PaletteCategory, PaletteCommand, ShareButtonWords, ShareModalTarget,
+    MultiListenerGuardModal, PaletteCategory, PaletteCommand, ShareButton, ShareModalTarget,
     ShortcutsModal, StudioMobileNav, StudioNavSection, StudioPlayerBar, StudioRightDrawer,
     StudioSidebar, StudioTopBar, UndoSnackbar,
 };
@@ -1768,14 +1768,13 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                     },
                     "{t.modal_cancel()}"
                 }
-                button {
-                    r#type: "button",
-                    disabled: !can_share && !sharing(),
-                    aria_busy: sharing(),
-                    aria_disabled: sharing(),
-                    class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[filter,opacity] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
-                    onclick: run_share,
-                    ShareButtonWords { sharing: sharing(), selected: selected_count, available: available_recipient_ids.len() }
+                ShareButton {
+                    class: "h-9 rounded-[10px]",
+                    sharing: sharing(),
+                    ready: can_share,
+                    selected: selected_count,
+                    available: available_recipient_ids.len(),
+                    on_share: run_share,
                 }
             }
         }

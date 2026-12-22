@@ -652,7 +652,8 @@ private fun ShareSubmitButton(shareState: ShareSheetUiState, onSubmitShare: () -
     val type = LocalSoulbeetTypography.current
     val selectedCount = shareState.selectedRecipientIds.size
     val share = stringResource(R.string.android_common_share)
-    val shareWith = (1..shareState.recipients.size).map { people ->
+    // Up to nine also before it is known who there is, so that the words do not move when they come.
+    val shareWith = (1..maxOf(9, shareState.recipients.size)).map { people ->
         pluralStringResource(R.plurals.android_plural_share_with_users, people, people)
     }
     val sharing = stringResource(R.string.android_share_sharing)
@@ -673,28 +674,15 @@ private fun ShareSubmitButton(shareState: ShareSheetUiState, onSubmitShare: () -
             .fillMaxWidth()
             .heightIn(min = 48.dp),
     ) {
-        if (shareState.isSubmitting) {
-            CircularProgressIndicator(
-                color = colors.leafInk,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(18.dp),
-            )
-        } else {
-            Icon(
-                imageVector = Icons.Filled.Share,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-        Spacer(Modifier.width(8.dp))
         ChangingWords(
-            words = shareWith + share + sharing,
+            words = shareWith + share,
             showing = when {
                 shareState.isSubmitting -> sharing
                 else -> shareWith.getOrElse(selectedCount - 1) { share }
             },
+            working = sharing,
             style = type.body,
-            contentAlignment = Alignment.CenterStart,
+            icon = Icons.Filled.Share,
         )
     }
 }
