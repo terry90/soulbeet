@@ -147,12 +147,14 @@
   "settings.desktop.local_db_label": "База данных медиатеки",
   "settings.desktop.offline_cache_label": "Музыкальные файлы",
   "settings.desktop.disconnect_reconfigure": "Отключиться",
-  "settings.desktop.activity.subtitle": "Следите за загрузками, офлайн-изменениями и общей музыкой.",
+  "settings.desktop.activity.subtitle": "Следите за загрузками, импортом, офлайн-изменениями и общей музыкой.",
   "settings.desktop.activity.tab_offline": "Офлайн-изменения",
   "settings.desktop.activity.sync_changes": "Синхронизировать",
   "settings.desktop.activity.sync_unfinished": "Последняя синхронизация не завершилась. Повторите позже.",
   "settings.desktop.activity.connect_transfers_hint": "Подключите сервер Soulbeet в Настройках, чтобы отслеживать загрузки и выбирать релизы.",
   "settings.desktop.activity.offline_transfers_hint": "Включён режим «Только офлайн». Вернитесь в сеть, чтобы видеть загрузки сервера.",
+  "settings.desktop.activity.connect_imports_hint": "Подключите сервер Soulbeet в Настройках, чтобы импортировать музыку в его медиатеку.",
+  "settings.desktop.activity.offline_imports_hint": "Включён режим «Только офлайн». Вернитесь в сеть, чтобы видеть импорт.",
   "settings.desktop.activity.pending_offline_title": "Ожидающие офлайн-изменения",
   "settings.desktop.activity.pending_offline_empty": "Все офлайн-изменения синхронизированы. Скробблы, избранное и оценки актуальны.",
   "settings.desktop.activity.retries_count": {
@@ -831,7 +833,6 @@
     "other": "{count} дня на решение"
   },
   "settings.desktop.open": "Открыть",
-  "settings.library.import_btn": "Импортировать музыку",
   "settings.discovery.turn_off": "Отключить",
   "settings.advanced.reset_account": "Сбросить эти настройки на всех ваших устройствах?",
   "settings.advanced.reset_device": "Сбросить эти настройки на этом устройстве?",

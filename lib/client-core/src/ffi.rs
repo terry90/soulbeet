@@ -2511,6 +2511,8 @@ pub enum FfiTransferAction {
     TryAgain,
     MatchAgain,
     ChooseMatch,
+    /// Opens the same picker, where the tags to type are what is missing.
+    EditTags,
     CurrentTags,
     /// Stops the songs of an album that still download behind the one it waits for.
     StopDownloads,
@@ -2533,6 +2535,7 @@ impl FfiTransferAction {
             TransferAction::Details => Self::Details,
             TransferAction::RemoveFromList => Self::RemoveFromList,
             TransferAction::Discard => Self::Discard,
+            TransferAction::EditTags => Self::EditTags,
             TransferAction::CheckLibrary => return None,
         })
     }

@@ -2731,7 +2731,7 @@ fn LibraryEmptyActions(
                 class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-4 rounded-full bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-beet-text-primary text-[13px] font-medium transition-colors cursor-pointer",
                 onclick: move |_| on_import_disk.call(()),
                 IconFolderInput { size: 14 }
-                span { "{t.library_empty_cta_import_disk()}" }
+                span { "{t.activity_new_import()}" }
             }
         }
     }

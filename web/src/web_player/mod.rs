@@ -4,6 +4,7 @@
 
 mod connect;
 mod curation;
+mod library_imports;
 mod mix_context;
 mod player_host;
 pub mod resume;
@@ -231,8 +232,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let radio_req_gen = use_signal(|| 0u64);
     let search_query_override = use_signal(|| None::<String>);
     let archival_upgrades = use_signal(Vec::<ArchivalUpgradeJob>::new);
-    let library_import_event =
-        use_signal(|| None::<shared::library_import::LibraryImportEvent>);
+    let library_imports = library_imports::use_library_import_list(auth);
     let live_weather_location = use_signal(load_live_weather_location);
     let ws_connected = use_signal(|| false);
     let server_epoch = use_signal(|| None::<String>);
@@ -354,7 +354,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         radio_req_gen,
         search_query_override,
         archival_upgrades,
-        library_import_event,
+        library_imports,
         live_weather_location,
         ws_connected,
         server_epoch,

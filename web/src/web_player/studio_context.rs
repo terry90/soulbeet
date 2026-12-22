@@ -32,6 +32,7 @@ use crate::navidrome_web::{SubsonicAlbumSummary, SubsonicPlaylistSummary};
 use crate::views::active_translator;
 
 use super::connect::save_device_name;
+use super::library_imports::LibraryImportList;
 #[cfg(target_arch = "wasm32")]
 use super::mix_context::LIVE_WEATHER_LOCATION_KEY;
 use super::mix_context::{local_browser_hour, local_browser_weekday};
@@ -146,7 +147,7 @@ pub struct WebStudioContext {
     pub radio_req_gen: Signal<u64>,
     pub search_query_override: Signal<Option<String>>,
     pub archival_upgrades: Signal<Vec<ArchivalUpgradeJob>>,
-    pub library_import_event: Signal<Option<shared::library_import::LibraryImportEvent>>,
+    pub library_imports: LibraryImportList,
     pub live_weather_location: Signal<bool>,
     pub ws_connected: Signal<bool>,
     pub server_epoch: Signal<Option<String>>,
@@ -553,7 +554,6 @@ impl WebStudioContext {
         self.dirty_domains.write().clear();
         self.discovery_progress.set(None);
         self.library_care_backfill.set(None);
-        self.library_import_event.set(None);
         self.retag_modal_song_id.set(None);
         self.shortcuts_modal_open.set(false);
         self.inspector_guard_preview.set(None);
@@ -711,10 +711,13 @@ impl WebStudioContext {
         count_acquire_needs_attention(self.acquire_states.read().values())
     }
 
-    /// How many downloads and Instant Play requests wait for their listener.
+    /// How many downloads, Instant Play requests and songs of library imports wait for their
+    /// listener.
     pub fn needs_attention_count(&self) -> usize {
         let cards = shared::transfers::transfer_cards(self.downloads.read().values());
-        shared::transfers::attention_count(&cards) + self.acquire_needs_attention_count()
+        shared::transfers::attention_count(&cards)
+            + self.acquire_needs_attention_count()
+            + self.library_imports.open_songs()
     }
 
     /// Pending rolling discovery tracks for core Triage surfaces, excluding seasonal pack tracks

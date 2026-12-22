@@ -147,12 +147,14 @@
   "settings.desktop.local_db_label": "Base de datos de la biblioteca",
   "settings.desktop.offline_cache_label": "Archivos de música",
   "settings.desktop.disconnect_reconfigure": "Desconectar",
-  "settings.desktop.activity.subtitle": "Sigue tus descargas, los cambios sin conexión y la música compartida.",
+  "settings.desktop.activity.subtitle": "Sigue tus descargas, importaciones, cambios sin conexión y música compartida.",
   "settings.desktop.activity.tab_offline": "Cambios sin conexión",
   "settings.desktop.activity.sync_changes": "Sincronizar cambios",
   "settings.desktop.activity.sync_unfinished": "La última sincronización no terminó. Inténtalo más tarde.",
   "settings.desktop.activity.connect_transfers_hint": "Conecta un servidor Soulbeet en Ajustes para seguir descargas y elegir coincidencias.",
   "settings.desktop.activity.offline_transfers_hint": "El modo sin conexión está activo. Vuelve a conectarte para ver las descargas del servidor.",
+  "settings.desktop.activity.connect_imports_hint": "Conecta un servidor Soulbeet en Ajustes para importar música a su biblioteca.",
+  "settings.desktop.activity.offline_imports_hint": "El modo sin conexión está activo. Vuelve a conectarte para ver tus importaciones.",
   "settings.desktop.activity.pending_offline_title": "Cambios sin conexión pendientes",
   "settings.desktop.activity.pending_offline_empty": "Todos los cambios sin conexión están sincronizados. Scrobbles, favoritos y valoraciones están al día.",
   "settings.desktop.activity.retries_count": {
@@ -809,7 +811,6 @@
     "other": "{count} días para decidir"
   },
   "settings.desktop.open": "Abrir",
-  "settings.library.import_btn": "Importar música",
   "settings.discovery.turn_off": "Desactivar",
   "settings.advanced.reset_account": "¿Restablecer estos ajustes en todos tus dispositivos?",
   "settings.advanced.reset_device": "¿Restablecer estos ajustes en este dispositivo?",

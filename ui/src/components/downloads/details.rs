@@ -20,6 +20,8 @@ use crate::{
 pub struct RowDetails {
     pub title: String,
     pub results: Vec<String>,
+    /// What only rows of this kind have, under the names of these facts.
+    pub facts: Vec<(&'static str, String)>,
     pub service: Option<String>,
     pub backend: Option<&'static BackendMeta>,
     pub source: Option<String>,
@@ -120,7 +122,8 @@ pub fn DetailsDialog(
         single(t.downloads_label_file(), details.file),
         single(t.downloads_label_kept_in(), details.kept_in),
     ];
-    let lines = (lines.into_iter()).filter(|(_, values)| !values.is_empty());
+    let facts = (details.facts.into_iter()).map(|(label, value)| (label, vec![value]));
+    let lines = (lines.into_iter().chain(facts)).filter(|(_, values)| !values.is_empty());
     rsx! {
         Modal {
             on_close,

@@ -273,7 +273,7 @@ pub fn LibrarySettingsPanel(
                                             import_modal_open.set(true);
                                         },
                                         IconLibrary { size: 15 }
-                                        span { "{t.settings_library_import_btn()}" }
+                                        span { "{t.activity_new_import()}" }
                                     }
                                     button {
                                         r#type: "button",

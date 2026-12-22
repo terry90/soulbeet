@@ -610,7 +610,6 @@
   "home.onboarding_title": "Welcome to Soulbeet Studio",
   "home.onboarding_body": "Connect Navidrome in Settings to stream your library, or jump straight into Search to Acquire & Play any track from the catalog.",
   "home.search_and_acquire": "Search & Acquire",
-  "home.import_existing_library": "Import Existing Library",
   "home.configure_taste_weather": "Configure Taste & Weather",
   "home.checklist.title": "Admin Setup Checklist",
   "home.checklist.ready_badge": "{ready} OF {total} READY",

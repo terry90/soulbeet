@@ -546,6 +546,9 @@
   .-mx-\[4px\] {
     margin-inline: calc(4px * -1);
   }
+  .-mx-\[12px\] {
+    margin-inline: calc(12px * -1);
+  }
   .-mx-\[14px\] {
     margin-inline: calc(14px * -1);
   }
@@ -570,6 +573,9 @@
   .-my-\[7px\] {
     margin-block: calc(7px * -1);
   }
+  .-my-\[8px\] {
+    margin-block: calc(8px * -1);
+  }
   .-my-\[12px\] {
     margin-block: calc(12px * -1);
   }
@@ -593,6 +599,9 @@
   }
   .-mt-\[5px\] {
     margin-top: calc(5px * -1);
+  }
+  .-mt-\[6px\] {
+    margin-top: calc(6px * -1);
   }
   .-mt-\[8px\] {
     margin-top: calc(8px * -1);
@@ -687,8 +696,17 @@
   .mr-1 {
     margin-right: var(--spacing);
   }
+  .mr-\[2px\] {
+    margin-right: 2px;
+  }
+  .mr-\[6px\] {
+    margin-right: 6px;
+  }
   .mr-\[8px\] {
     margin-right: 8px;
+  }
+  .mr-\[12px\] {
+    margin-right: 12px;
   }
   .-mb-2 {
     margin-bottom: calc(var(--spacing) * -2);
@@ -741,6 +759,9 @@
   .-ml-2 {
     margin-left: calc(var(--spacing) * -2);
   }
+  .-ml-\[8px\] {
+    margin-left: calc(8px * -1);
+  }
   .-ml-\[12px\] {
     margin-left: calc(12px * -1);
   }
@@ -755,6 +776,15 @@
   }
   .ml-3 {
     margin-left: calc(var(--spacing) * 3);
+  }
+  .ml-\[1px\] {
+    margin-left: 1px;
+  }
+  .ml-\[2px\] {
+    margin-left: 2px;
+  }
+  .ml-\[3px\] {
+    margin-left: 3px;
   }
   .ml-\[8px\] {
     margin-left: 8px;
@@ -1601,6 +1631,9 @@
   .min-w-\[220px\] {
     min-width: 220px;
   }
+  .min-w-\[320px\] {
+    min-width: 320px;
+  }
   .min-w-\[min\(274px\,calc\(18rem-14px\)\)\] {
     min-width: min(274px, calc(18rem - 14px));
   }
@@ -1865,6 +1898,9 @@
   .grid-cols-\[auto_minmax\(0\,1fr\)\] {
     grid-template-columns: auto minmax(0,1fr);
   }
+  .grid-cols-\[repeat\(2\,minmax\(max-content\,1fr\)\)\] {
+    grid-template-columns: repeat(2,minmax(max-content,1fr));
+  }
   .grid-cols-\[repeat\(auto-fit\,minmax\(min\(100\%\,17rem\)\,1fr\)\)\] {
     grid-template-columns: repeat(auto-fit,minmax(min(100%, 17rem),1fr));
   }
@@ -1973,8 +2009,14 @@
   .gap-\[8px\] {
     gap: 8px;
   }
+  .gap-\[10px\] {
+    gap: 10px;
+  }
   .gap-\[12px\] {
     gap: 12px;
+  }
+  .gap-\[14px\] {
+    gap: 14px;
   }
   .gap-\[16px\] {
     gap: 16px;
@@ -3319,6 +3361,9 @@
   .pr-11 {
     padding-right: calc(var(--spacing) * 11);
   }
+  .pr-\[7px\] {
+    padding-right: 7px;
+  }
   .pr-\[12px\] {
     padding-right: 12px;
   }
@@ -3384,6 +3429,9 @@
   }
   .pb-\[8px\] {
     padding-bottom: 8px;
+  }
+  .pb-\[14px\] {
+    padding-bottom: 14px;
   }
   .pb-\[16px\] {
     padding-bottom: 16px;
@@ -3504,6 +3552,9 @@
   }
   .text-right {
     text-align: right;
+  }
+  .align-\[-2px\] {
+    vertical-align: -2px;
   }
   .align-\[calc\(0\.35em-8px\)\] {
     vertical-align: calc(0.35em - 8px);
@@ -3728,10 +3779,6 @@
   .font-medium {
     --tw-font-weight: var(--font-weight-medium);
     font-weight: var(--font-weight-medium);
-  }
-  .font-normal {
-    --tw-font-weight: var(--font-weight-normal);
-    font-weight: var(--font-weight-normal);
   }
   .font-semibold {
     --tw-font-weight: var(--font-weight-semibold);
@@ -4309,9 +4356,6 @@
   :is(:where(.group\/status):is([open], :popover-open, :open) .group-open\/status\:rotate-180) {
     rotate: 180deg;
   }
-  :is(:where(.group\/tech):is([open], :popover-open, :open) .group-open\/tech\:rotate-0) {
-    rotate: 0deg;
-  }
   :is(:where(.group):focus-within .group-focus-within\:h-1\.5) {
     height: calc(var(--spacing) * 1.5);
   }
@@ -4633,30 +4677,6 @@
     @supports (color: color-mix(in lab, red, red)) {
       .hover\:border-beet-crimson-text\/35:hover {
         border-color: color-mix(in oklab, var(--color-beet-crimson-text) 35%, transparent);
-      }
-    }
-    .hover\:border-beet-crimson-text\/40:hover {
-      border-color: color-mix(in srgb, #ff668c 40%, transparent);
-    }
-    @supports (color: color-mix(in lab, red, red)) {
-      .hover\:border-beet-crimson-text\/40:hover {
-        border-color: color-mix(in oklab, var(--color-beet-crimson-text) 40%, transparent);
-      }
-    }
-    .hover\:border-beet-crimson-text\/50:hover {
-      border-color: color-mix(in srgb, #ff668c 50%, transparent);
-    }
-    @supports (color: color-mix(in lab, red, red)) {
-      .hover\:border-beet-crimson-text\/50:hover {
-        border-color: color-mix(in oklab, var(--color-beet-crimson-text) 50%, transparent);
-      }
-    }
-    .hover\:border-beet-gold\/40:hover {
-      border-color: color-mix(in srgb, #ffd166 40%, transparent);
-    }
-    @supports (color: color-mix(in lab, red, red)) {
-      .hover\:border-beet-gold\/40:hover {
-        border-color: color-mix(in oklab, var(--color-beet-gold) 40%, transparent);
       }
     }
     .hover\:border-beet-gold\/60:hover {
@@ -4999,20 +5019,11 @@
     scale: 0.98;
   }
   @media (hover: hover) {
-    .enabled\:hover\:border-beet-border-default:enabled:hover {
-      border-color: var(--color-beet-border-default);
-    }
     .enabled\:hover\:border-beet-border-strong:enabled:hover {
       border-color: var(--color-beet-border-strong);
     }
-    .enabled\:hover\:bg-beet-surface-high:enabled:hover {
-      background-color: var(--color-beet-surface-high);
-    }
     .enabled\:hover\:bg-beet-surface-highest:enabled:hover {
       background-color: var(--color-beet-surface-highest);
-    }
-    .enabled\:hover\:text-beet-text-primary:enabled:hover {
-      color: var(--color-beet-text-primary);
     }
     .enabled\:hover\:brightness-105:enabled:hover {
       --tw-brightness: brightness(105%);
@@ -5469,9 +5480,6 @@
     .sm\:items-end {
       align-items: flex-end;
     }
-    .sm\:items-start {
-      align-items: flex-start;
-    }
     .sm\:justify-between {
       justify-content: space-between;
     }
@@ -5640,6 +5648,9 @@
     }
     .sm\:px-\[12px\] {
       padding-inline: 12px;
+    }
+    .sm\:px-\[16px\] {
+      padding-inline: 16px;
     }
     .sm\:py-8 {
       padding-block: calc(var(--spacing) * 8);
@@ -5874,11 +5885,6 @@
     }
     .md\:gap-3 {
       gap: calc(var(--spacing) * 3);
-    }
-    :where(.md\:space-y-8 > :not(:last-child)) {
-      --tw-space-y-reverse: 0;
-      margin-block-start: calc(calc(var(--spacing) * 8) * var(--tw-space-y-reverse));
-      margin-block-end: calc(calc(var(--spacing) * 8) * calc(1 - var(--tw-space-y-reverse)));
     }
     .md\:overflow-visible {
       overflow: visible;

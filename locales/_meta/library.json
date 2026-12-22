@@ -409,6 +409,10 @@
   "downloads.downloading_pct": {
     "android": "app"
   },
+  "downloads.reconnecting": {
+    "context": "Beside the title of a page, with little room",
+    "android": "app"
+  },
   "downloads.percent": {
     "context": "How much of a song is downloaded",
     "android": "app"
@@ -1030,6 +1034,183 @@
   "search.desktop_niche_btn": {
     "protected_terms": ["MusicBrainz"]
   },
+  "activity.new_import": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Opens the window that imports a folder"
+  },
+  "activity.batch_progress": {
+    "context": "How far an import is, after its state. Kept short in every language, it has one line on a phone",
+    "android": "app"
+  },
+  "activity.last_update": {
+    "context": "In place of the state of an import while the connection is gone",
+    "android": "app"
+  },
+  "activity.count_already_indexed": {
+    "context": "Counts files, not songs",
+    "android": "app"
+  },
+  "activity.needs_tags": {
+    "context": "In place of Needs a match, for an import that looks nothing up",
+    "android": "app"
+  },
+  "activity.place_of": {
+    "context": "Which song out of how many is shown",
+    "android": "app"
+  },
+  "activity.cancel_remaining": {
+    "slot": "android_menu_item",
+    "max_chars": 40,
+    "context": "Opens a question first",
+    "android": "app"
+  },
+  "activity.cancel_remaining_from": {
+    "slot": "android_dialog_title",
+    "max_chars": 60,
+    "context": "Title of the question, with the name of a folder",
+    "android": "app"
+  },
+  "activity.cancel_remaining_confirm": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "android": "app"
+  },
+  "activity.keep_importing": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Leaves the question without cancelling",
+    "android": "app"
+  },
+  "activity.keep_paused": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Leaves the question about an import that is paused",
+    "android": "app"
+  },
+  "activity.label_units": {
+    "context": "How many there are to import, in front of the number",
+    "android": "app"
+  },
+  "activity.label_from": {
+    "context": "In front of the path of the folder that is imported",
+    "android": "app"
+  },
+  "activity.label_to": {
+    "context": "In front of the path the music goes to",
+    "android": "app"
+  },
+  "downloads.try_again_in": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Counts down on the button until it works again",
+    "android": "app"
+  },
+  "activity.library_imports": {
+    "android": "app"
+  },
+  "activity.import_stopped": {
+    "android": "app"
+  },
+  "activity.count_skipped": {
+    "android": "app"
+  },
+  "activity.loading_imports": {
+    "android": "app"
+  },
+  "activity.show_fewer": {
+    "android": "app"
+  },
+  "activity.show_all_imports": {
+    "android": "app"
+  },
+  "activity.pause": {
+    "android": "app"
+  },
+  "activity.resume": {
+    "android": "app"
+  },
+  "activity.pause_import": {
+    "android": "app"
+  },
+  "activity.resume_import": {
+    "android": "app"
+  },
+  "activity.another_running": {
+    "android": "app"
+  },
+  "activity.previous_song": {
+    "android": "app"
+  },
+  "activity.next_song": {
+    "android": "app"
+  },
+  "activity.loading_items": {
+    "android": "app"
+  },
+  "activity.reason_lookup_down": {
+    "android": "app"
+  },
+  "activity.reason_no_match": {
+    "android": "app"
+  },
+  "activity.reason_rest_of_album": {
+    "android": "app"
+  },
+  "activity.reason_missing_tags": {
+    "android": "app"
+  },
+  "activity.reason_release_unfit": {
+    "android": "app"
+  },
+  "activity.reason_folder_read_only": {
+    "android": "app"
+  },
+  "activity.reason_files_gone": {
+    "android": "app"
+  },
+  "activity.reason_no_music": {
+    "android": "app"
+  },
+  "activity.reason_importer_broken": {
+    "android": "app"
+  },
+  "activity.cancel_remaining_hint": {
+    "android": "app"
+  },
+  "activity.cancel_remaining_text": {
+    "android": "app"
+  },
+  "activity.label_mode": {
+    "android": "app"
+  },
+  "activity.label_started": {
+    "android": "app"
+  },
+  "activity.label_files": {
+    "android": "app"
+  },
+  "activity.label_import_id": {
+    "android": "app"
+  },
+  "activity.status_running": {
+    "android": "app"
+  },
+  "activity.status_paused": {
+    "android": "app"
+  },
+  "activity.progress_aria": {
+    "android": "app"
+  },
+  "activity.single_track": {
+    "android": "app"
+  },
+  "activity.album_n_tracks": {
+    "android": "app"
+  },
+  "activity.refresh_failed": {
+    "android": "app"
+  },
   "activity.subtitle": {
     "protected_terms": [
       "FLAC"
@@ -1056,12 +1237,6 @@
   },
   "activity.count_imported": {
     "android": "app"
-  },
-  "activity.reason_no_mb_match": {
-    "protected_terms": ["MusicBrainz"]
-  },
-  "activity.reason_invalid_mb": {
-    "protected_terms": ["MusicBrainz"]
   },
   "activity.no_playlist_imports": {
     "protected_terms": [
@@ -1281,10 +1456,6 @@
   "library.empty_cta_import_playlist": {
     "slot": "button",
     "context": "CTA button to import a playlist from empty library state"
-  },
-  "library.empty_cta_import_disk": {
-    "slot": "button",
-    "context": "CTA button to import music from disk in empty library state"
   },
   "library.empty_cta_search": {
     "slot": "button",

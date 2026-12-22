@@ -57,7 +57,9 @@ fn only_shows(action: TransferAction) -> bool {
         | Action::TryAgain
         | Action::MatchAgain
         | Action::ChooseMatch
+        | Action::EditTags
         | Action::CurrentTags
+        | Action::CheckLibrary
         | Action::StopDownloads
         | Action::RemoveFromList
         | Action::Discard => false,
@@ -211,7 +213,9 @@ mod tests {
             TryAgain,
             MatchAgain,
             ChooseMatch,
+            EditTags,
             CurrentTags,
+            CheckLibrary,
             StopDownloads,
             RemoveFromList,
             Discard,

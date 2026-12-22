@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.Album
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MusicNote
@@ -162,7 +163,8 @@ private fun TransferListActions.start(action: FfiTransferAction, group: FfiTrans
     val kept = group.keptItem
     when (action) {
         FfiTransferAction.TRY_AGAIN, FfiTransferAction.MATCH_AGAIN -> kept?.let { import(it, FfiImportChoice.Auto) }
-        FfiTransferAction.CHOOSE_MATCH -> kept?.let(findMatches)
+        // The matches open together with the tags to type.
+        FfiTransferAction.CHOOSE_MATCH, FfiTransferAction.EDIT_TAGS -> kept?.let(findMatches)
         FfiTransferAction.CURRENT_TAGS -> kept?.let { import(it, FfiImportChoice.AsIs) }
         FfiTransferAction.STOP_DOWNLOADS -> stop(group.items.filter { it.canCancel })
         FfiTransferAction.DETAILS -> showDetails(group.groupId)
@@ -327,6 +329,7 @@ private fun face(action: FfiTransferAction): ActionFace = when (action) {
         ActionFace(R.string.downloads_match_again, Icons.Outlined.Refresh, R.string.downloads_match_again_hint)
     FfiTransferAction.CHOOSE_MATCH ->
         ActionFace(R.string.downloads_choose_match, Icons.AutoMirrored.Outlined.QueueMusic)
+    FfiTransferAction.EDIT_TAGS -> ActionFace(R.string.downloads_picker_edit_tags, Icons.Outlined.Edit)
     FfiTransferAction.CURRENT_TAGS -> ActionFace(
         R.string.downloads_current_tags,
         Icons.AutoMirrored.Outlined.DriveFileMove,
@@ -582,7 +585,9 @@ private fun MainButton(
         else -> word
     }
     val style = type.body.copy(fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-    val asks = action == FfiTransferAction.CHOOSE_MATCH || action == FfiTransferAction.PICK_SOURCE
+    val asks = action == FfiTransferAction.CHOOSE_MATCH ||
+        action == FfiTransferAction.EDIT_TAGS ||
+        action == FfiTransferAction.PICK_SOURCE
     val isGold = asks && !isOpen
     Button(
         // It keeps its colours, and the focus, while it waits.

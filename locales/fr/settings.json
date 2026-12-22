@@ -147,12 +147,14 @@
   "settings.desktop.local_db_label": "Base de données de la bibliothèque",
   "settings.desktop.offline_cache_label": "Fichiers musicaux",
   "settings.desktop.disconnect_reconfigure": "Se déconnecter",
-  "settings.desktop.activity.subtitle": "Suivez vos téléchargements, vos modifications hors ligne et la musique partagée.",
+  "settings.desktop.activity.subtitle": "Suivez vos téléchargements, vos imports, vos modifications hors ligne et la musique partagée.",
   "settings.desktop.activity.tab_offline": "Modifications hors ligne",
   "settings.desktop.activity.sync_changes": "Synchroniser",
   "settings.desktop.activity.sync_unfinished": "La dernière synchronisation n'a pas abouti. Réessayez plus tard.",
   "settings.desktop.activity.connect_transfers_hint": "Connectez un serveur Soulbeet dans Paramètres pour suivre les téléchargements et choisir les éditions.",
   "settings.desktop.activity.offline_transfers_hint": "Le mode hors ligne est actif. Revenez en ligne pour suivre les téléchargements du serveur.",
+  "settings.desktop.activity.connect_imports_hint": "Connectez un serveur Soulbeet dans Paramètres pour importer de la musique dans sa bibliothèque.",
+  "settings.desktop.activity.offline_imports_hint": "Le mode hors ligne est actif. Revenez en ligne pour voir vos imports.",
   "settings.desktop.activity.pending_offline_title": "Modifications hors ligne en attente",
   "settings.desktop.activity.pending_offline_empty": "Toutes les modifications hors ligne sont synchronisées. Écoutes, favoris et notes sont à jour.",
   "settings.desktop.activity.retries_count": {
@@ -809,7 +811,6 @@
     "other": "{count} jours pour choisir"
   },
   "settings.desktop.open": "Ouvrir",
-  "settings.library.import_btn": "Importer de la musique",
   "settings.discovery.turn_off": "Désactiver",
   "settings.advanced.reset_account": "Rétablir ces réglages par défaut sur tous vos appareils ?",
   "settings.advanced.reset_device": "Rétablir ces réglages par défaut sur cet appareil ?",

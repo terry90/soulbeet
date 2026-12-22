@@ -7,6 +7,7 @@ use shared::transfers::{
     is_active, SongStatus, TransferAction, TransferCard, TransferNote, TransferProblem,
     TransferRefusal, TransferSection,
 };
+use soulbeet_i18n::format::format_number;
 use soulbeet_i18n::Translator;
 
 use super::details::RowDetails;
@@ -42,6 +43,7 @@ pub struct ListRow {
     pub key: String,
     pub section: TransferSection,
     pub title: String,
+    pub is_album: bool,
     pub artist: String,
     /// Its parts, one behind the other.
     pub note: Vec<String>,
@@ -119,6 +121,7 @@ pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
         key: card.key.clone(),
         section,
         title: card.title.clone(),
+        is_album: card.is_album,
         artist: card.artist.clone(),
         note,
         lossy: card.lossy_service(),
@@ -148,7 +151,10 @@ fn note_text(t: Translator, note: TransferNote) -> String {
         TransferNote::Problem(problem) => problem_text(t, problem).to_string(),
         TransferNote::NeedAttention(songs) => t.downloads_need_attention(songs as u64),
         TransferNote::AlreadyIn(songs) => t.downloads_already_in(songs as u64),
-        TransferNote::ImportedSongs(songs) => t.activity_count_imported(songs),
+        TransferNote::ImportedSongs(songs) => {
+            let songs = songs as u64;
+            t.activity_count_imported(songs, format_number(t.0, songs))
+        }
         TransferNote::StillDownloading(songs) => t.downloads_still_downloading(songs),
         TransferNote::AddingSongs(songs) => t.downloads_adding_count(songs as u64),
         TransferNote::Cancelled(songs) => t.downloads_batch_cancelled(songs),
@@ -304,6 +310,7 @@ pub(super) fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
             _ => RowEnd::None,
         },
         section,
+        is_album: false,
         title: item.title.clone(),
         artist: item.artist.clone(),
         note: note.into_iter().collect(),

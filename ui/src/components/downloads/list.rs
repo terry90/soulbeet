@@ -9,6 +9,7 @@ use std::rc::Rc;
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use shared::download::ImportChoice;
+use shared::freshness::Freshness;
 use shared::matching::ImportWay;
 use shared::transfers::{SongStatus, TransferAction, TransferSection};
 use soulbeet_i18n::{use_i18n, Translator};
@@ -27,8 +28,10 @@ use crate::{
     StudioMenu,
 };
 
+/// How a button looks while it is held back, beside `aria-disabled` and the reason as its title.
+pub(crate) const HELD_LOOK: &str = "opacity-50 aria-disabled:cursor-default";
 /// From this width on, the main button of a row fits beside its text.
-const WIDE_LIST_PX: f64 = 560.0;
+pub(crate) const WIDE_LIST_PX: f64 = 560.0;
 
 /// Imports the row's item again the way the choice says. Resolves to Ok once the server accepted
 /// it, or to why it did not.
@@ -55,6 +58,7 @@ pub struct ListHandlers {
 fn action_label(t: Translator, action: TransferAction) -> &'static str {
     match action {
         TransferAction::ChooseMatch => t.downloads_choose_match(),
+        TransferAction::EditTags => t.downloads_picker_edit_tags(),
         TransferAction::PickSource => t.downloads_pick_source(),
         TransferAction::TryAgain => t.downloads_try_again(),
         TransferAction::MatchAgain => t.downloads_match_again(),
@@ -78,7 +82,9 @@ fn action_hint(t: Translator, action: TransferAction) -> Option<&'static str> {
 
 fn action_icon(action: TransferAction) -> Element {
     match action {
-        TransferAction::ChooseMatch => rsx! { IconListMusic { size: 16 } },
+        TransferAction::ChooseMatch | TransferAction::EditTags => {
+            rsx! { IconListMusic { size: 16 } }
+        }
         TransferAction::PickSource => rsx! { IconSlidersHorizontal { size: 16 } },
         TransferAction::TryAgain | TransferAction::MatchAgain | TransferAction::CheckLibrary => {
             rsx! { IconRefreshCw { size: 16 } }
@@ -170,7 +176,7 @@ struct Shared {
 }
 
 /// Resolves to why the server refused, if it did.
-type Request = Pin<Box<dyn Future<Output = Result<(), String>>>>;
+pub type Request = Pin<Box<dyn Future<Output = Result<(), String>>>>;
 
 /// `is_shown` is None for a list that is in sight as long as it is there.
 fn use_shared(is_shown: Option<Signal<bool>>) -> Shared {
@@ -307,6 +313,41 @@ pub fn TransferList(
     }
 }
 
+/// One row by itself, on a card of another kind.
+#[component]
+pub fn SingleRow(
+    row: ListRow,
+    wide: bool,
+    handlers: ListHandlers,
+    /// Takes it off its list. Resolves to why the server refused, if it did.
+    remove: Callback<(), Request>,
+    #[props(default)] removing: bool,
+    /// The seconds until its button works.
+    #[props(default)]
+    not_before: Option<u64>,
+    /// Why nothing about it can be changed now.
+    #[props(default)]
+    held: Option<&'static str>,
+) -> Element {
+    let shared = use_shared(None);
+    let target = row.import.clone();
+    let on_action =
+        use_callback(
+            move |(key, action): (String, TransferAction)| match (action, &target) {
+                (TransferAction::RemoveFromList, Some(target)) => {
+                    let asked = Asked::Import(target.item.clone());
+                    shared.ask.call((key, asked, remove.call(())));
+                }
+                _ => handlers.on_action.call((key, action)),
+            },
+        );
+    let handlers = ListHandlers {
+        on_action,
+        ..handlers
+    };
+    rsx! { Row { row, wide, handlers, shared, removing, not_before, held } }
+}
+
 /// Never without rows.
 #[component]
 fn Section(
@@ -409,7 +450,17 @@ fn Section(
 }
 
 #[component]
-fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Element {
+fn Row(
+    row: ListRow,
+    wide: bool,
+    handlers: ListHandlers,
+    shared: Shared,
+    /// Whether it leaves its list, where the server is asked for that.
+    #[props(default)]
+    removing: Option<bool>,
+    #[props(default)] not_before: Option<u64>,
+    #[props(default)] held: Option<&'static str>,
+) -> Element {
     use TransferAction as Action;
     let t = use_i18n();
     let is_busy = row.busy;
@@ -476,7 +527,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
     });
     let (key, target) = (row.key.clone(), row.import.clone());
     let import = use_callback(move |choice: ImportChoice| {
-        let Some(target) = target.clone().filter(|_| !is_busy) else {
+        let Some(target) = target.clone().filter(|_| !is_busy && held.is_none()) else {
             return;
         };
         loading.write().remove(&target.item);
@@ -508,7 +559,8 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
     let (key, target) = (row.key.clone(), row.import.clone());
     let (stoppable, own_panel) = (row.stoppable.clone(), panel.clone());
     let act = use_callback(move |action: TransferAction| match (action, &target) {
-        (Action::ChooseMatch, Some(target)) => load.call(target.clone()),
+        _ if held.is_some() && !Freshness::Stale.allows(action) => {}
+        (Action::ChooseMatch | Action::EditTags, Some(target)) => load.call(target.clone()),
         (Action::TryAgain | Action::MatchAgain, Some(_)) => import.call(ImportChoice::Auto),
         (Action::CurrentTags, Some(_)) => import.call(ImportChoice::AsIs),
         (Action::StopDownloads, _) => stop.call(stoppable.clone()),
@@ -527,16 +579,18 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
     menu.retain(|action| Some(*action) != main);
     let button = main.zip(row.main).map(|(action, own)| {
         let has_panel = match action {
-            Action::ChooseMatch => true,
+            Action::ChooseMatch | Action::EditTags => true,
             Action::PickSource => handlers.sources.is_some(),
             _ => false,
         };
         let word = action_label(t, own);
         let (finding, importing) = (t.downloads_finding_matches(), t.downloads_importing());
+        let leaving = removing.map(|_| t.downloads_dismiss());
         let (waits, open_word) = match own {
-            _ if row.import.is_some() => {
-                (vec![finding, importing], Some(t.downloads_hide_matches()))
-            }
+            _ if row.import.is_some() => (
+                [finding, importing].into_iter().chain(leaving).collect(),
+                Some(t.downloads_hide_matches()),
+            ),
             Action::TryAgain | Action::PickSource => (vec![word], has_panel.then_some(word)),
             _ => (vec![], None),
         };
@@ -546,6 +600,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
                 waits,
                 // What is open can be hidden also while it is imported or loads again.
                 waiting: match row.import {
+                    Some(_) if removing == Some(true) => leaving,
                     Some(_) if is_open => None,
                     Some(_) if is_busy => Some(importing),
                     Some(_) if is_loading => Some(finding),
@@ -553,8 +608,11 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
                     _ => None,
                 },
                 open_word,
-                gold: matches!(own, Action::ChooseMatch | Action::PickSource) && !is_open,
+                gold: matches!(own, Action::ChooseMatch | Action::EditTags | Action::PickSource) && !is_open,
                 wide,
+                held: held.filter(|_| {
+                    !(is_open && has_panel || Freshness::Stale.allows(action))
+                }),
                 expanded: has_panel.then_some(is_open),
                 onclick: move |()| {
                     if is_open && has_panel {
@@ -618,7 +676,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
     let stops_all = !row.stoppable.is_empty() && row.stoppable.iter().all(is_stopping);
     let lead = rsx! {
         span { class: "w-[44px] h-[44px] shrink-0 rounded-[8px] bg-beet-surface-high inline-flex items-center justify-center text-beet-text-secondary",
-            if has_songs {
+            if has_songs || row.is_album {
                 IconDisc3 { size: 20 }
             } else {
                 IconMusic { size: 20 }
@@ -707,7 +765,11 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
                 } else {
                     div { class: lead_class, {lead} }
                 }
-                {button}
+                if let Some(seconds) = not_before {
+                    NotYet { seconds, wide }
+                } else {
+                    {button}
+                }
                 match row.end {
                     RowEnd::None => rsx! {},
                     RowEnd::Stop(percent) => rsx! {
@@ -733,7 +795,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
                     },
                 }
                 if !menu.is_empty() {
-                    RowMenu { title: row.title.clone(), actions: menu, stopping: stops_all, on_action: act }
+                    RowMenu { title: row.title.clone(), actions: menu, stopping: stops_all, held, on_action: act }
                 }
             }
             div { class: if wide { "pl-[56px]" } else { "" },
@@ -745,6 +807,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
                     key: "{item}",
                     item,
                     busy: is_busy,
+                    held_back: held.is_some(),
                     wide,
                     reload,
                     refusal: in_picker,
@@ -771,6 +834,21 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
     }
 }
 
+/// Stands where the main button comes back.
+#[component]
+fn NotYet(seconds: u64, wide: bool) -> Element {
+    let t = use_i18n();
+    rsx! {
+        button {
+            r#type: "button",
+            class: "min-h-[44px] px-5 rounded-full bg-beet-surface-high text-[14px] font-semibold text-beet-text-tertiary tabular-nums cursor-default",
+            class: if wide { "shrink-0 min-w-[192px]" } else { "order-last basis-full mt-[14px]" },
+            aria_disabled: "true",
+            "{t.downloads_try_again_in(seconds)}"
+        }
+    }
+}
+
 #[component]
 fn MainButton(
     word: &'static str,
@@ -781,6 +859,8 @@ fn MainButton(
     open_word: Option<&'static str>,
     gold: bool,
     wide: bool,
+    /// Why it cannot be pressed now.
+    held: Option<&'static str>,
     /// Whether what it opens inside the card is open.
     expanded: Option<bool>,
     onclick: EventHandler,
@@ -790,6 +870,7 @@ fn MainButton(
         false => ButtonVariant::Secondary,
     };
     let busy = waiting.is_some();
+    let held = held.filter(|_| !busy);
     let says_open = !busy && expanded == Some(true);
     let now = |word: &'static str, is_said: bool| if is_said { word } else { "" };
     const CELL: &str = "col-start-1 row-start-1 place-items-center";
@@ -800,14 +881,19 @@ fn MainButton(
                 "{} font-semibold {} {}",
                 button_classes(variant, ButtonSize::Lg, ButtonShape::Pill),
                 if wide { "shrink-0 min-w-[192px]" } else { "order-last basis-full mt-[14px]" },
-                if busy { "cursor-wait" } else { "" },
+                match held {
+                    Some(_) => HELD_LOOK,
+                    None if busy => "cursor-wait",
+                    None => "",
+                },
             ),
+            title: held,
             aria_expanded: expanded,
             aria_busy: busy,
             // It keeps the keyboard focus while it waits.
-            aria_disabled: busy,
+            aria_disabled: busy || held.is_some(),
             onclick: move |_| {
-                if !busy {
+                if !busy && held.is_none() {
                     onclick.call(());
                 }
             },
@@ -945,9 +1031,11 @@ fn RowMenu(
     actions: Vec<TransferAction>,
     /// The server was asked to stop all it can already.
     stopping: bool,
+    held: Option<&'static str>,
     on_action: Callback<TransferAction>,
 ) -> Element {
     let t = use_i18n();
+    let held = |action| held.filter(|_| !Freshness::Stale.allows(action));
     let mut open = use_signal(|| false);
     let mut trigger = use_signal(|| None::<MenuTriggerRef>);
     let name = t.track_row_actions_for(&title);
@@ -988,6 +1076,7 @@ fn RowMenu(
                             key: "{action:?}",
                             action,
                             disabled: stopping && action == TransferAction::StopDownloads,
+                            held: held(action),
                             on_pick,
                         }
                     }
@@ -995,7 +1084,7 @@ fn RowMenu(
                         if !others.is_empty() {
                             div { role: "separator", class: "my-[6px] border-t border-beet-border-default" }
                         }
-                        MenuItem { action: TransferAction::Discard, on_pick }
+                        MenuItem { action: TransferAction::Discard, held: held(TransferAction::Discard), on_pick }
                     }
                 }
             }
@@ -1007,6 +1096,8 @@ fn RowMenu(
 fn MenuItem(
     action: TransferAction,
     #[props(default)] disabled: bool,
+    /// Why it cannot be picked now.
+    held: Option<&'static str>,
     on_pick: EventHandler<TransferAction>,
 ) -> Element {
     let t = use_i18n();
@@ -1021,7 +1112,14 @@ fn MenuItem(
             disabled,
             // A menu of 288 px, or as wide as a menu gets.
             class: "w-full min-w-[min(274px,calc(18rem-14px))] min-h-[44px] flex items-start gap-[12px] p-[10px] rounded-[8px] text-left hover:bg-beet-surface-highest focus:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-wait",
-            onclick: move |_| on_pick.call(action),
+            class: if held.is_some() { "{HELD_LOOK}" },
+            aria_disabled: held.is_some(),
+            title: held,
+            onclick: move |_| {
+                if held.is_none() {
+                    on_pick.call(action);
+                }
+            },
             span { class: "h-[20px] inline-flex items-center shrink-0 {icon_tone}", {action_icon(action)} }
             span { class: "min-w-0 flex-1",
                 span { class: "block text-[14px] font-medium leading-[20px] {text_tone}", "{action_label(t, action)}" }
