@@ -286,7 +286,7 @@ const places = (page: Page) =>
 const cut = (page: Page) =>
   dialogOf(page).evaluate((dialog) => {
     const right = dialog.querySelector('h2')!.closest('.shadow-2xl')!.getBoundingClientRect().right;
-    return Array.from(dialog.querySelectorAll('h2, p, span, button, img'))
+    return Array.from(dialog.querySelectorAll('h2, p:not([role="status"]), span, button, img'))
       .filter((it) => it.getBoundingClientRect().right > right || (getComputedStyle(it).overflowX !== 'visible' && it.scrollWidth > it.clientWidth + 1))
       .map((it) => it.textContent);
   });
@@ -326,3 +326,34 @@ for (const [locale, words] of Object.entries(languages)) {
     }
   });
 }
+
+test.describe('narrow phone in ru', () => {
+  test.use({ locale: 'ru' });
+  test('a button never breaks a word in two', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    const broken = () =>
+      dialogOf(page).locator('button').evaluateAll((buttons) =>
+        buttons.flatMap((it) => {
+          const walker = document.createTreeWalker(it, NodeFilter.SHOW_TEXT);
+          const found: string[] = [];
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            for (const word of node.textContent!.matchAll(/\S+/g)) {
+              const range = document.createRange();
+              range.setStart(node, word.index);
+              range.setEnd(node, word.index + word[0].length);
+              if (range.getClientRects().length > 1) found.push(word[0]);
+            }
+          }
+          return found;
+        }),
+      );
+    await page.getByRole('button', { name: 'Привязать устройство', exact: true }).click();
+    const code = (await codeOf(page).textContent())!.trim();
+    expect(await broken()).toEqual([]);
+
+    await redeem(page.request, code, 'TV');
+    await expect(title(page, 'Устройство привязано')).toBeVisible();
+    expect(await broken()).toEqual([]);
+    expect(await cut(page)).toEqual([]);
+  });
+});

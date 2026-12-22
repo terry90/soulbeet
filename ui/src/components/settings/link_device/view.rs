@@ -514,7 +514,7 @@ fn Actions(
                 button {
                     r#type: "button",
                     "data-link-next": "",
-                    class: "min-w-0 min-h-[44px] px-[16px] @max-[310px]:px-[12px] @max-[310px]:[&_.inline-grid]:hidden inline-flex items-center justify-center rounded-full border transition-[color,background-color,border-color,filter] {tone} {press} {FOCUS_RING}",
+                    class: "min-w-min [overflow-wrap:normal] min-h-[44px] px-[16px] @max-[310px]:px-[12px] @max-[310px]:[&_.inline-grid]:hidden inline-flex items-center justify-center rounded-full border transition-[color,background-color,border-color,filter] {tone} {press} {FOCUS_RING}",
                     aria_disabled: blocked.then_some("true"),
                     onclick: move |_| match (blocked, is_linked) {
                         (true, _) => {}
