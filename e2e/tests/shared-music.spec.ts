@@ -269,11 +269,13 @@ test('what came of sharing is read once', async ({ context, page }) => {
   await open();
   await answer(people(2));
   await dialog.getByText('Listener 1').click();
-  // The region is there before its text, or a screen reader may miss it.
-  const region = (await dialog.locator('[role="status"][aria-live="polite"]').elementHandle())!;
+  // The region is there before its text, or a screen reader may miss it. An open dialog also holds
+  // the place of the notices, which stays empty here.
+  const region = (await dialog.locator('[role="status"]:not(#soulbeet-notice)').elementHandle())!;
   expect(await region.textContent()).toBe('');
   await dialog.getByRole('button', { name: 'Share', exact: true }).click();
   await expect(dialog.getByRole('button', { name: 'Done' })).toBeVisible();
   expect(await region.textContent()).toBe('Shared 1 track.');
-  await expect(dialog.locator('[role="status"], [role="alert"], [aria-live]')).toHaveText(['Shared 1 track.']);
+  const spoken = dialog.locator('[role="status"], [role="alert"], [aria-live]');
+  await expect(spoken.filter({ hasText: /\S/ })).toHaveText(['Shared 1 track.']);
 });
