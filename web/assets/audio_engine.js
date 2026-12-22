@@ -2011,7 +2011,6 @@
         type: "error",
         gen: internalGen,
         trackId: currentTrack.trackId,
-        code,
       });
     }
 
