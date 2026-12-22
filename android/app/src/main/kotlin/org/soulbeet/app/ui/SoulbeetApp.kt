@@ -417,17 +417,6 @@ private fun MainStudioShell(
                 vibeStudioState.discoverMode == DiscoverStudioMode.PLAY_A_MOOD
             Column(Modifier.fillMaxWidth()) {
                 val safeEdges = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
-                pickNotice?.takeIf { !hasOpenOverlay }?.let { notice ->
-                    PickNoticeCard(
-                        notice = notice,
-                        onViewTransfers = viewTransfers,
-                        onDismiss = viewModel.sourcePicks::dismissNotice,
-                        modifier = Modifier
-                            .align(Alignment.CenterHorizontally)
-                            .windowInsetsPadding(safeEdges)
-                            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                    )
-                }
                 if (shapingMood) {
                     MoodBar(
                         stage = vibeStudioState.moodStage(online),
@@ -653,11 +642,20 @@ private fun MainStudioShell(
                 )
             }
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                UndoNoticeBar(
-                    notice = state.undoNotice.takeUnless { state.showNowPlayingSheet },
-                    onUndo = viewModel::undo,
+                // The message stands above, so that it never covers or moves what can be taken back.
+                Column(
                     modifier = Modifier.undoNoticePlace(contentPadding),
-                )
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    pickNotice?.takeIf { !hasOpenOverlay }?.let { notice ->
+                        PickNoticeCard(notice, viewTransfers, viewModel.sourcePicks::dismissNotice)
+                    }
+                    UndoNoticeBar(
+                        notice = state.undoNotice.takeUnless { state.showNowPlayingSheet },
+                        onUndo = viewModel::undo,
+                    )
+                }
             }
         }
     }
