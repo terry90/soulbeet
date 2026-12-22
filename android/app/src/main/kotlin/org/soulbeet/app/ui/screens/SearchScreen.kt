@@ -2402,16 +2402,14 @@ internal fun normalizeQualityBadge(raw: String): String? {
     return normalized.takeIf { it.isNotEmpty() && it != "UNKNOWN" && it != "N/A" }
 }
 
-internal fun isLosslessQuality(normalizedQuality: String): Boolean {
-    val upper = normalizedQuality.uppercase(Locale.ROOT)
-    return "FLAC" in upper ||
-        "ALAC" in upper ||
-        "WAV" in upper ||
-        "APE" in upper ||
-        "AIFF" in upper ||
-        "DSD" in upper ||
-        "LOSSLESS" in upper
-}
+private val LOSSLESS_FORMATS =
+    listOf("FLAC", "ALAC", "WAV", "APE", "AIF", "WV", "DSD", "DSF", "DFF", "PCM", "LOSSLESS")
+
+/** Whether each format a label names (`FLAC`, `FLAC + MP3`) is lossless. */
+internal fun isLosslessQuality(normalizedQuality: String): Boolean =
+    normalizedQuality.uppercase(Locale.ROOT).split(" + ").all { format ->
+        LOSSLESS_FORMATS.any { it in format }
+    }
 
 @Composable
 private fun formatSourceTrackCount(itemCount: Int, expectedCount: Int?): String? {

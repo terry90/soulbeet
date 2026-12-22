@@ -1823,7 +1823,7 @@ fn ManualSourceChoiceModal(
                                         "{group.title}"
                                     }
                                     p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                        "{group.source} · {group.quality}"
+                                        "{group.source} · {group.format_label()}"
                                     }
                                 }
                             }
