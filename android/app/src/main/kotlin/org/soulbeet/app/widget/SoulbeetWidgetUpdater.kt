@@ -22,6 +22,7 @@ import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.PlaybackFailure
+import org.soulbeet.media.LibrarySecondaryAction
 import org.soulbeet.media.PlaybackNotice
 import org.soulbeet.media.SleepTimerMode
 import org.soulbeet.media.SoulbeetMediaRepository
@@ -41,6 +42,8 @@ data class WidgetPlaybackSnapshot(
     val isPlaying: Boolean = false,
     val isPendingDiscovery: Boolean = false,
     val isStarred: Boolean = false,
+    /** The listener chose 1★ & Skip, so a Discovery song has Drop beside Keep. */
+    val offersDrop: Boolean = false,
     val sleepTimerBadge: String = "",
     val notice: PlaybackNotice? = null,
 )
@@ -55,6 +58,7 @@ object SoulbeetWidgetPrefs {
     val KEY_IS_PLAYING: Preferences.Key<Boolean> = booleanPreferencesKey("widget_is_playing")
     val KEY_IS_PENDING_DISCOVERY: Preferences.Key<Boolean> = booleanPreferencesKey("widget_is_pending_discovery")
     val KEY_IS_STARRED: Preferences.Key<Boolean> = booleanPreferencesKey("widget_is_starred")
+    val KEY_OFFERS_DROP: Preferences.Key<Boolean> = booleanPreferencesKey("widget_offers_drop")
     val KEY_SLEEP_TIMER_BADGE: Preferences.Key<String> = stringPreferencesKey("widget_sleep_timer_badge")
     val KEY_NOTICE: Preferences.Key<String> = stringPreferencesKey("widget_notice")
 
@@ -84,6 +88,7 @@ object SoulbeetWidgetPrefs {
         isPlaying = prefs[KEY_IS_PLAYING] ?: false,
         isPendingDiscovery = prefs[KEY_IS_PENDING_DISCOVERY] ?: false,
         isStarred = prefs[KEY_IS_STARRED] ?: false,
+        offersDrop = prefs[KEY_OFFERS_DROP] ?: false,
         sleepTimerBadge = prefs[KEY_SLEEP_TIMER_BADGE].orEmpty(),
         notice = notice(prefs[KEY_NOTICE]),
     )
@@ -123,6 +128,7 @@ object SoulbeetWidgetUpdater {
             isPlaying = state.isPlaying,
             isPendingDiscovery = state.isPendingDiscovery,
             isStarred = state.isStarred,
+            offersDrop = state.librarySecondaryAction == LibrarySecondaryAction.DISLIKE_SKIP,
             sleepTimerBadge = sleepBadge,
             notice = state.notice,
         )
@@ -137,6 +143,7 @@ object SoulbeetWidgetUpdater {
             return existing.copy(
                 isSignedIn = true,
                 isPlaying = false,
+                offersDrop = incoming.offersDrop,
                 sleepTimerBadge = "",
                 notice = null,
             )
@@ -251,6 +258,7 @@ object SoulbeetWidgetUpdater {
                                 this[SoulbeetWidgetPrefs.KEY_IS_PLAYING] = effective.isPlaying
                                 this[SoulbeetWidgetPrefs.KEY_IS_PENDING_DISCOVERY] = effective.isPendingDiscovery
                                 this[SoulbeetWidgetPrefs.KEY_IS_STARRED] = effective.isStarred
+                                this[SoulbeetWidgetPrefs.KEY_OFFERS_DROP] = effective.offersDrop
                                 this[SoulbeetWidgetPrefs.KEY_SLEEP_TIMER_BADGE] = effective.sleepTimerBadge
                                 this[SoulbeetWidgetPrefs.KEY_NOTICE] = SoulbeetWidgetPrefs.noticeKey(effective.notice)
                             }

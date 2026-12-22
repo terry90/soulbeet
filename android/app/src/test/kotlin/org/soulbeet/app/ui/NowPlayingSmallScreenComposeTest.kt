@@ -106,14 +106,9 @@ class NowPlayingSmallScreenComposeTest {
                     onSeekTo = { seeks += it },
                     onToggleShuffle = {},
                     onCycleRepeat = {},
-                    onKeepDiscovery = {},
-                    onDropDiscovery = {},
-                    onStarToggle = {},
                     onRate = {},
-                    onRequestLibraryRemoval = {},
                     onAddToPlaylist = {},
                     onShareTrack = {},
-                    onStartRadio = {},
                     onClickPlayingFrom = {},
                     onClickTitleOrAlbum = {},
                     onClickArtist = {},
@@ -182,6 +177,22 @@ class NowPlayingSmallScreenComposeTest {
     fun smallSquarePhoneShowsTransport() {
         showPlayer(fontScale = 1.0f)
         assertTransportOnScreen("square-400-font100")
+        assertFullyVisible(composeRule.onNodeWithContentDescription("Remove"))
+        for (rating in 1..5) {
+            assertFullyVisible(composeRule.onNodeWithContentDescription("Rate $rating stars"))
+        }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w400dp-h400dp-xhdpi")
+    fun smallSquarePhoneShowsTheChoicesOfANewSong() {
+        showPlayer(1f, playingState.copy(playback = playingState.playback.copy(isPendingDiscovery = true)))
+        assertTransportOnScreen("square-400-waiting")
+        for (choice in listOf("Drop", "Favorite &\u00a0keep", "Keep")) {
+            val target = composeRule.onNodeWithContentDescription(choice).assertIsDisplayed().getBoundsInRoot()
+            assertTrue("$choice: $target", target.bottom - target.top >= 46.dp)
+        }
+        assertFullyVisible(composeRule.onNodeWithTag("NowPlayingCover", useUnmergedTree = true))
     }
 
     @Test
@@ -245,7 +256,7 @@ class NowPlayingSmallScreenComposeTest {
     fun smallSquareRetainsDiscoveryPreviewAndCover() {
         showPlayer(1.3f, playingState.copy(playback = playingState.playback.copy(isPendingDiscovery = true, coverArtId = null)))
         composeRule.onNodeWithText("I", useUnmergedTree = true).assertIsDisplayed()
-        val badge = composeRule.onNodeWithContentDescription("Waiting for Keep or Drop")
+        val badge = composeRule.onNodeWithContentDescription("Discovery. Waiting for Keep or Drop")
         assertTransportOnScreen("small-square-preview-badge")
         badge.assertIsDisplayed().performClick()
         val message = composeRule.onNodeWithText("Waiting for Keep or Drop", useUnmergedTree = true)

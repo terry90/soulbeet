@@ -99,7 +99,7 @@ class CollectionSheetsTest {
         ContainerDetailSheet(
             detail = detail.value, state = state.value, artAuthority = "test.art", onDismiss = {},
             onPlayAll = { done += "play" }, onShuffleAll = { done += "shuffle" }, onPlayIndex = {},
-            onTogglePin = { done += "keep" }, onKeepOffline = { done += "rest" }, onStarTrack = {},
+            onTogglePin = { done += "keep" }, onKeepOffline = { done += "rest" },
             onAddToPlaylist = {}, onShareTrack = {}, onShareAlbum = { done += "share ${it.id}" },
             onRemoveFromPlaylist = {}, onRemoveFromLibrary = {}, onRenamePlaylist = { _, _ -> },
             onDeletePlaylist = { false }, onDeleteAlbum = { done += "delete" }, onAddAllToQueue = { done += "queue" },
@@ -289,7 +289,7 @@ class CollectionSheetsTest {
             detail = mixDetail.value, state = state.value, artAuthority = "test.art",
             onDismiss = {}, onPlayAll = {}, onShuffle = {}, onPlayIndex = {}, onSteer = {},
             onTogglePin = { _, _ -> }, onRefreshMix = { done += "refresh" },
-            onSaveAsPlaylist = { name, _ -> done += "save $name" }, onStarTrack = {}, onAddToPlaylist = {},
+            onSaveAsPlaylist = { name, _ -> done += "save $name" }, onAddToPlaylist = {},
             onShareTrack = {},
         )
     }

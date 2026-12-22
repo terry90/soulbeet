@@ -2,9 +2,19 @@ package org.soulbeet.app
 
 import org.soulbeet.core.FfiTrack
 
-/** What the screens show: no list has a song whose Drop or deletion can still be undone or is on its way. */
+/** Songs whose Drop or deletion can still be undone or is on its way. */
+private val AppUiState.leavingIds: Set<String>
+    get() = removals.filter { it.leavesLists }.flatMapTo(mutableSetOf()) { it.ids }
+
+/** The songs of [tracks] that may start to play. */
+internal fun AppUiState.staying(tracks: List<FfiTrack>): List<FfiTrack> {
+    val leaving = leavingIds
+    return if (leaving.isEmpty()) tracks else tracks.filterNot { it.id in leaving }
+}
+
+/** What the screens show: no list has a leaving song. */
 internal fun AppUiState.withoutLeavingSongs(): AppUiState {
-    val leaving = removals.filter { it.leavesLists }.flatMapTo(mutableSetOf()) { it.ids }
+    val leaving = leavingIds
     if (leaving.isEmpty()) return this
     fun List<FfiTrack>.staying() = filterNot { it.id in leaving }
     return copy(

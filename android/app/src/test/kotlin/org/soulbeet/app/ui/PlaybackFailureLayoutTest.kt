@@ -129,7 +129,7 @@ class PlaybackFailureLayoutTest {
                         state(), MutableStateFlow(45_000L), "test.art",
                         onExpand = { presses += "expand" }, onOpenConnect = {},
                         onTogglePlayPause = { presses += "toggle" }, onRecover = { presses += it.name },
-                        onSeekTo = {}, onSkipNext = {}, onSkipPrevious = {}, onContextAction = {}, onArtworkTint = tint,
+                        onSeekTo = {}, onSkipNext = {}, onSkipPrevious = {}, onArtworkTint = tint,
                     )
                 }
             }
@@ -141,8 +141,8 @@ class PlaybackFailureLayoutTest {
             state = state(), playbackPositionMs = MutableStateFlow(45_000L), artAuthority = "test.art",
             onDismiss = {}, onTogglePlayPause = { presses += "toggle" }, onRecover = { presses += it.name },
             onSkipNext = {}, onSkipPrevious = {}, onSeekTo = {}, onToggleShuffle = {}, onCycleRepeat = {},
-            onKeepDiscovery = {}, onDropDiscovery = {}, onStarToggle = {}, onRate = {}, onRequestLibraryRemoval = {},
-            onAddToPlaylist = {}, onShareTrack = {}, onStartRadio = {}, onClickPlayingFrom = {},
+            onRate = {},
+            onAddToPlaylist = {}, onShareTrack = {}, onClickPlayingFrom = {},
             onClickTitleOrAlbum = {}, onClickArtist = { presses += "artist" }, onToggleLyrics = {}, onFetchLyrics = {},
             onOpenQueue = {}, onDismissQueue = {}, queueActions = QueueActions(), onOpenConnect = {},
             onClaimActiveDevice = {}, onSetRemoteVolume = {}, onToggleRemoteMute = {},
@@ -252,23 +252,34 @@ class PlaybackFailureLayoutTest {
     }
 
     @Test
-    fun songToolsMakeRoomAndTheCastButtonStaysWhereItFits() {
+    fun buttonsGiveTheirPlacesToAMessageAndComeBackToThem() {
         showBar()
-        val heart = text(R.string.android_player_star_cd)
+        val heart = text(R.string.player_favorite_short)
         val devices = text(R.string.android_topbar_connect_cd)
+        play(null)
+        val before = listOf(heart, devices).map { button(it).getUnclippedBoundsInRoot() }
         play(PlaybackNotice.Trying)
-        button(heart).assertExists()
+        assertEquals(before.first(), button(heart).getUnclippedBoundsInRoot())
+        button(devices).assertDoesNotExist()
         for (notice in listOf(load, PlaybackNotice.Retrying)) {
             play(notice)
             button(heart).assertDoesNotExist()
-            button(devices).assertExists()
+            button(devices).assertDoesNotExist()
         }
-        width.value = 340.dp
-        play(load)
-        button(devices).assertDoesNotExist()
         play(null)
-        button(heart).assertExists()
-        button(devices).assertExists()
+        assertEquals(before, listOf(heart, devices).map { button(it).getUnclippedBoundsInRoot() })
+    }
+
+    @Test
+    @Config(qualifiers = "en-w480dp-h844dp-xhdpi")
+    fun theDevicesStayBesideAMessageWhereItFits() {
+        width.value = 480.dp
+        showBar()
+        for (notice in listOf(PlaybackNotice.Trying, load)) {
+            play(notice)
+            button(text(R.string.android_topbar_connect_cd)).assertExists()
+            assertFalse(message(notice).cut())
+        }
     }
 
     @Test

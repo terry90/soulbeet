@@ -45,12 +45,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material3.CircularProgressIndicator
@@ -65,7 +62,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,6 +72,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -109,6 +106,9 @@ import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.PlaybackOrigin
 import org.soulbeet.app.R
 import org.soulbeet.app.data.DiscoverStudioMode
+import org.soulbeet.app.playingSong
+import org.soulbeet.app.ui.components.DecisionSize
+import org.soulbeet.app.ui.components.DiscoveryCurationRow
 import org.soulbeet.app.withoutLeavingSongs
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
@@ -460,19 +460,6 @@ private fun MainStudioShell(
                         onSeekTo = viewModel::seekTo,
                         onSkipNext = viewModel::skipNext,
                         onSkipPrevious = viewModel::skipPrevious,
-                        onContextAction = {
-                            val pb = state.effectivePlayback
-                            val id = pb.currentTrackId ?: return@MiniPlayer
-                            if (pb.isPendingDiscovery) {
-                                viewModel.keepDiscoveryTrack(
-                                    trackId = id,
-                                    discoveryTrackId = state.effectiveDiscoveryInfo?.id,
-                                    title = pb.title,
-                                )
-                            } else {
-                                viewModel.toggleStarTrack(id, pb.isStarred)
-                            }
-                        },
                     )
                 }
             }
@@ -492,7 +479,6 @@ private fun MainStudioShell(
                         onOpenTriage = { viewModel.selectTab(AppTab.DISCOVER) },
                         onOpenPlaylist = viewModel::openPlaylistDetail,
                         onPlayTrack = { track -> viewModel.playTrack(track, sourceLabel = quickPlayLabel) },
-                        onStarTrack = { track -> viewModel.toggleStarTrack(track.id, track.starred) },
                         onAddToPlaylist = viewModel::openAddToPlaylist,
                         onShareTrack = viewModel::openShareTrack,
                         onPlayNextTrack = viewModel::enqueueTrackNext,
@@ -513,18 +499,6 @@ private fun MainStudioShell(
                     onPlayMix = viewModel::playContextualMix,
                     onRefreshDiscover = viewModel::refreshDiscoverNow,
                     onPreviewTriageCard = viewModel::playTriageFrom,
-                    onKeepTriageCard = { card ->
-                        val songId = card.discovery.songId ?: return@DiscoverScreen
-                        viewModel.keepDiscoveryTrack(songId, card.discovery.id, card.discovery.title)
-                    },
-                    onDropTriageCard = { card ->
-                        val songId = card.discovery.songId ?: return@DiscoverScreen
-                        viewModel.dropDiscoveryTrackWithUndo(
-                            trackId = songId,
-                            title = card.discovery.title,
-                            discoveryTrackId = card.discovery.id,
-                        )
-                    },
                     onOpenCultureEditor = { viewModel.setShowCultureEditor(true) },
                     onDismissCultureEditor = { viewModel.setShowCultureEditor(false) },
                     onSaveCultureProfile = viewModel::updateCultureProfile,
@@ -535,7 +509,6 @@ private fun MainStudioShell(
                     onDismissTimeCapsules = { viewModel.setShowTimeCapsulesSheet(false) },
                     onLoadInlineMixPreview = viewModel::loadInlineMixPreview,
                     onPlayMixTrackAt = viewModel::playMixTrackAt,
-                    onStarTrack = { track -> viewModel.toggleStarTrack(track.id, track.starred) },
                     onAddToPlaylist = viewModel::openAddToPlaylist,
                     onShareTrack = viewModel::openShareTrack,
                     onDismissNotice = viewModel::dismissNotice,
@@ -576,7 +549,6 @@ private fun MainStudioShell(
                     onClearRecents = viewModel::clearRecentSearches,
                     onSelectFilter = viewModel::setSearchFilter,
                     onPlayTrack = { track -> viewModel.playTrack(track, sourceLabel = "Search") },
-                    onStarTrack = { track -> viewModel.toggleStarTrack(track.id, track.starred) },
                     onAddToPlaylist = viewModel::openAddToPlaylist,
                     onShareTrack = viewModel::openShareTrack,
                     onPlayNextTrack = viewModel::enqueueTrackNext,
@@ -610,7 +582,6 @@ private fun MainStudioShell(
                         viewModel.playQueue(tracks, startIndex, sourceLabel)
                     },
                     onPlayTriageCard = viewModel::playTriageFrom,
-                    onStarTrack = { track -> viewModel.toggleStarTrack(track.id, track.starred) },
                     onRemoveTrack = { track ->
                         viewModel.requestLibraryTrackRemoval(track.id, track.title, track.artistName)
                     },
@@ -624,14 +595,6 @@ private fun MainStudioShell(
                     onGoToTrackArtist = viewModel::openArtistForTrack,
                     onCreatePlaylist = { name, comment -> viewModel.createPlaylist(name, comment) },
                     onImportPlaylist = viewModel::openPlaylistImport,
-                    onKeepDiscovery = { disc ->
-                        val songId = disc.songId ?: return@LibraryScreen
-                        viewModel.keepDiscoveryTrack(songId, disc.id, disc.title)
-                    },
-                    onDropDiscovery = { disc ->
-                        val songId = disc.songId ?: return@LibraryScreen
-                        viewModel.dropDiscoveryTrackWithUndo(songId, disc.title, disc.id)
-                    },
                     onLibraryTrackQueryChange = viewModel.libraryTracks::type,
                     onSelectLibraryTrackSort = viewModel.libraryTracks::sortBy,
                     onToggleLibraryTrackSortOrder = viewModel.libraryTracks::reverse,
@@ -671,33 +634,9 @@ private fun MainStudioShell(
             onSeekTo = viewModel::seekTo,
             onToggleShuffle = viewModel::toggleShuffle,
             onCycleRepeat = viewModel::cycleRepeatMode,
-            onKeepDiscovery = {
-                val pb = state.effectivePlayback
-                val id = pb.currentTrackId ?: return@NowPlayingSheet
-                viewModel.keepDiscoveryTrack(id, state.effectiveDiscoveryInfo?.id, pb.title)
-            },
-            onDropDiscovery = {
-                val pb = state.effectivePlayback
-                val id = pb.currentTrackId ?: return@NowPlayingSheet
-                viewModel.dropDiscoveryTrackWithUndo(
-                    trackId = id,
-                    title = pb.title,
-                    discoveryTrackId = state.effectiveDiscoveryInfo?.id,
-                )
-            },
-            onStarToggle = {
-                val pb = state.effectivePlayback
-                val id = pb.currentTrackId ?: return@NowPlayingSheet
-                viewModel.toggleStarTrack(id, pb.isStarred, state.effectiveDiscoveryInfo?.id)
-            },
             onRate = { rating ->
                 val id = state.effectivePlayback.currentTrackId ?: return@NowPlayingSheet
                 viewModel.rateTrack(id, rating, state.effectiveDiscoveryInfo?.id)
-            },
-            onRequestLibraryRemoval = {
-                val pb = state.effectivePlayback
-                val id = pb.currentTrackId ?: return@NowPlayingSheet
-                viewModel.requestLibraryTrackRemoval(id, pb.title, pb.artist)
             },
             onAddToPlaylist = {
                 val pb = state.effectivePlayback
@@ -719,7 +658,6 @@ private fun MainStudioShell(
                     viewModel.showMessage(context.getString(R.string.android_app_metadata_loading))
                 }
             },
-            onStartRadio = viewModel::startTrackRadio,
             onClickPlayingFrom = viewModel::navigateFromNowPlayingSource,
             onClickTitleOrAlbum = viewModel::navigateFromNowPlayingAlbum,
             onClickArtist = viewModel::navigateFromNowPlayingArtist,
@@ -899,7 +837,6 @@ private fun MainStudioShell(
             onSaveAsPlaylist = { name, comment ->
                 viewModel.createPlaylist(name, comment, mixDetail.tracks.map { it.id })
             },
-            onStarTrack = { track -> viewModel.toggleStarTrack(track.id, track.starred) },
             onAddToPlaylist = viewModel::openAddToPlaylist,
             onShareTrack = viewModel::openShareTrack,
             onPlayNextTrack = viewModel::enqueueTrackNext,
@@ -1007,7 +944,6 @@ private fun MainStudioShell(
             onDuplicatePlaylist = {
                 viewModel.createPlaylist(copyName, detail.comment, detail.tracks.map { it.id })
             },
-            onStarTrack = { track -> viewModel.toggleStarTrack(track.id, track.starred) },
             onAddToPlaylist = viewModel::openAddToPlaylist,
             onShareTrack = viewModel::openShareTrack,
             onPlayNextTrack = viewModel::enqueueTrackNext,
@@ -1541,16 +1477,30 @@ private fun Modifier.playerFeedback(
     return playerHighlight(opacity, verticalInset).padding(padding).hoverable(pointer)
 }
 
+/** Can neither be seen nor pressed, and nothing beside it moves. */
+private fun Modifier.leavesItsPlaceEmpty(empty: Boolean): Modifier = if (!empty) this else
+    clearAndSetSemantics {}.focusProperties { canFocus = false }.layout { measurable, constraints ->
+        val gone = measurable.measure(constraints)
+        layout(gone.width, gone.height) {}
+    }
+
+/** Goes on for [free] past its own room, over places that are empty now. */
+private fun Modifier.reachingBeside(free: Dp): Modifier = if (free == 0.dp) this else layout { measurable, constraints ->
+    val line = measurable.measure(constraints.copy(maxWidth = constraints.maxWidth + free.roundToPx()))
+    layout(line.width.coerceAtMost(constraints.maxWidth), line.height) { line.place(0, 0) }
+}
+
 @Composable
 private fun MiniPlayerButton(
     rowActive: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     enabled: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val action = remember { MutableInteractionSource() }
     Box(
-        modifier = Modifier
+        modifier = modifier
             // 48 dp to touch in a row 44 high: the rest reaches into the space above it.
             .layout { measurable, constraints ->
                 val button = measurable.measure(constraints)
@@ -1587,7 +1537,6 @@ internal fun MiniPlayer(
     onSeekTo: (Long) -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
-    onContextAction: () -> Unit,
     modifier: Modifier = Modifier,
     onArtworkTint: ((Color) -> Unit)? = null,
 ) {
@@ -1605,8 +1554,19 @@ internal fun MiniPlayer(
     var playerHeightPx by remember { mutableIntStateOf(0) }
 
     BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag("MiniPlayerCard")) {
-        val showConnect = !state.config.offlineOnly && maxWidth > 300.dp &&
-            !(notice.hidesSongTools && maxWidth < 336.dp)
+        val showConnect = !state.config.offlineOnly && maxWidth > 300.dp
+        val song = state.playingSong
+        // On a narrow phone a message reaches into the places beside it. Their buttons go, nothing moves.
+        val connectGivesWay = showConnect && notice != null && maxWidth < 440.dp
+        val songPlaces = if (showConnect || song?.isDiscovery == true) 2 else 1
+        val freePlaces = when {
+            notice == null || showConnect && !connectGivesWay -> 0
+            else -> (if (connectGivesWay) 1 else 0) + when {
+                notice.hidesSongTools -> songPlaces
+                song?.isDiscovery == true -> 0
+                else -> songPlaces - 1
+            }
+        }
         val compact = maxWidth <= 276.dp
         val trackPadding = if (maxHeight < 480.dp) 6.dp else 8.dp
         val topPadding = if (isRemote && maxHeight >= 480.dp) 12.dp else 6.dp
@@ -1705,6 +1665,7 @@ internal fun MiniPlayer(
                             // The row reads the title already.
                             song = "",
                             style = artistStyle,
+                            modifier = Modifier.reachingBeside(48.dp * freePlaces),
                             waitingColor = MiniPlayerSecondary,
                             announce = !state.showNowPlayingSheet,
                         ) {
@@ -1724,29 +1685,6 @@ internal fun MiniPlayer(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false),
                                 )
-                                if (pb.isPendingDiscovery) {
-                                    val previewCd = stringResource(pb.previewHintResource())
-                                    Surface(
-                                        color = colors.accentSurface,
-                                        shape = SoulbeetShapes.full,
-                                        border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.4f)),
-                                        modifier = Modifier
-                                            .widthIn(max = 108.dp)
-                                            .semantics {
-                                                contentDescription = previewCd
-                                            },
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.android_player_preview).uppercase(),
-                                            style = type.monoXs,
-                                            color = colors.accentText,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                        )
-                                    }
-                                }
                                 if (pb.userRating > 0) {
                                     CompactStarBadge(rating = pb.userRating)
                                 }
@@ -1759,6 +1697,7 @@ internal fun MiniPlayer(
                     MiniPlayerButton(
                         rowActive = rowActive,
                         onClick = onOpenConnect,
+                        modifier = Modifier.leavesItsPlaceEmpty(connectGivesWay),
                     ) {
                         Icon(
                             imageVector = if (isRemote) Icons.Filled.CastConnected else Icons.Filled.Cast,
@@ -1773,34 +1712,15 @@ internal fun MiniPlayer(
                     }
                 }
 
-                if (pb.currentTrackId != null && !notice.hidesSongTools) {
-                    key(pb.currentTrackId, controlledDevice?.deviceId, pb.isPendingDiscovery) {
-                        MiniPlayerButton(
-                            rowActive = rowActive,
-                            onClick = {
-                                haptics.performHapticFeedback(
-                                    if (pb.isPendingDiscovery) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove,
-                                )
-                                onContextAction()
-                            },
-                        ) {
-                            if (pb.isPendingDiscovery) {
-                                Icon(
-                                    imageVector = Icons.Filled.Check,
-                                    contentDescription = stringResource(R.string.android_player_keep_discovery_cd),
-                                    tint = colors.leafText,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = if (pb.isStarred) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                    contentDescription = stringResource(
-                                        if (pb.isStarred) R.string.android_player_unstar_cd else R.string.android_player_star_cd,
-                                    ),
-                                    tint = if (pb.isStarred) colors.accentText else MiniPlayerSecondary,
-                                )
-                            }
-                        }
-                    }
+                if (song != null) {
+                    DiscoveryCurationRow(
+                        song = song,
+                        size = DecisionSize.CIRCLES,
+                        modifier = Modifier.leavesItsPlaceEmpty(notice.hidesSongTools),
+                        keepsRoom = showConnect,
+                        reachesUp = 4.dp,
+                        quietHeart = MiniPlayerSecondary,
+                    )
                 }
 
                 val showPause = pb.isPlaying || (!isRemote && pb.playWhenReady && (pb.isBuffering || pb.isSeekPending))

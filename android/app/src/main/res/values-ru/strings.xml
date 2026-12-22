@@ -67,12 +67,8 @@
     <string name="android_comp_download_target_cd">Скачать %1$s для офлайна</string>
     <string name="android_comp_downloading">Загрузка...</string>
     <string name="android_comp_downloading_progress">Загрузка %1$s/%2$s</string>
-    <string name="android_comp_drop_discovery_cd">Убрать трек из обзора</string>
-    <string name="android_comp_drop_upper">УБРАТЬ</string>
     <string name="android_comp_go_to_album">Перейти к альбому</string>
     <string name="android_comp_go_to_artist">Перейти к исполнителю</string>
-    <string name="android_comp_keep_discovery_cd">Оставить трек из обзора</string>
-    <string name="android_comp_keep_upper">ОСТАВИТЬ</string>
     <string name="android_comp_not_cached">%1$s · Не в кэше</string>
     <string name="android_comp_rate_stars_cd">Поставить %1$s из 5</string>
     <string name="android_comp_rated_stars_cd">Оценка %1$s из 5 звёзд</string>
@@ -111,8 +107,6 @@
     <string name="android_connect_this_device">(Это устройство)</string>
     <string name="android_connect_title">Устройства Connect</string>
     <string name="android_connect_use_local">Локально</string>
-    <string name="android_curation_drop">Убрать</string>
-    <string name="android_curation_keep">Оставить</string>
     <string name="android_discover_active_now_upper">АКТИВНО СЕЙЧАС</string>
     <string name="android_discover_all_moments_count">Все моменты (%1$d)</string>
     <string name="android_discover_all_moments_sub">Нажмите на момент для просмотра треков или сразу включите его.</string>
@@ -128,7 +122,6 @@
     <string name="android_discover_live_location">Примерная геолокация</string>
     <string name="android_discover_live_location_sub">Обновляет погодные миксы при смене местоположения</string>
     <string name="android_discover_loading_tracks">Загрузка треков обзора...</string>
-    <string name="android_discover_loading_upper">ЗАГРУЗКА...</string>
     <string name="android_discover_local_balance">Баланс музыки: %1$s%% местн. · %2$s%% мир</string>
     <string name="android_discover_local_short">МЕСТН.</string>
     <string name="android_discover_location_denied">Доступ к геолокации запрещён. Используется сохранённый город или IP.</string>
@@ -140,7 +133,6 @@
     <string name="android_discover_no_tracks_era">Для этой эпохи пока нет доступных треков.</string>
     <string name="android_discover_no_tracks_mix">В этом миксе пока нет доступных треков.</string>
     <string name="android_discover_pause_preview_cd">Приостановить превью</string>
-    <string name="android_discover_pending_upper">%1$d НА ОЦЕНКЕ</string>
     <string name="android_discover_picked_for_you">ВЫБРАНО ДЛЯ ВАС</string>
     <string name="android_discover_play_era">Слушать %1$s</string>
     <string name="android_discover_play_era_capsule_cd">Включить капсулу %1$s</string>
@@ -153,7 +145,6 @@
     <string name="android_discover_status_ready">Готово</string>
     <string name="android_discover_status_refreshing">Обновление...</string>
     <string name="android_discover_syncing_tracks">Синхронизация треков обзора...</string>
-    <string name="android_discover_syncing_upper">СИНХРОНИЗАЦИЯ...</string>
     <string name="android_discover_taste_error">Не удалось загрузить настройки вкуса и погоды.</string>
     <string name="android_discover_taste_loading">Загрузка настроек вкуса и погоды...</string>
     <string name="android_discover_taste_offline">Настройки вкуса и погоды недоступны в режиме офлайн.</string>
@@ -411,7 +402,6 @@
     <string name="android_onboarding_username">Имя пользователя</string>
     <string name="android_onboarding_waiting_browser">Ожидание браузера...</string>
     <string name="android_onboarding_welcome">Добро пожаловать в Soulbeet</string>
-    <string name="android_player_add_playlist_cd">Добавить в плейлист</string>
     <string name="android_player_audio_fallback">АУДИО</string>
     <string name="android_player_bitrate_kbps">%1$s кбит/с</string>
     <string name="android_player_bitrate_variable">Переменный</string>
@@ -419,7 +409,6 @@
     <string name="android_player_collapse_cd">Свернуть плеер</string>
     <string name="android_player_controlling">Управление: %1$s</string>
     <string name="android_player_devices">Устройства</string>
-    <string name="android_player_keep_discovery_cd">Оставить трек из обзора</string>
     <string name="android_player_listening_on">Слушаете на %1$s</string>
     <string name="android_player_local">Локально</string>
     <string name="android_player_lyrics">Текст</string>
@@ -431,7 +420,6 @@
     <string name="android_player_pick_track">Выберите трек, чтобы начать</string>
     <string name="android_player_play_cd">Воспроизвести</string>
     <string name="android_player_play_here">Слушать здесь</string>
-    <string name="android_player_playing_from">Сейчас играет из</string>
     <string name="android_player_prev_cd">Предыдущий трек</string>
     <string name="android_player_preview">Превью</string>
     <string name="android_player_preview_can_count">Это превью может попасть в историю прослушиваний.</string>
@@ -442,17 +430,12 @@
     <string name="android_player_remote_control">Удалённое управление</string>
     <string name="android_player_remove_library_cd">Удалить из медиатеки</string>
     <string name="android_player_repeat_cd">Режим повтора</string>
-    <string name="android_player_share_cd">Поделиться треком</string>
     <string name="android_player_shuffle_cd">Перемешать очередь</string>
     <string name="android_player_signal_chain">ТРАКТ: %1$s · Источник %2$s (%3$s) · %4$s</string>
     <string name="android_player_source_direct_stream">Прямой поток с сервера</string>
     <string name="android_player_source_library">Медиатека Soulbeet</string>
     <string name="android_player_source_offline_cache">Локальный офлайн-кэш</string>
-    <string name="android_player_star_and_keep_cd">В избранное и оставить</string>
-    <string name="android_player_star_cd">В избранное</string>
-    <string name="android_player_track_radio_cd">Запустить радио по треку</string>
     <string name="android_player_unmute_remote_cd">Включить звук на устройстве</string>
-    <string name="android_player_unstar_cd">Убрать из избранного</string>
     <plurals name="android_plural_albums">
         <item quantity="one">%1$d альбом</item>
         <item quantity="few">%1$d альбома</item>

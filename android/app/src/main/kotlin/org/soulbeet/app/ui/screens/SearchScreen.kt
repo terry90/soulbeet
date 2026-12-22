@@ -89,6 +89,7 @@ import coil.request.ImageRequest
 import org.soulbeet.app.AlbumDownloadState
 import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.DecisionSong
 import org.soulbeet.app.R
 import org.soulbeet.app.RemoteAlbumDetailUi
 import org.soulbeet.app.RemoteArtistDetailUi
@@ -136,7 +137,6 @@ fun SearchScreen(
     onClearRecents: () -> Unit,
     onSelectFilter: (SearchFilter) -> Unit,
     onPlayTrack: (FfiTrack) -> Unit,
-    onStarTrack: (FfiTrack) -> Unit,
     onAddToPlaylist: (FfiTrack) -> Unit,
     onShareTrack: (FfiTrack) -> Unit,
     onPlayNextTrack: ((FfiTrack) -> Unit)? = null,
@@ -515,11 +515,9 @@ fun SearchScreen(
                                 isPlaying = state.playback.currentTrackId == track.id,
                                 isOfflineCached = isCached,
                                 isUnavailableOffline = state.config.offlineOnly && !isCached,
-                                isPendingDiscovery = track.isDiscovery,
-                                isStarred = track.starred,
+                                song = DecisionSong.of(track),
                                 userRating = track.userRating.toInt(),
                                 onClick = { onPlayTrack(track) },
-                                onStarClick = { onStarTrack(track) },
                                 onAddToPlaylistClick = { onAddToPlaylist(track) },
                                 onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
                                 onPlayNextClick = onPlayNextTrack?.let { cb -> { cb(track) } },

@@ -9,7 +9,10 @@ import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import com.google.common.collect.ImmutableList
 
-/** The framework layout is shared with older Android Auto hosts. Keep its actions reversible. */
+/**
+ * The framework layout is shared with older Android Auto hosts. Drop and a one-star rating have no
+ * Undo here, and only the listener who chose them in Settings sees them.
+ */
 @OptIn(UnstableApi::class)
 object NotificationCustomLayout {
 
@@ -50,7 +53,7 @@ object NotificationCustomLayout {
 
 /**
  * Custom [DefaultMediaNotificationProvider] configuring Soulbeet's monochrome notification icon
- * and ensuring up to 2 context-aware custom actions (`Keep / Skip` or `Star / Secondary`) appear
+ * and ensuring up to 2 context-aware custom actions (Keep and Skip or Drop, or the heart and what Settings say) appear
  * cleanly alongside standard transport controls in Lockscreen and Quick Settings media cards.
  */
 @OptIn(UnstableApi::class)
