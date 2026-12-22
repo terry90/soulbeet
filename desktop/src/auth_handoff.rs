@@ -975,6 +975,11 @@ mod tests {
                 "<html>",
                 SignInFailure::Unavailable,
             ),
+            (
+                "503 Service Unavailable",
+                r#"{"message":"x","code":503,"data":{"ServerError":{"message":"x","code":503}}}"#,
+                SignInFailure::Unavailable,
+            ),
             // Something else answers there: no session comes back.
             ("200 OK", "<html>", SignInFailure::Unavailable),
         ] {

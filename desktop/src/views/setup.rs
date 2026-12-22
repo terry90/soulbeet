@@ -129,11 +129,12 @@ fn focus(id: &str) {
 }
 
 /// Where the listener goes on after a failed sign-in: at the field that has to
-/// change, else at `place`'s own.
+/// change, else at `place`'s own. A password nobody judged is sent again as it is.
 fn field_to_correct(place: Place, failure: SignInFailure) -> Option<&'static str> {
     match (place, failure) {
         (_, SignInFailure::Address | SignInFailure::NoAnswer) => Some(URL_ID),
         (BROWSER, _) => Some(BROWSER_ID),
+        (PASSWORD, SignInFailure::Unavailable) => None,
         (PASSWORD, _) => Some(PASSWORD_ID),
         (PAIRING, _) => Some(PAIRING_ID),
         _ => None,
@@ -298,7 +299,7 @@ pub fn SetupView() -> Element {
         failure.set(Some((place, reason)));
         // What the server turned down is no use for the next try.
         match (place, reason) {
-            (PASSWORD, reason) if reason.answered() => login_password.set(String::new()),
+            (PASSWORD, reason) if reason.turned_down() => login_password.set(String::new()),
             (PAIRING, SignInFailure::CodeRefused) => pairing_input.set(String::new()),
             _ => {}
         }
@@ -938,13 +939,14 @@ mod tests {
         }
         for (place, failure, field) in [
             (PASSWORD, SignInFailure::Credentials, PASSWORD_ID),
-            (PASSWORD, SignInFailure::Unavailable, PASSWORD_ID),
             (PASSWORD, SignInFailure::Wait(Some(30)), PASSWORD_ID),
             (PAIRING, SignInFailure::CodeRefused, PAIRING_ID),
             (BROWSER, SignInFailure::BrowserStopped, BROWSER_ID),
         ] {
             assert_eq!(field_to_correct(place, failure), Some(field), "{failure:?}");
         }
+        // Nobody judged the password, so it stays and there is nothing to change.
+        assert_eq!(field_to_correct(PASSWORD, SignInFailure::Unavailable), None);
     }
 
     #[test]

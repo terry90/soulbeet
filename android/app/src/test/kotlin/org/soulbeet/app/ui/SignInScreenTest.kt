@@ -140,14 +140,14 @@ class SignInScreenTest {
         button(R.string.auth_signing_in).performScrollTo().performClick()
         assertEquals("one press, one request", 1, passwords.size)
 
-        for ((attempt, failure) in listOf(SignInFailure.Credentials, SignInFailure.Credentials, SignInFailure.Unavailable).withIndex()) {
+        for ((attempt, failure) in listOf(SignInFailure.Credentials, SignInFailure.Credentials, SignInFailure.Refused).withIndex()) {
             connecting = null
             failed = FailedSignIn(SignInPlace.PASSWORD, failure, attempt + 1)
             compose.waitForIdle()
             val password = field(R.string.android_onboarding_password).assertIsFocused()
             assertEquals("", typed(password))
             assertEquals("mara", typed(field(R.string.android_onboarding_username)))
-            val text = if (failure == SignInFailure.Credentials) R.string.errors_invalid_credentials else R.string.auth_unavailable
+            val text = if (failure == SignInFailure.Credentials) R.string.errors_invalid_credentials else R.string.auth_refused
             val again = button(R.string.auth_try_again)
             assertStandsAbove(again, text)
 
@@ -158,6 +158,24 @@ class SignInScreenTest {
         }
         button(R.string.auth_try_again).performClick()
         assertEquals(Triple(SERVER, "mara", "another"), passwords.last())
+    }
+
+    @Test
+    fun aPasswordNobodyJudgedStaysForTheNextTry() {
+        show()
+        unfold()
+        field(R.string.android_onboarding_password).performScrollTo().performTextInput("the right one")
+        val username = field(R.string.android_onboarding_username)
+        username.performScrollTo().performTextInput("mara")
+        for (attempt in 1..2) {
+            failed = FailedSignIn(SignInPlace.PASSWORD, SignInFailure.Unavailable, attempt)
+            compose.waitForIdle()
+            username.assertIsFocused()
+            val again = button(R.string.auth_try_again).performScrollTo()
+            assertStandsAbove(again, R.string.auth_unavailable)
+            again.performClick()
+            assertEquals(List(attempt) { Triple(SERVER, "mara", "the right one") }, passwords)
+        }
     }
 
     @Test

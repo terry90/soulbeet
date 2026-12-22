@@ -187,7 +187,7 @@ fun OnboardingScreen(
         answeredAttempt = failed.attempt
         if (!failed.failure.answered) {
             addressFocus.requestFocus()
-        } else if (failed.place == SignInPlace.PASSWORD) {
+        } else if (failed.place == SignInPlace.PASSWORD && failed.failure.turnedDown) {
             password = ""
             if (passwordSectionExpanded) passwordFocus.requestFocus()
         }

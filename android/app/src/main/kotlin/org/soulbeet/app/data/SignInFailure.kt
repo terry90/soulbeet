@@ -61,6 +61,9 @@ sealed class SignInFailure(@StringRes private val text: Int) {
     /** Whether a server took the sign-in and turned it down. If none did, the address is what to look at. */
     val answered: Boolean get() = this != NoAnswer && this != Address
 
+    /** Whether a server judged what was typed. If none did, a password stays in its field. */
+    val turnedDown: Boolean get() = answered && this != Unavailable
+
     @Composable
     fun message(): String {
         val seconds = (this as? Wait)?.seconds ?: return stringResource(text)

@@ -84,7 +84,7 @@ const places = (page: Page) =>
       }),
     );
 
-test('a failed sign-in says why, empties the password and moves nothing', async ({ page }) => {
+test('a failed sign-in says why, empties a refused password and moves nothing', async ({ page }) => {
   const user = uniqueUser('auth-again');
   await registerUser(page.context().request, user);
   await page.goto('/login');
@@ -111,10 +111,12 @@ test('a failed sign-in says why, empties the password and moves nothing', async 
   await page.getByRole('button', { name: 'Try again', exact: true }).click();
   await expect(page.getByRole('alert')).toHaveText('Soulbeet couldn’t sign you in right now. Try again in a moment.');
   await expect(page.locator('body')).not.toContainText('SQLITE');
-  await expect(password(page)).toHaveValue('');
+  // Nobody judged the password, so it stays for the next try.
+  await expect(password(page)).toHaveValue(user.password);
   expect(await places(page)).toEqual(atRest);
 
   // An empty password asks for one instead of asking the server.
+  await password(page).fill('');
   let sent = 0;
   page.on('request', (request) => {
     if (request.url().endsWith('/api/auth/login')) sent += 1;

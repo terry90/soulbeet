@@ -81,10 +81,13 @@ impl SignInFailure {
         }
     }
 
-    /// Whether a server took the sign-in and turned it down. If none did, what
+    /// Whether a server judged the sign-in and turned it down. If none did, what
     /// was typed is not the reason, and a password stays in its field.
-    pub fn answered(self) -> bool {
-        !matches!(self, Self::Silent | Self::NoAnswer | Self::Address)
+    pub fn turned_down(self) -> bool {
+        !matches!(
+            self,
+            Self::Unavailable | Self::Silent | Self::NoAnswer | Self::Address
+        )
     }
 
     /// The failure an HTTP status and the server error's `details` stand for.
@@ -232,17 +235,17 @@ mod tests {
             SignInFailure::Wait(None),
             SignInFailure::NeedsHttps,
             SignInFailure::Refused,
-            SignInFailure::Unavailable,
             SignInFailure::DefaultPassword,
         ] {
-            assert!(turned_down.answered(), "{turned_down:?}");
+            assert!(turned_down.turned_down(), "{turned_down:?}");
         }
-        for nobody_there in [
+        for undecided in [
+            SignInFailure::Unavailable,
             SignInFailure::Silent,
             SignInFailure::NoAnswer,
             SignInFailure::Address,
         ] {
-            assert!(!nobody_there.answered(), "{nobody_there:?}");
+            assert!(!undecided.turned_down(), "{undecided:?}");
         }
     }
 

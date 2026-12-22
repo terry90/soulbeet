@@ -174,7 +174,7 @@ pub fn Login(props: Props) -> Element {
         spawn(async move {
             if let Err(e) = props.login.call((user, pass)).await {
                 failure.set(Some((Way::Password, e)));
-                if e.answered() {
+                if e.turned_down() {
                     empty_password();
                     focus_field(PASSWORD_ID);
                 }
