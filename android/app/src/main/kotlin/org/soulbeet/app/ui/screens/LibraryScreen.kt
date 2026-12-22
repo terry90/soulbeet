@@ -87,6 +87,7 @@ import org.soulbeet.app.ContainerKind
 import org.soulbeet.app.LibraryCategory
 import org.soulbeet.app.LibraryTracksQueue
 import org.soulbeet.app.PinDownloadProgress
+import org.soulbeet.app.DecisionSong
 import org.soulbeet.app.R
 import org.soulbeet.app.TriageCardItem
 import org.soulbeet.app.ui.components.roomForSongs
@@ -127,7 +128,6 @@ import org.soulbeet.app.ui.components.tabIcon
 import org.soulbeet.app.ui.components.tabListPadding
 import org.soulbeet.core.FfiAlbum
 import org.soulbeet.core.FfiArtist
-import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiPinTarget
 import org.soulbeet.core.FfiPlaylist
 import org.soulbeet.core.FfiTrack
@@ -148,7 +148,6 @@ fun LibraryScreen(
     onTogglePin: (target: FfiPinTarget, label: String) -> Unit,
     onPlayQueue: (tracks: List<FfiTrack>, startIndex: Int, sourceLabel: String) -> Unit,
     onPlayTriageCard: (TriageCardItem) -> Unit,
-    onStarTrack: (FfiTrack) -> Unit,
     onRemoveTrack: (FfiTrack) -> Unit,
     onAddToPlaylist: (FfiTrack) -> Unit,
     onShareTrack: (FfiTrack) -> Unit,
@@ -160,8 +159,6 @@ fun LibraryScreen(
     onGoToTrackArtist: ((FfiTrack) -> Unit)? = null,
     onCreatePlaylist: (name: String, comment: String?) -> Unit,
     onImportPlaylist: () -> Unit = {},
-    onKeepDiscovery: (FfiDiscoveryTrack) -> Unit,
-    onDropDiscovery: (FfiDiscoveryTrack) -> Unit,
     onLibraryTrackQueryChange: (String) -> Unit,
     onSelectLibraryTrackSort: (FfiTrackSort) -> Unit,
     onToggleLibraryTrackSortOrder: () -> Unit,
@@ -566,10 +563,9 @@ fun LibraryScreen(
                         isOfflineCached = isCached,
                         isUnavailableOffline = state.config.offlineOnly && !isCached,
                         isHeld = held,
-                        isStarred = track.starred,
+                        song = DecisionSong.of(track),
                         userRating = track.userRating.toInt(),
                         onClick = { onPlayLibraryTrack(track.id) },
-                        onStarClick = { onStarTrack(track) },
                         onRemoveClick = { onRemoveTrack(track) },
                         onAddToPlaylistClick = { onAddToPlaylist(track) },
                         onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
@@ -695,10 +691,9 @@ fun LibraryScreen(
                             isPlaying = state.playback.currentTrackId == track.id,
                             isOfflineCached = isCached,
                             isUnavailableOffline = state.config.offlineOnly && !isCached,
-                            isStarred = true,
+                            song = DecisionSong.of(track).copy(isStarred = true),
                             userRating = track.userRating.toInt(),
                             onClick = { onPlayQueue(state.starredTracks, index, starredSourceLabel) },
-                            onStarClick = { onStarTrack(track) },
                             onRemoveClick = { onRemoveTrack(track) },
                             onAddToPlaylistClick = { onAddToPlaylist(track) },
                             onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
@@ -742,14 +737,13 @@ fun LibraryScreen(
                             isPlaying = songId != null && state.playback.currentTrackId == songId,
                             isOfflineCached = isCached,
                             isUnavailableOffline = state.config.offlineOnly && !isCached,
-                            isPendingDiscovery = true,
-                            discoveryExpiryLabel = FormattingUtils.formatUrgentExpiryCountdown(disc.expiresAt),
+                            song = DecisionSong.of(disc),
+                            swipes = true,
+                            discoveryExpiryLabel = expiringLabel(FormattingUtils.discoveryDaysLeft(disc.expiresAt)),
                             userRating = card.track?.userRating?.toInt() ?: 0,
                             onClick = {
                                 onPlayTriageCard(card)
                             },
-                            onKeepClick = { onKeepDiscovery(disc) },
-                            onDropClick = { onDropDiscovery(disc) },
                         )
                     }
                 }
@@ -783,10 +777,9 @@ fun LibraryScreen(
                             artAuthority = artAuthority,
                             isPlaying = state.playback.currentTrackId == track.id,
                             isOfflineCached = true,
-                            isStarred = track.starred,
+                            song = DecisionSong.of(track),
                             userRating = track.userRating.toInt(),
                             onClick = { onPlayQueue(state.offlineTracks, index, cachedSourceLabel) },
-                            onStarClick = { onStarTrack(track) },
                             onRemoveClick = { onRemoveTrack(track) },
                             onAddToPlaylistClick = { onAddToPlaylist(track) },
                             onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
@@ -1185,7 +1178,6 @@ internal fun ContainerDetailSheet(
     onPlayTrackInDetail: ((FfiTrack) -> Unit)? = null,
     onOpenAlbum: ((FfiAlbum) -> Unit)? = null,
     onTogglePin: () -> Unit,
-    onStarTrack: (FfiTrack) -> Unit,
     onAddToPlaylist: (FfiTrack) -> Unit,
     onShareTrack: (FfiTrack) -> Unit,
     onPlayNextTrack: ((FfiTrack) -> Unit)? = null,
@@ -1197,9 +1189,6 @@ internal fun ContainerDetailSheet(
     onShareAlbum: (ContainerDetailUi) -> Unit,
     onRemoveFromPlaylist: (FfiTrack) -> Unit,
     onRemoveFromLibrary: (FfiTrack) -> Unit,
-    /** For the Discovery songs of an album, which are never removed from the library. */
-    onKeepTrack: (FfiTrack) -> Unit = {},
-    onDropTrack: (FfiTrack) -> Unit = {},
     onRenamePlaylist: (name: String, comment: String?) -> Unit,
     onDeletePlaylist: () -> Boolean,
     onDeleteAlbum: () -> Unit = {},
@@ -1497,8 +1486,7 @@ internal fun ContainerDetailSheet(
                         isPlaying = state.playback.currentTrackId == track.id,
                         isOfflineCached = isCached,
                         isUnavailableOffline = state.config.offlineOnly && !isCached,
-                        isPendingDiscovery = track.isDiscovery,
-                        isStarred = track.starred,
+                        song = DecisionSong.of(track),
                         userRating = track.userRating.toInt(),
                         onClick = {
                             if (isArtistGrouped && !showAllArtistTracks && onPlayTrackInDetail != null) {
@@ -1507,7 +1495,6 @@ internal fun ContainerDetailSheet(
                                 onPlayIndex(idx)
                             }
                         },
-                        onStarClick = { onStarTrack(track) },
                         onRemoveClick = removeAction,
                         removeLabel = removeLabel,
                         removeIcon = removeIcon,
@@ -1527,8 +1514,6 @@ internal fun ContainerDetailSheet(
                         } else {
                             null
                         },
-                        onKeepClick = if (isAlbum) ({ onKeepTrack(track) }) else null,
-                        onDropClick = if (isAlbum) ({ onDropTrack(track) }) else null,
                         inAlbum = if (isAlbum) {
                             AlbumSong(track, idx + 1, albumFacts, isPlaying = state.playback.isPlaying)
                         } else {
@@ -1815,4 +1800,12 @@ internal fun StarredActionBar(
             }
         }
     }
+}
+
+/** How long a new song still waits, for its last three days. */
+@Composable
+private fun expiringLabel(daysLeft: Long?): String? = when {
+    daysLeft == null || daysLeft > 3 -> null
+    daysLeft == 0L -> stringResource(R.string.player_expires_today).uppercase()
+    else -> stringResource(R.string.player_days_left_short, daysLeft.toInt()).uppercase()
 }

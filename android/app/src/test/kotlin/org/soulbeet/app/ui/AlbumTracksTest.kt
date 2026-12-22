@@ -4,7 +4,9 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult
 import androidx.compose.ui.test.SemanticsMatcher.Companion.keyIsDefined
 import androidx.compose.ui.test.assertIsDisplayed
@@ -40,6 +42,8 @@ import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ContainerDetailUi
 import org.soulbeet.app.ContainerKind
+import org.soulbeet.app.LocalSongDecisions
+import org.soulbeet.app.SongDecisions
 import org.soulbeet.app.buildFallbackFfiTrack
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.theme.SoulbeetTheme
@@ -84,17 +88,19 @@ class AlbumTracksTest {
 
     @Composable
     private fun Page() {
-        SoulbeetTheme {
-            ContainerDetailSheet(
-                detail = detail.value, state = state.value, artAuthority = "test.art", onDismiss = {},
-                onPlayAll = {}, onPlayIndex = { done += "play $it" }, onTogglePin = {},
-                onStarTrack = { done += "star ${it.id}" }, onAddToPlaylist = {}, onShareTrack = {}, onShareAlbum = {},
-                onRemoveFromPlaylist = {}, onRemoveFromLibrary = { done += "remove ${it.id}" },
-                onKeepTrack = { done += "keep ${it.id}" }, onDropTrack = { done += "drop ${it.id}" },
-                onRenamePlaylist = { _, _ -> }, onDeletePlaylist = { false },
-                onPlayNextTrack = {}, onAddTrackToQueue = {}, onStartTrackRadio = {}, onSoundProfileTrack = {},
-                onGoToTrackAlbum = {}, onGoToTrackArtist = {},
-            )
+        val decisions = remember { SongDecisions { song, decision -> done += "$decision ${song.trackId}" } }
+        CompositionLocalProvider(LocalSongDecisions provides decisions) {
+            SoulbeetTheme {
+                ContainerDetailSheet(
+                    detail = detail.value, state = state.value, artAuthority = "test.art", onDismiss = {},
+                    onPlayAll = {}, onPlayIndex = { done += "play $it" }, onTogglePin = {},
+                    onAddToPlaylist = {}, onShareTrack = {}, onShareAlbum = {},
+                    onRemoveFromPlaylist = {}, onRemoveFromLibrary = { done += "remove ${it.id}" },
+                    onRenamePlaylist = { _, _ -> }, onDeletePlaylist = { false },
+                    onPlayNextTrack = {}, onAddTrackToQueue = {}, onStartTrackRadio = {}, onSoundProfileTrack = {},
+                    onGoToTrackAlbum = {}, onGoToTrackArtist = {},
+                )
+            }
         }
     }
 
@@ -189,10 +195,12 @@ class AlbumTracksTest {
     fun aDiscoverySongIsDroppedOrKeptAndNeverRemovedFromTheLibrary() {
         detail.value = detail.value.copy(tracks = mixed)
         show()
-        inRow("Moth Lantern", "Drop Discovery track").performClick()
-        inRow("Moth Lantern", "Keep Discovery track").performClick()
+        inRow("Moth Lantern", "Drop").performClick()
+        inRow("Moth Lantern", "Keep").performClick()
         inRow("Moth Lantern", "Favorite").assertDoesNotExist()
-        compose.runOnIdle { assertEquals(listOf("drop s2", "keep s2"), done) }
+        inRow("Wisteria", "Favorite").performClick()
+        inRow("Wisteria", "Drop").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(listOf("DROP s2", "KEEP s2", "FAVORITE s3"), done) }
         val remove = "Remove from library"
         inRow("Moth Lantern", "Track options").performClick()
         compose.saveScreen("album-menu-discovery")
@@ -204,16 +212,18 @@ class AlbumTracksTest {
     }
 
     @Test
-    fun theDotsKeepTheirPlaceAfterADecision() {
+    fun nothingMovesWhenADiscoverySongIsKept() {
         detail.value = detail.value.copy(tracks = mixed)
         show()
         val dots = inRow("Moth Lantern", "Track options").getUnclippedBoundsInRoot()
         assertEquals(inRow("Wisteria", "Track options").getUnclippedBoundsInRoot().right, dots.right)
         assertEquals(390.dp, dots.right)
+        val keep = inRow("Moth Lantern", "Keep").getUnclippedBoundsInRoot()
         compose.runOnIdle {
             detail.value = detail.value.copy(tracks = mixed.map { it.copy(isDiscovery = false) })
         }
         assertEquals(dots, inRow("Moth Lantern", "Track options").getUnclippedBoundsInRoot())
+        assertEquals(keep, inRow("Moth Lantern", "Favorite").getUnclippedBoundsInRoot())
     }
 
     @Test

@@ -16,6 +16,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaButtonReceiver
 import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.guava.await
@@ -25,6 +26,7 @@ import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.AutoBrowseTree
 import org.soulbeet.media.AutoCustomActions
+import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SoulbeetMediaLibraryService
 import org.soulbeet.media.SoulbeetMediaRepository
 import org.soulbeet.media.SoulbeetWorkScheduler
@@ -124,84 +126,105 @@ class WidgetNextAction : ActionCallback {
     }
 }
 
+/** The song the pressed button belonged to. Another one may play by now. */
+object WidgetSong {
+    val TRACK_ID = ActionParameters.Key<String>("track_id")
+    val PENDING = ActionParameters.Key<Boolean>("pending")
+    val STARRED = ActionParameters.Key<Boolean>("starred")
+}
+
+/** Keep for a Discovery song, the heart for a song of the library. */
 class WidgetContextAction : ActionCallback {
-    @OptIn(UnstableApi::class)
     override suspend fun onAction(
         context: Context,
         glanceId: GlanceId,
         parameters: ActionParameters,
     ) {
-        val persistedSnapshot = runCatching {
-            val prefs = getAppWidgetState(
-                context = context,
-                definition = PreferencesGlanceStateDefinition,
-                glanceId = glanceId,
-            )
-            SoulbeetWidgetPrefs.readSnapshot(prefs)
-        }.getOrNull()
-
-        val liveState = SoulbeetMediaRepository.shared.playbackState.value
-        val liveTrackId = liveState.currentTrackId?.takeIf { it.isNotBlank() }
-        val persistedTrackId = persistedSnapshot?.trackId?.takeIf { it.isNotBlank() }
-
-        if (liveTrackId != null && (persistedTrackId == null || liveTrackId == persistedTrackId)) {
-            val command = if (liveState.isPendingDiscovery) {
-                AutoCustomActions.COMMAND_KEEP_DISCOVERY
-            } else {
-                AutoCustomActions.COMMAND_STAR_TOGGLE
-            }
-            val handled = withWidgetMediaController(context) { controller ->
-                runCatching {
-                    val args = Bundle().apply { putString(AutoBrowseTree.EXTRA_TRACK_ID, liveTrackId) }
-                    controller.sendCustomCommand(command, args).await()
-                }
-            }
-            if (handled) return
-        }
-
-        // Process-death fallback: enqueue directly on CoreClient using persisted widget snapshot.
-        val snapshot = persistedSnapshot ?: return
-        if (snapshot.trackId.isBlank()) return
-
-        val updatedSnapshot = withContext(Dispatchers.IO) {
-            val core = SoulbeetCoreProvider.awaitOrNull() ?: return@withContext null
-            if (snapshot.isPendingDiscovery) {
-                val discoveryId = runCatching {
-                    core.listDiscoveryTriage(pendingOnly = true)
-                        .firstOrNull { it.songId == snapshot.trackId }
-                        ?.id
-                }.getOrNull()
-                val enqueued = runCatching {
-                    core.enqueueMutation(
-                        FfiOutboxMutation.Keep(
-                            songId = snapshot.trackId,
-                            discoveryTrackId = discoveryId,
-                            targetFolderId = null,
-                        ),
-                    )
-                }.isSuccess
-                if (!enqueued) return@withContext null
-                snapshot.copy(isPendingDiscovery = false)
-            } else {
-                val newStarred = !snapshot.isStarred
-                val mutation = if (newStarred) {
-                    FfiOutboxMutation.Star(songId = snapshot.trackId, discoveryTrackId = null)
-                } else {
-                    FfiOutboxMutation.Unstar(songId = snapshot.trackId, discoveryTrackId = null)
-                }
-                val enqueued = runCatching { core.enqueueMutation(mutation) }.isSuccess
-                if (!enqueued) return@withContext null
-                snapshot.copy(isStarred = newStarred)
-            }
-        } ?: return
-
-        runCatching {
-            SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(context.applicationContext ?: context)
-        }
-        SoulbeetWidgetUpdater.pushSnapshot(
+        val songId = parameters[WidgetSong.TRACK_ID].orEmpty()
+        val pending = parameters[WidgetSong.PENDING] ?: false
+        val starred = parameters[WidgetSong.STARRED] ?: false
+        decideFromWidget(
             context = context,
-            snapshot = updatedSnapshot,
-            preserveTrackIfEmpty = false,
+            glanceId = glanceId,
+            songId = songId,
+            command = if (pending) AutoCustomActions.COMMAND_KEEP_DISCOVERY else AutoCustomActions.COMMAND_STAR_TOGGLE,
+            stillAsShown = { it.isPendingDiscovery == pending && (pending || it.isStarred == starred) },
+            mutation = { discoveryId ->
+                when {
+                    pending -> FfiOutboxMutation.Keep(songId, discoveryId, targetFolderId = null)
+                    starred -> FfiOutboxMutation.Unstar(songId, discoveryTrackId = null)
+                    else -> FfiOutboxMutation.Star(songId, discoveryTrackId = null)
+                }
+            },
+            after = { if (pending) it.copy(isPendingDiscovery = false) else it.copy(isStarred = !starred) },
         )
     }
+}
+
+/** Drops the Discovery song. The widget has no Undo. */
+class WidgetDropAction : ActionCallback {
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters,
+    ) {
+        val songId = parameters[WidgetSong.TRACK_ID].orEmpty()
+        decideFromWidget(
+            context = context,
+            glanceId = glanceId,
+            songId = songId,
+            command = AutoCustomActions.COMMAND_DROP_DISCOVERY,
+            stillAsShown = { it.isPendingDiscovery },
+            // Without its row in Discovery the song is decided already.
+            mutation = { discoveryId ->
+                discoveryId?.let { FfiOutboxMutation.Drop(songId, it, confirmDelete = false) }
+            },
+            after = { WidgetPlaybackSnapshot(isSignedIn = it.isSignedIn, offersDrop = it.offersDrop) },
+        )
+    }
+}
+
+/** Sends the decision to the player, or writes it down when the app does not run. */
+@OptIn(UnstableApi::class)
+private suspend fun decideFromWidget(
+    context: Context,
+    glanceId: GlanceId,
+    songId: String,
+    command: SessionCommand,
+    stillAsShown: (MediaPlaybackUiState) -> Boolean,
+    mutation: (discoveryId: String?) -> FfiOutboxMutation?,
+    after: (WidgetPlaybackSnapshot) -> WidgetPlaybackSnapshot,
+) {
+    if (songId.isBlank()) return
+    val live = SoulbeetMediaRepository.shared.playbackState.value
+    if (!live.currentTrackId.isNullOrBlank()) {
+        if (live.currentTrackId != songId || !stillAsShown(live)) return
+        val handled = withWidgetMediaController(context) { controller ->
+            runCatching {
+                val args = Bundle().apply { putString(AutoBrowseTree.EXTRA_TRACK_ID, songId) }
+                controller.sendCustomCommand(command, args).await()
+            }
+        }
+        if (handled) return
+    }
+
+    val shown = runCatching {
+        SoulbeetWidgetPrefs.readSnapshot(getAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId))
+    }.getOrNull()?.takeIf { it.trackId == songId } ?: return
+    val written = withContext(Dispatchers.IO) {
+        val core = SoulbeetCoreProvider.awaitOrNull() ?: return@withContext false
+        val discoveryId = if (shown.isPendingDiscovery) {
+            runCatching { core.listDiscoveryTriage(pendingOnly = true) }.getOrNull()
+                ?.firstOrNull { it.songId == songId }?.id
+        } else {
+            null
+        }
+        val change = mutation(discoveryId) ?: return@withContext false
+        runCatching { core.enqueueMutation(change) }.isSuccess
+    }
+    if (!written) return
+    runCatching {
+        SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(context.applicationContext ?: context)
+    }
+    SoulbeetWidgetUpdater.pushSnapshot(context = context, snapshot = after(shown), preserveTrackIfEmpty = false)
 }

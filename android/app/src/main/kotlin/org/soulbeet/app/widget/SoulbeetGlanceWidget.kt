@@ -23,6 +23,7 @@ import androidx.glance.GlanceModifier
 import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.action.Action
+import androidx.glance.action.actionParametersOf
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.CircularProgressIndicator
 import androidx.glance.appwidget.GlanceAppWidget
@@ -57,6 +58,7 @@ import androidx.glance.unit.ColorProvider
 import org.soulbeet.app.MainActivity
 import org.soulbeet.app.R
 import org.soulbeet.app.theme.BeetCrimson
+import org.soulbeet.app.theme.BeetLeafSurface
 import org.soulbeet.media.FailureAction
 import org.soulbeet.media.LocalizedContext
 import org.soulbeet.media.PlaybackNotice
@@ -67,22 +69,24 @@ import kotlin.math.ceil
 private const val WIDGET_EDGES_DP = 20
 private const val WIDGET_NEXT_DP = 46
 
+/** The buttons with the gap above and the edge below them. */
+private const val WIDGET_ROW_DP = 54
+
 private val WidgetBgSurface = Color(0xFF1C0D2E)
 private val WidgetArtBg = Color(0xFF26133D)
 private val WidgetLeafSolid = Color(0xFF00E58D)
 private val WidgetLeafText = Color(0xFF5CFFB8)
+private val WidgetLeafSurface = BeetLeafSurface
 private val WidgetAccentText = Color(0xFFF472F4)
 private val WidgetAccentSurface = Color(0xFF3A124C)
-private val WidgetGold = Color(0xFFFFD166)
 private val WidgetTextPrimary = Color(0xFFF6F2FB)
 private val WidgetTextSecondary = Color(0xFFCBB8E2)
-private val WidgetTextMuted = Color(0xFF9C86B8)
 private val WidgetCrimsonText = BeetCrimson
 private val WidgetLeafInk = Color(0xFF041F13)
 
 /**
  * Compact 4x2 Refined Midnight Studio Glance widget with downsampled artwork, Play/Pause, Next,
- * 1-tap Keep (Discovery) or Star (Library), and deep-link to Now Playing.
+ * 1-tap Keep, or Drop and Keep, (Discovery) or the heart (Library), and deep-link to Now Playing.
  */
 class SoulbeetGlanceWidget : GlanceAppWidget() {
 
@@ -143,16 +147,17 @@ internal fun SoulbeetWidgetContent(
         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
     }
     val openAction = actionStartActivity(openAppIntent)
+    val signedOut = !snapshot.isSignedIn && snapshot.trackId.isBlank()
 
     Box(
         modifier = GlanceModifier
             .fillMaxSize()
             .cornerRadius(20.dp)
             .background(ColorProvider(WidgetBgSurface))
-            .padding(10.dp),
+            .padding(if (signedOut) 10.dp else 0.dp),
         contentAlignment = Alignment.Center,
     ) {
-        if (!snapshot.isSignedIn && snapshot.trackId.isBlank()) {
+        if (signedOut) {
             Row(
                 modifier = GlanceModifier
                     .fillMaxSize()
@@ -219,7 +224,8 @@ internal fun SoulbeetWidgetContent(
                     modifier = GlanceModifier
                         .fillMaxWidth()
                         .defaultWeight()
-                        .clickable(openAction),
+                        .clickable(openAction)
+                        .padding(start = 10.dp, top = 10.dp, end = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
@@ -301,82 +307,147 @@ internal fun SoulbeetWidgetContent(
                     }
                 }
 
-                Spacer(GlanceModifier.height(6.dp))
-
                 Row(
-                    modifier = GlanceModifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = GlanceModifier.fillMaxWidth().height(WIDGET_ROW_DP.dp).padding(end = 10.dp),
                 ) {
-                    // 1-tap Keep (Discovery) or Star/Unstar (Library)
                     var middleDp = widthDp - WIDGET_EDGES_DP - WIDGET_NEXT_DP
                     if (hasTrack) {
-                        val contextIcon = when {
-                            snapshot.isPendingDiscovery -> MediaR.drawable.ic_soulbeet_keep
-                            snapshot.isStarred -> MediaR.drawable.ic_soulbeet_star_filled
-                            else -> MediaR.drawable.ic_soulbeet_star_outline
-                        }
-                        val contextTint = when {
-                            snapshot.isPendingDiscovery -> WidgetLeafText
-                            snapshot.isStarred -> WidgetGold
-                            else -> WidgetTextMuted
-                        }
-                        val contextLabel = when {
-                            snapshot.isPendingDiscovery -> context.getString(R.string.android_curation_keep)
-                            snapshot.isStarred -> context.getString(R.string.android_widget_starred)
-                            else -> context.getString(R.string.android_widget_star)
-                        }
-                        middleDp -= 41 + textWidthDp(context, contextLabel, 12f)
-                        Row(
-                            modifier = GlanceModifier
-                                .height(38.dp)
-                                .cornerRadius(99.dp)
-                                .background(ColorProvider(WidgetArtBg))
-                                .clickable(actionRunCallback<WidgetContextAction>())
-                                .padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Image(
-                                provider = ImageProvider(contextIcon),
-                                contentDescription = contextLabel,
-                                colorFilter = ColorFilter.tint(ColorProvider(contextTint)),
-                                modifier = GlanceModifier.size(16.dp),
-                            )
-                            Spacer(GlanceModifier.width(5.dp))
-                            Text(
-                                text = contextLabel,
-                                style = TextStyle(
-                                    color = ColorProvider(contextTint),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                maxLines = 1,
-                            )
-                        }
+                        val word = decisionWord(context, snapshot)
+                        middleDp -= if (word == null) 84 else 41 + textWidthDp(context, word, 12f)
+                        WidgetDecisions(context, snapshot, word)
+                    } else {
+                        Spacer(GlanceModifier.width(10.dp))
                     }
 
                     Spacer(GlanceModifier.defaultWeight())
 
-                    WidgetPlayButton(context, snapshot, middleDp, openAction)
+                    Box(GlanceModifier.padding(top = 6.dp)) {
+                        WidgetPlayButton(context, snapshot, middleDp, openAction)
+                    }
 
                     Spacer(GlanceModifier.width(8.dp))
 
                     // Next track
-                    Box(
-                        modifier = GlanceModifier
-                            .size(38.dp)
-                            .cornerRadius(99.dp)
-                            .background(ColorProvider(WidgetArtBg))
-                            .clickable(actionRunCallback<WidgetNextAction>()),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Image(
-                            provider = ImageProvider(R.drawable.ic_widget_next),
-                            contentDescription = context.getString(R.string.android_player_next_cd),
-                            modifier = GlanceModifier.size(18.dp),
-                        )
+                    Box(GlanceModifier.padding(top = 6.dp)) {
+                        Box(
+                            modifier = GlanceModifier
+                                .size(38.dp)
+                                .cornerRadius(99.dp)
+                                .background(ColorProvider(WidgetArtBg))
+                                .clickable(actionRunCallback<WidgetNextAction>()),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Image(
+                                provider = ImageProvider(R.drawable.ic_widget_next),
+                                contentDescription = context.getString(R.string.android_player_next_cd),
+                                modifier = GlanceModifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+/** The word of the one button, or null where two circles stand: beside Drop there is no room for a word. */
+private fun decisionWord(context: Context, snapshot: WidgetPlaybackSnapshot): String? = when {
+    snapshot.isPendingDiscovery -> if (snapshot.offersDrop) null else context.getString(R.string.player_keep)
+    snapshot.isStarred -> context.getString(R.string.android_widget_starred)
+    else -> context.getString(R.string.android_widget_star)
+}
+
+/**
+ * Keep, or Drop and Keep, for a Discovery song. The heart for a song of the library. The free edge
+ * of the widget and the gap above the row belong to the targets.
+ */
+@Composable
+private fun WidgetDecisions(context: Context, snapshot: WidgetPlaybackSnapshot, word: String?) {
+    val shown = actionParametersOf(
+        WidgetSong.TRACK_ID to snapshot.trackId,
+        WidgetSong.PENDING to snapshot.isPendingDiscovery,
+        WidgetSong.STARRED to snapshot.isStarred,
+    )
+    if (word == null) {
+        WidgetCircle(
+            icon = MediaR.drawable.ic_soulbeet_thumb_down,
+            name = context.getString(R.string.player_drop),
+            tint = WidgetCrimsonText,
+            fill = WidgetArtBg,
+            onClick = actionRunCallback<WidgetDropAction>(shown),
+            target = GlanceModifier.width(52.dp).padding(start = 10.dp, end = 4.dp),
+        )
+        WidgetCircle(
+            icon = MediaR.drawable.ic_soulbeet_keep,
+            name = context.getString(R.string.player_keep),
+            tint = WidgetLeafText,
+            fill = WidgetLeafSurface,
+            onClick = actionRunCallback<WidgetContextAction>(shown),
+            target = GlanceModifier.width(48.dp).padding(start = 4.dp, end = 6.dp),
+        )
+        return
+    }
+
+    val (icon, tint) = when {
+        snapshot.isPendingDiscovery -> MediaR.drawable.ic_soulbeet_keep to WidgetLeafText
+        snapshot.isStarred -> MediaR.drawable.ic_soulbeet_heart_filled to WidgetAccentText
+        else -> MediaR.drawable.ic_soulbeet_heart_outline to WidgetTextSecondary
+    }
+    Box(
+        modifier = GlanceModifier
+            .height(WIDGET_ROW_DP.dp)
+            .clickable(actionRunCallback<WidgetContextAction>(shown))
+            .padding(start = 10.dp, top = 6.dp, end = 4.dp, bottom = 10.dp),
+    ) {
+        Row(
+            modifier = GlanceModifier
+                .height(38.dp)
+                .cornerRadius(99.dp)
+                .background(ColorProvider(if (snapshot.isPendingDiscovery) WidgetLeafSurface else WidgetArtBg))
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Image(
+                provider = ImageProvider(icon),
+                contentDescription = word,
+                colorFilter = ColorFilter.tint(ColorProvider(tint)),
+                modifier = GlanceModifier.size(16.dp),
+            )
+            Spacer(GlanceModifier.width(5.dp))
+            Text(
+                text = word,
+                style = TextStyle(
+                    color = ColorProvider(tint),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun WidgetCircle(
+    icon: Int,
+    name: String,
+    tint: Color,
+    fill: Color,
+    onClick: Action,
+    target: GlanceModifier,
+) {
+    Column(modifier = target.height(WIDGET_ROW_DP.dp).clickable(onClick)) {
+        Spacer(GlanceModifier.height(6.dp))
+        Box(
+            modifier = GlanceModifier.size(38.dp).cornerRadius(99.dp).background(ColorProvider(fill)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                provider = ImageProvider(icon),
+                contentDescription = name,
+                colorFilter = ColorFilter.tint(ColorProvider(tint)),
+                modifier = GlanceModifier.size(18.dp),
+            )
         }
     }
 }

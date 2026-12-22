@@ -51,18 +51,14 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.QueuePlayNext
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.outlined.ArrowCircleDown
-import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -125,7 +121,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.soulbeet.app.AlbumDeletionUi
 import org.soulbeet.app.PinDownloadProgress
+import org.soulbeet.app.DecisionSong
+import org.soulbeet.app.LocalSongDecisions
 import org.soulbeet.app.R
+import org.soulbeet.app.SongDecision
 import org.soulbeet.app.SongRemovalUi
 import org.soulbeet.media.PinDownloadPhase
 import org.soulbeet.app.data.ContextualMixUi
@@ -658,8 +657,8 @@ fun TrackIndexCell(
 }
 
 /**
- * Unified track list row supporting Owned Library, Pending Discovery (with inline Keep/Drop and
- * horizontal swipe triage), and Unowned Catalog (`0.78` opacity + `Acquire & Play` + `seam-light`).
+ * Unified track list row supporting Owned Library, Pending Discovery (Drop and Keep, and where a list
+ * wants it a swipe), and Unowned Catalog (`0.78` opacity + `Acquire & Play` + `seam-light`).
  */
 @Composable
 fun TrackRow(
@@ -675,16 +674,15 @@ fun TrackRow(
     isUnavailableOffline: Boolean = false,
     /** Left from an earlier question: dimmed, and it plays nothing. Its other buttons still work. */
     isHeld: Boolean = false,
-    isPendingDiscovery: Boolean = false,
+    /** Gives the row its buttons: Drop and Keep, or the heart. */
+    song: DecisionSong? = null,
+    /** A Discovery song can be swiped to Keep or Drop. */
+    swipes: Boolean = false,
     discoveryExpiryLabel: String? = null,
-    isStarred: Boolean = false,
     userRating: Int = 0,
     isUnownedCatalog: Boolean = false,
     isAcquiring: Boolean = false,
     acquiringLabel: String? = null,
-    onStarClick: (() -> Unit)? = null,
-    onKeepClick: (() -> Unit)? = null,
-    onDropClick: (() -> Unit)? = null,
     onRemoveClick: (() -> Unit)? = null,
     removeLabel: String? = null,
     removeIcon: ImageVector = Icons.Rounded.DeleteOutline,
@@ -704,21 +702,22 @@ fun TrackRow(
     val haptics = LocalHapticFeedback.current
     val resolvedRemoveLabel = removeLabel ?: stringResource(R.string.android_player_remove_library_cd)
     var dragOffsetX by remember(title, artist) { mutableFloatStateOf(0f) }
-    val currentKeepClick by rememberUpdatedState(onKeepClick)
-    val currentDropClick by rememberUpdatedState(onDropClick)
+    val decisions = LocalSongDecisions.current
+    val isPendingDiscovery = song?.isDiscovery == true
+    val swiped by rememberUpdatedState(song)
 
-    val swipeModifier = if (isPendingDiscovery && (onKeepClick != null || onDropClick != null)) {
-        Modifier.pointerInput(title, artist, isPendingDiscovery) {
+    val swipeModifier = if (isPendingDiscovery && swipes) {
+        Modifier.pointerInput(song?.trackId, decisions) {
             detectHorizontalDragGestures(
                 onDragEnd = {
                     when {
                         dragOffsetX > 140f -> {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            currentKeepClick?.invoke()
+                            swiped?.let { decisions.decide(it, SongDecision.KEEP) }
                         }
                         dragOffsetX < -140f -> {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            currentDropClick?.invoke()
+                            swiped?.let { decisions.decide(it, SongDecision.DROP) }
                         }
                     }
                     dragOffsetX = 0f
@@ -754,12 +753,11 @@ fun TrackRow(
                     horizontalArrangement = if (isKeepHint) Arrangement.Start else Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = stringResource(
-                            if (isKeepHint) R.string.android_comp_keep_upper else R.string.android_comp_drop_upper,
-                        ),
-                        style = type.monoXs,
-                        color = if (isKeepHint) colors.leafText else colors.crimsonText,
+                    Icon(
+                        imageVector = if (isKeepHint) DecisionIcons.Keep else DecisionIcons.Drop,
+                        contentDescription = null,
+                        tint = if (isKeepHint) colors.leafText else colors.crimsonText,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
@@ -913,40 +911,8 @@ fun TrackRow(
                         }
                     }
 
-                    isPendingDiscovery && inAlbum == null && onKeepClick != null && onDropClick != null -> {
-                        IconButton(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onDropClick()
-                            },
-                            modifier = Modifier.size(48.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.ThumbDown,
-                                contentDescription = stringResource(R.string.android_comp_drop_discovery_cd),
-                                tint = colors.crimsonText,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        IconButton(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onKeepClick()
-                            },
-                            modifier = Modifier.size(48.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Check,
-                                contentDescription = stringResource(R.string.android_comp_keep_discovery_cd),
-                                tint = colors.leafText,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-
                     else -> {
-                        if (inAlbum == null && durationSecs != null && durationSecs > 0L) {
+                        if (inAlbum == null && durationSecs != null && durationSecs > 0L && !isPendingDiscovery) {
                             Text(
                                 text = FormattingUtils.formatDurationSecs(durationSecs),
                                 style = type.monoSm,
@@ -963,7 +929,6 @@ fun TrackRow(
                             onGoToArtistClick != null ||
                             canShare
                         val hasMenu = hasPrimaryMenuItems || onRemoveClick != null
-                        val isWaiting = isPendingDiscovery && onKeepClick != null && onDropClick != null
                         // On the page of an album the dots end on the page margin, their button at the edge of the page.
                         val reach = when {
                             inAlbum == null -> 0.dp
@@ -974,26 +939,7 @@ fun TrackRow(
                             Modifier.reachesOver(end = reach, vertical = if (inAlbum != null) 2.dp else 0.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (isWaiting) {
-                                WaitingChoice(onDropClick, onKeepClick)
-                            } else if (onStarClick != null) {
-                                IconButton(
-                                    onClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onStarClick()
-                                    },
-                                    modifier = Modifier.size(48.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = if (isStarred) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                        contentDescription = stringResource(
-                                            if (isStarred) R.string.android_player_unstar_cd else R.string.android_player_star_cd,
-                                        ),
-                                        tint = if (isStarred) colors.accentText else colors.textMuted,
-                                        modifier = Modifier.offset(x = if (inAlbum != null) 6.dp else 0.dp).size(20.dp),
-                                    )
-                                }
-                            }
+                            song?.let { DiscoveryCurationRow(it, DecisionSize.CIRCLES) }
                             if (hasMenu) {
                                 DotsMenu(
                                     label = stringResource(R.string.android_comp_track_options_cd),
@@ -1039,155 +985,6 @@ fun TrackRow(
         }
         if (isAcquiring) {
             SeamLightBar(active = true)
-        }
-    }
-}
-
-/** Drop and Keep of a Discovery song on the page of its album. They end where the hearts end. */
-@Composable
-private fun WaitingChoice(onDrop: () -> Unit, onKeep: () -> Unit) {
-    val colors = LocalSoulbeetColors.current
-    val haptics = LocalHapticFeedback.current
-    @Composable
-    fun Choice(icon: ImageVector, label: Int, tint: Color, surface: Color, onClick: () -> Unit) {
-        IconButton(
-            onClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                onClick()
-            },
-            modifier = Modifier.size(48.dp),
-        ) {
-            Box(
-                Modifier.size(40.dp).background(surface, CircleShape).border(1.dp, tint.copy(alpha = 0.35f), CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(icon, contentDescription = stringResource(label), tint = tint, modifier = Modifier.size(18.dp))
-            }
-        }
-    }
-    Choice(Icons.Filled.ThumbDown, R.string.android_comp_drop_discovery_cd, colors.crimsonText, colors.crimsonSurface, onDrop)
-    Choice(Icons.Filled.Check, R.string.android_comp_keep_discovery_cd, colors.leafText, colors.leafSurface, onKeep)
-    Spacer(Modifier.width(4.dp))
-}
-
-/**
- * Symmetric Discovery curation row: equal-weight Drop and Keep pills flanking a
- * mathematically centered 48dp Like/Favorite circle.
- */
-@Composable
-fun DiscoveryCurationRow(
-    onDrop: () -> Unit,
-    onStarAndKeep: () -> Unit,
-    onKeep: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    isStarred: Boolean = false,
-    starContentDescription: String? = null,
-) {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    val haptics = LocalHapticFeedback.current
-    val disabledAlpha = if (enabled) 1f else 0.5f
-    val resolvedStarCd = starContentDescription ?: stringResource(
-        if (isStarred) R.string.android_player_unstar_cd else R.string.android_player_star_and_keep_cd,
-    )
-
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Surface(
-            onClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                onDrop()
-            },
-            enabled = enabled,
-            color = colors.crimsonSurface,
-            border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
-            shape = SoulbeetShapes.full,
-            modifier = Modifier
-                .weight(1f)
-                .heightIn(min = 48.dp)
-                .alpha(disabledAlpha),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.ThumbDown,
-                    contentDescription = null,
-                    tint = colors.crimsonText,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(modifier = Modifier.width(5.dp))
-                Text(
-                    text = stringResource(R.string.android_curation_drop),
-                    style = type.body.copy(fontSize = 13.sp, lineHeight = 17.sp),
-                    color = colors.crimsonText,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-
-        Surface(
-            onClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onStarAndKeep()
-            },
-            enabled = enabled,
-            color = colors.accentSurface,
-            border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.35f)),
-            shape = CircleShape,
-            modifier = Modifier
-                .size(48.dp)
-                .alpha(disabledAlpha),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = if (isStarred) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                    contentDescription = resolvedStarCd,
-                    tint = colors.accentText,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-        }
-
-        Button(
-            onClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                onKeep()
-            },
-            enabled = enabled,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 12.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = colors.leafSolid,
-                contentColor = colors.leafInk,
-                disabledContainerColor = colors.leafSolid.copy(alpha = 0.5f),
-                disabledContentColor = colors.leafInk.copy(alpha = 0.5f),
-            ),
-            shape = SoulbeetShapes.full,
-            modifier = Modifier
-                .weight(1f)
-                .heightIn(min = 48.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Check,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-            )
-            Spacer(modifier = Modifier.width(5.dp))
-            Text(
-                text = stringResource(R.string.android_curation_keep),
-                style = type.body.copy(fontSize = 13.sp, lineHeight = 17.sp),
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }

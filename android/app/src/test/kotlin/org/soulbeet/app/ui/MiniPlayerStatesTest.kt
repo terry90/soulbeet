@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -26,7 +27,9 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -51,6 +54,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.LocalSongDecisions
+import org.soulbeet.app.SongDecisions
 import org.soulbeet.app.buildPlaybackSnapshotFromState
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.SoulbeetTheme
@@ -95,6 +100,7 @@ class MiniPlayerStatesTest {
         RuntimeEnvironment.setFontScale(fontScale)
         cachePlayerTestArtwork()
         var tinted = false
+        val decisions = SongDecisions { _, decision -> taps += decision.name }
         compose.setContent {
             view = LocalView.current
             input = LocalInputModeManager.current
@@ -105,12 +111,12 @@ class MiniPlayerStatesTest {
                     Box(Modifier.width(width.value)) {
                         val showPlayer = pb.currentTrackId != null || app.isRemoteControlling
                         StudioBottomPanel(AppTab.LIBRARY, { taps += it.name }, "test.art", pb.coverArtId, showPlayer) { tint ->
-                            MiniPlayer(
+                            CompositionLocalProvider(LocalSongDecisions provides decisions) { MiniPlayer(
                                 app, position, "test.art", onExpand = { taps += "expand" }, onOpenConnect = { taps += "devices" },
                                 onTogglePlayPause = { taps += "toggle" }, onRecover = { taps += it.name }, onSeekTo = { position.value = it },
-                                onSkipNext = {}, onSkipPrevious = {}, onContextAction = { taps += "favorite" },
+                                onSkipNext = {}, onSkipPrevious = {},
                                 onArtworkTint = { tint(it); tinted = true },
-                            )
+                            ) }
                         }
                     }
                 }
@@ -161,10 +167,11 @@ class MiniPlayerStatesTest {
         track("buffering", song.copy(isPlaying = false, isBuffering = true, bufferedPositionMs = 45_000L))
         track("seek-pending", song.copy(isPlaying = false, isSeekPending = true, bufferedPositionMs = 0L))
         track("unknown-duration", song.copy(durationMs = 0L, bufferedPositionMs = 0L))
-        track("favorite", song.copy(isStarred = true), "Remove from favorites")
+        track("favorite", song.copy(isStarred = true), "Favorited")
         track("rated", song.copy(userRating = 5))
-        track("discovery", song.copy(isPendingDiscovery = true), "Keep discovery track")
-        press("keep", "Keep discovery track")
+        track("discovery", song.copy(isPendingDiscovery = true), "Keep")
+        press("keep", "Keep")
+        press("drop", "Drop")
         val cached = song.copy(isOfflineCached = true, bufferedPositionMs = song.durationMs)
         track("cached", cached)
         render("local-offline", local.copy(config = local.config.copy(offlineOnly = true), playback = cached), "Pause")
@@ -263,7 +270,7 @@ class MiniPlayerStatesTest {
         compose.onNodeWithContentDescription("Controlling Studio PC").performTouchInput { click(center) }
         compose.onNodeWithContentDescription("Play").performTouchInput { click(center) }
         compose.onNodeWithText("Library").performTouchInput { click(center) }
-        compose.runOnIdle { assertEquals(listOf("favorite", "toggle", "devices", "toggle", "LIBRARY"), taps) }
+        compose.runOnIdle { assertEquals(listOf("FAVORITE", "toggle", "devices", "toggle", "LIBRARY"), taps) }
     }
 
     private fun press(name: String, description: String) {
@@ -310,7 +317,8 @@ class MiniPlayerStatesTest {
             val point = compose.onNodeWithContentDescription(description).fetchSemanticsNode().boundsInRoot.center
             root.performMouseInput { enter(point) }
             capture("hover-$name")
-            root.performMouseInput { exit(Offset(-1f, -1f)) }
+            // The name of the button may stand in a window of its own now.
+            compose.onAllNodes(isRoot()).onFirst().performMouseInput { exit(Offset(-1f, -1f)) }
             press(name, description)
         }
         compose.runOnIdle { input.requestInputMode(InputMode.Keyboard) }

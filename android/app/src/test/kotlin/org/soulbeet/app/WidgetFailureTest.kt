@@ -32,7 +32,34 @@ import org.soulbeet.media.PlaybackNotice
 import java.io.File
 import kotlin.math.roundToInt
 
-/** The real widget, drawn from its remote views. SOULBEET_SCREENSHOT_DIR saves each. */
+/** The real widget, drawn from its remote views, 110 dp high. SOULBEET_SCREENSHOT_DIR saves it. */
+@OptIn(ExperimentalGlanceRemoteViewsApi::class)
+internal fun drawWidget(name: String, snapshot: WidgetPlaybackSnapshot, widthDp: Int): View = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val density = context.resources.displayMetrics.density
+    val views = GlanceRemoteViews().compose(context, DpSize(widthDp.dp, 110.dp)) {
+        SoulbeetWidgetContent(context, snapshot, widthDp)
+    }.remoteViews
+    val host = FrameLayout(context)
+    host.addView(views.apply(context, host))
+    val width = (widthDp * density).roundToInt()
+    val height = (110 * density).roundToInt()
+    host.measure(
+        View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+        View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+    )
+    host.layout(0, 0, width, height)
+    System.getenv("SOULBEET_SCREENSHOT_DIR")?.let { dir ->
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        host.draw(Canvas(bitmap))
+        File(dir).mkdirs()
+        File(dir, "widget-$name-$widthDp.png").outputStream().use {
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+    }
+    host
+}
+
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi", application = android.app.Application::class)
@@ -44,32 +71,8 @@ class WidgetFailureTest {
     )
     private val load = PlaybackNotice.Failed(PlaybackFailure.LOAD)
 
-    @OptIn(ExperimentalGlanceRemoteViewsApi::class)
-    private fun draw(name: String, notice: PlaybackNotice?, widthDp: Int): View = runBlocking {
-        val snapshot = song.copy(notice = notice, isPlaying = notice == null)
-        val views = GlanceRemoteViews().compose(context, DpSize(widthDp.dp, 110.dp)) {
-            SoulbeetWidgetContent(context, snapshot, widthDp)
-        }.remoteViews
-        val host = FrameLayout(context)
-        val view = views.apply(context, host)
-        host.addView(view)
-        val width = (widthDp * density).roundToInt()
-        val height = (110 * density).roundToInt()
-        host.measure(
-            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
-        )
-        host.layout(0, 0, width, height)
-        System.getenv("SOULBEET_SCREENSHOT_DIR")?.let { dir ->
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            host.draw(Canvas(bitmap))
-            File(dir).mkdirs()
-            File(dir, "widget-$name-$widthDp.png").outputStream().use {
-                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
-            }
-        }
-        host
-    }
+    private fun draw(name: String, notice: PlaybackNotice?, widthDp: Int): View =
+        drawWidget(name, song.copy(notice = notice, isPlaying = notice == null), widthDp)
 
     private fun View.all(): List<View> =
         listOf(this) + if (this is ViewGroup) (0 until childCount).flatMap { getChildAt(it).all() } else emptyList()

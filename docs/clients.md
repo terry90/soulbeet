@@ -301,7 +301,7 @@ Swipe left across the song to skip ahead or right to go back. The whole row ligh
 
 Tap the line below the title to jump within a song. Drag to see the elapsed time and song length, then lift your finger to seek. The progress bar in Now Playing works the same way.
 
-Now Playing keeps Previous, Play or Pause, and Next on screen. On square phones the cover sits beside the song title. In landscape the controls sit to the right of the cover. On short screens or with larger text, swipe up on the song details to reach anything below them, including the volume when controlling another player.
+Now Playing keeps Previous, Play or Pause, and Next on screen. The three buttons above the stars are the [same everywhere](discovery.md#triage-mode-keep--drop-with-5-second-undo). On square phones the cover sits beside the song title. In landscape the controls sit to the right of the cover. On short screens or with larger text, swipe up on the song details to reach anything below them, including the volume when controlling another player.
 
 Downloaded songs seek on the phone. For streamed songs, Android reuses buffered audio and can request missing ranges from a completed Navidrome conversion. The player shares 12 MiB of memory across recent streams, up to 6 MiB each, so seeking can also reuse the start of upcoming songs. This temporary buffer does not save songs for offline listening.
 
@@ -326,7 +326,7 @@ On first play, Navidrome can send audio before it knows the byte length. Android
 - **Rich `TrackRow` actions:** Every track menu offers `Play Next`, `Add to Queue`, `Start Radio`, `Sound Profile & Similar`, `Go to Album`, and `Go to Artist`.
 - **Album-grouped Artist Detail & Shuffle:** Artist views group releases into clickable albums alongside top tracks and one-tap **Shuffle**.
 - **Service-hosted Sleep Timer:** Set a countdown or **End of Track** from Now Playing; `SleepTimerController` runs inside the media service with a gentle volume fade-out before pausing so it stays accurate even when the screen is off.
-- **Lockscreen & Quick Settings media controls:** Context-aware 2-slot notification actions adapt automatically: pending Discovery tracks show **Keep** and **Drop**, while permanent library tracks show **Star / Unstar** plus your configured secondary action (**1★ & Skip** or **Track Radio**).
+- **Lockscreen & Quick Settings media controls:** Context-aware 2-slot notification actions adapt automatically: the first button is **Keep** for a pending Discovery track and the heart for a library track. The second follows **Android Auto shortcut** in Settings, also in the car. With **1★ & Skip** it is **Drop** for a Discovery track and **1★ & Skip** for a library track. With **Track Radio** it is **Skip** for a Discovery track and **Track Radio** for a library track. A Drop from there has no Undo.
 - **4x2 Glance Home Screen Widget:** Control playback, view current track artwork and metadata, and jump straight into Now Playing from your launcher.
 
 ### Playback quality, offline sync and credential storage

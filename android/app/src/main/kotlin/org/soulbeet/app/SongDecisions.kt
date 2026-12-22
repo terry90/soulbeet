@@ -1,0 +1,145 @@
+package org.soulbeet.app
+
+import android.os.SystemClock
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import org.soulbeet.core.FfiDiscoveryTrack
+import org.soulbeet.core.FfiTrack
+import org.soulbeet.media.SongDecisionLock
+
+/** What a press on the buttons of a song asks for. */
+enum class SongDecision {
+    /** A Discovery song leaves, with Undo. */
+    DROP,
+
+    /** A Discovery song stays and becomes a favorite. */
+    FAVORITE_AND_KEEP,
+
+    /** A Discovery song stays. */
+    KEEP,
+
+    /** A song of the library is to go. This only asks. */
+    REMOVE,
+
+    /** The heart of a song that is in the library, on or off. */
+    FAVORITE,
+
+    /** Starts the radio of the song. */
+    RADIO,
+}
+
+/** A song as a place shows it. */
+data class DecisionSong(
+    val trackId: String,
+    val title: String,
+    val artist: String = "",
+    val discoveryTrackId: String? = null,
+    /** It waits for its decision. */
+    val isDiscovery: Boolean = false,
+    val isStarred: Boolean = false,
+) {
+    val ids: Set<String> get() = setOfNotNull(trackId, discoveryTrackId).filterTo(HashSet()) { it.isNotBlank() }
+
+    fun isSameAs(other: DecisionSong): Boolean = ids.any { it in other.ids }
+
+    companion object {
+        fun of(track: FfiTrack, discoveryTrackId: String? = null) = DecisionSong(
+            trackId = track.id,
+            title = track.title,
+            artist = track.artistName,
+            discoveryTrackId = discoveryTrackId,
+            isDiscovery = track.isDiscovery,
+            isStarred = track.starred,
+        )
+
+        /** A song that waits in Discovery. */
+        fun of(pick: FfiDiscoveryTrack) = DecisionSong(
+            trackId = pick.songId.orEmpty(),
+            title = pick.title,
+            artist = pick.artist,
+            discoveryTrackId = pick.id,
+            isDiscovery = true,
+        )
+    }
+}
+
+/** The song of the player, here or on the device under control. */
+val AppUiState.playingSong: DecisionSong?
+    get() {
+        val shown = effectivePlayback
+        val id = shown.currentTrackId ?: return null
+        return DecisionSong(
+            trackId = id,
+            title = shown.title,
+            artist = shown.artist,
+            discoveryTrackId = effectiveDiscoveryInfo?.takeIf { it.songId == id }?.id,
+            isDiscovery = shown.isPendingDiscovery,
+            isStarred = shown.isStarred,
+        )
+    }
+
+/** A kept song that the server has not confirmed yet, and the screen before. */
+internal class SentKeep(val song: DecisionSong, val before: AppUiState)
+
+/** The decisions that are being saved, and the approved time lock that all places share. */
+class SongDecisions(
+    private val now: () -> Long = SystemClock::elapsedRealtime,
+    /** The one place where a decision becomes a change. */
+    private val act: (DecisionSong, SongDecision) -> Unit,
+) {
+    private val lock = SongDecisionLock(now)
+    private var running by mutableStateOf<Map<String, SongDecision>>(emptyMap())
+    private var last: Pair<Set<String>, Long>? = null
+
+    fun decide(song: DecisionSong, decision: SongDecision) = act(song, decision)
+
+    /**
+     * Claims the song and closes the lock. False while an earlier decision about it is being saved or
+     * while the lock is closed: then nothing may be sent. A Drop is over at once.
+     */
+    fun begin(song: DecisionSong, decision: SongDecision): Boolean {
+        val ids = song.ids
+        if (ids.isEmpty() || isLocked || ids.any { it in running }) return false
+        last = ids to now()
+        lock.close()
+        if (decision != SongDecision.DROP) running = running + ids.associateWith { decision }
+        return true
+    }
+
+    fun end(song: DecisionSong) {
+        running = running - song.ids
+    }
+
+    fun endAll() {
+        running = emptyMap()
+    }
+
+    fun running(song: DecisionSong): SongDecision? = song.ids.firstNotNullOfOrNull { running[it] }
+
+    /** A decision about the song was the last one here. */
+    fun decidedLast(song: DecisionSong): Boolean = last?.first.orEmpty().any { it in song.ids }
+
+    /**
+     * A place that showed [before] shows [after]. Only a decision about one of them locks it: the next
+     * song came, or a refused one came back.
+     */
+    fun placeChanged(before: DecisionSong, after: DecisionSong) {
+        val (ids, at) = last ?: return
+        val ago = now() - at
+        val decided = before.ids.any { it in ids } && ago < NEXT_SONG_MS ||
+            after.ids.any { it in ids } && ago < COMES_BACK_MS
+        if (decided) lock.close()
+    }
+
+    /** The only question whether a press counts now, for every place in the app. */
+    val isLocked: Boolean get() = lock.isClosed
+
+    private companion object {
+        const val NEXT_SONG_MS = 10_000L
+        const val COMES_BACK_MS = 60_000L
+    }
+}
+
+val LocalSongDecisions = staticCompositionLocalOf { SongDecisions { _, _ -> } }

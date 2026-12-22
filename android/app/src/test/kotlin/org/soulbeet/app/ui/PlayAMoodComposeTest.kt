@@ -174,7 +174,7 @@ class PlayAMoodComposeTest {
                                 MiniPlayer(
                                     state, MutableStateFlow(45_000L), "test.art", onExpand = {}, onOpenConnect = {},
                                     onTogglePlayPause = {}, onRecover = {}, onSeekTo = {}, onSkipNext = {}, onSkipPrevious = {},
-                                    onContextAction = {}, onArtworkTint = tint,
+                                    onArtworkTint = tint,
                                 )
                             }
                         }
@@ -184,10 +184,10 @@ class PlayAMoodComposeTest {
                         DiscoverScreen(
                             state = state, artAuthority = "test.art", bottomContentPadding = padding,
                             onOpenMix = {}, onPlayMix = {}, onRefreshDiscover = {}, onPreviewTriageCard = {},
-                            onKeepTriageCard = {}, onDropTriageCard = {}, onOpenCultureEditor = {}, onDismissCultureEditor = {},
+                            onOpenCultureEditor = {}, onDismissCultureEditor = {},
                             onSaveCultureProfile = { _, _, _ -> }, onRetryCultureProfile = {}, onOpenAllMoments = {},
                             onDismissAllMoments = {}, onOpenTimeCapsules = {}, onDismissTimeCapsules = {},
-                            onLoadInlineMixPreview = {}, onPlayMixTrackAt = { _, _, _ -> }, onStarTrack = {},
+                            onLoadInlineMixPreview = {}, onPlayMixTrackAt = { _, _, _ -> },
                             onAddToPlaylist = {}, onShareTrack = {}, onDismissNotice = {}, liveWeatherLocationEnabled = false,
                             onToggleLiveWeatherLocation = {}, onShowMessage = {}, vibeState = mood,
                             onApplyMoodPreset = { actions += "select ${it.id}" },

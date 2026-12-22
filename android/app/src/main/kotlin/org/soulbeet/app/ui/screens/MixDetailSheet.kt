@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.MixDetailUi
 import org.soulbeet.app.PlaylistAddition
+import org.soulbeet.app.DecisionSong
 import org.soulbeet.app.R
 import org.soulbeet.app.ui.components.roomForSongs
 import org.soulbeet.app.UiNotice
@@ -105,7 +106,6 @@ internal fun MixDetailSheet(
     onKeepOffline: (FfiPinTarget, String) -> Unit = { _, _ -> },
     onRefreshMix: () -> Unit = {},
     onSaveAsPlaylist: (name: String, comment: String?) -> Unit = { _, _ -> },
-    onStarTrack: (FfiTrack) -> Unit,
     onAddToPlaylist: (FfiTrack) -> Unit,
     onShareTrack: (FfiTrack) -> Unit,
     onPlayNextTrack: ((FfiTrack) -> Unit)? = null,
@@ -404,11 +404,9 @@ internal fun MixDetailSheet(
                             isPlaying = state.playback.currentTrackId == track.id,
                             isOfflineCached = isCached,
                             isUnavailableOffline = state.config.offlineOnly && !isCached,
-                            isPendingDiscovery = track.isDiscovery,
-                            isStarred = track.starred,
+                            song = DecisionSong.of(track),
                             userRating = track.userRating.toInt(),
                             onClick = { onPlayIndex(idx) },
-                            onStarClick = { onStarTrack(track) },
                             onAddToPlaylistClick = { onAddToPlaylist(track) },
                             onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
                             onPlayNextClick = onPlayNextTrack?.let { cb -> { cb(track) } },
