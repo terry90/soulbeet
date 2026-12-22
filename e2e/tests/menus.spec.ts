@@ -12,8 +12,15 @@ const songs = Array.from({ length: 24 }, (_, i) => ({
   track: i + 1, duration: 200 + i, suffix: 'flac',
 }));
 
-/** Signs in to a linked library with one album, one playlist and one mix, whose songs come with `ready`. */
-async function openLibrary(context: BrowserContext, page: Page, ready?: Promise<void>): Promise<void> {
+/**
+ * Signs in to a linked library with one album, one playlist and one mix, whose songs come with `ready`.
+ * Playlist and mix describe themselves with `about`.
+ */
+async function openLibrary(context: BrowserContext, page: Page, ready?: Promise<void>, about?: string): Promise<void> {
+  const mix = {
+    slug: 'drive', kind: 'moment', i18n_key: 'drive', owned_pct: 75, offline_priority: true, custom_description: about,
+    exclude_from_core_taste: false, track_count: songs.length, target_tracks: songs.length,
+  };
   await page.route('**/api/auth/me', async (route) => {
     const response = await route.fetch();
     if (!response.ok()) return route.fulfill({ response });
@@ -37,7 +44,7 @@ async function openLibrary(context: BrowserContext, page: Page, ready?: Promise<
     const method = new URL(route.request().url()).pathname.split('/').pop()!.replace('.view', '');
     if (method === 'getAlbum' || method === 'getPlaylist') await ready;
     const album = { id: 'night', name: 'Night Garden', artist: 'Hollow Pines', artistId: 'h', year: 2016, songCount: songs.length };
-    const playlist = { id: 'p', name: 'Slow Evenings', songCount: songs.length, owner: 'listener' };
+    const playlist = { id: 'p', name: 'Slow Evenings', songCount: songs.length, owner: 'listener', comment: about };
     const answers: Record<string, Record<string, unknown>> = {
       getAlbum: { album: { ...album, song: songs } },
       getAlbumList2: { albumList2: { album: [album] } },
@@ -48,13 +55,11 @@ async function openLibrary(context: BrowserContext, page: Page, ready?: Promise<
     };
     return route.fulfill(ok(answers[method] ?? {}));
   });
+  await page.route(/\/api\/discovery\/contextual-mixes(\?|$)/, (route) => route.fulfill({ json: [mix] }));
   await page.route('**/api/discovery/contextual-mixes/playlist**', async (route) => {
     await ready;
     return route.fulfill({ json: {
-      summary: {
-        slug: 'drive', kind: 'moment', i18n_key: 'drive', owned_pct: 75, offline_priority: true,
-        exclude_from_core_taste: false, track_count: songs.length, target_tracks: songs.length,
-      },
+      summary: mix,
       tracks: songs.map(({ id, title, artist }) => ({ song_id: id, title, artist, owned: true })),
     } });
   });
@@ -282,12 +287,25 @@ for (const [width, locale, height, words] of [
 }
 
 for (const width of [390, 1280]) {
-  for (const path of ['/album/night', '/playlist/p', '/mix/drive']) {
-    test(`the buttons of ${path} are there before its songs at ${width} px and stay where they are`, async ({ context, page }) => {
+  for (const place of ['/album/night', '/playlist/p', '/mix/drive', 'Slow Evenings', 'Drive Mix']) {
+    test(`the buttons of ${place} are there before its songs at ${width} px and stay where they are`, async ({ context, page }) => {
       await page.setViewportSize({ width, height: 844 });
       let answer = () => {};
-      await openLibrary(context, page, new Promise<void>((resolve) => { answer = resolve; }));
-      await page.goto(path);
+      const ready = new Promise<void>((resolve) => { answer = resolve; });
+      if (place.startsWith('/')) {
+        await openLibrary(context, page, ready);
+        await page.goto(place);
+      } else {
+        await openLibrary(context, page, ready, 'Quiet songs for the way home, picked from what you play after work. '.repeat(3));
+        const main = page.getByRole('main');
+        if (place === 'Drive Mix') {
+          await page.goto('/discover');
+          await main.getByRole('button', { name: /^Open .*Drive Mix/ }).first().click();
+        } else {
+          await page.goto('/library?tab=playlists');
+          await main.getByText(place, { exact: true }).first().click();
+        }
+      }
       const play = page.getByRole('main').getByRole('button', { name: 'Play', exact: true });
       await expect(play).toBeDisabled();
       const before = await buttonRow(page);

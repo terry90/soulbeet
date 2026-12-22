@@ -283,7 +283,16 @@ pub fn MixDetailPage(slug: String) -> Element {
             }
 
             if route.show_placeholder(loading()) {
-                DetailPageSkeleton { kind: DetailKind::Mix, label: t.mix_detail_loading_tracklist().to_string() }
+                DetailPageSkeleton {
+                    kind: DetailKind::Mix,
+                    label: t.mix_detail_loading_tracklist().to_string(),
+                    about: studio
+                        .contextual_mixes
+                        .read()
+                        .iter()
+                        .find(|mix| mix.slug == slug)
+                        .map(|mix| format_mix_subtitle_localized(mix, t)),
+                }
             } else if let Some(err) = error() {
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-3",
                     p { class: "text-[14px] font-semibold text-beet-text-primary",

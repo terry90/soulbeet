@@ -154,7 +154,13 @@ fn EditionsButton(disabled: bool, on_click: EventHandler<()>) -> Element {
 /// A detail page before its answer: the header with words of the size the real ones have, so that the
 /// buttons keep their place, and 6 rows.
 #[component]
-pub(crate) fn DetailPageSkeleton(kind: DetailKind, label: String) -> Element {
+pub(crate) fn DetailPageSkeleton(
+    kind: DetailKind,
+    label: String,
+    /// What the playlist or mix says about itself, if it is known already.
+    #[props(default)]
+    about: Option<String>,
+) -> Element {
     let t = use_i18n();
     let row_widths = ["w-2/5", "w-1/2", "w-1/3", "w-3/5", "w-2/5", "w-1/2"];
 
@@ -163,6 +169,9 @@ pub(crate) fn DetailPageSkeleton(kind: DetailKind, label: String) -> Element {
     const TITLE: &str = "text-2xl sm:text-[30px] font-bold tracking-[-0.025em] leading-[1.15]";
     const HIDDEN: &str =
         "w-max max-w-full truncate rounded-[6px] bg-beet-surface-high text-transparent select-none";
+    const ABOUT: &str =
+        "w-fit max-w-2xl rounded-[6px] bg-beet-surface-high text-transparent select-none";
+    let about = about.filter(|about| !about.trim().is_empty());
 
     let art = match kind {
         DetailKind::Album => "w-32 h-32 sm:w-40 sm:h-40 rounded-[12px]",
@@ -187,8 +196,12 @@ pub(crate) fn DetailPageSkeleton(kind: DetailKind, label: String) -> Element {
                             }
                             div { class: "space-y-1",
                                 p { class: "text-2xl sm:text-[32px] font-bold tracking-[-0.025em] leading-[1.12] {HIDDEN}", "{songs}" }
-                                // Most mixes say two lines about themselves on a phone.
-                                p { class: "text-[14px] h-[2lh] sm:h-auto {HIDDEN}", "{label}" }
+                                if let Some(about) = about {
+                                    p { class: "text-[14px] {ABOUT}", "{about}" }
+                                } else {
+                                    // Most mixes say two lines about themselves on a phone.
+                                    p { class: "text-[14px] h-[2lh] sm:h-auto {HIDDEN}", "{label}" }
+                                }
                             }
                             p { class: "tabular-nums-mono text-[11px] {HIDDEN}", "{songs}" }
                         }
@@ -202,6 +215,9 @@ pub(crate) fn DetailPageSkeleton(kind: DetailKind, label: String) -> Element {
                                 span { class: "{BADGE}", "{t.library_album_upper()}" }
                             }
                             p { class: "{TITLE} {HIDDEN}", "{label}" }
+                            if let Some(about) = about {
+                                p { class: "text-[13px] {ABOUT}", "{about}" }
+                            }
                             if kind == DetailKind::Playlist {
                                 p { class: "tabular-nums-mono text-[11px] {HIDDEN}", "{songs}" }
                             } else {
@@ -487,7 +503,11 @@ pub fn PlaylistDetailPage(id: String) -> Element {
             }
 
             if route.show_placeholder(loading() && summary.read().is_none()) {
-                DetailPageSkeleton { kind: DetailKind::Playlist, label: t.library_loading_playlist_aria().to_string() }
+                DetailPageSkeleton {
+                    kind: DetailKind::Playlist,
+                    label: t.library_loading_playlist_aria().to_string(),
+                    about: studio.playlists.read().iter().find(|pl| pl.id == id).map(|pl| pl.comment.clone()),
+                }
             } else if let Some(err) = error() {
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-2",
                     p { class: "text-[14px] font-semibold text-beet-text-primary",
