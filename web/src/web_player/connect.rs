@@ -1457,7 +1457,7 @@ pub(super) fn dispatch_remote_player_command(
         | PlayerCommand::PromoteToManual(_)
         | PlayerCommand::ClearUpNext
         | PlayerCommand::RestoreToQueue(_)
-        | PlayerCommand::ReleaseEndless
+        | PlayerCommand::ReleaseEndless(_)
         | PlayerCommand::SetEndlessLoading(_) => {}
     }
 }

@@ -148,11 +148,12 @@
   "player.clear_up_next": "Vider la suite",
   "player.removed_song": "{title} retiré",
   "player.cleared_songs": {
-    "one": "{count} titre retiré",
-    "other": "{count} titres retirés"
+    "one": "{count} titre retiré de la suite",
+    "other": "{count} titres retirés de la suite"
   },
   "player.move_song": "Déplacer {title}",
   "player.song_place": "{title}, {position} sur {count}",
+  "player.queue_place": "{position} sur {count}",
   "player.endless_label": "Lecture continue",
   "player.refresh_songs": "Changer les titres",
   "player.endless_toggle_aria": "Lecture continue",

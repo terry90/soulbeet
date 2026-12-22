@@ -1229,10 +1229,13 @@ pub(super) fn dispatch_local_player_command(
         }
         // The song ended while the queue was cleared: the restored songs go on from there.
         PlayerCommand::RestoreToQueue(_) if resume_on_endless_append.peek().is_some() => {
-            resume_on_endless_append.set(None);
-            let _ = player_state
+            // A song from Earlier has nothing behind it: Endless is still awaited then.
+            let went_on = player_state
                 .write()
                 .advance_after_endless_append(&mut pos, &mut dur);
+            if went_on {
+                resume_on_endless_append.set(None);
+            }
         }
         PlayerCommand::ReplaceUpcoming { .. } => {
             if resume_on_endless_append.peek().is_some() {
@@ -1446,7 +1449,7 @@ pub(super) fn dispatch_local_player_command(
             | PlayerCommand::RefreshEndless
             | PlayerCommand::PromoteToManual(_)
             | PlayerCommand::ClearUpNext
-            | PlayerCommand::ReleaseEndless
+            | PlayerCommand::ReleaseEndless(_)
             | PlayerCommand::SetEndlessLoading(_) => {
                 sync_engine_up_next(engine, &next_state, nav_snap.as_ref(), &studio);
             }
@@ -1749,7 +1752,7 @@ pub(super) fn use_endless_effects(
             (
                 st.endless,
                 st.endless_feel,
-                st.endless_held,
+                st.endless_held(),
                 st.repeat,
                 st.remote_device_id.is_some(),
                 st.offline_only,

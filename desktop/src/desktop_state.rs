@@ -4238,7 +4238,7 @@ impl DesktopStudio {
             | PlayerCommand::PromoteToManual(_)
             | PlayerCommand::ClearUpNext
             | PlayerCommand::RestoreToQueue(_)
-            | PlayerCommand::ReleaseEndless
+            | PlayerCommand::ReleaseEndless(_)
             | PlayerCommand::SetEndlessLoading(_) => {}
         }
     }
@@ -4623,7 +4623,7 @@ impl DesktopStudio {
                 }
                 self.maybe_trigger_endless_refill(player);
             }
-            PlayerCommand::ReleaseEndless => {
+            PlayerCommand::ReleaseEndless(_) => {
                 publish_connect_now = false;
                 self.maybe_trigger_endless_refill(player);
             }
@@ -4693,7 +4693,7 @@ impl DesktopStudio {
             let st_sig = player.state_signal();
             let st = st_sig.peek();
             if !st.endless
-                || st.endless_held
+                || st.endless_held()
                 || st.repeat != RepeatMode::Off
                 || st.remote_device_id.is_some()
                 || (!waiting_eof && matches!(st.status, PlaybackStatus::Idle | PlaybackStatus::Error(_)))

@@ -153,6 +153,7 @@
   },
   "player.move_song": "{title} verschieben",
   "player.song_place": "{title}, {position} von {count}",
+  "player.queue_place": "{position} von {count}",
   "player.endless_label": "Endlos-Modus",
   "player.refresh_songs": "Neue Titel suchen",
   "player.endless_toggle_aria": "Automatisch weiterspielen",

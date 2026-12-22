@@ -22,7 +22,13 @@ pub struct QueueCut {
     epoch: u64,
     shuffle_nonce: u64,
     endless_epoch: u64,
+    /// Set by Clear up next, which keeps Endless waiting until this cut is over.
+    pub(super) hold: Option<EndlessHold>,
 }
+
+/// One Clear up next that can still be undone. Several can be open at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndlessHold(u64);
 
 #[derive(Debug, Clone, PartialEq)]
 struct CutSong {
@@ -44,8 +50,8 @@ impl QueueCut {
         self.songs.is_empty()
     }
 
-    pub fn first(&self) -> Option<&PlayerTrack> {
-        self.songs.first().map(|song| &song.track)
+    pub fn hold(&self) -> Option<EndlessHold> {
+        self.hold
     }
 }
 
@@ -235,12 +241,29 @@ impl PlayerState {
         self.remote_device_id.is_none() && self.queue_epoch == cut.epoch
     }
 
+    /// Whether a cleared queue can still come back. Endless adds nothing before that is over.
+    pub fn endless_held(&self) -> bool {
+        !self.endless_holds.is_empty()
+    }
+
+    /// The hold of the Clear up next that ran last.
+    pub(super) fn newest_hold(&self) -> Option<EndlessHold> {
+        self.endless_holds.last().copied()
+    }
+
+    pub(crate) fn release_endless(&mut self, hold: EndlessHold) {
+        self.endless_holds.retain(|open| *open != hold);
+    }
+
     pub(super) fn clear_up_next(&mut self) {
+        let mut gone = self.upcoming_indices();
+        if gone.is_empty() {
+            return;
+        }
         self.bump_queue_generation();
         self.endless_loading = false;
-        self.endless_held = true;
+        self.endless_holds.push(EndlessHold(self.queue_generation));
         let shuffled = self.is_shuffle_order_active();
-        let mut gone = self.upcoming_indices();
         gone.sort_unstable();
         for i in gone.into_iter().rev() {
             self.queue.remove(i);
@@ -268,7 +291,9 @@ impl PlayerState {
         position_secs: &mut f64,
         duration_secs: &mut f64,
     ) {
-        self.endless_held = false;
+        if let Some(hold) = cut.hold {
+            self.release_endless(hold);
+        }
         if !self.can_restore(cut) {
             return;
         }
@@ -437,7 +462,14 @@ mod tests {
         }
 
         fn clear(&mut self) -> QueueCut {
-            self.take(self.state.upcoming_indices(), PlayerCommand::ClearUpNext)
+            let cut = self.take(self.state.upcoming_indices(), PlayerCommand::ClearUpNext);
+            QueueCut { hold: self.state.newest_hold(), ..cut }
+        }
+
+        fn commit(&mut self, cut: QueueCut) {
+            if let Some(hold) = cut.hold() {
+                self.run(PlayerCommand::ReleaseEndless(hold));
+            }
         }
 
         fn restore(&mut self, cut: QueueCut) {
@@ -542,10 +574,10 @@ mod tests {
         let cut = player.clear();
         assert_eq!((cut.len(), player.queue().as_str()), (3, "a b*"));
         assert_eq!((player.position, &player.state.status), (42.0, &PlaybackStatus::Playing));
-        assert!(player.state.endless_held);
+        assert!(player.state.endless_held());
         player.restore(cut);
         assert_eq!(player.queue(), "a b* c c ~e");
-        assert!(!player.state.endless_held);
+        assert!(!player.state.endless_held());
 
         let mut player = Player::shuffled("a b c* d ~e", &[3, 2, 0, 1, 4]);
         let cut = player.clear();
@@ -553,6 +585,42 @@ mod tests {
         player.restore(cut);
         assert_eq!(player.queue(), "a b c* d ~e");
         assert_eq!(player.state.shuffle_order, [3, 2, 0, 1, 4]);
+    }
+
+    #[test]
+    fn only_the_cleared_queue_itself_lets_endless_go_on() {
+        // Remove, clear, the first five seconds are over.
+        let mut player = Player::new("a b* c d ~e");
+        let removed = player.remove(2);
+        let cleared = player.clear();
+        player.commit(removed);
+        assert!(player.state.endless_held());
+        player.commit(cleared);
+        assert!(!player.state.endless_held());
+
+        // Another song comes back while the cleared ones still can.
+        let mut player = Player::new("a b* c d ~e");
+        let cleared = player.clear();
+        let removed = player.remove(0);
+        player.restore(removed);
+        assert!(player.state.endless_held());
+        player.restore(cleared);
+        assert!(!player.state.endless_held());
+
+        // Cleared twice, and only one of them is over.
+        let mut player = Player::new("a* b");
+        let first = player.clear();
+        player.run(PlayerCommand::EnqueueNext(song("n")));
+        let second = player.clear();
+        player.restore(second);
+        assert!(player.state.endless_held());
+        player.commit(first);
+        assert!(!player.state.endless_held());
+
+        // Nothing to clear holds nothing.
+        let mut player = Player::new("a*");
+        player.run(PlayerCommand::ClearUpNext);
+        assert!(!player.state.endless_held());
     }
 
     #[test]

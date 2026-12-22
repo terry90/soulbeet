@@ -153,6 +153,7 @@
   },
   "player.move_song": "Mover {title}",
   "player.song_place": "{title}, {position} de {count}",
+  "player.queue_place": "{position} de {count}",
   "player.endless_label": "Modo continuo",
   "player.refresh_songs": "Buscar otras canciones",
   "player.endless_toggle_aria": "Seguir al terminar la cola",

@@ -163,6 +163,7 @@
   },
   "player.move_song": "Переместить {title}",
   "player.song_place": "{title}, {position} из {count}",
+  "player.queue_place": "{position} из {count}",
   "player.endless_label": "Автоподбор",
   "player.refresh_songs": "Подобрать другие",
   "player.endless_toggle_aria": "Автоподбор в конце очереди",

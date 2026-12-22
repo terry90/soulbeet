@@ -29,8 +29,8 @@ pub fn use_queue_undo_host(player: PlayerContext, host: UndoHost) -> QueueUndo {
         identity();
         host.withdraw_group(GROUP);
         let mut state = player.state_signal();
-        if state.peek().endless_held {
-            state.write().endless_held = false;
+        if state.peek().endless_held() {
+            state.write().endless_holds.clear();
         }
     });
 
@@ -65,12 +65,25 @@ impl QueueUndo {
 
     fn offer(mut self, message: String, cut: QueueCut) {
         let (player, mut returned) = (self.player, self.returned);
+        let hold = cut.hold();
         self.next_key += 1;
         self.host.offer(
             UndoOffer::new(format!("{GROUP}:{}", self.next_key), message)
                 .group(GROUP)
                 .on_undo(move || returned.set(player.restore_to_queue(cut)))
-                .on_commit(move || async move { player.release_endless() }),
+                .on_commit(move || async move {
+                    if let Some(hold) = hold {
+                        player.release_endless(hold);
+                    }
+                })
+                // The browser may bring a page back that was left, and then nothing holds Endless.
+                .on_leave(move || {
+                    let mut state = player.state_signal();
+                    if let (Some(hold), Ok(mut state)) = (hold, state.try_write()) {
+                        state.release_endless(hold);
+                    }
+                    async {}
+                }),
         );
     }
 

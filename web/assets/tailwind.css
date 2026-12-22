@@ -712,6 +712,9 @@
   .-ml-2 {
     margin-left: calc(var(--spacing) * -2);
   }
+  .-ml-5 {
+    margin-left: calc(var(--spacing) * -5);
+  }
   .-ml-\[8px\] {
     margin-left: calc(8px * -1);
   }
@@ -3256,6 +3259,9 @@
   .pr-\[6px\] {
     padding-right: 6px;
   }
+  .pr-\[15px\] {
+    padding-right: 15px;
+  }
   .pr-\[48px\] {
     padding-right: 48px;
   }
@@ -3387,6 +3393,9 @@
   }
   .pl-\[5px\] {
     padding-left: 5px;
+  }
+  .pl-\[9px\] {
+    padding-left: 9px;
   }
   .pl-\[14px\] {
     padding-left: 14px;

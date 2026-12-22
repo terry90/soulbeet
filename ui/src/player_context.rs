@@ -3,7 +3,7 @@ use shared::endless::{EndlessFeel, QueueItemOrigin};
 use shared::replaygain::{sanitize_preamp_db, ReplayGainInfo, ReplayGainMode};
 
 mod queue_cut;
-pub use queue_cut::QueueCut;
+pub use queue_cut::{EndlessHold, QueueCut};
 
 const MAX_RECENT_ENDLESS_IDS: usize = 10;
 const MAX_SESSION_HISTORY_IDS: usize = 100;
@@ -203,7 +203,7 @@ pub enum PlayerCommand {
     /// Puts songs back where they were taken from.
     RestoreToQueue(Box<QueueCut>),
     /// Lets Endless look for songs again once a cleared queue can no longer come back.
-    ReleaseEndless,
+    ReleaseEndless(EndlessHold),
     SetOfflineOnly(bool),
     SetReplayGainMode(ReplayGainMode),
     SetReplayGainPreampDb(f32),
@@ -241,8 +241,8 @@ pub struct PlayerState {
     pub endless_feel: EndlessFeel,
     pub endless_loading: bool,
     pub queue_generation: u64,
-    /// Endless adds nothing while a cleared queue can still come back.
-    pub endless_held: bool,
+    /// The Clear up next actions that can still be undone.
+    pub endless_holds: Vec<EndlessHold>,
     /// Changes when another queue replaces this one, not when songs enter or leave it.
     queue_epoch: u64,
     /// Changes when the generated songs are thrown away.
@@ -293,7 +293,7 @@ impl Default for PlayerState {
             endless_feel: EndlessFeel::Balanced,
             endless_loading: false,
             queue_generation: 0,
-            endless_held: false,
+            endless_holds: Vec::new(),
             queue_epoch: 0,
             endless_epoch: 0,
             seek_revision: 0,
@@ -490,14 +490,14 @@ impl PlayerState {
         self.bump_queue_generation();
         self.queue_epoch = self.queue_epoch.wrapping_add(1);
         self.endless_loading = false;
-        self.endless_held = false;
+        self.endless_holds.clear();
     }
 
     fn discard_generated(&mut self) {
         self.bump_queue_generation();
         self.endless_epoch = self.endless_epoch.wrapping_add(1);
         self.endless_loading = false;
-        self.endless_held = false;
+        self.endless_holds.clear();
         self.strip_unplayed_endless_after_current();
     }
 
@@ -1365,8 +1365,8 @@ impl PlayerState {
             PlayerCommand::RestoreToQueue(cut) => {
                 self.restore_cut(cut, position_secs, duration_secs);
             }
-            PlayerCommand::ReleaseEndless => {
-                self.endless_held = false;
+            PlayerCommand::ReleaseEndless(hold) => {
+                self.release_endless(*hold);
             }
             PlayerCommand::SetOfflineOnly(enabled) => {
                 self.offline_only = *enabled;
@@ -2469,7 +2469,9 @@ impl PlayerContext {
     /// Keeps the current song and drops everything after it.
     pub fn clear_up_next(&self) -> Option<QueueCut> {
         let upcoming = self.state.peek().upcoming_indices();
-        self.take_out(upcoming, PlayerCommand::ClearUpNext)
+        let mut cut = self.take_out(upcoming, PlayerCommand::ClearUpNext)?;
+        cut.hold = self.state.peek().newest_hold();
+        Some(cut)
     }
 
     /// Returns where the first of the songs stands again.
@@ -2485,13 +2487,13 @@ impl PlayerContext {
         (after.len() > before.len()).then_some(same)
     }
 
-    pub fn release_endless(&self) {
+    pub fn release_endless(&self, hold: EndlessHold) {
         let waits = {
             let state = self.state.peek();
-            state.endless_held && state.remote_device_id.is_none()
+            state.endless_held() && state.remote_device_id.is_none()
         };
         if waits {
-            self.dispatch(PlayerCommand::ReleaseEndless);
+            self.dispatch(PlayerCommand::ReleaseEndless(hold));
         }
     }
 
