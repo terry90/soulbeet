@@ -85,11 +85,11 @@ fn use_pick_server(studio: DesktopStudio) -> PickServer {
         *changes.write() += 1;
     });
     PickServer {
-        services: use_callback(move |()| -> Pending<Vec<String>> {
-            Box::pin(async move {
-                let on = ask(studio, |sources| async move { sources.services().await });
-                on.await.unwrap_or_default()
-            })
+        services: use_callback(move |()| -> Pending<Option<Vec<String>>> {
+            Box::pin(ask(
+                studio,
+                |sources| async move { sources.services().await },
+            ))
         }),
         takes_lossy: use_callback(move |()| -> Pending<bool> {
             Box::pin(async move {

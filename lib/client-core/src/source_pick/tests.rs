@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
-use shared::download::DownloadProgress;
+use shared::download::{DirectSearchScope, DownloadProgress};
 use shared::transfers::transfer_cards;
 use tokio::sync::{mpsc, RwLock};
 
@@ -22,6 +22,9 @@ struct Server {
     /// What became of each file whose answer got lost. An older server cannot say.
     knows: Arc<Mutex<Option<Value>>>,
     questions: Arc<Mutex<usize>>,
+    all_off: Arc<Mutex<bool>>,
+    /// Its services run out of time and find nothing.
+    slow: Arc<Mutex<bool>>,
 }
 
 struct Told(mpsc::UnboundedSender<Option<FfiPickQueued>>);
@@ -65,7 +68,12 @@ impl Server {
         Router::new()
             .route(
                 "/api/backends/enabled",
-                get(|| async { Json(json!([{ "id": "slskd" }, { "id": "archive" }])) }),
+                get(|State(server): State<Self>| async move {
+                    match *server.all_off.lock().unwrap() {
+                        true => Json(json!([])),
+                        false => Json(json!([{ "id": "slskd" }, { "id": "archive" }])),
+                    }
+                }),
             )
             .route("/api/settings", get(|| async { Json(json!({})) }))
             .route("/api/folder", get(|| async { Json(json!({ "id": "f" })) }))
@@ -82,10 +90,14 @@ impl Server {
         Json(json!(service))
     }
 
-    async fn poll(Json(body): Json<Value>) -> Json<Value> {
+    async fn poll(State(server): State<Self>, Json(body): Json<Value>) -> Json<Value> {
         let service = body["input"]["search_id"].as_str().unwrap();
+        let (groups, state) = match *server.slow.lock().unwrap() {
+            true => (json!([]), "TimedOut"),
+            false => (json!([group(service)]), "Completed"),
+        };
         Json(json!({
-            "search_id": service, "groups": [group(service)], "has_more": false, "state": "Completed",
+            "search_id": service, "groups": groups, "has_more": false, "state": state,
         }))
     }
 
@@ -500,6 +512,26 @@ fn an_album_without_a_catalog_id_is_searched_by_its_name() {
 }
 
 #[test]
+fn direct_search_asks_for_the_words_among_the_services_that_know_words() {
+    let words = |scope| FfiPickTarget::Words {
+        text: " Driftwood Codes ".into(),
+        scope,
+        services: vec!["slskd".into()],
+    };
+    for (scope, expected) in [
+        (FfiDirectScope::Folders, DirectSearchScope::Folders),
+        (FfiDirectScope::Files, DirectSearchScope::Files),
+    ] {
+        let direct = DownloadQuery::from(words(scope)).direct.unwrap();
+        assert_eq!(direct.query, "Driftwood Codes");
+        assert_eq!(direct.scope, expected);
+    }
+    let on = ["slskd", "ytdlp", "archive"].map(String::from);
+    let names = direct_services(&on).into_iter().map(|service| service.name);
+    assert_eq!(names.collect::<Vec<_>>(), ["Soulseek", "Internet Archive"]);
+}
+
+#[test]
 fn a_song_is_searched_with_its_length_and_recording() {
     let query: DownloadQuery = FfiPickTarget::Song {
         title: "Rust and Salt".into(),
@@ -512,4 +544,37 @@ fn a_song_is_searched_with_its_length_and_recording() {
     let song = &query.tracks[0];
     assert_eq!(song.duration.as_deref(), Some("4:07"));
     assert_eq!((&song.album_title, &song.mbid), (&None, &None));
+}
+
+#[tokio::test]
+async fn sources_that_were_too_slow_are_not_told_as_nothing_and_are_asked_again() {
+    let opened = open(None, &[]).await;
+    opened.searched().await;
+    *opened.server.slow.lock().unwrap() = true;
+    opened.page.change(|page| page.pick.search_anew());
+    opened.page.search(SearchFor::Page);
+    let view = opened.until(|view| !view.searching).await;
+    assert_eq!(view.no_answer, Some(FfiPickNoAnswer::TimedOut));
+    assert!(!view.nothing_found);
+    assert_eq!(view.unavailable.len(), 2);
+
+    *opened.server.slow.lock().unwrap() = false;
+    opened.page.search_again();
+    let view = FfiPickView::from(opened.page.view());
+    assert_eq!(view.no_answer, Some(FfiPickNoAnswer::TimedOut), "meanwhile");
+    assert_eq!(opened.searched().await.no_answer, None);
+}
+
+#[tokio::test]
+async fn nobody_is_asked_while_no_service_is_on() {
+    let opened = open(None, &[]).await;
+    opened.searched().await;
+    opened.server.asked.lock().unwrap().clear();
+    *opened.server.all_off.lock().unwrap() = true;
+    opened.page.change(|page| page.pick.search_anew());
+    opened.page.search(SearchFor::Page);
+    let view = opened.until(|view| !view.searching).await;
+    assert_eq!(view.no_answer, Some(FfiPickNoAnswer::NoneOn));
+    assert_eq!(view.left_out, Some(FfiPickLeftOut::NoneOn));
+    assert_eq!(opened.server.asked(), [""; 0]);
 }

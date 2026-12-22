@@ -1218,11 +1218,44 @@
         <item quantity="other">%1$d canciones ya se están descargando</item>
     </plurals>
     <string name="search_best_match">Mejor coincidencia</string>
+    <string name="search_catalog_connect">Conecta tu servidor en Ajustes para buscar en el catálogo.</string>
+    <string name="search_catalog_failed">No se pudo acceder al catálogo</string>
+    <plurals name="search_catalog_matches">
+        <item quantity="one">%1$d coincidencia</item>
+        <item quantity="other">%1$d coincidencias</item>
+    </plurals>
+    <string name="search_catalog_none">Sin resultados en el catálogo</string>
+    <string name="search_catalog_none_albums">Sin álbumes en el catálogo</string>
+    <string name="search_catalog_none_artists">Sin artistas en el catálogo</string>
+    <string name="search_catalog_none_detail">Revisa «%1$s» o busca en otra fuente.</string>
+    <string name="search_catalog_none_tracks">Sin canciones en el catálogo</string>
+    <string name="search_catalog_not_there">No está en el catálogo</string>
+    <string name="search_catalog_not_there_detail">El catálogo ya no tiene «%1$s».</string>
+    <string name="search_catalog_other_tab">Hay otros resultados para «%1$s».</string>
+    <string name="search_catalog_owned">Ya está en tu biblioteca</string>
+    <string name="search_catalog_owned_detail">El catálogo no tiene nada más para «%1$s».</string>
+    <string name="search_catalog_retry">Vuelve a probar «%1$s».</string>
+    <string name="search_catalog_retry_or_other">Vuelve a probar «%1$s» o busca en otra fuente.</string>
+    <string name="search_catalog_show_all">Mostrar todo</string>
+    <string name="search_catalog_too_long">El catálogo tardó demasiado</string>
+    <string name="search_choose_a_source">Elegir una fuente</string>
     <string name="search_choose_other_source">Elegir otra fuente</string>
+    <string name="search_clear_search">Limpiar búsqueda</string>
     <plurals name="search_coverage_of_tracks">
         <item quantity="one">%2$s/%1$d canción</item>
         <item quantity="other">%2$s/%1$d canciones</item>
     </plurals>
+    <string name="search_dc_rate_note">Las búsquedas Direct Connect se ejecutan de una en una (~20-30 s)</string>
+    <string name="search_desktop_return_default">Volver al catálogo predeterminado</string>
+    <string name="search_direct_empty_body">Escribe un artista, álbum, canción o archivo arriba, elige Carpetas / Álbumes o Archivos / Canciones y pulsa Buscar fuentes.</string>
+    <string name="search_direct_empty_title">Buscar en fuentes activas sin entrada de catálogo</string>
+    <string name="search_direct_failed">No se pudo acceder a las fuentes</string>
+    <string name="search_direct_input_aria">Buscar fuentes directamente por artista, álbum, canción o archivo</string>
+    <string name="search_direct_retry">Vuelve a intentarlo ahora o más tarde.</string>
+    <string name="search_direct_scope_aria">Alcance de búsqueda directa</string>
+    <string name="search_direct_search">Búsqueda directa</string>
+    <string name="search_direct_sources_aria">Fuentes de búsqueda directa</string>
+    <string name="search_direct_too_long">Las fuentes tardaron demasiado</string>
     <string name="search_dismiss_notice">Descartar aviso</string>
     <string name="search_download_aria">Descargar</string>
     <string name="search_download_n">Descargar (%1$d)</string>
@@ -1243,6 +1276,7 @@
     <string name="search_loading_editions">Cargando ediciones de audio oficiales...</string>
     <string name="search_lossy_from">Con pérdida, de %1$s</string>
     <string name="search_lossy_hidden_note">La calidad de descarga que elegiste en Ajustes &gt; Mi biblioteca oculta las fuentes que solo ofrecen calidad estándar.</string>
+    <string name="search_musicbrainz">Buscar en MusicBrainz</string>
     <plurals name="search_n_sources">
         <item quantity="one">%1$d fuente</item>
         <item quantity="other">%1$d fuentes</item>
@@ -1253,10 +1287,14 @@
     <string name="search_no_other_source_song">Ninguna otra fuente tiene esta canción</string>
     <string name="search_no_other_source_songs">Ninguna otra fuente tiene estas canciones</string>
     <string name="search_no_results_found">No se encontraron resultados</string>
+    <string name="search_no_source_fits">Ninguna fuente puede hacer esta búsqueda</string>
+    <string name="search_no_source_on">No hay ninguna fuente activada</string>
+    <string name="search_no_source_on_detail">Un admin puede activar una en los ajustes del servidor.</string>
     <plurals name="search_others_queued">
         <item quantity="one">La otra canción está en cola.</item>
         <item quantity="other">Las otras %1$d canciones están en cola.</item>
     </plurals>
+    <string name="search_placeholder_direct">Buscar artista, álbum, canción o archivo...</string>
     <string name="search_queue_pos">Cola: %1$s</string>
     <plurals name="search_queued_album_download">
         <item quantity="one">\"%2$s\" (%1$d canción) en cola de descarga</item>
@@ -1325,7 +1363,10 @@
         <item quantity="other">%1$d canciones sin enviar</item>
     </plurals>
     <string name="search_retry_n">Reintentar (%1$s)</string>
+    <string name="search_scope_files">Archivos / Canciones</string>
+    <string name="search_scope_folders">Carpetas / Álbumes</string>
     <string name="search_searching_sources">Buscando en las fuentes…</string>
+    <string name="search_select_one_source">Selecciona al menos una fuente para buscar.</string>
     <string name="search_service_unavailable">%1$s no está disponible</string>
     <plurals name="search_services_unavailable">
         <item quantity="one">%1$d servicio no está disponible</item>
@@ -1338,6 +1379,7 @@
     <string name="search_sort_recommended">Recomendado</string>
     <string name="search_source_no_answer">No respondió</string>
     <string name="search_source_page">Página fuente</string>
+    <string name="search_sources_btn">Buscar fuentes</string>
     <string name="search_sources_prefix">Fuentes: %1$s</string>
     <string name="search_state_already_downloading">Ya se descarga</string>
     <string name="search_state_busy">Fuente ocupada</string>

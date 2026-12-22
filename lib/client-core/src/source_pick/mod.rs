@@ -172,8 +172,8 @@ impl Controller {
         self.runtime.spawn(async move {
             let services = async {
                 match &server {
-                    Some(server) if among.is_empty() => server.services().await.unwrap_or_default(),
-                    _ => among,
+                    Some(server) if among.is_empty() => server.services().await.ok(),
+                    _ => Some(among).filter(|among| !among.is_empty()),
                 }
             };
             let takes_lossy = async {
@@ -184,7 +184,7 @@ impl Controller {
             };
             let (on, takes_lossy) = tokio::join!(services, takes_lossy);
             let Some(this) = this.upgrade() else { return };
-            let asked = services_to_ask(on.iter().map(String::as_str), takes_lossy, direct);
+            let asked = services_to_ask(on.as_deref(), takes_lossy, direct);
             this.change(|page| {
                 page.pick.set_left_out(asked.left_out);
                 (page.pick).search_started(whose, asked.services.iter().map(String::as_str));
@@ -232,6 +232,9 @@ impl Controller {
             let done = found.state != SearchState::InProgress;
             this.upgrade()?.change(|page| {
                 (page.pick).search_found(whose, service, &search_id, found.groups, done);
+                if found.state == SearchState::TimedOut {
+                    page.pick.search_timed_out(whose, service);
+                }
             });
             if done {
                 return Some(());

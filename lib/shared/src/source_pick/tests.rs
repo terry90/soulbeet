@@ -273,9 +273,109 @@ fn a_search_that_could_ask_nobody_says_why() {
     pick.search_started(SearchFor::Page, []);
     let view = pick.view(0);
     assert_eq!(
-        (view.nothing_found, view.left_out),
-        (true, Some(LeftOut::Lossy))
+        (view.nothing_found, view.no_answer, view.left_out),
+        (false, Some(NoAnswer::NoneFits), Some(LeftOut::Lossy))
     );
+    pick.set_left_out(Some(LeftOut::NoneOn));
+    assert_eq!(pick.view(0).no_answer, Some(NoAnswer::NoneOn));
+}
+
+/// A search of `services` with nothing found and each of them ended with what `ends` does.
+fn ended(ends: &[(&str, fn(&mut SourcePick, &str))]) -> SourcePick {
+    let mut pick = SourcePick::default();
+    pick.search_opened(SearchFor::Page);
+    pick.search_started(SearchFor::Page, ends.iter().map(|end| end.0));
+    for (service, end) in ends {
+        assert_eq!(pick.view(0).no_answer, None, "not before the last one");
+        end(&mut pick, service);
+    }
+    pick
+}
+
+fn has_nothing(pick: &mut SourcePick, service: &str) {
+    pick.search_found(SearchFor::Page, service, "s", vec![], true);
+}
+
+fn is_late(pick: &mut SourcePick, service: &str) {
+    pick.search_found(SearchFor::Page, service, "s", vec![], false);
+    pick.search_timed_out(SearchFor::Page, service);
+}
+
+fn fails(pick: &mut SourcePick, service: &str) {
+    pick.search_failed(SearchFor::Page, service);
+}
+
+#[test]
+fn services_that_did_not_answer_never_mean_that_there_is_nothing() {
+    let says = |pick: SourcePick| {
+        let view = pick.view(0);
+        (view.no_answer, view.nothing_found, view.unavailable.len())
+    };
+    assert_eq!(
+        says(ended(&[(SOULSEEK, fails), (ARCHIVE, fails)])),
+        (Some(NoAnswer::Failed), false, 2)
+    );
+    assert_eq!(
+        says(ended(&[(SOULSEEK, is_late), (ARCHIVE, is_late)])),
+        (Some(NoAnswer::TimedOut), false, 2)
+    );
+    assert_eq!(
+        says(ended(&[(SOULSEEK, is_late), (ARCHIVE, fails)])),
+        (Some(NoAnswer::Failed), false, 2)
+    );
+    assert_eq!(
+        says(ended(&[(SOULSEEK, has_nothing), (ARCHIVE, fails)])),
+        (None, true, 1)
+    );
+}
+
+#[test]
+fn a_service_that_ran_out_of_time_keeps_what_it_found() {
+    let mut pick = page();
+    pick.toggle_song(&item_song("2"));
+    pick.search_started(SearchFor::Page, [ARCHIVE, YOUTUBE]);
+    pick.search_timed_out(SearchFor::Page, ARCHIVE);
+    pick.search_timed_out(SearchFor::Page, YOUTUBE);
+    let view = pick.view(0);
+    let names: Vec<&str> = (view.unavailable.iter())
+        .map(|service| &*service.name)
+        .collect();
+    assert_eq!(names, ["YouTube Music"], "the other one has sources here");
+    assert_eq!((view.sources, view.no_answer), (2, None));
+    assert_eq!(states(&pick, ITEM)[1], TICKED, "nothing is unticked");
+}
+
+#[test]
+fn what_was_said_stays_while_they_are_asked_again() {
+    let mut pick = ended(&[(SOULSEEK, fails), (ARCHIVE, is_late)]);
+    pick.search_opened(SearchFor::Page);
+    let missed = |pick: &SourcePick| {
+        let view = pick.view(0);
+        (view.no_answer, view.searching, view.nothing_found)
+    };
+    let again = (Some(NoAnswer::Failed), true, false);
+    assert_eq!(missed(&pick), again);
+    pick.search_started(SearchFor::Page, [SOULSEEK, ARCHIVE]);
+    assert_eq!(missed(&pick), again);
+    has_nothing(&mut pick, SOULSEEK);
+    assert_eq!(missed(&pick), again);
+    let found = source(0.4, vec![on(ARCHIVE, song("item", "2"))]);
+    pick.search_found(SearchFor::Page, ARCHIVE, "s", vec![found], false);
+    assert_eq!(missed(&pick), (None, true, false), "there is something now");
+    pick.search_found(SearchFor::Page, ARCHIVE, "s", vec![], true);
+    assert_eq!(missed(&pick), (None, false, false));
+
+    let mut pick = ended(&[(SOULSEEK, fails)]);
+    pick.search_opened(SearchFor::Page);
+    pick.search_started(SearchFor::Page, [SOULSEEK]);
+    has_nothing(&mut pick, SOULSEEK);
+    assert_eq!(missed(&pick), (None, false, true));
+    pick.search_opened(SearchFor::Page);
+    assert_eq!(missed(&pick), (None, true, false));
+
+    let mut pick = ended(&[(SOULSEEK, fails)]);
+    pick.search_anew();
+    assert_eq!(missed(&pick), (None, true, false), "other words");
 }
 
 #[test]

@@ -6,13 +6,13 @@ use shared::backends;
 use shared::download::{DirectSearchScope, DownloadQuery, DownloadableGroup, DownloadableItem};
 use shared::metadata::{Album, Track};
 use shared::source_pick::{
-    named_quality, AllQueued, AllTicked, BarAction, Doubt, HeadingKind, LeftOut, Missing, PickBar,
-    PickCard, PickResult, PickSong, PickView, Reason, ReasonKind, RefusalReason, SongAnswer,
-    SongState, SourceSort,
+    named_quality, AllQueued, AllTicked, BarAction, Doubt, HeadingKind, LeftOut, Missing, NoAnswer,
+    PickBar, PickCard, PickResult, PickSong, PickView, Reason, ReasonKind, RefusalReason,
+    SongAnswer, SongState, SourceSort,
 };
 
 use super::{App, Controller};
-use crate::ffi::{FfiAcquireChoiceCandidate, FfiTransferProblem, SoulbeetCoreHandle};
+use crate::ffi::{FfiAcquireChoiceCandidate, FfiError, FfiTransferProblem, SoulbeetCoreHandle};
 
 /// What sources are looked for.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
@@ -29,6 +29,49 @@ pub enum FfiPickTarget {
         recording_mbid: Option<String>,
         seconds: Option<u32>,
     },
+    /// What a listener typed on the page of Direct search.
+    Words {
+        text: String,
+        scope: FfiDirectScope,
+        /// The only services to ask, or none for every one that can look for a text.
+        services: Vec<String>,
+    },
+}
+
+/// Whole folders, or files one by one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiDirectScope {
+    Folders,
+    Files,
+}
+
+impl From<FfiDirectScope> for DirectSearchScope {
+    fn from(scope: FfiDirectScope) -> Self {
+        match scope {
+            FfiDirectScope::Folders => Self::Folders,
+            FfiDirectScope::Files => Self::Files,
+        }
+    }
+}
+
+/// A service Direct search can ask.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiDirectService {
+    pub id: String,
+    pub name: String,
+    /// It searches for one text after the other.
+    pub is_slow: bool,
+}
+
+/// Those of the services that are on which can look for a text.
+pub(super) fn direct_services(on: &[String]) -> Vec<FfiDirectService> {
+    (on.iter().filter(|id| backends::supports_direct_search(id)))
+        .map(|id| FfiDirectService {
+            name: backends::name(id).to_string(),
+            is_slow: id == shared::airdcpp::BACKEND_ID,
+            id: id.clone(),
+        })
+        .collect()
 }
 
 /// What a search of the server on its own already found for it.
@@ -88,6 +131,7 @@ impl From<FfiPickTarget> for DownloadQuery {
                     release_mbid: None,
                 }])
             }
+            FfiPickTarget::Words { text, scope, .. } => Self::direct(text.trim(), scope.into()),
         }
     }
 }
@@ -198,7 +242,10 @@ impl SoulbeetCoreHandle {
         found: Option<FfiPickFound>,
         listener: Box<dyn SourcePickListener>,
     ) -> Arc<SourcePickHandle> {
-        let known = known_from(found);
+        let mut known = known_from(found);
+        if let FfiPickTarget::Words { services, .. } = &target {
+            known.among.clone_from(services);
+        }
         let core = self.core();
         let app = App {
             server: core.sources().ok().cloned(),
@@ -211,6 +258,16 @@ impl SoulbeetCoreHandle {
             page,
             earlier: known.earlier,
         })
+    }
+
+    /// The services Direct search can ask.
+    pub async fn direct_search_services(&self) -> Result<Vec<FfiDirectService>, FfiError> {
+        let core = self.core().clone();
+        self.run_async(async move {
+            let on = core.sources()?.services().await?;
+            Ok(direct_services(&on))
+        })
+        .await
     }
 }
 
@@ -289,7 +346,11 @@ pub struct FfiPickView {
     pub other_source: Option<FfiPickMissing>,
     /// Sources may still come in.
     pub searching: bool,
+    /// The services answered, and have nothing.
     pub nothing_found: bool,
+    /// Why there is no source, when that does not mean that there is none. It stays while they are
+    /// asked again.
+    pub no_answer: Option<FfiPickNoAnswer>,
     pub left_out: Option<FfiPickLeftOut>,
     /// How many sources were found, also those a filter hides.
     pub sources: u32,
@@ -320,6 +381,7 @@ impl From<PickView> for FfiPickView {
             other_source: v.other_source.map(Into::into),
             searching: v.searching,
             nothing_found: v.nothing_found,
+            no_answer: v.no_answer.map(Into::into),
             left_out: v.left_out.map(Into::into),
             sources: count(v.sources),
             unavailable: (v.unavailable.into_iter())
@@ -379,6 +441,8 @@ pub enum FfiPickLeftOut {
     Lossy,
     /// None of them can look for a text.
     NoDirectSearch,
+    /// None is switched on.
+    NoneOn,
 }
 
 impl From<LeftOut> for FfiPickLeftOut {
@@ -386,6 +450,30 @@ impl From<LeftOut> for FfiPickLeftOut {
         match v {
             LeftOut::Lossy => Self::Lossy,
             LeftOut::NoDirectSearch => Self::NoDirectSearch,
+            LeftOut::NoneOn => Self::NoneOn,
+        }
+    }
+}
+
+/// Nobody looked, so nobody can say there is nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiPickNoAnswer {
+    /// No service is switched on.
+    NoneOn,
+    /// None of those that are on can be asked this. `left_out` says why.
+    NoneFits,
+    /// All of them took too long.
+    TimedOut,
+    Failed,
+}
+
+impl From<NoAnswer> for FfiPickNoAnswer {
+    fn from(v: NoAnswer) -> Self {
+        match v {
+            NoAnswer::NoneOn => Self::NoneOn,
+            NoAnswer::NoneFits => Self::NoneFits,
+            NoAnswer::TimedOut => Self::TimedOut,
+            NoAnswer::Failed => Self::Failed,
         }
     }
 }

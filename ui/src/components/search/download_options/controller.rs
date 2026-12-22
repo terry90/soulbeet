@@ -29,8 +29,8 @@ pub type SendAnswer = Result<Vec<QueuedDownload>, Option<Failure>>;
 /// How the page reaches the server. The web and the desktop app each have their own way.
 #[derive(Clone, Copy, PartialEq)]
 pub struct PickServer {
-    /// The ids of the services that are on, none when nobody can say.
-    pub services: Callback<(), Pending<Vec<String>>>,
+    /// The ids of the services that are on. None when nobody can say.
+    pub services: Callback<(), Pending<Option<Vec<String>>>>,
     pub takes_lossy: Callback<(), Pending<bool>>,
     pub has_folder: Callback<(), Pending<bool>>,
     /// Gives the id of the search, or none when the service did not answer.
@@ -417,12 +417,12 @@ impl PickHandle {
             let on = async {
                 match among.is_empty() {
                     true => this.server.services.call(()).await,
-                    false => among,
+                    false => Some(among),
                 }
             };
             let (on, takes_lossy) =
                 futures::future::join(on, this.server.takes_lossy.call(())).await;
-            let asked = services_to_ask(on.iter().map(String::as_str), takes_lossy, direct);
+            let asked = services_to_ask(on.as_deref(), takes_lossy, direct);
             let services = asked.services.clone();
             let started = this.on_search(round, nth, |page| {
                 page.pick.set_left_out(asked.left_out);
@@ -479,6 +479,9 @@ impl PickHandle {
                 let done = found.state != SearchState::InProgress;
                 let kept = this.on_search(round, nth, |page| {
                     (page.pick).search_found(whose, &service, &search_id, found.groups, done);
+                    if found.state == SearchState::TimedOut {
+                        page.pick.search_timed_out(whose, &service);
+                    }
                 });
                 if done || kept.is_none() {
                     return;

@@ -1218,11 +1218,44 @@
         <item quantity="other">%1$d tracks are already downloading</item>
     </plurals>
     <string name="search_best_match">Best match</string>
+    <string name="search_catalog_connect">Connect your server in Settings to search the catalog.</string>
+    <string name="search_catalog_failed">Couldn’t reach the catalog</string>
+    <plurals name="search_catalog_matches">
+        <item quantity="one">%1$d match</item>
+        <item quantity="other">%1$d matches</item>
+    </plurals>
+    <string name="search_catalog_none">No catalog matches</string>
+    <string name="search_catalog_none_albums">No albums in the catalog</string>
+    <string name="search_catalog_none_artists">No artists in the catalog</string>
+    <string name="search_catalog_none_detail">Check “%1$s” or search another source.</string>
+    <string name="search_catalog_none_tracks">No tracks in the catalog</string>
+    <string name="search_catalog_not_there">Not in the catalog</string>
+    <string name="search_catalog_not_there_detail">The catalog doesn’t have “%1$s” any more.</string>
+    <string name="search_catalog_other_tab">There are other matches for “%1$s”.</string>
+    <string name="search_catalog_owned">Already in your library</string>
+    <string name="search_catalog_owned_detail">The catalog has nothing else for “%1$s”.</string>
+    <string name="search_catalog_retry">Try “%1$s” again.</string>
+    <string name="search_catalog_retry_or_other">Try “%1$s” again or search another source.</string>
+    <string name="search_catalog_show_all">Show all</string>
+    <string name="search_catalog_too_long">Catalog took too long</string>
+    <string name="search_choose_a_source">Choose a source</string>
     <string name="search_choose_other_source">Choose another source</string>
+    <string name="search_clear_search">Clear search</string>
     <plurals name="search_coverage_of_tracks">
         <item quantity="one">%2$s/%1$d track</item>
         <item quantity="other">%2$s/%1$d tracks</item>
     </plurals>
+    <string name="search_dc_rate_note">Direct Connect searches run one at a time (~20-30s)</string>
+    <string name="search_desktop_return_default">Return to default catalog</string>
+    <string name="search_direct_empty_body">Type an artist, album, track, or filename above, choose Folders / Albums or Files / Tracks, and press Search sources.</string>
+    <string name="search_direct_empty_title">Search enabled sources without a catalog entry</string>
+    <string name="search_direct_failed">Couldn’t reach the sources</string>
+    <string name="search_direct_input_aria">Search sources directly by artist, album, track, or filename</string>
+    <string name="search_direct_retry">Try again, or come back later.</string>
+    <string name="search_direct_scope_aria">Direct search scope</string>
+    <string name="search_direct_search">Direct search</string>
+    <string name="search_direct_sources_aria">Direct search sources</string>
+    <string name="search_direct_too_long">Sources took too long</string>
     <string name="search_dismiss_notice">Dismiss notice</string>
     <string name="search_download_aria">Download</string>
     <string name="search_download_n">Download (%1$d)</string>
@@ -1243,6 +1276,7 @@
     <string name="search_loading_editions">Loading official audio editions...</string>
     <string name="search_lossy_from">Lossy, from %1$s</string>
     <string name="search_lossy_hidden_note">Your download quality choice in Settings &gt; My Library hides sources that only offer standard quality.</string>
+    <string name="search_musicbrainz">Search MusicBrainz</string>
     <plurals name="search_n_sources">
         <item quantity="one">%1$d source</item>
         <item quantity="other">%1$d sources</item>
@@ -1253,10 +1287,14 @@
     <string name="search_no_other_source_song">No other source has this song</string>
     <string name="search_no_other_source_songs">No other source has these songs</string>
     <string name="search_no_results_found">No results found</string>
+    <string name="search_no_source_fits">No source can do this search</string>
+    <string name="search_no_source_on">No source is switched on</string>
+    <string name="search_no_source_on_detail">An admin can switch one on in the server’s settings.</string>
     <plurals name="search_others_queued">
         <item quantity="one">The other song is queued.</item>
         <item quantity="other">The other %1$d songs are queued.</item>
     </plurals>
+    <string name="search_placeholder_direct">Search artist, album, track, or filename...</string>
     <string name="search_queue_pos">Queue: %1$s</string>
     <plurals name="search_queued_album_download">
         <item quantity="one">Queued \"%2$s\" (%1$d track) for download</item>
@@ -1325,7 +1363,10 @@
         <item quantity="other">%1$d not sent</item>
     </plurals>
     <string name="search_retry_n">Retry %1$s</string>
+    <string name="search_scope_files">Files / Tracks</string>
+    <string name="search_scope_folders">Folders / Albums</string>
     <string name="search_searching_sources">Searching sources…</string>
+    <string name="search_select_one_source">Select at least one source to search.</string>
     <string name="search_service_unavailable">%1$s is unavailable</string>
     <plurals name="search_services_unavailable">
         <item quantity="one">%1$d service is unavailable</item>
@@ -1338,6 +1379,7 @@
     <string name="search_sort_recommended">Recommended</string>
     <string name="search_source_no_answer">Did not answer</string>
     <string name="search_source_page">Source page</string>
+    <string name="search_sources_btn">Search sources</string>
     <string name="search_sources_prefix">Sources: %1$s</string>
     <string name="search_state_already_downloading">Already downloading</string>
     <string name="search_state_busy">Busy</string>

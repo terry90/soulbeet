@@ -3,8 +3,9 @@
 use shared::download::{DownloadableItem, QueuedDownload};
 use shared::failure::Failure;
 use shared::source_pick::{
-    answer_for_song, AllQueued, Doubt, Heading, HeadingKind, LeftOut, Missing, PickBar, PickCard,
-    PickResult, PickView, Reason, ReasonKind, RefusalReason, Service, SongAnswer, SourceSort,
+    answer_for_song, AllQueued, Doubt, Heading, HeadingKind, LeftOut, Missing, NoAnswer, PickBar,
+    PickCard, PickResult, PickView, Reason, ReasonKind, RefusalReason, Service, SongAnswer,
+    SourceSort,
 };
 use soulbeet_i18n::format::format_bytes;
 use soulbeet_i18n::Translator;
@@ -75,6 +76,10 @@ pub(super) fn held(t: Translator, held: PickHeld) -> &'static str {
 
 /// What a screen reader is told of while the page changes by itself.
 pub(super) fn announced(t: Translator, view: &PickView) -> String {
+    let is_over = !view.searching && !matches!(view.bar, PickBar::Result(_));
+    if let Some((title, detail)) = no_answer(t, view).filter(|_| is_over) {
+        return format!("{title}. {detail}");
+    }
     match (&view.bar, &view.other_source) {
         (PickBar::Result(result), _) => {
             let heading = heading(t, result.heading);
@@ -90,13 +95,32 @@ pub(super) fn announced(t: Translator, view: &PickView) -> String {
     }
 }
 
+fn why_left_out(t: Translator, view: &PickView) -> Option<&'static str> {
+    Some(match view.left_out? {
+        LeftOut::Lossy => t.search_lossy_hidden_note(),
+        LeftOut::NoDirectSearch => t.search_no_direct_source(),
+        LeftOut::NoneOn => t.search_no_source_on_detail(),
+    })
+}
+
+/// Title and sentence of a page where nobody could say whether there are sources.
+pub(super) fn no_answer(t: Translator, view: &PickView) -> Option<(&'static str, &'static str)> {
+    let title = match view.no_answer? {
+        NoAnswer::NoneOn => t.search_no_source_on(),
+        NoAnswer::NoneFits => t.search_no_source_fits(),
+        NoAnswer::TimedOut => t.search_direct_too_long(),
+        NoAnswer::Failed => t.search_direct_failed(),
+    };
+    Some((
+        title,
+        why_left_out(t, view).unwrap_or(t.search_direct_retry()),
+    ))
+}
+
 /// The first words of the card of a page without any source, and what else there is to say.
 pub(super) fn nothing_found(t: Translator, view: &PickView) -> (&'static str, Option<String>) {
     let Some(missing) = &view.other_source else {
-        let why = view.left_out.map(|left_out| match left_out {
-            LeftOut::Lossy => t.search_lossy_hidden_note().to_string(),
-            LeftOut::NoDirectSearch => t.search_no_direct_source().to_string(),
-        });
+        let why = why_left_out(t, view).map(String::from);
         return (t.search_no_results_found(), why);
     };
     let title = match missing.songs {

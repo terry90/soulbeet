@@ -83,11 +83,10 @@ fn use_pick(stays: bool, notice: PickNotice) -> PickHandle {
         *changes.write() += 1;
     });
     let server = PickServer {
-        services: use_callback(move |()| -> Pending<Vec<String>> {
+        services: use_callback(move |()| -> Pending<Option<Vec<String>>> {
             Box::pin(async move {
-                let on = auth.call(api::get_enabled_download_backends()).await;
-                let ids = on.into_iter().flatten().map(|meta| meta.id.to_string());
-                ids.collect()
+                let on = auth.call(api::get_enabled_download_backends()).await.ok()?;
+                Some(on.into_iter().map(|meta| meta.id.to_string()).collect())
             })
         }),
         takes_lossy: use_callback(move |()| -> Pending<bool> {

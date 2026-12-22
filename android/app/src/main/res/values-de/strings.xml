@@ -1218,11 +1218,44 @@
         <item quantity="other">%1$d Titel werden bereits heruntergeladen</item>
     </plurals>
     <string name="search_best_match">Bester Treffer</string>
+    <string name="search_catalog_connect">Verbinde deinen Server in den Einstellungen, um den Katalog zu durchsuchen.</string>
+    <string name="search_catalog_failed">Katalog nicht erreichbar</string>
+    <plurals name="search_catalog_matches">
+        <item quantity="one">%1$d Treffer</item>
+        <item quantity="other">%1$d Treffer</item>
+    </plurals>
+    <string name="search_catalog_none">Keine Treffer im Katalog</string>
+    <string name="search_catalog_none_albums">Keine Alben im Katalog</string>
+    <string name="search_catalog_none_artists">Keine Künstler im Katalog</string>
+    <string name="search_catalog_none_detail">Prüfe „%1$s“ oder durchsuche eine andere Quelle.</string>
+    <string name="search_catalog_none_tracks">Keine Titel im Katalog</string>
+    <string name="search_catalog_not_there">Nicht im Katalog</string>
+    <string name="search_catalog_not_there_detail">„%1$s“ gibt es im Katalog nicht mehr.</string>
+    <string name="search_catalog_other_tab">Es gibt andere Treffer für „%1$s“.</string>
+    <string name="search_catalog_owned">Schon in deiner Bibliothek</string>
+    <string name="search_catalog_owned_detail">Der Katalog hat nichts Weiteres für „%1$s“.</string>
+    <string name="search_catalog_retry">Versuche „%1$s“ erneut.</string>
+    <string name="search_catalog_retry_or_other">Versuche „%1$s“ erneut oder durchsuche eine andere Quelle.</string>
+    <string name="search_catalog_show_all">Alle anzeigen</string>
+    <string name="search_catalog_too_long">Der Katalog braucht zu lange</string>
+    <string name="search_choose_a_source">Quelle wählen</string>
     <string name="search_choose_other_source">Andere Quelle wählen</string>
+    <string name="search_clear_search">Suche leeren</string>
     <plurals name="search_coverage_of_tracks">
         <item quantity="one">%2$s/%1$d Titel</item>
         <item quantity="other">%2$s/%1$d Titel</item>
     </plurals>
+    <string name="search_dc_rate_note">Direct-Connect-Suchen laufen einzeln nacheinander (~20-30 s)</string>
+    <string name="search_desktop_return_default">Zum Standardkatalog zurückkehren</string>
+    <string name="search_direct_empty_body">Gib oben Künstler, Album, Titel oder Dateinamen ein, wähle Ordner / Alben oder Dateien / Titel und klicke auf Quellen suchen.</string>
+    <string name="search_direct_empty_title">Aktive Quellen ohne Katalogeintrag durchsuchen</string>
+    <string name="search_direct_failed">Quellen nicht erreichbar</string>
+    <string name="search_direct_input_aria">Quellen direkt nach Künstler, Album, Titel oder Dateiname durchsuchen</string>
+    <string name="search_direct_retry">Versuche es erneut oder später noch einmal.</string>
+    <string name="search_direct_scope_aria">Bereich der Direktsuche</string>
+    <string name="search_direct_search">Direktsuche</string>
+    <string name="search_direct_sources_aria">Quellen für Direktsuche</string>
+    <string name="search_direct_too_long">Die Quellen brauchen zu lange</string>
     <string name="search_dismiss_notice">Hinweis schließen</string>
     <string name="search_download_aria">Herunterladen</string>
     <string name="search_download_n">Herunterladen (%1$d)</string>
@@ -1243,6 +1276,7 @@
     <string name="search_loading_editions">Offizielle Audioausgaben werden geladen...</string>
     <string name="search_lossy_from">Verlustbehaftet, von %1$s</string>
     <string name="search_lossy_hidden_note">Die unter Einstellungen &gt; Meine Mediathek gewählte Downloadqualität blendet Quellen aus, die nur Standardqualität anbieten.</string>
+    <string name="search_musicbrainz">MusicBrainz durchsuchen</string>
     <plurals name="search_n_sources">
         <item quantity="one">%1$d Quelle</item>
         <item quantity="other">%1$d Quellen</item>
@@ -1253,10 +1287,14 @@
     <string name="search_no_other_source_song">Keine andere Quelle hat diesen Titel</string>
     <string name="search_no_other_source_songs">Keine andere Quelle hat diese Titel</string>
     <string name="search_no_results_found">Keine Ergebnisse gefunden</string>
+    <string name="search_no_source_fits">Keine Quelle kann so suchen</string>
+    <string name="search_no_source_on">Keine Quelle ist eingeschaltet</string>
+    <string name="search_no_source_on_detail">Ein Admin kann eine in den Einstellungen des Servers einschalten.</string>
     <plurals name="search_others_queued">
         <item quantity="one">Der andere Titel ist eingereiht.</item>
         <item quantity="other">Die anderen %1$d Titel sind eingereiht.</item>
     </plurals>
+    <string name="search_placeholder_direct">Künstler, Album, Titel oder Dateiname suchen...</string>
     <string name="search_queue_pos">Warteschlange: %1$s</string>
     <plurals name="search_queued_album_download">
         <item quantity="one">„%2$s“ (%1$d Titel) zum Download eingereiht</item>
@@ -1325,7 +1363,10 @@
         <item quantity="other">%1$d nicht gesendet</item>
     </plurals>
     <string name="search_retry_n">Erneut senden (%1$s)</string>
+    <string name="search_scope_files">Dateien / Titel</string>
+    <string name="search_scope_folders">Ordner / Alben</string>
     <string name="search_searching_sources">Quellen werden durchsucht…</string>
+    <string name="search_select_one_source">Wähle mindestens eine Quelle zum Suchen aus.</string>
     <string name="search_service_unavailable">%1$s ist nicht erreichbar</string>
     <plurals name="search_services_unavailable">
         <item quantity="one">%1$d Dienst ist nicht erreichbar</item>
@@ -1338,6 +1379,7 @@
     <string name="search_sort_recommended">Empfohlen</string>
     <string name="search_source_no_answer">Keine Antwort</string>
     <string name="search_source_page">Quellseite</string>
+    <string name="search_sources_btn">Quellen suchen</string>
     <string name="search_sources_prefix">Quellen: %1$s</string>
     <string name="search_state_already_downloading">Lädt bereits</string>
     <string name="search_state_busy">Ausgelastet</string>

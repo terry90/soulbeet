@@ -33,6 +33,11 @@ thread_local! {
     static WAITS: RefCell<Vec<Waker>> = const { RefCell::new(Vec::new()) };
     /// Each search that was started, as the service and what it was asked.
     static ASKED: RefCell<Vec<(String, DownloadQuery)>> = const { RefCell::new(Vec::new()) };
+    /// The services that are on, or none when nobody can say.
+    static ON: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    /// The services that do not answer, and those that find nothing in their time.
+    static SILENT: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    static LATE: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
     static LOSSY: Cell<bool> = const { Cell::new(true) };
     static FOLDER: Cell<bool> = const { Cell::new(true) };
     static HOLD_SEARCHES: Cell<bool> = const { Cell::new(false) };
@@ -102,8 +107,8 @@ async fn wait_until<T>(mut ready: impl FnMut() -> Option<T>) -> T {
 /// Soulseek and Internet Archive have the album. YouTube Music does not answer.
 fn server() -> PickServer {
     PickServer {
-        services: use_callback(|()| -> Pending<Vec<String>> {
-            Box::pin(async { [SOULSEEK, ARCHIVE, YOUTUBE].map(String::from).to_vec() })
+        services: use_callback(|()| -> Pending<Option<Vec<String>>> {
+            Box::pin(async { ON.with(|on| on.borrow().clone()) })
         }),
         takes_lossy: use_callback(|()| -> Pending<bool> { Box::pin(async { LOSSY.get() }) }),
         has_folder: use_callback(|()| -> Pending<bool> { Box::pin(async { FOLDER.get() }) }),
@@ -112,20 +117,27 @@ fn server() -> PickServer {
                 let service = query.backend.clone().unwrap();
                 ASKED.with(|asked| asked.borrow_mut().push((service.clone(), query)));
                 wait_until(|| (!HOLD_SEARCHES.get()).then_some(())).await;
-                (service != YOUTUBE).then(|| format!("in {service}"))
+                let is_silent = SILENT.with(|silent| silent.borrow().contains(&&*service));
+                (!is_silent).then(|| format!("in {service}"))
             })
         }),
         poll: use_callback(|search_id: String| -> Pending<Option<SearchResult>> {
             Box::pin(async move {
-                let found = match search_id.strip_prefix("in ") {
-                    Some(SOULSEEK) => group(SOULSEEK, "prism", 0.9),
-                    _ => group(ARCHIVE, "driftwood-codes", 0.7),
+                let service = search_id.strip_prefix("in ").unwrap();
+                let is_late = LATE.with(|late| late.borrow().contains(&service));
+                let groups = match service {
+                    _ if is_late => vec![],
+                    SOULSEEK => vec![group(SOULSEEK, "prism", 0.9)],
+                    _ => vec![group(ARCHIVE, "driftwood-codes", 0.7)],
                 };
                 Some(SearchResult {
                     search_id,
-                    groups: vec![found],
+                    groups,
                     has_more: false,
-                    state: SearchState::Completed,
+                    state: match is_late {
+                        true => SearchState::TimedOut,
+                        false => SearchState::Completed,
+                    },
                     stats: Default::default(),
                 })
             })
@@ -166,6 +178,10 @@ fn page(stays: bool) -> VirtualDom {
     SENT.with(|sent| sent.borrow_mut().clear());
     ANSWERS.with(|answers| answers.borrow_mut().clear());
     ASKED.with(|asked| asked.borrow_mut().clear());
+    let on = [SOULSEEK, ARCHIVE, YOUTUBE].map(String::from).to_vec();
+    ON.with(|services| *services.borrow_mut() = Some(on));
+    SILENT.with(|silent| *silent.borrow_mut() = vec![YOUTUBE]);
+    LATE.with(|late| late.borrow_mut().clear());
     LOSSY.set(true);
     FOLDER.set(true);
     HOLD_SEARCHES.set(false);
@@ -587,7 +603,8 @@ async fn lossy_services_are_left_out_for_a_listener_who_never_takes_them() {
     });
     let page = texts(&dom);
     assert!(
-        page.iter().any(|text| text == "No results found"),
+        page.iter()
+            .any(|text| text == "No source can do this search"),
         "{page:?}"
     );
     assert!(
@@ -595,8 +612,95 @@ async fn lossy_services_are_left_out_for_a_listener_who_never_takes_them() {
             .any(|text| text.contains("only offer standard quality")),
         "{page:?}"
     );
-    assert!(page.iter().any(|text| text == "Search again"), "{page:?}");
+    assert!(page.iter().any(|text| text == "Try again"), "{page:?}");
     assert!(!html(&dom).contains("download-bar"));
+}
+
+fn asked() -> Vec<String> {
+    ASKED.with(|asked| {
+        let asked = std::mem::take(&mut *asked.borrow_mut());
+        asked.into_iter().map(|(service, _)| service).collect()
+    })
+}
+
+/// The page on which `silent` do not answer and `late` find nothing in their time.
+fn missed(silent: &[&'static str], late: &[&'static str]) -> VirtualDom {
+    let mut dom = page(false);
+    SILENT.with(|services| *services.borrow_mut() = silent.to_vec());
+    LATE.with(|services| *services.borrow_mut() = late.to_vec());
+    let query = DownloadQuery::direct("driftwood", shared::download::DirectSearchScope::Files);
+    with_pick(&mut dom, |pick| pick.open(query, vec![]));
+    dom
+}
+
+#[tokio::test]
+async fn services_that_all_failed_are_not_told_as_no_results() {
+    let mut dom = missed(&[SOULSEEK, ARCHIVE], &[]);
+    let said = texts(&dom);
+    let from = (said.iter())
+        .position(|text| text == "Couldn’t reach the sources")
+        .unwrap_or_else(|| panic!("{said:?}"));
+    assert_eq!(
+        said[from + 1..from + 3],
+        ["Try again, or come back later.", "Try again"].map(String::from)
+    );
+    assert!(!html(&dom).contains("No results found"));
+    assert_eq!(asked(), [SOULSEEK, ARCHIVE]);
+
+    // The card waits with them, and a second press asks nobody.
+    HOLD_SEARCHES.set(true);
+    with_pick(&mut dom, |pick| pick.search_again());
+    let page = html(&dom);
+    assert!(page.contains("aria-busy=true"), "{page}");
+    assert!(page.contains("Couldn’t reach the sources"), "{page}");
+    SILENT.with(|silent| silent.borrow_mut().clear());
+    HOLD_SEARCHES.set(false);
+    wake();
+    crate::settle(&mut dom);
+    assert_eq!(asked(), [SOULSEEK, ARCHIVE]);
+    let page = html(&dom);
+    assert!(!page.contains("Couldn’t reach the sources"), "{page}");
+    assert!(page.contains("2 sources"), "{page}");
+}
+
+#[tokio::test]
+async fn services_that_were_all_too_slow_say_so() {
+    let dom = missed(&[], &[SOULSEEK, ARCHIVE]);
+    assert!(texts(&dom).contains(&"Sources took too long".to_string()));
+    assert!(!html(&dom).contains("No results found"));
+}
+
+#[tokio::test]
+async fn the_found_files_stay_and_only_the_silent_service_is_asked_again() {
+    let mut dom = missed(&[ARCHIVE], &[]);
+    let line = "1 source · Internet Archive is unavailable".to_string();
+    assert!(texts(&dom).contains(&line), "{:?}", texts(&dom));
+    with_pick(&mut dom, |pick| {
+        let song = pick.view().unwrap().cards[0].songs[0].key.clone();
+        pick.toggle_song(&song);
+    });
+    asked();
+    SILENT.with(|silent| silent.borrow_mut().clear());
+    with_pick(&mut dom, |pick| pick.ask_again(ARCHIVE.into()));
+    assert_eq!(asked(), [ARCHIVE]);
+    assert_eq!(bar(&dom), ["Download (1)"], "the ticks stay");
+    assert!(texts(&dom).contains(&"2 sources".to_string()));
+}
+
+#[tokio::test]
+async fn nobody_is_asked_while_no_service_is_on() {
+    let mut dom = page(false);
+    ON.with(|on| *on.borrow_mut() = Some(vec![]));
+    open_album(&mut dom, "Driftwood Codes");
+    assert_eq!(asked(), [""; 0]);
+    let said = texts(&dom);
+    assert!(
+        said.contains(&"No source is switched on".to_string()),
+        "{said:?}"
+    );
+    ON.with(|on| *on.borrow_mut() = None);
+    with_pick(&mut dom, |pick| pick.search_again());
+    assert_eq!(asked(), [SOULSEEK], "nobody could say which are on");
 }
 
 /// The open page, and what on it listens for `name`, in document order.

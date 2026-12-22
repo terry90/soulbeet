@@ -5,14 +5,14 @@
 //! narrow page can go from edge to edge and down to the player.
 
 use dioxus::prelude::*;
-use shared::source_pick::{LeftOut, Missing, PickView, Service};
+use shared::source_pick::{LeftOut, Missing, NoAnswer, PickView, Service};
 use soulbeet_i18n::use_i18n;
 
 mod bar;
 mod card;
 mod controller;
 mod filters;
-mod focus;
+pub(super) mod focus;
 mod notice;
 #[cfg(test)]
 mod tests;
@@ -22,6 +22,7 @@ pub use controller::{use_source_pick, Pending, PickHandle, PickMessage, PickServ
 pub use notice::{use_pick_notice, OneSongRefusal, PickNotice, PickNoticeCard};
 pub use words::one_song_message;
 
+use super::{NoticeButton, NoticeCard};
 use crate::components::downloads::{DetailsDialog, RowDetails};
 use crate::{ChangingWords, IconChevronDown, IconChevronLeft, IconChevronUp, IconLoader};
 use bar::Bar;
@@ -85,6 +86,9 @@ pub fn DownloadOptions(
     embedded: bool,
     #[props(default)] footer_note: Option<String>,
     #[props(default)] held: Option<PickHeld>,
+    /// Where services are switched on, for a listener who can do that here.
+    #[props(default)]
+    on_settings: Option<Callback>,
     on_view_transfers: EventHandler,
 ) -> Element {
     let t = use_i18n();
@@ -127,9 +131,12 @@ pub fn DownloadOptions(
     };
     // They are for the sources of the page, not for those of a missing song.
     let has_filters = !is_other && (!view.cards.is_empty() || view.filters.active > 0);
-    let is_empty = view.nothing_found;
-    let why_hidden =
-        view.left_out == Some(LeftOut::Lossy) && !view.searching && (is_other || !is_empty);
+    let is_missed = view.no_answer.is_some();
+    let is_empty = view.nothing_found || is_missed;
+    let why_hidden = view.left_out == Some(LeftOut::Lossy)
+        && !view.searching
+        && (is_other || !is_empty)
+        && !is_missed;
 
     rsx! {
         div {
@@ -164,7 +171,7 @@ pub fn DownloadOptions(
             }
             if let Some(missing) = &view.other_source {
                 ForSongs { missing: missing.clone() }
-            } else {
+            } else if !is_missed {
                 div { class: "flex items-center gap-[12px]",
                     SourcesLine {
                         view: view.clone(),
@@ -201,7 +208,9 @@ pub fn DownloadOptions(
                         }
                     }
                 }
-                if is_empty {
+                if is_missed {
+                    NobodyAnswered { pick, view: view.clone(), held, on_settings }
+                } else if is_empty {
                     NothingFound { pick, view: view.clone(), wide: is_wide, held }
                 }
                 // Below the sources, so that none of them moves when a search ends.
@@ -368,6 +377,38 @@ fn Unavailable(
                 }
             }
         }
+    }
+}
+
+/// Nobody could say whether there are sources, which is not the same as none.
+#[component]
+fn NobodyAnswered(
+    pick: PickHandle,
+    view: PickView,
+    held: Option<PickHeld>,
+    on_settings: Option<Callback>,
+) -> Element {
+    let t = use_i18n();
+    let try_again = use_callback(move |()| pick.search_again());
+    let Some((title, detail)) = words::no_answer(t, &view) else {
+        return rsx! {};
+    };
+    let button = match (view.no_answer, on_settings) {
+        // With another source to choose the button is in the bar.
+        _ if view.other_source.is_some() => None,
+        (Some(NoAnswer::NoneOn), Some(on_settings)) => {
+            Some(NoticeButton::OpenSettings(on_settings))
+        }
+        _ => Some(NoticeButton::TryAgain {
+            working: view.searching,
+            onclick: try_again,
+        }),
+    };
+    let held = held
+        .filter(|_| button.is_some())
+        .map(|held| words::held(t, held));
+    rsx! {
+        NoticeCard { title, detail, away: true, button, held }
     }
 }
 

@@ -29,7 +29,8 @@ pub use press::{BarAction, Presses};
 pub use result::{answer_for_song, Heading, HeadingKind, PickResult, Reason, ReasonKind};
 pub use services::{services_to_ask, Asked, LeftOut};
 pub use view::{
-    AllTicked, Filters, Missing, PickBar, PickCard, PickSong, PickView, Service, SongState,
+    AllTicked, Filters, Missing, NoAnswer, PickBar, PickCard, PickSong, PickView, Service,
+    SongState,
 };
 
 use answer::read_answers;
@@ -55,6 +56,8 @@ struct Searched {
 enum SearchState {
     Running,
     Done,
+    /// It found nothing in its time, which does not mean there is nothing.
+    TimedOut,
     Failed,
 }
 
@@ -83,6 +86,8 @@ struct Search {
     preparing: bool,
     services: Vec<Searched>,
     found: Vec<Found>,
+    /// What was said before they were asked again.
+    missed: Option<NoAnswer>,
 }
 
 /// One song on its way from one source.
@@ -265,7 +270,10 @@ impl SourcePick {
 
     /// A search is about to start, once it is known whom to ask.
     pub fn search_opened(&mut self, whose: SearchFor) {
-        self.search_mut(whose).preparing = true;
+        let left_out = self.left_out;
+        let search = self.search_mut(whose);
+        search.remember_miss(left_out);
+        search.preparing = true;
     }
 
     /// The listener searches for the same once more.
@@ -295,7 +303,9 @@ impl SourcePick {
         whose: SearchFor,
         backends: impl IntoIterator<Item = &'a str>,
     ) {
+        let left_out = self.left_out;
         let search = self.search_mut(whose);
+        search.remember_miss(left_out);
         (search.asked, search.preparing) = (true, false);
         for backend in backends {
             search.set_state(backend, SearchState::Running);
@@ -325,6 +335,17 @@ impl SourcePick {
     pub fn search_failed(&mut self, whose: SearchFor, backend: &str) {
         self.search_mut(whose)
             .set_state(backend, SearchState::Failed);
+    }
+
+    /// `backend` ran out of time. It counts as an answer when it found something.
+    pub fn search_timed_out(&mut self, whose: SearchFor, backend: &str) {
+        let search = self.search_mut(whose);
+        let mut found = search.found.iter();
+        let state = match found.any(|found| facts::backend_id(&found.group) == backend) {
+            true => SearchState::Done,
+            false => SearchState::TimedOut,
+        };
+        search.set_state(backend, state);
     }
 
     /// What to search for when no source found so far has all of the missing songs. `searched` is
@@ -906,15 +927,20 @@ impl SourcePick {
         };
         let cards = self.cards();
         let searching = search.is_running() || self.page.is_running();
-        let nothing_found = !searching
-            && match self.other {
-                Some(_) => cards.is_empty(),
-                None => self.page.found.is_empty() && self.page.asked,
-            };
+        let is_empty = match self.other {
+            Some(_) => cards.is_empty(),
+            None => self.page.found.is_empty() && self.page.asked,
+        };
+        let no_answer = match searching {
+            true => search.missed,
+            false => search.no_answer(self.left_out),
+        };
+        let no_answer = no_answer.filter(|_| is_empty);
         PickView {
             other_source: self.other.as_ref().map(|other| self.missing(other)),
             searching,
-            nothing_found,
+            nothing_found: is_empty && !searching && no_answer.is_none(),
+            no_answer,
             left_out: self.left_out,
             sources: match self.other {
                 Some(_) => cards.len(),
@@ -924,7 +950,7 @@ impl SourcePick {
                 .map(|service| backends::name(&service.backend).to_string())
                 .collect(),
             unavailable: (search.services.iter())
-                .filter(|service| service.state == SearchState::Failed)
+                .filter(|service| service.is_unanswered())
                 .map(|service| service_of(&service.backend))
                 .collect(),
             filters: self.filters(),
@@ -1097,7 +1123,38 @@ impl SourcePick {
     }
 }
 
+impl Searched {
+    fn is_unanswered(&self) -> bool {
+        matches!(self.state, SearchState::Failed | SearchState::TimedOut)
+    }
+}
+
 impl Search {
+    /// Why nobody can say whether there is something, once the search is over.
+    fn no_answer(&self, left_out: Option<LeftOut>) -> Option<NoAnswer> {
+        if self.is_running() || !self.asked {
+            return None;
+        }
+        if self.services.is_empty() {
+            return left_out.map(|left_out| match left_out {
+                LeftOut::NoneOn => NoAnswer::NoneOn,
+                LeftOut::Lossy | LeftOut::NoDirectSearch => NoAnswer::NoneFits,
+            });
+        }
+        let is_late = |service: &Searched| service.state == SearchState::TimedOut;
+        match self.services.iter().all(Searched::is_unanswered) {
+            true if self.services.iter().all(is_late) => Some(NoAnswer::TimedOut),
+            true => Some(NoAnswer::Failed),
+            false => None,
+        }
+    }
+
+    fn remember_miss(&mut self, left_out: Option<LeftOut>) {
+        if !self.is_running() {
+            self.missed = self.no_answer(left_out);
+        }
+    }
+
     fn is_running(&self) -> bool {
         let running = |service: &Searched| service.state == SearchState::Running;
         self.preparing || self.services.iter().any(running)

@@ -73,7 +73,9 @@ pub(super) fn Bar(
                 actions,
             )
         }
-        PickBar::Choose { .. } if view.nothing_found => {
+        PickBar::Choose { .. }
+            if view.nothing_found || (view.no_answer.is_some() && !view.searching) =>
+        {
             let said = why_held.map_or(Said::Nothing, Said::Note);
             (said, vec![Action::SearchAgain, Action::Cancel])
         }

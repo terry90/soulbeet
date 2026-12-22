@@ -1302,13 +1302,48 @@
         <item quantity="other">%1$d треков уже загружаются</item>
     </plurals>
     <string name="search_best_match">Лучшее совпадение</string>
+    <string name="search_catalog_connect">Подключите сервер в настройках, чтобы искать в каталоге.</string>
+    <string name="search_catalog_failed">Каталог недоступен</string>
+    <plurals name="search_catalog_matches">
+        <item quantity="one">%1$d совпадение</item>
+        <item quantity="few">%1$d совпадения</item>
+        <item quantity="many">%1$d совпадений</item>
+        <item quantity="other">%1$d совпадений</item>
+    </plurals>
+    <string name="search_catalog_none">В каталоге нет совпадений</string>
+    <string name="search_catalog_none_albums">В каталоге нет альбомов</string>
+    <string name="search_catalog_none_artists">В каталоге нет исполнителей</string>
+    <string name="search_catalog_none_detail">Проверьте «%1$s» или выберите другой источник.</string>
+    <string name="search_catalog_none_tracks">В каталоге нет треков</string>
+    <string name="search_catalog_not_there">Нет в каталоге</string>
+    <string name="search_catalog_not_there_detail">В каталоге больше нет «%1$s».</string>
+    <string name="search_catalog_other_tab">Есть другие совпадения для «%1$s».</string>
+    <string name="search_catalog_owned">Уже в вашей медиатеке</string>
+    <string name="search_catalog_owned_detail">Больше в каталоге ничего нет для «%1$s».</string>
+    <string name="search_catalog_retry">Повторите запрос «%1$s».</string>
+    <string name="search_catalog_retry_or_other">Повторите поиск «%1$s» или выберите другой источник.</string>
+    <string name="search_catalog_show_all">Показать все</string>
+    <string name="search_catalog_too_long">Каталог не ответил вовремя</string>
+    <string name="search_choose_a_source">Выбрать источник</string>
     <string name="search_choose_other_source">Выбрать другой источник</string>
+    <string name="search_clear_search">Очистить поиск</string>
     <plurals name="search_coverage_of_tracks">
         <item quantity="one">%2$s/%1$d трек</item>
         <item quantity="few">%2$s/%1$d трека</item>
         <item quantity="many">%2$s/%1$d треков</item>
         <item quantity="other">%2$s/%1$d треков</item>
     </plurals>
+    <string name="search_dc_rate_note">Поиск Direct Connect выполняется по одному запросу (~20-30 с)</string>
+    <string name="search_desktop_return_default">Вернуться к обычному каталогу</string>
+    <string name="search_direct_empty_body">Введите исполнителя, альбом, трек или имя файла выше, выберите Папки / Альбомы или Файлы / Треки и нажмите «Искать источники».</string>
+    <string name="search_direct_empty_title">Поиск по источникам без записи в каталоге</string>
+    <string name="search_direct_failed">Источники недоступны</string>
+    <string name="search_direct_input_aria">Прямой поиск по исполнителю, альбому, треку или файлу</string>
+    <string name="search_direct_retry">Повторите сейчас или позже.</string>
+    <string name="search_direct_scope_aria">Область прямого поиска</string>
+    <string name="search_direct_search">Прямой поиск</string>
+    <string name="search_direct_sources_aria">Источники прямого поиска</string>
+    <string name="search_direct_too_long">Источники не ответили вовремя</string>
     <string name="search_dismiss_notice">Закрыть уведомление</string>
     <string name="search_download_aria">Загрузить</string>
     <string name="search_download_n">Загрузить (%1$d)</string>
@@ -1331,6 +1366,7 @@
     <string name="search_loading_editions">Загрузка официальных аудиоизданий...</string>
     <string name="search_lossy_from">С потерями, от %1$s</string>
     <string name="search_lossy_hidden_note">Из-за выбранного качества загрузок в разделе «Настройки &gt; Моя медиатека» скрыты источники, где есть только обычное качество.</string>
+    <string name="search_musicbrainz">Искать в MusicBrainz</string>
     <plurals name="search_n_sources">
         <item quantity="one">%1$d источник</item>
         <item quantity="few">%1$d источника</item>
@@ -1343,12 +1379,16 @@
     <string name="search_no_other_source_song">Этого трека нет в других источниках</string>
     <string name="search_no_other_source_songs">Этих треков нет в других источниках</string>
     <string name="search_no_results_found">Ничего не найдено</string>
+    <string name="search_no_source_fits">Ни один источник не умеет так искать</string>
+    <string name="search_no_source_on">Ни один источник не включён</string>
+    <string name="search_no_source_on_detail">Администратор может включить его в настройках сервера.</string>
     <plurals name="search_others_queued">
         <item quantity="one">Остальные треки в очереди: %1$d.</item>
         <item quantity="few">Остальные треки в очереди: %1$d.</item>
         <item quantity="many">Остальные треки в очереди: %1$d.</item>
         <item quantity="other">Остальные треки в очереди: %1$d.</item>
     </plurals>
+    <string name="search_placeholder_direct">Поиск исполнителя, альбома, трека или файла...</string>
     <string name="search_queue_pos">Очередь: %1$s</string>
     <plurals name="search_queued_album_download">
         <item quantity="one">«%2$s» (%1$d трек) в очереди загрузки</item>
@@ -1447,7 +1487,10 @@
         <item quantity="other">%1$d треков не отправлено</item>
     </plurals>
     <string name="search_retry_n">Повторить (%1$s)</string>
+    <string name="search_scope_files">Файлы / Треки</string>
+    <string name="search_scope_folders">Папки / Альбомы</string>
     <string name="search_searching_sources">Поиск по источникам…</string>
+    <string name="search_select_one_source">Выберите хотя бы один источник для поиска.</string>
     <string name="search_service_unavailable">%1$s недоступен</string>
     <plurals name="search_services_unavailable">
         <item quantity="one">%1$d сервис недоступен</item>
@@ -1462,6 +1505,7 @@
     <string name="search_sort_recommended">Рекомендуемые</string>
     <string name="search_source_no_answer">Не отвечает</string>
     <string name="search_source_page">Страница источника</string>
+    <string name="search_sources_btn">Искать источники</string>
     <string name="search_sources_prefix">Источники: %1$s</string>
     <string name="search_state_already_downloading">Уже загружается</string>
     <string name="search_state_busy">Источник занят</string>

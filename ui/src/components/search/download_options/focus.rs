@@ -6,7 +6,11 @@ use super::{RESULT_ID, TITLE_ID};
 
 /// Puts the focus on `find`, once it is drawn, or on `else_on` when it does not come.
 fn focus_on(find: String, else_on: &str) {
-    document::eval(&format!(
+    document::eval(&script(&find, else_on));
+}
+
+fn script(find: &str, else_on: &str) -> String {
+    format!(
         "let tries = 30; \
         const go = () => {{ \
             const found = {find}; \
@@ -19,6 +23,20 @@ fn focus_on(find: String, else_on: &str) {
             at?.scrollIntoView({{ block: 'nearest' }}); \
         }}; \
         requestAnimationFrame(go)"
+    )
+}
+
+/// On `id` when what had the focus goes away with what was around it, else it stays.
+pub(in crate::components::search) fn on_id_if_lost(id: &str) {
+    let on_id = script(&format!("document.getElementById('{id}')"), SEARCH_FIELD);
+    document::eval(&format!(
+        "let waits = 15; \
+        const look = () => {{ \
+            const at = document.activeElement; \
+            if (!at || at === document.body) {{ {on_id} }} \
+            else if (waits-- > 0) requestAnimationFrame(look); \
+        }}; \
+        requestAnimationFrame(look)"
     ));
 }
 
@@ -27,7 +45,7 @@ const OPENER: &str = "window.soulbeetPickOpener";
 /// It is read only while it gets the focus, so that a phone keeps its keyboard down.
 const SEARCH_FIELD: &str = "document.getElementById('search-query')";
 
-pub(super) fn on_id(id: &str) {
+pub(in crate::components::search) fn on_id(id: &str) {
     focus_on(format!("document.getElementById('{id}')"), "null");
 }
 
