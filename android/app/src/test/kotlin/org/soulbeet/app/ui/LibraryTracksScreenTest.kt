@@ -41,6 +41,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppUiState
@@ -196,7 +197,7 @@ class LibraryTracksScreenTest {
         val songs = compose.onAllNodesWithText("Kiln Weather").fetchSemanticsNodes().firstOrNull()
         val texts = compose.onAllNodes(hasAnyAncestor(hasScrollToIndexAction()), useUnmergedTree = true)
             .fetchSemanticsNodes()
-            .filter { songs == null || it.boundsInRoot.bottom <= songs.boundsInRoot.top }
+            .filter { songs == null || it.positionInRoot.y < songs.positionInRoot.y }
         val cut = texts.filter(::cut).mapNotNull { it.config.getOrNull(SemanticsProperties.Text)?.joinToString() }
         assertEquals(name, emptyList<String>(), cut)
     }
@@ -219,6 +220,18 @@ class LibraryTracksScreenTest {
     @Test
     @Config(qualifiers = "en-w820dp-h1180dp-xhdpi")
     fun theFirstSongKeepsItsPlaceOnATablet() = theSongsKeepTheirPlace("tablet")
+
+    @Test
+    @Config(qualifiers = "en-w390dp-h844dp-xhdpi")
+    fun theToolsStayWholeWithTextTwiceAsLarge() {
+        RuntimeEnvironment.setFontScale(2f)
+        open()
+        for (name in listOf("listed", "searching", "search-failed", "refresh-failed", "more")) {
+            show(states.getValue(name))
+            save("$name-large")
+            assertWhole(name)
+        }
+    }
 
     private fun theSongsKeepTheirPlace(width: String) {
         open()
@@ -307,7 +320,7 @@ class LibraryTracksScreenTest {
             "sorting" to "Sorting…",
             "clearing" to "Loading all tracks…",
             "matching" to "4 matching tracks",
-            "refresh-failed" to "Couldn't refresh. Last updated 2:32 PM",
+            "refresh-failed" to "Couldn't refresh. Last updated 2:32\u00A0PM",
             "refresh-failed-no-time" to "Couldn't refresh",
             "no-match" to "0 matching tracks",
             "no-match-searching" to "Searching for “moth”…",

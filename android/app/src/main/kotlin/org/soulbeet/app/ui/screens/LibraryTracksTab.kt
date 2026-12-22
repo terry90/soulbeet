@@ -158,7 +158,10 @@ private fun TracksStatus(state: AppUiState, ready: Boolean, actions: LibraryTrac
             tone = if (state.isCompletingInitialSync) ListStatusTone.BUSY else ListStatusTone.QUIET,
         )
         state.libraryTracksSettled && (status.failed || status.syncFailed) -> {
-            val time = status.syncedAtMs?.let { DateFormat.getTimeFormat(LocalContext.current).format(Date(it)) }
+            // A no-break space keeps "2:32 PM" on one line.
+            val time = status.syncedAtMs?.let {
+                DateFormat.getTimeFormat(LocalContext.current).format(Date(it)).replace(' ', '\u00A0')
+            }
             ListStatus(
                 text = ListStatusText(
                     time?.let { stringResource(R.string.library_refresh_failed, it) }
