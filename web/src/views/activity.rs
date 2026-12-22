@@ -25,7 +25,8 @@ use ui::{
     Chevron, ChoicesLoader, DetailsDialog, IconChevronRight, IconClock, IconDisc3, IconDownload,
     IconLibrary, IconLoader, IconMusic, IconPause, IconPlay, IconRefreshCw, IconX, ImportHandler,
     ImportTarget, InlineTransfers, JobDiagnosticsPanel, LibraryImportModal, ListHandlers, ListRow,
-    MatchPicker, RowDetails, RowEnd, TransferAction, TransferList, TransferSection,
+    MatchPicker, RowDetails, RowEnd, StripTab, TabBadge, TabBadgeTone, TabStrip, TransferAction,
+    TransferList, TransferSection,
 };
 
 use crate::auth::use_auth;
@@ -49,22 +50,19 @@ enum ActivityTab {
 impl ActivityTab {
     const ALL: [Self; 4] = [Self::Transfers, Self::Imports, Self::Upgrades, Self::History];
 
+    fn from_slug(slug: &str) -> Option<Self> {
+        let slug = slug.trim().to_ascii_lowercase();
+        Self::ALL.into_iter().find(|tab| tab.id() == slug)
+    }
+}
+
+impl StripTab for ActivityTab {
     fn id(self) -> &'static str {
         match self {
             Self::Transfers => "transfers",
             Self::Imports => "imports",
             Self::Upgrades => "upgrades",
             Self::History => "history",
-        }
-    }
-
-    fn from_slug(slug: &str) -> Option<Self> {
-        match slug.trim().to_ascii_lowercase().as_str() {
-            "transfers" => Some(Self::Transfers),
-            "imports" => Some(Self::Imports),
-            "upgrades" => Some(Self::Upgrades),
-            "history" => Some(Self::History),
-            _ => None,
         }
     }
 
@@ -76,156 +74,13 @@ impl ActivityTab {
             Self::History => t.activity_tab_history(),
         }
     }
-}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TabBadgeTone {
-    Attention,
-    Active,
-    Error,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct TabBadge {
-    count: usize,
-    tone: TabBadgeTone,
-}
-
-impl TabBadge {
-    fn class(self) -> &'static str {
-        match self.tone {
-            TabBadgeTone::Attention => {
-                "bg-beet-gold-surface border-beet-gold/35 text-beet-gold"
-            }
-            TabBadgeTone::Active => {
-                "bg-beet-leaf-surface border-beet-leaf-solid/35 text-beet-leaf-text"
-            }
-            TabBadgeTone::Error => {
-                "bg-beet-crimson-surface border-beet-crimson-text/30 text-beet-crimson-text"
-            }
-        }
-    }
-
-    fn label_title(self, t: Translator) -> &'static str {
-        match self.tone {
-            TabBadgeTone::Attention => t.activity_badge_attention(),
-            TabBadgeTone::Active => t.activity_badge_active(),
-            TabBadgeTone::Error => t.activity_badge_failed(),
-        }
-    }
-}
-
-/// One tab without its button. `named` shows its name, else it is there for screen readers only.
-#[component]
-fn TabFace(tab: ActivityTab, badge: Option<TabBadge>, named: bool) -> Element {
-    let t = use_i18n();
-    rsx! {
-        span { class: if named { "hidden sm:inline-flex items-center" } else { "inline-flex items-center" },
-            match tab {
-                ActivityTab::Transfers => rsx! { IconDownload { size: 16 } },
-                ActivityTab::Imports => rsx! { IconLibrary { size: 16 } },
-                ActivityTab::Upgrades => rsx! { IconDisc3 { size: 16 } },
-                ActivityTab::History => rsx! { IconClock { size: 16 } },
-            }
-        }
-        span { class: if !named { "sr-only" }, "{tab.label(t)}" }
-        if let Some(b) = badge {
-            span {
-                title: "{b.label_title(t)}",
-                class: "inline-flex items-center justify-center min-w-[18px] sm:min-w-[20px] h-[18px] sm:h-[20px] px-[4px] sm:px-[6px] rounded-full border tabular-nums-mono text-[10px] sm:text-[11px] font-semibold {b.class()}",
-                "{b.count}"
-                span { class: "sr-only", " {b.label_title(t)}" }
-            }
-        }
-    }
-}
-
-/// The tabs by name, or all but the selected one by icon where the names do not fit.
-#[component]
-fn ActivityTabs(
-    current: ActivityTab,
-    badges: [Option<TabBadge>; ActivityTab::ALL.len()],
-    on_select: Callback<ActivityTab>,
-) -> Element {
-    const BAR: &str = "flex items-center p-[4px] rounded-[12px] border";
-    const TAB: &str = "inline-flex items-center justify-center gap-[4px] sm:gap-[8px] h-[36px] rounded-[8px] border text-[12px] sm:text-[13px] font-medium whitespace-nowrap";
-    const NAMED: &str = "shrink-0 min-w-[44px] px-[8px] sm:px-[12px]";
-    // As wide as a finger needs, or less before a badge is cut.
-    const ICON: &str = "shrink basis-[44px] min-w-min px-[4px]";
-    let t = use_i18n();
-    let mut room = use_signal(|| f64::INFINITY);
-    let mut needed = use_signal(|| 0.0);
-    let width = |e: &Event<ResizeData>| e.get_border_box_size().map(|size| size.width);
-    // Sizes are rounded to fractions of a pixel.
-    let fits = use_memo(move || needed() <= room() + 0.5);
-    let tabs = || ActivityTab::ALL.into_iter().zip(badges);
-    rsx! {
-        div {
-            class: "relative",
-            onresize: move |e: Event<ResizeData>| {
-                if let Ok(width) = width(&e) {
-                    room.set(width);
-                }
-            },
-            // What the bar takes with every name, measured and never shown.
-            div { class: "absolute inset-x-0 h-0 overflow-hidden invisible", aria_hidden: "true",
-                div {
-                    class: "{BAR} w-max gap-[4px] border-transparent",
-                    onresize: move |e: Event<ResizeData>| {
-                        if let Ok(width) = width(&e) {
-                            needed.set(width);
-                        }
-                    },
-                    for (tab, badge) in tabs() {
-                        span { key: "{tab.id()}", class: "{TAB} {NAMED} border-transparent",
-                            TabFace { tab, badge, named: true }
-                        }
-                    }
-                }
-            }
-            div {
-                role: "tablist",
-                aria_label: t.activity_sections_aria(),
-                class: "{BAR} w-full sm:w-max bg-beet-surface-low border-beet-border-subtle",
-                class: if fits() { "gap-[4px]" },
-                for (idx, (tab, badge)) in tabs().enumerate() {
-                    button {
-                        key: "activity-tab-{tab.id()}",
-                        id: "activity-tab-{tab.id()}",
-                        r#type: "button",
-                        role: "tab",
-                        tabindex: if current == tab { "0" } else { "-1" },
-                        aria_selected: if current == tab { "true" } else { "false" },
-                        aria_controls: (current == tab).then(|| format!("activity-panel-{}", tab.id())),
-                        title: (!fits() && current != tab).then(|| tab.label(t)),
-                        class: format!(
-                            "relative before:absolute before:inset-x-0 before:-inset-y-[4px] {TAB} grow sm:grow-0 transition-colors cursor-pointer {} {}",
-                            if fits() || current == tab { NAMED } else { ICON },
-                            if current == tab {
-                                "bg-beet-surface-high border-beet-border-default text-beet-text-primary"
-                            } else {
-                                "border-transparent text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface/60"
-                            },
-                        ),
-                        onclick: move |_| on_select.call(tab),
-                        onkeydown: move |evt: Event<KeyboardData>| {
-                            let count = ActivityTab::ALL.len();
-                            let next = match evt.key() {
-                                Key::ArrowRight => Some((idx + 1) % count),
-                                Key::ArrowLeft => Some((idx + count - 1) % count),
-                                Key::Home => Some(0),
-                                Key::End => Some(count - 1),
-                                _ => None,
-                            };
-                            if let Some(next) = next {
-                                evt.prevent_default();
-                                on_select.call(ActivityTab::ALL[next]);
-                            }
-                        },
-                        TabFace { tab, badge, named: fits() || current == tab }
-                    }
-                }
-            }
+    fn icon(self) -> Element {
+        match self {
+            Self::Transfers => rsx! { IconDownload { size: 16 } },
+            Self::Imports => rsx! { IconLibrary { size: 16 } },
+            Self::Upgrades => rsx! { IconDisc3 { size: 16 } },
+            Self::History => rsx! { IconClock { size: 16 } },
         }
     }
 }
@@ -236,21 +91,16 @@ fn transfers_tab_badge(
     transfers_processing: usize,
     active_acquires: usize,
 ) -> Option<TabBadge> {
-    let attention = transfers_attention.saturating_add(acquire_needs_attention);
-    if attention > 0 {
-        return Some(TabBadge {
-            count: attention,
-            tone: TabBadgeTone::Attention,
-        });
-    }
-    let active = transfers_processing.saturating_add(active_acquires);
-    if active > 0 {
-        return Some(TabBadge {
-            count: active,
-            tone: TabBadgeTone::Active,
-        });
-    }
-    None
+    TabBadge::first([
+        (
+            transfers_attention.saturating_add(acquire_needs_attention),
+            TabBadgeTone::Attention,
+        ),
+        (
+            transfers_processing.saturating_add(active_acquires),
+            TabBadgeTone::Active,
+        ),
+    ])
 }
 
 fn imports_tab_badge(
@@ -272,13 +122,6 @@ fn imports_tab_badge(
         .count() as u64;
     let total_attention =
         usize::try_from(library_attention.saturating_add(playlist_attention)).unwrap_or(usize::MAX);
-    if total_attention > 0 {
-        return Some(TabBadge {
-            count: total_attention,
-            tone: TabBadgeTone::Attention,
-        });
-    }
-
     let active_batches = batches
         .iter()
         .filter(|batch| {
@@ -294,15 +137,10 @@ fn imports_tab_badge(
         .iter()
         .filter(|job| is_active_import_state(&job.state))
         .count();
-    let total_active = active_batches.saturating_add(active_jobs);
-    if total_active > 0 {
-        return Some(TabBadge {
-            count: total_active,
-            tone: TabBadgeTone::Active,
-        });
-    }
-
-    None
+    TabBadge::first([
+        (total_attention, TabBadgeTone::Attention),
+        (active_batches.saturating_add(active_jobs), TabBadgeTone::Active),
+    ])
 }
 
 fn upgrades_tab_badge(upgrades: &[ArchivalUpgradeJob]) -> Option<TabBadge> {
@@ -310,12 +148,6 @@ fn upgrades_tab_badge(upgrades: &[ArchivalUpgradeJob]) -> Option<TabBadge> {
         .iter()
         .filter(|job| job.status == ArchivalUpgradeStatus::Failed)
         .count();
-    if failed > 0 {
-        return Some(TabBadge {
-            count: failed,
-            tone: TabBadgeTone::Error,
-        });
-    }
     let active = upgrades
         .iter()
         .filter(|job| {
@@ -327,13 +159,7 @@ fn upgrades_tab_badge(upgrades: &[ArchivalUpgradeJob]) -> Option<TabBadge> {
             )
         })
         .count();
-    if active > 0 {
-        return Some(TabBadge {
-            count: active,
-            tone: TabBadgeTone::Active,
-        });
-    }
-    None
+    TabBadge::first([(failed, TabBadgeTone::Error), (active, TabBadgeTone::Active)])
 }
 
 fn visible_batch_count(total: usize, show_all: bool) -> usize {
@@ -1420,7 +1246,8 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
     };
 
     rsx! {
-        div { class: "w-full max-w-5xl mx-auto space-y-6",
+        // As far apart as the sections of the lists below.
+        div { class: "w-full max-w-5xl mx-auto space-y-[28px] sm:space-y-[32px]",
             // Page header & Segmented Studio Tab Strip (matching Settings)
             header { class: "space-y-4",
                 div { class: "space-y-1",
@@ -1432,9 +1259,13 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                     }
                 }
 
-                ActivityTabs {
+                TabStrip {
+                    page: "activity",
+                    aria_label: t.activity_sections_aria(),
+                    tabs: (ActivityTab::ALL.into_iter())
+                        .zip([transfers_badge, imports_badge, upgrades_badge, None])
+                        .collect::<Vec<_>>(),
                     current: current_tab,
-                    badges: [transfers_badge, imports_badge, upgrades_badge, None],
                     on_select: select_activity_tab,
                 }
             }

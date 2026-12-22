@@ -42,7 +42,8 @@ use crate::desktop_state::{
 };
 use crate::views::settings::{settings_commands, SettingsTarget};
 use crate::views::{
-    ActivityView, DiscoverView, HomeView, LibraryView, SearchView, SettingsView, SetupView,
+    ActivityTab, ActivityView, DiscoverView, HomeView, LibraryView, SearchView, SettingsView,
+    SetupView,
 };
 use crate::window_chrome::DesktopWindowFrame;
 
@@ -172,6 +173,11 @@ fn DesktopShell() -> Element {
     let mut save_queue_ids = use_signal(|| None::<Vec<String>>);
     let mut shortcuts_open = use_signal(|| false);
     let mut settings_target = use_signal(|| None::<SettingsTarget>);
+    let navigate = use_callback(move |section: StudioNavSection| {
+        settings_target.set(None);
+        studio.activity_tab.set(ActivityTab::default());
+        studio.active_section.set(section);
+    });
 
     // Auto-fetch Track Sound Profile (online with offline client-core fallback) whenever
     // the Inspector tab is open and the target track changes.
@@ -450,12 +456,7 @@ fn DesktopShell() -> Element {
                 // Left 240px Sidebar Rail
                 StudioSidebar {
                     active: active_section,
-                    on_navigate: move |sec| {
-                        if sec == StudioNavSection::Settings {
-                            settings_target.set(None);
-                        }
-                        studio.active_section.set(sec);
-                    },
+                    on_navigate: navigate,
                     offline_only,
                     on_toggle_offline: move |next| player.set_offline_only(next),
                     show_offline_toggle: true,
@@ -664,12 +665,7 @@ fn DesktopShell() -> Element {
             // Compact Mobile Navigation on narrow windows (< 1024px, below Player Bar)
             StudioMobileNav {
                 active: active_section,
-                on_navigate: move |sec| {
-                    if sec == StudioNavSection::Settings {
-                        settings_target.set(None);
-                    }
-                    studio.active_section.set(sec);
-                },
+                on_navigate: navigate,
             }
 
             // Keep the actionable Undo control separate from passive confirmations.
@@ -783,7 +779,7 @@ fn DesktopShell() -> Element {
                         }
                         "nav.search" => studio.active_section.set(StudioNavSection::Search),
                         "nav.library" => studio.active_section.set(StudioNavSection::Library),
-                        "nav.activity" => studio.active_section.set(StudioNavSection::Activity),
+                        "nav.activity" => studio.open_activity(ActivityTab::Transfers),
                         "nav.settings" => {
                             settings_target.set(None);
                             studio.active_section.set(StudioNavSection::Settings);

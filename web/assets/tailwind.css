@@ -550,6 +550,9 @@
   .-my-2 {
     margin-block: calc(var(--spacing) * -2);
   }
+  .-my-\[7px\] {
+    margin-block: calc(7px * -1);
+  }
   .-my-\[12px\] {
     margin-block: calc(12px * -1);
   }
@@ -598,6 +601,9 @@
   .mt-6 {
     margin-top: calc(var(--spacing) * 6);
   }
+  .mt-\[4px\] {
+    margin-top: 4px;
+  }
   .mt-\[8px\] {
     margin-top: 8px;
   }
@@ -627,9 +633,6 @@
   }
   .mr-1 {
     margin-right: var(--spacing);
-  }
-  .mr-2 {
-    margin-right: calc(var(--spacing) * 2);
   }
   .-mb-2 {
     margin-bottom: calc(var(--spacing) * -2);
@@ -1924,10 +1927,20 @@
     margin-block-start: calc(4px * var(--tw-space-y-reverse));
     margin-block-end: calc(4px * calc(1 - var(--tw-space-y-reverse)));
   }
+  :where(.space-y-\[7px\] > :not(:last-child)) {
+    --tw-space-y-reverse: 0;
+    margin-block-start: calc(7px * var(--tw-space-y-reverse));
+    margin-block-end: calc(7px * calc(1 - var(--tw-space-y-reverse)));
+  }
   :where(.space-y-\[12px\] > :not(:last-child)) {
     --tw-space-y-reverse: 0;
     margin-block-start: calc(12px * var(--tw-space-y-reverse));
     margin-block-end: calc(12px * calc(1 - var(--tw-space-y-reverse)));
+  }
+  :where(.space-y-\[16px\] > :not(:last-child)) {
+    --tw-space-y-reverse: 0;
+    margin-block-start: calc(16px * var(--tw-space-y-reverse));
+    margin-block-end: calc(16px * calc(1 - var(--tw-space-y-reverse)));
   }
   :where(.space-y-\[20px\] > :not(:last-child)) {
     --tw-space-y-reverse: 0;
@@ -2936,6 +2949,15 @@
   .p-\[10px\] {
     padding: 10px;
   }
+  .p-\[16px\] {
+    padding: 16px;
+  }
+  .p-\[20px\] {
+    padding: 20px;
+  }
+  .p-\[24px\] {
+    padding: 24px;
+  }
   .px-0 {
     padding-inline: 0px;
   }
@@ -2972,8 +2994,17 @@
   .px-\[4px\] {
     padding-inline: 4px;
   }
+  .px-\[6px\] {
+    padding-inline: 6px;
+  }
+  .px-\[7px\] {
+    padding-inline: 7px;
+  }
   .px-\[8px\] {
     padding-inline: 8px;
+  }
+  .px-\[12px\] {
+    padding-inline: 12px;
   }
   .px-\[14px\] {
     padding-inline: 14px;
@@ -3029,6 +3060,9 @@
   .py-16 {
     padding-block: calc(var(--spacing) * 16);
   }
+  .py-\[2px\] {
+    padding-block: 2px;
+  }
   .py-\[3px\] {
     padding-block: 3px;
   }
@@ -3037,6 +3071,9 @@
   }
   .py-\[6px\] {
     padding-block: 6px;
+  }
+  .py-\[10px\] {
+    padding-block: 10px;
   }
   .py-\[12px\] {
     padding-block: 12px;
@@ -5134,14 +5171,23 @@
     .sm\:min-w-\[36px\] {
       min-width: 36px;
     }
+    .sm\:min-w-\[44px\] {
+      min-width: 44px;
+    }
     .sm\:flex-auto {
       flex: auto;
     }
     .sm\:flex-initial {
       flex: 0 auto;
     }
+    .sm\:shrink-0 {
+      flex-shrink: 0;
+    }
     .sm\:grow-0 {
       flex-grow: 0;
+    }
+    .sm\:basis-auto {
+      flex-basis: auto;
     }
     .sm\:grid-cols-2 {
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -5218,6 +5264,11 @@
       --tw-space-y-reverse: 0;
       margin-block-start: calc(calc(var(--spacing) * 8) * var(--tw-space-y-reverse));
       margin-block-end: calc(calc(var(--spacing) * 8) * calc(1 - var(--tw-space-y-reverse)));
+    }
+    :where(.sm\:space-y-\[32px\] > :not(:last-child)) {
+      --tw-space-y-reverse: 0;
+      margin-block-start: calc(32px * var(--tw-space-y-reverse));
+      margin-block-end: calc(32px * calc(1 - var(--tw-space-y-reverse)));
     }
     .sm\:self-center {
       align-self: center;

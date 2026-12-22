@@ -550,7 +550,7 @@ pub fn InlineTransfers(
 }
 
 /// Moves keyboard focus to `element`, once it is mounted.
-fn focus(element: Option<Rc<MountedData>>) {
+pub(crate) fn focus(element: Option<Rc<MountedData>>) {
     if let Some(element) = element {
         spawn(async move {
             let _ = element.set_focus(true).await;

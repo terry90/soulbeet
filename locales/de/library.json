@@ -802,7 +802,6 @@
   "dashboard.deletion_empty": "Noch kein Löschverlauf.",
   "downloads.pick_source": "Quelle wählen",
   "downloads.none_active": "Keine aktiven Transfers",
-  "downloads.active_transfers": "Aktive Transfers",
   "downloads.close_aria": "Downloads schließen",
   "downloads.loading_active": "Aktive Transfers werden geladen...",
   "downloads.empty_drawer_hint": "Gestartete Downloads erscheinen hier mit Live-Fortschritt.",

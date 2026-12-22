@@ -802,7 +802,6 @@
   "dashboard.deletion_empty": "No deletion history yet.",
   "downloads.pick_source": "Pick source",
   "downloads.none_active": "No active transfers",
-  "downloads.active_transfers": "Active Transfers",
   "downloads.close_aria": "Close downloads",
   "downloads.loading_active": "Loading active transfers...",
   "downloads.empty_drawer_hint": "Downloads you start appear here with live progress.",

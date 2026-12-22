@@ -67,7 +67,7 @@ for (const locale of ['en', 'de', 'es', 'fr', 'ru']) {
       await expect(tabs.nth(0)).toContainText('12');
       await expect(tabs.nth(1)).toContainText('12');
 
-      for (const width of [320, 360, 390, 767, 1280]) {
+      for (const width of [320, 360, 390, 640, 767, 1280]) {
         await page.setViewportSize({ width, height: 700 });
         for (const selected of [0, 3]) {
           await tabs.nth(selected).click();
@@ -98,8 +98,39 @@ for (const locale of ['en', 'de', 'es', 'fr', 'ru']) {
         await tabs.nth(0).click();
       }
     });
+
+    if (locale === 'en' || locale === 'de') {
+      test('a phone 360 px wide has room for every name', async ({ context, page }) => {
+        await page.setViewportSize({ width: 360, height: 700 });
+        await page.route('**/api/playlists/import/jobs', (route) =>
+          route.fulfill({ json: [{ job_id: 'j', batch_id: 'b', artist: 'Mira Vale', title: 'Low Water', state: 'failed' }] }));
+        (await openTransfers(context, page))([row('Quiet Antenna.flac', 'InProgress')]);
+        const tabs = page.getByRole('tablist').getByRole('tab');
+        await expect(tabs.nth(0)).toContainText('1');
+        await expect(tabs.nth(1)).toContainText('1');
+        for (const [nth, tab] of ['transfers', 'imports', 'upgrades', 'history'].entries()) {
+          await expect(tabs.nth(nth)).not.toHaveAttribute('title');
+          const name = tabs.nth(nth).getByText(texts(locale)[`activity.tab_${tab}`]!, { exact: true });
+          expect((await name.boundingBox())!.width).toBeGreaterThan(1);
+        }
+      });
+    }
   });
 }
+
+test('the arrow keys go through all tabs of Activity', async ({ context, page }) => {
+  await openTransfers(context, page);
+  const tab = (name: string) => page.getByRole('tab', { name });
+  await tab('Transfers').focus();
+  for (const [key, name] of [
+    ['ArrowRight', 'Imports'], ['ArrowRight', 'Upgrades'], ['ArrowRight', 'History'], ['ArrowRight', 'Transfers'],
+    ['End', 'History'], ['ArrowLeft', 'Upgrades'], ['Home', 'Transfers'],
+  ] as const) {
+    await page.keyboard.press(key);
+    await expect(tab(name)).toBeFocused();
+    await expect(tab(name)).toHaveAttribute('aria-selected', 'true');
+  }
+});
 
 /** Where what is seen of a row starts and ends, from the edges of its card. */
 async function lines(

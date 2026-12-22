@@ -802,7 +802,6 @@
   "dashboard.deletion_empty": "Aún no hay historial de eliminaciones.",
   "downloads.pick_source": "Elegir fuente",
   "downloads.none_active": "Sin transferencias activas",
-  "downloads.active_transfers": "Transferencias activas",
   "downloads.close_aria": "Cerrar descargas",
   "downloads.loading_active": "Cargando transferencias activas...",
   "downloads.empty_drawer_hint": "Las descargas que inicies aparecerán aquí con progreso en vivo.",

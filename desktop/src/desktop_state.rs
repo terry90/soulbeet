@@ -60,6 +60,7 @@ use crate::media_controls::{
     extract_windows_hwnd, MediaControlsBridge, MediaKeyAction, MediaTrackMeta, OsMediaCommand,
 };
 use crate::mini_player::open_mini_player_window;
+use crate::views::ActivityTab;
 
 mod history;
 pub(crate) mod lyrics;
@@ -2561,6 +2562,7 @@ pub struct DesktopStudio {
     pub core_error: Signal<Option<String>>,
     pub http_client: Signal<reqwest::Client>,
     pub active_section: Signal<StudioNavSection>,
+    pub activity_tab: Signal<ActivityTab>,
     pub requested_library_tab: Signal<Option<DesktopLibraryTab>>,
     pub discover_panel: Signal<ui::DiscoverSubPanel>,
     pub vibe_initial_filter: Signal<Option<shared::vibe::VibeFilter>>,
@@ -7175,6 +7177,11 @@ impl DesktopStudio {
         });
     }
 
+    pub fn open_activity(&mut self, tab: ActivityTab) {
+        self.activity_tab.set(tab);
+        self.active_section.set(StudioNavSection::Activity);
+    }
+
     pub fn drain_outbox_bg(&mut self) {
         let Some(core) = self.core.peek().clone() else {
             return;
@@ -9979,6 +9986,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let endless_sync = use_signal(|| EndlessSync::Loading);
     let endless_settings_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
     let radio_req_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
+    let activity_tab = use_signal(ActivityTab::default);
     let discover_panel = use_signal(|| ui::DiscoverSubPanel::ForYou);
     let vibe_initial_filter = use_signal(|| None::<shared::vibe::VibeFilter>);
     let vibe_editing_mix =
@@ -10087,6 +10095,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         core_error,
         http_client,
         active_section,
+        activity_tab,
         requested_library_tab,
         discover_panel,
         vibe_initial_filter,

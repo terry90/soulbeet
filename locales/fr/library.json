@@ -802,7 +802,6 @@
   "dashboard.deletion_empty": "Aucun historique de suppression.",
   "downloads.pick_source": "Choisir source",
   "downloads.none_active": "Aucun transfert actif",
-  "downloads.active_transfers": "Transferts actifs",
   "downloads.close_aria": "Fermer les téléchargements",
   "downloads.loading_active": "Chargement des transferts actifs...",
   "downloads.empty_drawer_hint": "Les téléchargements lancés apparaissent ici en direct.",

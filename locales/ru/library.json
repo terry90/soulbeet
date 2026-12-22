@@ -874,7 +874,6 @@
   "dashboard.deletion_empty": "История удалений пуста.",
   "downloads.pick_source": "Выбрать источник",
   "downloads.none_active": "Нет активных передач",
-  "downloads.active_transfers": "Активные передачи",
   "downloads.close_aria": "Закрыть загрузки",
   "downloads.loading_active": "Загрузка активных передач...",
   "downloads.empty_drawer_hint": "Запущенные загрузки появятся здесь с прогрессом в реальном времени.",
