@@ -8,8 +8,8 @@ use dioxus::prelude::*;
 use shared::download::{ImportChoice, JobDiagnostics, MatchCandidate, MatchChoices};
 use ui::{
     use_hosted_list, use_i18n, use_player, AcquireHandlers, DiscardAnswer, DiscardRequests,
-    HostedList, HostedTransfers, IconCheck, MatchesShown, TransferRequests, TransfersDrawer,
-    TransfersEmptyState, Translator,
+    HostedList, HostedTransfers, IconCheck, MatchesShown, PickerNotice, TransferRequests,
+    TransfersDrawer, TransfersEmptyState, Translator,
 };
 
 use crate::desktop_state::use_desktop_studio;
@@ -144,13 +144,6 @@ fn Matches(
     let mut link = use_signal(String::new);
     // The release tried last. The reason stands under it, as the list can be longer than the window.
     let mut tried = use_signal(|| None::<String>);
-    let refused = rsx! {
-        p {
-            role: "status",
-            class: if refusal.is_some() { "w-full mt-[10px] text-[13px] text-beet-crimson-text" } else { "sr-only" },
-            {refusal.clone()}
-        }
-    };
     rsx! {
         div { class: "mt-[14px] pt-[14px] border-t border-beet-border-subtle space-y-3",
             div {
@@ -204,7 +197,7 @@ fn Matches(
                             span { "{t.settings_desktop_activity_use_match()}" }
                         }
                         if tried.read().as_ref() == Some(&candidate.id) {
-                            {refused.clone()}
+                            PickerNotice { text: refusal.clone() }
                         }
                     }
                 }
@@ -230,7 +223,7 @@ fn Matches(
                 }
             }
             if tried.read().is_none() {
-                {refused}
+                PickerNotice { text: refusal }
             }
         }
     }

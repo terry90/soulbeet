@@ -274,6 +274,58 @@ test('an import is sent once, whatever is pressed before the server answers', as
   expect(asked.length).toBe(2);
 });
 
+/** What the server sends when it refuses a request. */
+const refusal = (code: string, message: string) => {
+  const details = {
+    code, stage: 'input', retry: 'not_retryable', message, cause: null, retry_after_seconds: null, user_action: null,
+  };
+  return {
+    message: `error running server function: ${message} (details: Some(Object {}))`,
+    code: 409,
+    data: { ServerError: { message, code: 409, details } },
+  };
+};
+
+test('why an import was refused comes into view under its button', async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 640 });
+  await page.route('**/api/downloads/import-choices', (route) =>
+    route.fulfill({ json: { kind: 'Album', candidates: [], missing_tags: false } }));
+  await page.route('**/api/downloads/retry-import', (route) =>
+    route.fulfill({ status: 409, json: refusal('import_choice_invalid', 'candidate a1 does not fit') }));
+  const send = await openTransfers(context, page);
+  send(album('Night Garden', [['Cold Frame', 'ImportSkipped', undecided], ['Moth Lantern', 'ImportSkipped', undecided]]));
+  const card = section(page, 'needs-match');
+  await card.getByRole('button', { name: texts('en')['downloads.choose_match']! }).click();
+  const button = card.getByRole('button', { name: texts('en')['downloads.picker_import_singletons']! });
+  await expect(button).toBeVisible();
+  // As far down as it goes: what comes under it is behind the player.
+  await button.evaluate((button) => button.scrollIntoView({ block: 'end' }));
+  await button.click();
+  await expect(card.getByText(texts('en')['downloads.refused_match']!)).toBeInViewport({ ratio: 1 });
+});
+
+test('a reason from before does not move the page', async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 640 });
+  await page.route('**/api/downloads/retry-import', (route) =>
+    route.fulfill({ status: 409, json: refusal('import_choice_invalid', 'candidate a1 does not fit') }));
+  const send = await openTransfers(context, page);
+  send(['Low Water', 'Amber', 'Fen Lights'].map((name) => row(`${name}.flac`, 'ImportSkipped', undecided)));
+  const last = section(page, 'needs-match').getByRole('group').last();
+  const reason = last.getByText(texts('en')['downloads.refused_match']!);
+  await last.getByRole('button', { name: /^Actions for / }).click();
+  await last.getByRole('menuitem', { name: 'Import with current tags' }).click();
+  await expect(reason).toBeInViewport({ ratio: 1 });
+  await page.getByRole('tab', { name: 'History' }).click();
+  await expect(reason).toHaveCount(0);
+  await page.getByRole('main').evaluate((main) => {
+    for (let box: Element | null = main; box; box = box.parentElement) box.scrollTop = 0;
+  });
+  await page.getByRole('tab', { name: 'Transfers' }).click();
+  await expect(reason).toBeAttached();
+  await expect(reason).not.toBeInViewport();
+  await expect(page.getByRole('heading', { name: 'Activity', exact: true }).first()).toBeInViewport();
+});
+
 /** Holds the answers to the requests that stop a download, and notes what they name. */
 async function holdStops(page: Page): Promise<{ asked: string[]; answer: (status?: number, json?: unknown) => Promise<void> }> {
   const asked: string[] = [];
@@ -325,15 +377,7 @@ test.describe('in German', () => {
     send([row('Low Water.flac', 'InProgress')]);
     const card = section(page, 'in-progress');
     await card.getByRole('button', { name: texts('de')['downloads.cancel_download']! }).click();
-    const failure = {
-      code: 'unknown_handle', stage: 'input', retry: 'not_retryable', message: 'Download not found',
-      cause: null, retry_after_seconds: null, user_action: null,
-    };
-    await stops.answer(409, {
-      message: 'error running server function: Download not found (details: Some(Object {}))',
-      code: 409,
-      data: { ServerError: { message: 'Download not found', code: 409, details: failure } },
-    });
+    await stops.answer(409, refusal('unknown_handle', 'Download not found'));
     await expect(card.getByText(texts('de')['downloads.refused_moved_on']!)).toBeVisible();
     await expect(page.getByText('Download not found')).toHaveCount(0);
   });

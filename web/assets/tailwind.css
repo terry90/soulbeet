@@ -1752,6 +1752,9 @@
   .scroll-mb-16 {
     scroll-margin-bottom: calc(var(--spacing) * 16);
   }
+  .scroll-mb-\[14px\] {
+    scroll-margin-bottom: 14px;
+  }
   .list-disc {
     list-style-type: disc;
   }

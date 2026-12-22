@@ -13,7 +13,7 @@ use shared::transfers::{SongStatus, TransferAction, TransferSection};
 use soulbeet_i18n::{use_i18n, Translator};
 
 use super::focus;
-use super::picker::{use_picker_draft, ChoicesLoader, PickerBody, PickerNotice};
+use super::picker::{use_picker_draft, AskedHere, ChoicesLoader, PickerBody, PickerNotice};
 use super::rows::{ImportTarget, ListRow, RowEnd, SongRow};
 use crate::{
     button_classes, restore_focus_to_trigger, ButtonShape, ButtonSize, ButtonVariant,
@@ -404,6 +404,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
     let mut panel_open = use_signal(|| false);
     let mut loading = use_signal(|| false);
     let draft = use_picker_draft();
+    let AskedHere(mut asked_here) = use_context_provider(|| AskedHere(CopyValue::new(false)));
     let is_busy = row.busy;
 
     let key = row.key.clone();
@@ -412,6 +413,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
             return;
         }
         loading.set(true);
+        asked_here.set(true);
         let answer = handlers.load_choices.call(target.item.clone());
         let asked = Asked::Matches(target.item.clone());
         let request = Box::pin(async move {
@@ -447,6 +449,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
             return;
         };
         loading.set(false);
+        asked_here.set(true);
         let request = handlers.import.call((target.item.clone(), choice));
         shared
             .ask
@@ -459,6 +462,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
             return;
         };
         STOPPING.write().extend(items.iter().cloned());
+        asked_here.set(true);
         let answer = stop.call(items.clone());
         let request = Box::pin(async move {
             let answer = answer.await;

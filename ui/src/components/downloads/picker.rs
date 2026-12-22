@@ -185,8 +185,8 @@ pub struct MatchPickerProps {
     pub details: Option<Element>,
 }
 
-// Keep a newly revealed editor in view when the track is near the bottom
-// of the list. Leave the scroll position alone if it already fits.
+// Keep a newly revealed editor or reason in view when the track is near the
+// bottom of the list. Leave the scroll position alone if it already fits.
 async fn reveal(event: MountedEvent) {
     let _ = event
         .data()
@@ -398,15 +398,31 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
     }
 }
 
+/// Whether the row itself asked, and not the same download on another list or an earlier visit.
+#[derive(Clone, Copy)]
+pub(super) struct AskedHere(pub CopyValue<bool>);
+
 /// Why the last load or import failed. It is there before it has text, so it is read out.
 #[component]
-pub(super) fn PickerNotice(text: Option<String>) -> Element {
+pub fn PickerNotice(text: Option<String>) -> Element {
+    let asked_here = try_use_context::<AskedHere>();
+    let is_awaited = move || asked_here.is_none_or(|asked| *asked.0.peek());
     rsx! {
         p {
-            class: if text.is_some() { "mt-[10px] text-[13px] text-beet-crimson-text break-words" } else { "sr-only" },
+            class: if text.is_some() { "w-full mt-[10px] text-[13px] text-beet-crimson-text break-words" } else { "sr-only" },
             role: "status",
             aria_live: "polite",
-            if let Some(text) = &text { "{text}" }
+            if let Some(text) = &text {
+                span {
+                    class: "block scroll-mb-[14px]",
+                    onmounted: move |event| async move {
+                        if is_awaited() {
+                            reveal(event).await;
+                        }
+                    },
+                    "{text}"
+                }
+            }
         }
     }
 }
