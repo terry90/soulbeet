@@ -812,6 +812,10 @@
   "downloads.needs_source": "Needs a source",
   "downloads.needs_source_hint": "Pick where to download this song from.",
   "downloads.needs_match_hint": "Choose the right release to add these tracks to your library.",
+  "downloads.not_listed_hint": {
+    "one": "This song was imported, but it hasn’t appeared in your library.",
+    "other": "These songs were imported, but they haven’t appeared in your library."
+  },
   "downloads.choose_match": "Choose match",
   "downloads.finding_matches": "Finding matches…",
   "downloads.importing": "Importing…",
@@ -821,10 +825,23 @@
   "downloads.match_again_hint": "Looks for the right release again.",
   "downloads.current_tags": "Import with current tags",
   "downloads.current_tags_hint": "Keeps the names already in the files.",
+  "downloads.check_library": "Check library again",
+  "downloads.checking_library": "Checking library…",
+  "downloads.still_not_listed": "Checked again. Not there yet.",
+  "downloads.check_needs_update": "Update Soulbeet on your server to check again.",
+  "downloads.check_gone": "Soulbeet can’t check this song any more. Look for it in your library.",
   "downloads.details_for": "Details for {name}",
   "downloads.discard_files_hint": "Nothing is deleted until you confirm.",
+  "downloads.need_attention": {
+    "one": "{count} needs attention",
+    "other": "{count} need attention"
+  },
   "downloads.already_in": "{count} already in your library",
   "downloads.still_downloading": "{count} still downloading",
+  "downloads.adding_count": {
+    "one": "{count} adding",
+    "other": "{count} adding"
+  },
   "downloads.downloading_pct": "Downloading {pct}%",
   "downloads.percent": "{pct}%",
   "downloads.problem_source_offline": "The source went offline",
@@ -845,6 +862,8 @@
   "downloads.refused_input": "Check what you entered and try again.",
   "downloads.refused_source_gone": "This source is no longer available. Search again.",
   "downloads.label_result": "Result",
+  "downloads.label_last_check": "Last check",
+  "downloads.result_waiting_scan": "Download complete · Waiting for the library scan",
   "downloads.label_size": "Size",
   "downloads.label_speed": "Speed",
   "downloads.label_kept_in": "Kept in",
@@ -855,6 +874,8 @@
   "downloads.state_waiting_ahead": "Waiting for library ({ahead} ahead)",
   "downloads.state_organizing": "Organizing",
   "downloads.state_in_library": "In library",
+  "downloads.state_already_in_library": "Already in library",
+  "downloads.state_imported": "Imported",
   "downloads.state_needs_match": "Needs a match",
   "downloads.state_failed": "Failed",
   "downloads.state_cancelled": "Cancelled",

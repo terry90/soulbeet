@@ -132,6 +132,7 @@ fn hello_frame(user: &UserId) -> DownloadEvent {
         build_id: crate::build_id::BUILD_ID.to_string(),
         server_epoch: crate::events::server_epoch().to_string(),
         revisions: crate::events::current_revisions(user),
+        checks_library: false,
     }
 }
 

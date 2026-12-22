@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::backends::{self, BackendMeta, Delivery};
 use crate::download::{
-    batch_album, DownloadProgress, DownloadState, ImportChoice, ImportRefusal, IndexState, SkipKind,
+    batch_album, DownloadProgress, DownloadState, ImportChoice, ImportRefusal, IndexState,
+    LibraryCheck, SkipKind,
 };
 use crate::failure::{Failure, FailureCode, Stage};
 
@@ -17,6 +18,8 @@ use crate::failure::{Failure, FailureCode, Stage};
 pub enum TransferSection {
     NeedsSource,
     NeedsMatch,
+    /// Imported, but the library does not show it.
+    NeedsAttention,
     Failed,
     InProgress,
     Completed,
@@ -25,7 +28,7 @@ pub enum TransferSection {
 impl TransferSection {
     /// Whether it waits for its listener, which the badges count.
     pub fn needs_attention(self) -> bool {
-        matches!(self, Self::NeedsSource | Self::NeedsMatch | Self::Failed)
+        !matches!(self, Self::InProgress | Self::Completed)
     }
 }
 
@@ -38,6 +41,8 @@ pub enum TransferAction {
     MatchAgain,
     ChooseMatch,
     CurrentTags,
+    /// Looks for the songs that miss once more. It downloads, imports and deletes nothing.
+    CheckLibrary,
     /// Stops the songs of an album that still download behind the one it waits for.
     StopDownloads,
     Details,
@@ -57,14 +62,23 @@ pub struct TransferOffer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SongStatus {
     NeedsMatch,
+    /// Imported, but the library does not show it.
+    NeedsAttention,
     Failed,
     Queued,
     /// Its share in percent.
     Downloading(u8),
     /// Behind other imports.
     Waiting,
+    /// Being imported.
+    Organizing,
+    /// Imported, and the library is about to show it.
     Adding,
     InLibrary,
+    /// It was there before the download.
+    AlreadyInLibrary,
+    /// Imported, by a server that does not say whether the library shows it.
+    Imported,
     Cancelled,
 }
 
@@ -183,12 +197,18 @@ impl TransferRefusal {
     }
 }
 
-/// The line under a download's name.
+/// One part of the line under a download's name. A number is how many songs of an album it is
+/// about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransferNote {
-    /// How many songs of an album the library already has.
-    AlreadyIn(usize),
     Problem(TransferProblem),
+    NeedAttention(usize),
+    AlreadyIn(usize),
+    ImportedSongs(usize),
+    StillDownloading(usize),
+    AddingSongs(usize),
+    Cancelled(usize),
+    FailedSongs(usize),
     Downloading(u8),
     Queued {
         at_source: bool,
@@ -197,14 +217,30 @@ pub enum TransferNote {
     Waiting {
         ahead: u32,
     },
+    Organizing,
     Adding,
-    /// How many songs of a finished album were cancelled.
-    Cancelled(usize),
+    Imported,
+    /// The server is too old to look for the songs that miss.
+    CheckNeedsUpdate,
+    /// The server does not know the songs that miss any more.
+    CheckGone,
+}
+
+/// Whether the library can be asked again for the songs of a card that miss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckOffer {
+    Ready,
+    /// It is being asked.
+    Running,
+    NeedsUpdate,
+    Gone,
 }
 
 /// The section a row is in by itself.
 fn section(row: &DownloadProgress) -> TransferSection {
-    if row.in_flight() {
+    if row.is_missed() {
+        TransferSection::NeedsAttention
+    } else if row.in_flight() || row.is_unconfirmed() {
         TransferSection::InProgress
     } else if row.is_history() {
         TransferSection::Completed
@@ -219,15 +255,18 @@ pub fn song_status(row: &DownloadProgress) -> SongStatus {
     match row.state {
         DownloadState::Queued => SongStatus::Queued,
         DownloadState::InProgress => SongStatus::Downloading(whole_percent(row.percent)),
-        DownloadState::ImportQueued(_) => SongStatus::Waiting,
-        DownloadState::Completed | DownloadState::Importing => SongStatus::Adding,
+        DownloadState::ImportQueued(ahead) if ahead > 0 => SongStatus::Waiting,
+        DownloadState::Completed | DownloadState::ImportQueued(_) | DownloadState::Importing => {
+            SongStatus::Organizing
+        }
         DownloadState::Imported => match row.index {
             Some(IndexState::Waiting) => SongStatus::Adding,
-            Some(IndexState::Failed(_)) => SongStatus::Failed,
-            Some(IndexState::Listed) | None => SongStatus::InLibrary,
+            Some(IndexState::Failed(_)) => SongStatus::NeedsAttention,
+            Some(IndexState::Listed) => SongStatus::InLibrary,
+            None => SongStatus::Imported,
         },
         DownloadState::ImportSkipped if row.skip == Some(SkipKind::AlreadyInLibrary) => {
-            SongStatus::InLibrary
+            SongStatus::AlreadyInLibrary
         }
         DownloadState::ImportSkipped if row.retryable => SongStatus::NeedsMatch,
         DownloadState::ImportSkipped | DownloadState::Failed(_) => SongStatus::Failed,
@@ -268,7 +307,10 @@ pub enum SongResult<'a> {
     Failure(&'a Failure),
     /// In the words of the server.
     Said(&'a str),
+    /// Imported, and waiting for the library to show it.
+    WaitingForScan,
     InLibrary,
+    Imported,
     Cancelled,
 }
 
@@ -288,7 +330,9 @@ fn song_result(row: &DownloadProgress) -> Option<SongResult<'_>> {
         return Some(SongResult::Said(said));
     }
     match song_status(row) {
-        SongStatus::InLibrary => Some(SongResult::InLibrary),
+        SongStatus::Adding => Some(SongResult::WaitingForScan),
+        SongStatus::InLibrary | SongStatus::AlreadyInLibrary => Some(SongResult::InLibrary),
+        SongStatus::Imported => Some(SongResult::Imported),
         SongStatus::Cancelled => Some(SongResult::Cancelled),
         _ => None,
     }
@@ -305,6 +349,8 @@ pub struct TransferDetails {
     pub kept_in: Option<String>,
     pub output: Option<String>,
     pub job_id: Option<String>,
+    /// When the library was last looked through for the songs that miss, in Unix seconds.
+    pub last_check: Option<i64>,
 }
 
 /// One download on the list: an album, or a song by itself. It is in one section only.
@@ -351,6 +397,9 @@ impl TransferCard {
         if !section.needs_attention() {
             return TransferOffer::default();
         }
+        if section == TransferSection::NeedsAttention {
+            return self.check_offer();
+        }
         let (main, mut menu) = match self.importable() {
             Some(_) if section == TransferSection::Failed => (
                 Some(Action::TryAgain),
@@ -371,6 +420,89 @@ impl TransferCard {
             menu.push(Action::Discard);
         }
         TransferOffer { main, menu }
+    }
+
+    /// The files of the songs that miss are in the library folder, so there is nothing to discard.
+    fn check_offer(&self) -> TransferOffer {
+        use TransferAction as Action;
+        let can_ask = matches!(self.check(), Some(CheckOffer::Ready | CheckOffer::Running));
+        let mut menu = vec![Action::Details];
+        if self.still_downloading() > 0 {
+            menu.insert(0, Action::StopDownloads);
+        } else if !self.rows.iter().any(DownloadProgress::in_flight) && !self.removable().is_empty()
+        {
+            menu.push(Action::RemoveFromList);
+        }
+        TransferOffer {
+            main: can_ask.then_some(Action::CheckLibrary),
+            menu,
+        }
+    }
+
+    /// What one of its songs offers by itself: only where the button of the card is about others.
+    pub fn song_offer(&self, song: &DownloadProgress) -> Vec<TransferAction> {
+        use TransferAction as Action;
+        match song_status(song) {
+            SongStatus::NeedsAttention if self.section() != TransferSection::NeedsAttention => {
+                match song.can_check() || song.is_checking() {
+                    true => vec![Action::CheckLibrary, Action::Details],
+                    false => vec![Action::Details],
+                }
+            }
+            SongStatus::Failed => {
+                let kept = (self.rows.iter())
+                    .filter(|row| row.keeps_download())
+                    .count();
+                let mut offer = vec![Action::Details];
+                // Songs can share one kept import, which the button of the card asks for.
+                if song.keeps_download() && kept == 1 {
+                    offer.insert(0, Action::TryAgain);
+                }
+                if song.can_dismiss() {
+                    offer.push(Action::RemoveFromList);
+                }
+                offer
+            }
+            _ => vec![],
+        }
+    }
+
+    /// Whether the library can be asked for its songs that miss. None when none do.
+    pub fn check(&self) -> Option<CheckOffer> {
+        let missed = || self.rows.iter().filter(|row| row.is_missed());
+        missed().next()?;
+        Some(if missed().any(DownloadProgress::is_checking) {
+            CheckOffer::Running
+        } else if missed().any(DownloadProgress::can_check) {
+            CheckOffer::Ready
+        } else if missed().any(|row| row.library_check == Some(LibraryCheck::Gone)) {
+            CheckOffer::Gone
+        } else {
+            CheckOffer::NeedsUpdate
+        })
+    }
+
+    /// The items the library can be asked for again.
+    pub fn checkable(&self) -> Vec<String> {
+        (self.rows.iter().filter(|row| row.can_check()))
+            .map(|row| row.item.clone())
+            .collect()
+    }
+
+    /// How many of its songs were imported and do not show in the library.
+    pub fn missing(&self) -> usize {
+        self.count(SongStatus::NeedsAttention)
+    }
+
+    /// When the library was last looked through for the songs that miss.
+    pub fn last_check(&self) -> Option<i64> {
+        (self.rows.iter().filter(|row| row.is_missed()))
+            .filter_map(|row| match row.library_check? {
+                LibraryCheck::Missed { at } => at,
+                LibraryCheck::Again { last } => last,
+                LibraryCheck::NotNeeded | LibraryCheck::Gone => None,
+            })
+            .max()
     }
 
     /// Whether pressing the row itself opens its details. An album shows its songs instead.
@@ -398,6 +530,7 @@ impl TransferCard {
             file: (!self.is_album).then(|| main.item.clone()),
             kept_in: kept.and_then(|row| row.local_path.clone()),
             output: main.import_output.clone(),
+            last_check: self.last_check(),
             job_id: (main.job_id.clone())
                 .or_else(|| self.rows.iter().find_map(|row| row.job_id.clone())),
         }
@@ -429,32 +562,75 @@ impl TransferCard {
             .find(|service| service.delivery == Delivery::LossyOnly)
     }
 
-    pub fn note(&self) -> Option<TransferNote> {
+    /// The line under its name, part by part.
+    pub fn notes(&self) -> Vec<TransferNote> {
         match self.section() {
-            TransferSection::NeedsSource => None,
-            TransferSection::NeedsMatch => match self.count(SongStatus::InLibrary) {
-                0 => None,
-                n => Some(TransferNote::AlreadyIn(n)),
-            },
-            TransferSection::Failed => {
-                let problems = || {
-                    (self.rows.iter())
-                        .filter(|row| section(row) == TransferSection::Failed)
-                        .map(problem)
+            TransferSection::NeedsSource => vec![],
+            TransferSection::NeedsMatch => self.counts(),
+            TransferSection::NeedsAttention => {
+                let why_not = match self.check() {
+                    Some(CheckOffer::NeedsUpdate) => Some(TransferNote::CheckNeedsUpdate),
+                    Some(CheckOffer::Gone) => Some(TransferNote::CheckGone),
+                    _ => None,
                 };
-                // What the button is about comes first. A song the library has lacks nothing, one
-                // that failed does.
-                (self.importable().map(problem))
-                    .or_else(|| problems().find(|p| *p != TransferProblem::AlreadyOwned))
-                    .or_else(|| problems().next())
-                    .map(TransferNote::Problem)
+                self.counts().into_iter().chain(why_not).collect()
             }
-            TransferSection::InProgress => Some(self.progress_note()),
-            TransferSection::Completed => match self.count(SongStatus::Cancelled) {
-                n if n == 0 || n == self.rows.len() => None,
-                n => Some(TransferNote::Cancelled(n)),
-            },
+            TransferSection::Failed => (self.problem().map(TransferNote::Problem).into_iter())
+                .chain(self.counts())
+                .collect(),
+            TransferSection::InProgress => vec![self.progress_note()],
+            TransferSection::Completed if self.ending().is_none() => self.counts(),
+            TransferSection::Completed => vec![],
         }
+    }
+
+    /// Why it is under Failed. What the button is about comes first. A song the library has lacks
+    /// nothing, one that failed does.
+    fn problem(&self) -> Option<TransferProblem> {
+        let problems = || {
+            (self.rows.iter())
+                .filter(|row| section(row) == TransferSection::Failed)
+                .map(problem)
+        };
+        (self.importable().map(problem))
+            .or_else(|| problems().find(|p| *p != TransferProblem::AlreadyOwned))
+            .or_else(|| problems().next())
+    }
+
+    /// The songs of an album, each counted once. Those that wait for a match are what the card
+    /// itself is about.
+    fn counts(&self) -> Vec<TransferNote> {
+        use SongStatus as Song;
+        if !self.is_album {
+            return vec![];
+        }
+        let count = |is_counted: fn(SongStatus) -> bool| {
+            (self.rows.iter())
+                .filter(|row| is_counted(song_status(row)))
+                .count()
+        };
+        let parts: [(fn(usize) -> TransferNote, usize); 7] = [
+            (TransferNote::NeedAttention, self.missing()),
+            (
+                TransferNote::AlreadyIn,
+                count(|song| matches!(song, Song::InLibrary | Song::AlreadyInLibrary)),
+            ),
+            (TransferNote::ImportedSongs, self.count(Song::Imported)),
+            (
+                TransferNote::StillDownloading,
+                count(|song| matches!(song, Song::Queued | Song::Downloading(_))),
+            ),
+            (
+                TransferNote::AddingSongs,
+                count(|song| matches!(song, Song::Waiting | Song::Organizing | Song::Adding)),
+            ),
+            (TransferNote::Cancelled, self.count(Song::Cancelled)),
+            (TransferNote::FailedSongs, self.count(Song::Failed)),
+        ];
+        (parts.into_iter())
+            .filter(|(_, songs)| *songs > 0)
+            .map(|(part, songs)| part(songs))
+            .collect()
     }
 
     fn progress_note(&self) -> TransferNote {
@@ -471,14 +647,34 @@ impl TransferCard {
                     .min(),
             };
         }
+        if self.count(SongStatus::Organizing) > 0 {
+            return TransferNote::Organizing;
+        }
         let ahead = |row: &DownloadProgress| match row.state {
             DownloadState::ImportQueued(ahead) => Some(ahead),
             _ => None,
         };
         match self.rows.iter().filter_map(ahead).min() {
-            Some(ahead) if ahead > 0 => TransferNote::Waiting { ahead },
-            _ => TransferNote::Adding,
+            Some(ahead) => TransferNote::Waiting { ahead },
+            None if self.count(SongStatus::Adding) > 0 => TransferNote::Adding,
+            None => TransferNote::Imported,
         }
+    }
+
+    /// How it ended, when that is true of every song. None for one that is not over, or that
+    /// ended in more than one way.
+    pub fn ending(&self) -> Option<SongStatus> {
+        if self.section() != TransferSection::Completed {
+            return None;
+        }
+        let mut endings = self.rows.iter().map(song_status);
+        endings.try_fold(song_status(self.rows.first()?), |all, song| {
+            use SongStatus::{AlreadyInLibrary, InLibrary};
+            match (all, song) {
+                (InLibrary, AlreadyInLibrary) | (AlreadyInLibrary, InLibrary) => Some(InLibrary),
+                (all, song) => (all == song).then_some(all),
+            }
+        })
     }
 
     fn count(&self, status: SongStatus) -> usize {
@@ -541,11 +737,11 @@ impl TransferCard {
     pub fn song_title(&self, row: &DownloadProgress) -> String {
         song_name(row, self.is_album).1
     }
+}
 
-    /// Whether every song of it was cancelled.
-    pub fn is_cancelled(&self) -> bool {
-        self.count(SongStatus::Cancelled) == self.rows.len()
-    }
+/// Whether the song is still on its way for the first time, which the badges count.
+pub fn is_active(row: &DownloadProgress) -> bool {
+    row.in_flight() && !row.is_missed()
 }
 
 /// Whether the row's download can still be stopped.
@@ -731,9 +927,27 @@ mod tests {
         cards.remove(0)
     }
 
+    /// Missed, on a server that can look again.
+    fn checkable(row: DownloadProgress, at: i64) -> DownloadProgress {
+        DownloadProgress {
+            library_check: Some(LibraryCheck::Missed { at: Some(at) }),
+            job_id: Some("j1".into()),
+            ..missed(row)
+        }
+    }
+
+    fn listed(item: &str) -> DownloadProgress {
+        DownloadProgress {
+            index: Some(IndexState::Listed),
+            ..track(item, State::Imported)
+        }
+    }
+
     fn placed(row: DownloadProgress) -> (TransferSection, Option<TransferNote>) {
         let card = card(&[row]);
-        (card.section(), card.note())
+        let notes = card.notes();
+        assert!(notes.len() < 2, "{notes:?}");
+        (card.section(), notes.first().copied())
     }
 
     #[test]
@@ -754,17 +968,34 @@ mod tests {
                 Failed,
                 Some(Problem(TransferProblem::AlreadyOwned)),
             ),
-            (imported(None), Completed, None),
+            (imported(None), InProgress, Some(Imported)),
+            (
+                DownloadProgress {
+                    library_check: Some(LibraryCheck::NotNeeded),
+                    ..imported(None)
+                },
+                Completed,
+                None,
+            ),
             (imported(Some(IndexState::Listed)), Completed, None),
             (
                 imported(Some(IndexState::Waiting)),
                 InProgress,
                 Some(Adding),
             ),
+            (checkable(imported(None), 1), NeedsAttention, None),
             (
                 missed(imported(None)),
-                Failed,
-                Some(Problem(TransferProblem::NotListed)),
+                NeedsAttention,
+                Some(CheckNeedsUpdate),
+            ),
+            (
+                DownloadProgress {
+                    library_check: Some(LibraryCheck::Gone),
+                    ..checkable(imported(None), 1)
+                },
+                NeedsAttention,
+                Some(CheckGone),
             ),
             (
                 imported(Some(IndexState::Listed))
@@ -781,9 +1012,18 @@ mod tests {
             (
                 song("a.flac", State::ImportQueued(0)),
                 InProgress,
-                Some(Adding),
+                Some(Organizing),
             ),
-            (song("a.flac", State::Completed), InProgress, Some(Adding)),
+            (
+                song("a.flac", State::Completed),
+                InProgress,
+                Some(Organizing),
+            ),
+            (
+                song("a.flac", State::Importing),
+                InProgress,
+                Some(Organizing),
+            ),
         ] {
             assert_eq!(placed(row.clone()), (section, note), "{row:?}");
         }
@@ -866,7 +1106,7 @@ mod tests {
     #[test]
     fn an_album_is_one_card_in_the_first_section_that_fits() {
         let mut rows = vec![
-            track("01 Cold Frame.flac", State::Imported),
+            listed("01 Cold Frame.flac"),
             owned(track("02 Greenhouse Radio.flac", State::ImportSkipped)),
         ];
         assert_eq!(card(&rows).section(), TransferSection::Completed);
@@ -876,13 +1116,20 @@ mod tests {
         });
         let moving = card(&rows);
         assert_eq!(moving.section(), TransferSection::InProgress);
-        assert_eq!(moving.note(), Some(TransferNote::Downloading(80)));
+        assert_eq!(moving.notes(), [TransferNote::Downloading(80)]);
         rows.push(track("04 Wisteria.flac", State::Failed("offline".into())));
         assert_eq!(card(&rows).section(), TransferSection::Failed);
         rows.push(kept(track("05 Low Sun.flac", State::ImportSkipped)));
         let waiting = card(&rows);
         assert_eq!(waiting.section(), TransferSection::NeedsMatch);
-        assert_eq!(waiting.note(), Some(TransferNote::AlreadyIn(2)));
+        assert_eq!(
+            waiting.notes(),
+            [
+                TransferNote::AlreadyIn(2),
+                TransferNote::StillDownloading(1),
+                TransferNote::FailedSongs(1)
+            ]
+        );
         assert_eq!(waiting.kept().unwrap().item, "05 Low Sun.flac");
         assert_eq!(waiting.removable(), ["04 Wisteria.flac"]);
         assert_eq!(
@@ -917,16 +1164,20 @@ mod tests {
         assert_eq!(import.importable().unwrap().item, "02 Lost.flac");
         assert_eq!(import.kept().unwrap().item, "02 Lost.flac");
         assert_eq!(
-            import.note(),
-            Some(TransferNote::Problem(TransferProblem::NotAdded))
+            import.notes()[0],
+            TransferNote::Problem(TransferProblem::NotAdded)
         );
 
         let download = card(&[had_before, lost.failed_with(offline)]);
         assert_eq!(download.importable(), None);
         assert_eq!(download.kept().unwrap().item, "01 Owned.flac");
         assert_eq!(
-            download.note(),
-            Some(TransferNote::Problem(TransferProblem::SourceOffline))
+            download.notes(),
+            [
+                TransferNote::Problem(TransferProblem::SourceOffline),
+                TransferNote::AlreadyIn(1),
+                TransferNote::FailedSongs(1)
+            ]
         );
     }
 
@@ -940,8 +1191,8 @@ mod tests {
         ]);
         assert_eq!(album.importable().unwrap().item, "02 Kept.flac");
         assert_eq!(
-            album.note(),
-            Some(TransferNote::Problem(TransferProblem::NotAdded))
+            album.notes()[0],
+            TransferNote::Problem(TransferProblem::NotAdded)
         );
     }
 
@@ -960,7 +1211,9 @@ mod tests {
         assert_eq!(with(failed), (TransferSection::Failed, 2));
         let undecided = kept(track("01.flac", State::ImportSkipped));
         assert_eq!(with(undecided), (TransferSection::NeedsMatch, 2));
-        let done = track("01.flac", State::Imported);
+        let missing = checkable(track("01.flac", State::Imported), 1);
+        assert_eq!(with(missing), (TransferSection::NeedsAttention, 2));
+        let done = listed("01.flac");
         assert_eq!(with(done), (TransferSection::InProgress, 0));
     }
 
@@ -1010,7 +1263,7 @@ mod tests {
     #[test]
     fn a_failed_song_taken_off_its_album_leaves_it_finished() {
         let rows = [
-            track("01.flac", State::Imported),
+            listed("01.flac"),
             track("02.flac", State::Failed("offline".into())),
         ];
         assert_eq!(attention_count(&transfer_cards(&rows)), 1);
@@ -1052,9 +1305,22 @@ mod tests {
                 vec![Details],
             ),
             (
+                vec![checkable(track("01.flac", State::Imported), 1)],
+                Some(CheckLibrary),
+                vec![Details, RemoveFromList],
+            ),
+            (
                 vec![missed(track("01.flac", State::Imported))],
-                Some(RemoveFromList),
-                vec![Details],
+                None,
+                vec![Details, RemoveFromList],
+            ),
+            (
+                vec![
+                    checkable(track("01.flac", State::Imported), 1),
+                    track("02.flac", State::InProgress),
+                ],
+                Some(CheckLibrary),
+                vec![StopDownloads, Details],
             ),
             (
                 vec![kept(owned(track("01.flac", State::ImportSkipped)))],
@@ -1086,8 +1352,9 @@ mod tests {
     #[test]
     fn the_list_is_ordered_by_section_then_name() {
         let rows = [
-            song("done.flac", State::Imported),
+            song("cancelled.flac", State::Cancelled),
             song("moving.flac", State::Queued),
+            checkable(song("missing.flac", State::Imported), 1),
             song("failed.flac", State::Failed("offline".into())),
             kept(song("Undecided.flac", State::ImportSkipped)),
             kept(song("another undecided.flac", State::ImportSkipped)),
@@ -1096,11 +1363,18 @@ mod tests {
         let titles: Vec<&str> = cards.iter().map(|card| card.title.as_str()).collect();
         assert_eq!(
             titles,
-            ["another undecided", "Undecided", "failed", "moving", "done"]
+            [
+                "another undecided",
+                "Undecided",
+                "missing",
+                "failed",
+                "moving",
+                "cancelled"
+            ]
         );
         assert!(TransferSection::NeedsSource < TransferSection::NeedsMatch);
         assert!(TransferSection::NeedsSource.needs_attention());
-        assert_eq!(attention_count(&cards), 3);
+        assert_eq!(attention_count(&cards), 4);
     }
 
     #[test]
@@ -1112,11 +1386,11 @@ mod tests {
         };
         let rows = [queued("1.flac", Some(5)), queued("2.flac", Some(3))];
         assert_eq!(
-            card(&rows).note(),
-            Some(TransferNote::Queued {
+            card(&rows).notes(),
+            [TransferNote::Queued {
                 at_source: true,
                 position: Some(3)
-            })
+            }]
         );
         assert_eq!(card(&rows).stoppable().count(), 2);
         let rows = [
@@ -1124,15 +1398,233 @@ mod tests {
             track("2.flac", State::ImportQueued(2)),
             track("3.flac", State::Cancelled),
         ];
-        assert_eq!(card(&rows).note(), Some(TransferNote::Waiting { ahead: 2 }));
+        assert_eq!(card(&rows).notes(), [TransferNote::Waiting { ahead: 2 }]);
         assert_eq!(card(&rows).stoppable().count(), 0);
+        let organizing = [&rows[..], &[track("4.flac", State::Importing)]].concat();
+        assert_eq!(card(&organizing).notes(), [TransferNote::Organizing]);
+    }
+
+    #[test]
+    fn a_finished_album_says_only_what_is_true_of_every_song() {
+        let had = || owned(track("0.flac", State::ImportSkipped));
+        let cancelled = || track("9.flac", State::Cancelled);
+        let unlisted = |item: &str| DownloadProgress {
+            library_check: Some(LibraryCheck::NotNeeded),
+            ..track(item, State::Imported)
+        };
+        for (rows, ending, notes) in [
+            (vec![listed("1.flac")], Some(SongStatus::InLibrary), vec![]),
+            (vec![had()], Some(SongStatus::AlreadyInLibrary), vec![]),
+            (
+                vec![had(), listed("1.flac")],
+                Some(SongStatus::InLibrary),
+                vec![],
+            ),
+            (
+                vec![unlisted("1.flac"), unlisted("2.flac")],
+                Some(SongStatus::Imported),
+                vec![],
+            ),
+            (vec![cancelled()], Some(SongStatus::Cancelled), vec![]),
+            (
+                vec![had(), listed("1.flac"), cancelled()],
+                None,
+                vec![TransferNote::AlreadyIn(2), TransferNote::Cancelled(1)],
+            ),
+            (
+                vec![unlisted("1.flac"), cancelled()],
+                None,
+                vec![TransferNote::ImportedSongs(1), TransferNote::Cancelled(1)],
+            ),
+        ] {
+            let card = card(&rows);
+            assert_eq!(card.section(), TransferSection::Completed);
+            assert_eq!((card.ending(), card.notes()), (ending, notes), "{rows:?}");
+        }
+        assert_eq!(
+            card(&[
+                cancelled(),
+                listed("1.flac"),
+                track("2.flac", State::Queued)
+            ])
+            .ending(),
+            None
+        );
+    }
+
+    #[test]
+    fn an_imported_song_is_in_the_library_only_once_the_library_shows_it() {
+        let imported = |index, library_check| DownloadProgress {
+            index,
+            library_check,
+            ..song("a.flac", State::Imported)
+        };
+        for (row, status) in [
+            (imported(None, None), SongStatus::Imported),
+            (
+                imported(None, Some(LibraryCheck::NotNeeded)),
+                SongStatus::Imported,
+            ),
+            (
+                imported(Some(IndexState::Waiting), None),
+                SongStatus::Adding,
+            ),
+            (
+                imported(Some(IndexState::Listed), None),
+                SongStatus::InLibrary,
+            ),
+            (missed(imported(None, None)), SongStatus::NeedsAttention),
+            (
+                owned(song("a.flac", State::ImportSkipped)),
+                SongStatus::AlreadyInLibrary,
+            ),
+        ] {
+            assert_eq!(song_status(&row), status, "{row:?}");
+        }
+    }
+
+    #[test]
+    fn an_album_counts_every_song_once_and_misses_come_first() {
         let rows = [
-            track("1.flac", State::Imported),
-            track("2.flac", State::Cancelled),
+            checkable(track("1.flac", State::Imported), 1),
+            listed("2.flac"),
+            owned(track("3.flac", State::ImportSkipped)),
+            track("4.flac", State::InProgress),
+            track("5.flac", State::Queued),
+            DownloadProgress {
+                index: Some(IndexState::Waiting),
+                ..track("6.flac", State::Imported)
+            },
+            track("7.flac", State::Cancelled),
+            track("8.flac", State::Failed("offline".into())),
         ];
-        assert_eq!(card(&rows).note(), Some(TransferNote::Cancelled(1)));
-        assert!(!card(&rows).is_cancelled());
-        assert!(card(&rows[1..]).is_cancelled());
+        let album = card(&rows);
+        assert_eq!(album.section(), TransferSection::NeedsAttention);
+        assert_eq!(
+            album.notes(),
+            [
+                TransferNote::NeedAttention(1),
+                TransferNote::AlreadyIn(2),
+                TransferNote::StillDownloading(2),
+                TransferNote::AddingSongs(1),
+                TransferNote::Cancelled(1),
+                TransferNote::FailedSongs(1),
+            ]
+        );
+        assert_eq!(album.missing(), 1);
+        assert_eq!(attention_count(&[album]), 1);
+        assert_eq!(rows.iter().filter(|row| is_active(row)).count(), 3);
+    }
+
+    #[test]
+    fn a_missing_song_is_never_offered_for_deleting_or_another_import() {
+        use TransferAction::*;
+        let missing = kept(checkable(track("1.flac", State::Imported), 1));
+        let unconfirmed = kept(track("2.flac", State::Imported));
+        for rows in [
+            vec![missing.clone()],
+            vec![unconfirmed.clone()],
+            vec![missing, unconfirmed, listed("3.flac")],
+        ] {
+            let card = card(&rows);
+            assert_eq!((card.kept(), card.importable()), (None, None));
+            assert!(!card.offer().menu.contains(&Discard));
+            assert!(history_items(&[card]).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_repeated_check_keeps_its_place_until_it_is_answered() {
+        let row = |library_check| DownloadProgress {
+            library_check: Some(library_check),
+            ..checkable(song("a.flac", State::Imported), 5)
+        };
+        let again = card(&[row(LibraryCheck::Again { last: Some(5) })]);
+        assert_eq!(again.section(), TransferSection::NeedsAttention);
+        assert_eq!(again.check(), Some(CheckOffer::Running));
+        assert_eq!(again.offer().main, Some(TransferAction::CheckLibrary));
+        assert_eq!(again.offer().menu, [TransferAction::Details]);
+        assert!(again.checkable().is_empty());
+        assert!(!is_active(&again.rows[0]));
+
+        let sent = DownloadProgress {
+            check_sent: true,
+            ..again.rows[0].clone()
+        };
+        assert_eq!(card(&[sent]).check(), Some(CheckOffer::Running));
+
+        let back = card(&[row(LibraryCheck::Missed { at: Some(9) })]);
+        assert_eq!(back.check(), Some(CheckOffer::Ready));
+        assert_eq!(back.checkable(), ["a.flac"]);
+        assert_eq!(back.details().last_check, Some(9));
+        assert_eq!(
+            card(&[row(LibraryCheck::Gone)]).check(),
+            Some(CheckOffer::Gone)
+        );
+    }
+
+    #[test]
+    fn one_button_asks_for_every_song_that_can_be_looked_for() {
+        let gone = DownloadProgress {
+            library_check: Some(LibraryCheck::Gone),
+            ..checkable(track("3.flac", State::Imported), 1)
+        };
+        let album = card(&[
+            checkable(track("1.flac", State::Imported), 4),
+            checkable(track("2.flac", State::Imported), 7),
+            gone,
+            track("4.flac", State::Failed("offline".into())),
+        ]);
+        assert_eq!(album.check(), Some(CheckOffer::Ready));
+        assert_eq!(album.checkable(), ["1.flac", "2.flac"]);
+        assert_eq!(album.missing(), 3);
+        assert_eq!(album.details().last_check, Some(7));
+        assert_eq!(album.removable(), ["1.flac", "2.flac", "3.flac", "4.flac"]);
+        assert_eq!(
+            album.notes(),
+            [TransferNote::NeedAttention(3), TransferNote::FailedSongs(1)]
+        );
+    }
+
+    #[test]
+    fn a_song_in_another_kind_of_trouble_than_its_album_has_its_own_way_out() {
+        use TransferAction::*;
+        let missing = checkable(track("1.flac", State::Imported), 1);
+        let failed = track("2.flac", State::Failed("offline".into()));
+        let undecided = kept(track("3.flac", State::ImportSkipped));
+        let offered = |rows: &[DownloadProgress]| {
+            let card = card(rows);
+            let songs = card.rows.iter().map(|row| card.song_offer(row)).collect();
+            (card.section(), songs)
+        };
+        assert_eq!(
+            offered(&[missing.clone(), failed.clone(), listed("4.flac")]),
+            (
+                TransferSection::NeedsAttention,
+                vec![vec![], vec![Details, RemoveFromList], vec![]]
+            )
+        );
+        assert_eq!(
+            offered(&[missing.clone(), kept(failed.clone())]).1,
+            [vec![], vec![TryAgain, Details]]
+        );
+        assert_eq!(
+            offered(&[missing.clone(), failed, undecided.clone()]),
+            (
+                TransferSection::NeedsMatch,
+                vec![
+                    vec![CheckLibrary, Details],
+                    vec![Details, RemoveFromList],
+                    vec![]
+                ]
+            )
+        );
+        // Nothing to press where the server cannot look.
+        let old = DownloadProgress {
+            library_check: None,
+            ..missing
+        };
+        assert_eq!(offered(&[old, undecided]).1[0], [Details]);
     }
 
     #[test]

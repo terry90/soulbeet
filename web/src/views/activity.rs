@@ -18,7 +18,7 @@ use shared::library_import::{
     LibraryImportMode, LibraryImportResolveAction,
 };
 use shared::playlist_import::ImportJobSummary;
-use shared::transfers::{attention_count, transfer_cards, TransferProblem};
+use shared::transfers::{attention_count, is_active, transfer_cards, TransferProblem};
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
     dashboard::DeletionHistoryTab, friendly_error, import_refusal, problem_text, source_refusal,
@@ -1224,7 +1224,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
     // Snapshots and live badge computations
     let downloads_snapshot = studio.downloads.read().clone();
     let transfers_attention = attention_count(&transfer_cards(downloads_snapshot.values()));
-    let transfers_processing = downloads_snapshot.values().filter(|d| d.in_flight()).count();
+    let transfers_processing = downloads_snapshot.values().filter(|d| is_active(d)).count();
 
     let acquire_needs_attention = studio.acquire_needs_attention_count();
     let active_acquires = (studio.acquire_states.read().values())

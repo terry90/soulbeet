@@ -575,6 +575,7 @@ pub(super) fn use_downloads_and_state_sync_ws(
                     build_id,
                     server_epoch: incoming_epoch,
                     revisions,
+                    ..
                 } => {
                     if !api::build_id::is_current(&build_id) {
                         outdated_sig.set(true);

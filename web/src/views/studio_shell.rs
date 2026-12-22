@@ -2050,7 +2050,9 @@ mod tests {
             job_id: None,
             request: None,
             index: None,
+            library_check: None,
             import_sent: false,
+            check_sent: false,
         }
     }
 

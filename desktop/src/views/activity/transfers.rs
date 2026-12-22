@@ -243,7 +243,7 @@ mod tests {
     use client_core::error::CoreError;
     use dioxus::core::{ElementId, Mutation, Mutations};
     use dioxus::html::{PlatformEventData, SerializedMouseData};
-    use shared::download::{DownloadProgress, DownloadState as State};
+    use shared::download::{DownloadProgress, DownloadState as State, IndexState};
     use shared::transfers::{transfer_cards, TransferRefusal};
     use std::any::Any;
     use std::cell::RefCell;
@@ -254,6 +254,14 @@ mod tests {
 
     fn song(item: &str, state: State) -> DownloadProgress {
         DownloadProgress::queued(item.into(), "peer".into(), item.into(), 1).with_state(state)
+    }
+
+    /// Imported, and the library shows it.
+    fn listed(row: DownloadProgress) -> DownloadProgress {
+        DownloadProgress {
+            index: Some(IndexState::Listed),
+            ..row.with_state(State::Imported)
+        }
     }
 
     /// The list of these downloads on a server that answers as `answer` does.
@@ -441,11 +449,11 @@ mod tests {
             ..song("Kept.flac", State::Failed("raw words".into()))
         };
         let html = page(vec![
-            track("01 A.flac", State::Imported),
+            listed(track("01 A.flac", State::Queued)),
             kept,
             failed,
             song("Moving.flac", State::InProgress),
-            song("Listed.flac", State::Imported),
+            listed(song("Listed.flac", State::Queued)),
         ]);
         let mut at = 0;
         for text in [
