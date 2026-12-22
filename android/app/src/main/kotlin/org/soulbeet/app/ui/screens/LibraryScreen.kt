@@ -30,7 +30,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -154,6 +153,7 @@ fun LibraryScreen(
     onGoToTrackAlbum: ((FfiTrack) -> Unit)? = null,
     onGoToTrackArtist: ((FfiTrack) -> Unit)? = null,
     onCreatePlaylist: (name: String, comment: String?) -> Unit,
+    onImportPlaylist: () -> Unit = {},
     onKeepDiscovery: (FfiDiscoveryTrack) -> Unit,
     onDropDiscovery: (FfiDiscoveryTrack) -> Unit,
     onLibraryTrackQueryChange: (String) -> Unit,
@@ -369,10 +369,13 @@ fun LibraryScreen(
                         iconTint = colors.leafText,
                         title = stringResource(R.string.android_home_your_playlists),
                         count = if (isLibraryReady || userPlaylists.isNotEmpty()) userPlaylists.size else null,
-                        actionLabel = stringResource(R.string.android_common_new_playlist),
-                        actionEnabled = !state.config.offlineOnly && !state.playlistMutationInFlight,
-                        onActionClick = { showCreatePlaylistDialog = true },
-                    )
+                    ) {
+                        PlaylistLibraryButtons(
+                            enabled = !state.config.offlineOnly && !state.playlistMutationInFlight,
+                            onNew = { showCreatePlaylistDialog = true },
+                            onImport = onImportPlaylist,
+                        )
+                    }
                 }
                 if (!isLibraryReady && userPlaylists.isEmpty()) {
                     item(key = "loading_user_playlists") {
@@ -1100,23 +1103,14 @@ private fun PlaylistSectionHeader(
     iconTint: Color,
     title: String,
     count: Int?,
-    actionLabel: String? = null,
-    actionEnabled: Boolean = true,
-    onActionClick: (() -> Unit)? = null,
+    actions: @Composable () -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
+    Column(Modifier.padding(top = 4.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.weight(1f),
         ) {
             Icon(
                 imageVector = icon,
@@ -1130,6 +1124,7 @@ private fun PlaylistSectionHeader(
                 color = colors.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
             if (count != null) {
                 Text(
@@ -1139,36 +1134,7 @@ private fun PlaylistSectionHeader(
                 )
             }
         }
-        if (actionLabel != null && onActionClick != null) {
-            Surface(
-                onClick = onActionClick,
-                enabled = actionEnabled,
-                color = colors.leafSurface,
-                shape = SoulbeetShapes.full,
-                border = BorderStroke(1.dp, colors.leafText.copy(alpha = 0.4f)),
-                modifier = Modifier.heightIn(min = 36.dp),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Add,
-                        contentDescription = null,
-                        tint = if (actionEnabled) colors.leafText else colors.textDisabled,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Text(
-                        text = actionLabel,
-                        style = type.monoXs,
-                        color = if (actionEnabled) colors.leafText else colors.textDisabled,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-            }
-        }
+        actions()
     }
 }
 

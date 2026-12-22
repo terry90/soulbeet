@@ -548,10 +548,6 @@
         <item quantity="one">%1$s canción coincidente</item>
         <item quantity="other">%1$s canciones coincidentes</item>
     </plurals>
-    <plurals name="android_plural_more_tracks">
-        <item quantity="one">+ %1$d canción más</item>
-        <item quantity="other">+ %1$d canciones más</item>
-    </plurals>
     <plurals name="android_plural_notif_new_shared">
         <item quantity="one">%1$d elemento compartido nuevo</item>
         <item quantity="other">%1$d elementos compartidos nuevos</item>
@@ -802,7 +798,6 @@
     <string name="android_share_cannot_track">No se puede compartir esta canción</string>
     <string name="android_share_checking_shared">Buscando música compartida...</string>
     <string name="android_share_clear_all">Quitar todos</string>
-    <string name="android_share_collection_stats">%1$s · %2$s en biblioteca · %3$s por añadir</string>
     <string name="android_share_connect_to_view">Conéctate a tu servidor para ver la música compartida.</string>
     <string name="android_share_count_existing_upper">%1$d EXISTENTES</string>
     <string name="android_share_count_failed_upper">%1$d CON ERROR</string>
@@ -819,12 +814,8 @@
     <string name="android_share_finishing_library">Finalizando en tu biblioteca...</string>
     <string name="android_share_from_user">De %1$s</string>
     <string name="android_share_has_of_total">Tiene %1$s de %2$s</string>
-    <string name="android_share_import_playlist">Importar como Playlist</string>
-    <string name="android_share_importing">Importando...</string>
     <string name="android_share_inbox_empty_body">Cuando alguien de tu hogar comparta música contigo, aparecerá aquí.</string>
     <string name="android_share_ineligible_fallback">Este elemento no se puede compartir desde tu biblioteca personal.</string>
-    <string name="android_share_kind_album">Álbum</string>
-    <string name="android_share_kind_playlist">Playlist</string>
     <string name="android_share_load_error">No se pudo cargar la música compartida.</string>
     <string name="android_share_loading_history">Cargando historial...</string>
     <string name="android_share_loading_recipients">Cargando miembros del hogar...</string>
@@ -862,7 +853,6 @@
     <string name="android_share_summary_failed">%1$d con error</string>
     <string name="android_share_summary_shared">%1$d compartidos</string>
     <string name="android_share_track_title">Compartir canción</string>
-    <string name="android_share_unsupported_link">Este enlace parece privado o no compatible. Prueba con una canción, álbum o playlist pública de Spotify, YouTube Music, Deezer o ListenBrainz.</string>
     <string name="android_share_your_household">tu hogar</string>
     <string name="android_sleep_timer_active_cd">Temporizador activo, %1$s</string>
     <string name="android_sleep_timer_end_of_track">Fin de la canción</string>

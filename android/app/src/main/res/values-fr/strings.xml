@@ -548,10 +548,6 @@
         <item quantity="one">%1$s titre correspondant</item>
         <item quantity="other">%1$s titres correspondants</item>
     </plurals>
-    <plurals name="android_plural_more_tracks">
-        <item quantity="one">+ %1$d autre titre</item>
-        <item quantity="other">+ %1$d autres titres</item>
-    </plurals>
     <plurals name="android_plural_notif_new_shared">
         <item quantity="one">%1$d nouveau partage</item>
         <item quantity="other">%1$d nouveaux partages</item>
@@ -802,7 +798,6 @@
     <string name="android_share_cannot_track">Impossible de partager ce titre</string>
     <string name="android_share_checking_shared">Vérification de la musique partagée...</string>
     <string name="android_share_clear_all">Tout désélectionner</string>
-    <string name="android_share_collection_stats">%1$s · %2$s en bibliothèque · %3$s à ajouter</string>
     <string name="android_share_connect_to_view">Connectez-vous au serveur pour voir la musique partagée.</string>
     <string name="android_share_count_existing_upper">%1$d DÉJÀ PRÉSENT(S)</string>
     <string name="android_share_count_failed_upper">%1$d ÉCHEC(S)</string>
@@ -819,12 +814,8 @@
     <string name="android_share_finishing_library">Finalisation dans votre bibliothèque...</string>
     <string name="android_share_from_user">De %1$s</string>
     <string name="android_share_has_of_total">Possède %1$s sur %2$s</string>
-    <string name="android_share_import_playlist">Importer en Playlist</string>
-    <string name="android_share_importing">Importation...</string>
     <string name="android_share_inbox_empty_body">Lorsqu\'un proche partage de la musique avec vous, elle apparaîtra ici.</string>
     <string name="android_share_ineligible_fallback">Cet élément ne peut pas être partagé depuis votre bibliothèque personnelle.</string>
-    <string name="android_share_kind_album">Album</string>
-    <string name="android_share_kind_playlist">Playlist</string>
     <string name="android_share_load_error">Impossible de charger la musique partagée.</string>
     <string name="android_share_loading_history">Chargement de l\'historique...</string>
     <string name="android_share_loading_recipients">Chargement des membres du foyer...</string>
@@ -862,7 +853,6 @@
     <string name="android_share_summary_failed">%1$d échec(s)</string>
     <string name="android_share_summary_shared">%1$d partagé(s)</string>
     <string name="android_share_track_title">Partager le titre</string>
-    <string name="android_share_unsupported_link">Ce lien semble privé ou non pris en charge. Essayez avec un titre, album ou playlist public depuis Spotify, YouTube Music, Deezer ou ListenBrainz.</string>
     <string name="android_share_your_household">votre foyer</string>
     <string name="android_sleep_timer_active_cd">Minuteur actif, %1$s</string>
     <string name="android_sleep_timer_end_of_track">Fin du titre</string>

@@ -564,12 +564,6 @@
         <item quantity="many">%1$s подходящих треков</item>
         <item quantity="other">%1$s подходящих трека</item>
     </plurals>
-    <plurals name="android_plural_more_tracks">
-        <item quantity="one">Ещё %1$d трек</item>
-        <item quantity="few">Ещё %1$d трека</item>
-        <item quantity="many">Ещё %1$d треков</item>
-        <item quantity="other">Ещё %1$d трека</item>
-    </plurals>
     <plurals name="android_plural_notif_new_shared">
         <item quantity="one">%1$d новый общий трек</item>
         <item quantity="few">%1$d новых общих трека</item>
@@ -840,7 +834,6 @@
     <string name="android_share_cannot_track">Нельзя поделиться этим треком</string>
     <string name="android_share_checking_shared">Проверяем общую музыку...</string>
     <string name="android_share_clear_all">Снять всё</string>
-    <string name="android_share_collection_stats">%1$s · %2$s в медиатеке · добавить: %3$s</string>
     <string name="android_share_connect_to_view">Подключитесь к серверу, чтобы открыть общую музыку.</string>
     <string name="android_share_count_existing_upper">%1$d УЖЕ ЕСТЬ</string>
     <string name="android_share_count_failed_upper">%1$d С ОШИБКОЙ</string>
@@ -857,12 +850,8 @@
     <string name="android_share_finishing_library">Завершаем добавление в медиатеку...</string>
     <string name="android_share_from_user">От %1$s</string>
     <string name="android_share_has_of_total">Есть %1$s из %2$s</string>
-    <string name="android_share_import_playlist">Импортировать плейлист</string>
-    <string name="android_share_importing">Импорт...</string>
     <string name="android_share_inbox_empty_body">Когда близкие поделятся с вами музыкой, она появится здесь.</string>
     <string name="android_share_ineligible_fallback">Этим элементом нельзя поделиться из вашей личной медиатеки.</string>
-    <string name="android_share_kind_album">Альбом</string>
-    <string name="android_share_kind_playlist">Плейлист</string>
     <string name="android_share_load_error">Не удалось загрузить общую музыку.</string>
     <string name="android_share_loading_history">Загрузка истории...</string>
     <string name="android_share_loading_recipients">Загрузка участников...</string>
@@ -900,7 +889,6 @@
     <string name="android_share_summary_failed">%1$d с ошибкой</string>
     <string name="android_share_summary_shared">%1$d отправлено</string>
     <string name="android_share_track_title">Поделиться треком</string>
-    <string name="android_share_unsupported_link">Ссылка приватная или не поддерживается. Поделитесь публичным треком, альбомом или плейлистом из Spotify, YouTube Music, Deezer или ListenBrainz.</string>
     <string name="android_share_your_household">вашими близкими</string>
     <string name="android_sleep_timer_active_cd">Таймер сна активен, осталось %1$s</string>
     <string name="android_sleep_timer_end_of_track">Конец трека</string>

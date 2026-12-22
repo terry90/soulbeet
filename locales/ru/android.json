@@ -250,12 +250,6 @@
     "many": "Осталось {count}",
     "other": "Осталось {count}"
   },
-  "android_plural_more_tracks": {
-    "one": "Ещё {count} трек",
-    "few": "Ещё {count} трека",
-    "many": "Ещё {count} треков",
-    "other": "Ещё {count} трека"
-  },
   "android_plural_share_with_users": {
     "one": "Поделиться с {count} участником",
     "few": "Поделиться с {count} участниками",
@@ -810,12 +804,6 @@
   "android_share_looking_up": "Проверяем ссылку...",
   "android_share_starting_playback": "Запуск воспроизведения...",
   "android_share_add_to_library": "В медиатеку",
-  "android_share_kind_album": "Альбом",
-  "android_share_kind_playlist": "Плейлист",
-  "android_share_collection_stats": "{tracks} · {owned} в медиатеке · добавить: {to_add}",
-  "android_share_importing": "Импорт...",
-  "android_share_import_playlist": "Импортировать плейлист",
-  "android_share_unsupported_link": "Ссылка приватная или не поддерживается. Поделитесь публичным треком, альбомом или плейлистом из Spotify, YouTube Music, Deezer или ListenBrainz.",
   "android_share_search_in_soulbeet": "Искать в Soulbeet",
   "android_share_loading_recipients": "Загрузка участников...",
   "android_share_cannot_album": "Нельзя поделиться этим альбомом",
