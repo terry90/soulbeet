@@ -353,6 +353,8 @@ sealed interface TrackAcquireState {
 
     data class Failed(
         val message: String,
+        /** Set while the server may still tell how the request ended. */
+        val requestId: String? = null,
     ) : TrackAcquireState
 }
 
@@ -1066,7 +1068,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     internal var shareNotificationStateStore: ShareNotificationStateStore =
         soulbeetApp?.shareNotificationStateStore ?: ShareNotificationStateStore(appContext)
     private val discoveryCache = DiscoveryCacheStore(application)
-    private val apiClient = SoulbeetApiClient()
+    internal var apiClient = SoulbeetApiClient()
     private val ownsMediaAndConnect: Boolean = soulbeetApp == null
     private val mediaBridge: MediaControllerBridge =
         soulbeetApp?.mediaBridge ?: MediaControllerBridge(appContext)
@@ -7555,6 +7557,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val reqId = outcome.requestId.trim()
                         if (reqId.isNotEmpty()) {
                             localAcquireRequestIds.add(reqId)
+                            outcome.jobId?.let { jobId ->
+                                runCatching { core?.followRequest(reqId, jobId, match.artist, match.title) }
+                            }
                         }
                         _uiState.update { state ->
                             val current = state.trackAcquireStates[key]
@@ -7780,7 +7785,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { state ->
                     state.copy(trackAcquireStates = state.trackAcquireStates + (key to choiceState))
                 }
-                openDownloadOptions(key, choiceState, byItself = true)
+                // Without its search the news came late, and nobody waits for a sheet any more.
+                if (stage.searchId.isNotEmpty()) openDownloadOptions(key, choiceState, byItself = true)
+            }
+
+            FfiAcquireAndPlayStage.Unconfirmed -> if (existing?.requestId == reqId) {
+                val words = LocalizedContext.wrapSaved(appContext)
+                val look = words.getString(R.string.search_reason_on_its_way, title)
+                val message = "${words.getString(R.string.search_state_not_confirmed)}. $look"
+                _uiState.update { state ->
+                    state.copy(
+                        trackAcquireStates = state.trackAcquireStates +
+                            (key to TrackAcquireState.Failed(message, requestId = reqId)),
+                    )
+                }
             }
 
             is FfiAcquireAndPlayStage.Failed -> {
@@ -12049,7 +12067,11 @@ internal fun resolveAcquireEventKey(
     val reqId = event.requestId.trim()
     if (reqId.isNotEmpty()) {
         val byReq = states.entries.firstOrNull { (_, st) ->
-            st is TrackAcquireState.InFlight && st.requestId == reqId
+            reqId == when (st) {
+                is TrackAcquireState.InFlight -> st.requestId
+                is TrackAcquireState.Failed -> st.requestId
+                else -> null
+            }
         }
         if (byReq != null) {
             return ResolvedAcquireKey(byReq.key)

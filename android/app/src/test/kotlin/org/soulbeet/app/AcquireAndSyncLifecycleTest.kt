@@ -12,8 +12,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -28,6 +35,7 @@ import org.robolectric.annotation.Config
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.data.PersistedAppConfig
+import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.app.ui.noTransferDetails
 import org.soulbeet.core.FfiFreshness
@@ -55,6 +63,7 @@ import org.soulbeet.core.FfiTransferNote
 import org.soulbeet.core.FfiTransferSection
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiTransferState
+import org.soulbeet.corebindings.CoreClient
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -751,6 +760,69 @@ class AcquireAndSyncLifecycleTest {
         assertTrue(vm.uiState.value.ownedRemoteTrackIds.containsValue(track.id))
         assertNull(vm.uiState.value.notice)
         assertNull(vm.sourcePicks.shown.value)
+    }
+
+    @Test
+    fun aSongWhoseEndWasMissedIsAskedForAndStartsNothingByItself() = runTest(testDispatcher) {
+        val followed = mutableListOf<List<String>>()
+        val core = object : CoreClient by ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap()) {
+            override suspend fun followRequest(requestId: String, jobId: String, artist: String, title: String) {
+                followed += listOf(requestId, jobId, artist, title)
+            }
+        }
+        var requests = 0
+        val server = Interceptor { chain ->
+            requests += 1
+            val started = """{"request_id":"req-$requests",
+                "status":{"kind":"started","job_id":"job-$requests","backend_ids":[]}}"""
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(started.toResponseBody("application/json".toMediaType())).build()
+        }
+        val vm = MainViewModel(ApplicationProvider.getApplicationContext<Application>())
+        vm.coreClientProvider = { core }
+        vm.ioDispatcher = testDispatcher
+        vm.apiClient = SoulbeetApiClient(OkHttpClient.Builder().addInterceptor(server).build())
+        val song = sampleOnlineTrack()
+        val key = acquireTrackKey(song)
+        fun shown() = vm.uiState.value.trackAcquireStates[key]
+        fun tell(request: String, stage: FfiAcquireAndPlayStage) {
+            vm.onAcquireAndPlayEvent(FfiAcquireAndPlayEvent(request, song.artist, song.title, null, stage))
+            runCurrent()
+        }
+        fun ask(): List<String> {
+            followed.clear()
+            // Again, as the empty account that is stored is read meanwhile.
+            vm.signIn()
+            vm.acquireAndPlayTrack(song)
+            // The answer comes on a thread of its own.
+            repeat(1_000) {
+                runCurrent()
+                if (followed.isEmpty()) Thread.sleep(5)
+            }
+            vm.dismissNotice()
+            return followed.single()
+        }
+
+        assertEquals(listOf("req-1", "job-1", song.artist, song.title), ask())
+
+        tell("req-0", FfiAcquireAndPlayStage.Unconfirmed)
+        assertEquals("req-1", (shown() as TrackAcquireState.InFlight).requestId)
+        tell("req-1", FfiAcquireAndPlayStage.Unconfirmed)
+        val why = "Couldn’t confirm. ${song.title} may be on its way. Check Transfers before you send it again."
+        assertEquals(TrackAcquireState.Failed(why, "req-1"), shown())
+        // The next list may know more of it.
+        tell("req-1", FfiAcquireAndPlayStage.Acquiring("", "", null, null))
+        assertTrue(shown() is TrackAcquireState.InFlight)
+
+        tell("req-1", FfiAcquireAndPlayStage.Ready(null, null, isLossy = false, alreadyOwned = true, backendId = null))
+        assertNull(shown())
+        assertEquals("Added \"${song.title}\" to your library", vm.uiState.value.notice?.message)
+
+        assertEquals("req-2", ask().first())
+        tell("req-2", FfiAcquireAndPlayStage.NeedsManualChoice("", emptyList(), 0.0, 0.0))
+        assertTrue(shown() is TrackAcquireState.NeedsManualChoice)
+        assertNull("no sheet opens long after the press", vm.sourcePicks.shown.value)
+        assertNull(vm.uiState.value.notice)
     }
 
     @Test

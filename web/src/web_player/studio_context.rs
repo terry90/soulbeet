@@ -915,7 +915,9 @@ impl WebStudioContext {
         self.notices.show(msg.into());
     }
 
-    pub fn open_acquire_picker(&mut self, key: &str) {
+    /// Shows the sources that were found for a request. Without any, as when the search for it was
+    /// missed, it starts again.
+    pub fn open_acquire_picker(&mut self, auth: Auth, player: PlayerContext, key: &str) {
         let choice = self.acquire_states.peek().get(key).and_then(|state| {
             let (search_id, groups) = state.manual_choice.as_ref()?;
             Some(ManualChoiceModalState {
@@ -930,6 +932,8 @@ impl WebStudioContext {
         if let Some(choice) = choice {
             self.downloads_drawer_open.set(false);
             self.manual_choice_modal.set(Some(choice));
+        } else {
+            self.retry_acquire(auth, player, key);
         }
     }
 

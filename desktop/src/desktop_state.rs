@@ -20,8 +20,8 @@ use client_core::models::{
     RemoteCatalogTrack, SoulbeetAuth, SyncReport, TrackListQuery,
 };
 use client_core::{
-    EndlessSettings, EndlessSync, ShareDirection, ShareHistoryPage, ShareRecipient, ShareTracksRequest,
-    ShareTracksResponse, SoulbeetCore, TransferEvent, TransferSnapshot,
+    EndlessSettings, EndlessSync, FollowedRequest, ShareDirection, ShareHistoryPage, ShareRecipient,
+    ShareTracksRequest, ShareTracksResponse, SoulbeetCore, TransferEvent, TransferSnapshot,
 };
 use directories::ProjectDirs;
 use dioxus::prelude::*;
@@ -68,6 +68,7 @@ use crate::views::ActivityTab;
 
 mod history;
 pub(crate) mod lyrics;
+mod missed_request;
 mod silent_sync;
 
 pub use silent_sync::SyncProblem;
@@ -5498,6 +5499,9 @@ impl DesktopStudio {
                                     );
                                 }
                             }
+                            Ok(TransferEvent::Unconfirmed(request)) => {
+                                studio.note_unconfirmed(&request);
+                            }
                             Ok(TransferEvent::Snapshot(_)) | Ok(TransferEvent::AutoDownload(_)) => {}
                             Err(broadcast::error::RecvError::Lagged(skipped)) => {
                                 tracing::warn!(
@@ -6563,6 +6567,8 @@ impl DesktopStudio {
             .filter(|s| !s.trim().is_empty());
         let duration_opt = (remote.duration_secs > 0).then_some(remote.duration_secs);
 
+        // What is still heard of an earlier request says nothing about this one.
+        (self.active_acquire_requests.write()).retain(|_, earlier| earlier.row_key != row_key);
         self.acquiring_tracks.write().insert(
             row_key.clone(),
             AcquireStageBadge::Acquiring {
@@ -6657,7 +6663,18 @@ impl DesktopStudio {
                                     ));
                                 }
                             }
-                            AcquireAndPlayInitialStatus::Started { backend_ids, .. } => {
+                            AcquireAndPlayInitialStatus::Started {
+                                backend_ids, job_id, ..
+                            } => {
+                                if let Some(ref core) = core_opt {
+                                    let request = FollowedRequest {
+                                        request_id: acq.request_id.clone(),
+                                        job_id,
+                                        artist: remote.artist.clone(),
+                                        title: remote.title.clone(),
+                                    };
+                                    core.follow_request(request).await;
+                                }
                                 let label = backend_ids.first().cloned();
                                 studio.acquiring_tracks.write().insert(
                                     row_key.clone(),
@@ -8918,7 +8935,34 @@ async fn handle_desktop_acquire_event(
         return;
     };
 
+    let was_missed = missed_request::was_missed(&event.stage);
     match event.stage {
+        AcquireAndPlayStage::Ready { .. } if was_missed => {
+            studio
+                .active_acquire_requests
+                .write()
+                .remove(&event.request_id);
+            studio.acquiring_tracks.write().remove(&row_key);
+            studio.sync_after_change(core).await;
+            if studio.is_current_core(core) {
+                studio
+                    .notices
+                    .show(format!("Ready in library: \"{}\"", remote.title));
+            }
+        }
+        AcquireAndPlayStage::NeedsManualChoice { .. } if was_missed => {
+            studio
+                .active_acquire_requests
+                .write()
+                .remove(&event.request_id);
+            let t = studio.settings_translator();
+            studio.acquiring_tracks.write().insert(
+                row_key,
+                AcquireStageBadge::Failed {
+                    message: Some(t.track_row_ambiguous_match().into()),
+                },
+            );
+        }
         AcquireAndPlayStage::Ready {
             navidrome_song_id,
             codec,

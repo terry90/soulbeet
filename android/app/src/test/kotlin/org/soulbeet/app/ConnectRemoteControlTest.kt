@@ -1584,6 +1584,7 @@ class ConnectRemoteControlTest {
         override suspend fun cacheStats(): FfiCacheStats = throw UnsupportedOperationException()
         override suspend fun clearUnpinnedCache(): ULong = 0uL
         override suspend fun stopDownloads(items: List<String>) = Unit
+        override suspend fun followRequest(requestId: String, jobId: String, artist: String, title: String) = Unit
         override suspend fun changePassword(currentPassword: String, newPassword: String): String? = null
         override fun clearEventListener() { capturedEventListener = null }
         override suspend fun clearNavidromeCredentials() = Unit

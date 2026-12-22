@@ -549,11 +549,11 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                                 }
                                             }
                                         }
-                                        if st.manual_choice.is_some() {
+                                        if matches!(st.badge, AcquireStageBadge::NeedsManualChoice { .. }) {
                                             button {
                                                 r#type: "button",
                                                 class: "min-h-[44px] sm:min-h-[36px] sm:h-9 px-3 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold shrink-0 cursor-pointer",
-                                                onclick: move |_| studio.open_acquire_picker(&key),
+                                                onclick: move |_| studio.open_acquire_picker(auth, player, &key),
                                                 "{t.share_capture_choose_version()}"
                                             }
                                         }

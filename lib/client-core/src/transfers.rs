@@ -26,8 +26,11 @@ use crate::error::{CoreError, CoreResult};
 use crate::models::SoulbeetAuth;
 
 mod connection;
+mod followed;
 
 use connection::{Feed, Supervisor};
+pub use followed::FollowedRequest;
+use followed::Records;
 
 /// Plain-language lifecycle state for a server transfer row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +102,8 @@ pub enum TransferEvent {
         batch_id: Option<String>,
     },
     AcquireAndPlay(AcquireAndPlayEvent),
+    /// The end of a followed song was missed, and the server could not say what became of it.
+    Unconfirmed(FollowedRequest),
     AutoDownload(AutoDownloadEvent),
     RevisionsSync {
         server_epoch: String,
@@ -125,6 +130,9 @@ struct TransfersInner {
     watch: FreshnessWatch,
     raw_rows: HashMap<String, DownloadProgress>,
     reported_imported: HashSet<String>,
+    followed: Vec<FollowedRequest>,
+    /// Those of `followed` nobody could say anything about, by their request.
+    unconfirmed: HashSet<String>,
 }
 
 impl TransfersInner {
@@ -133,8 +141,12 @@ impl TransfersInner {
     fn start(&mut self, account: Option<SoulbeetAuth>, now: u64) {
         let known = self.watch.at(now);
         if self.account != account || known == Freshness::Off {
+            // The connection can be started for the song that is followed.
+            let is_other = self.account.is_some() && self.account != account;
+            let followed = std::mem::take(&mut self.followed);
             self.stop();
             self.account = account;
+            self.followed = if is_other { Vec::new() } else { followed };
             self.watch.start(now);
         } else if known.has_list() {
             self.connected = false;
@@ -202,9 +214,7 @@ impl TransfersClient {
                 false => Err(CoreError::WebSocket("no list of transfers yet".to_string())),
             };
         }
-        let first = self
-            .supervisor
-            .start(&self.feed, url, self.soulbeet_auth.clone());
+        let first = (self.supervisor).start(&self.feed, url, self.records()?);
         first.await.unwrap_or_else(|_| {
             Err(CoreError::WebSocket(
                 "transfers connect cancelled".to_string(),
@@ -238,12 +248,9 @@ impl TransfersClient {
         if account.is_none() {
             self.disconnect().await;
         } else if self.supervisor.is_running() && !self.feed.is_of(&account).await {
-            if let Ok(url) = self.updates_url() {
+            if let (Ok(url), Ok(records)) = (self.updates_url(), self.records()) {
                 // Its first attempt is awaited by nobody.
-                drop(
-                    self.supervisor
-                        .start(&self.feed, url, self.soulbeet_auth.clone()),
-                );
+                drop(self.supervisor.start(&self.feed, url, records));
             }
         }
     }
@@ -336,17 +343,21 @@ impl TransfersClient {
 
     /// What the server recorded about a download (`POST /api/downloads/diagnostics`).
     pub async fn job_diagnostics(&self, job_id: &str) -> CoreResult<JobDiagnostics> {
-        let url = self.endpoint_url("/api/downloads/diagnostics")?;
-        let body = json!({ "job_id": job_id });
-        let resp = self.authorized_post(&url).await.json(&body).send().await?;
-        if !resp.status().is_success() {
-            let status = resp.status().as_u16();
-            return Err(transfer_refused(
-                status,
-                &resp.text().await.unwrap_or_default(),
-            ));
-        }
-        Ok(resp.json().await?)
+        self.records()?.of(job_id).await
+    }
+
+    fn records(&self) -> CoreResult<Records> {
+        Ok(Records {
+            http: self.http.clone(),
+            url: self.endpoint_url("/api/downloads/diagnostics")?,
+            auth: self.soulbeet_auth.clone(),
+        })
+    }
+
+    /// Makes sure that the end of a song asked for here is told, also after a break in the
+    /// connection.
+    pub async fn follow(&self, request: FollowedRequest) {
+        self.feed.inner.write().await.follow(request);
     }
 
     /// Resolves a skipped or failed import (`POST /api/downloads/retry-import`).
@@ -600,7 +611,10 @@ async fn hear(event: DownloadEvent, feed: &Feed, gen: u64) {
             .await;
             return;
         }
-        DownloadEvent::AcquireAndPlay(ev) => TransferEvent::AcquireAndPlay(ev),
+        DownloadEvent::AcquireAndPlay(ev) => {
+            feed.inner.write().await.heard_of(&ev);
+            TransferEvent::AcquireAndPlay(ev)
+        }
         DownloadEvent::AutoDownload(ev) => TransferEvent::AutoDownload(ev),
         DownloadEvent::Hello {
             server_epoch,

@@ -30,7 +30,8 @@ use crate::share::{
     ShareTracksRequest, ShareTracksResponse,
 };
 use crate::transfers::{
-    map_transfer_item, TransferEvent, TransferItem, TransferSnapshot, TransferState,
+    map_transfer_item, FollowedRequest, TransferEvent, TransferItem, TransferSnapshot,
+    TransferState,
 };
 use crate::{ActiveDiscoveryPlay, SoulbeetCore};
 use shared::download::{
@@ -3174,6 +3175,8 @@ pub enum FfiAcquireAndPlayStage {
         code: String,
         message: String,
     },
+    /// The end was missed, and the server could not say what became of it.
+    Unconfirmed,
 }
 
 impl From<AcquireAndPlayStage> for FfiAcquireAndPlayStage {
@@ -3242,6 +3245,18 @@ impl From<AcquireAndPlayEvent> for FfiAcquireAndPlayEvent {
             title: ev.title,
             recording_mbid: ev.recording_mbid,
             stage: ev.stage.into(),
+        }
+    }
+}
+
+impl From<FollowedRequest> for FfiAcquireAndPlayEvent {
+    fn from(request: FollowedRequest) -> Self {
+        Self {
+            request_id: request.request_id,
+            artist: request.artist,
+            title: request.title,
+            recording_mbid: None,
+            stage: FfiAcquireAndPlayStage::Unconfirmed,
         }
     }
 }
@@ -3769,6 +3784,9 @@ impl SoulbeetCoreHandle {
                         }),
                         Ok(TransferEvent::AcquireAndPlay(event)) => {
                             Some(TransferDispatch::AcquireAndPlay(event.into()))
+                        }
+                        Ok(TransferEvent::Unconfirmed(request)) => {
+                            Some(TransferDispatch::AcquireAndPlay(request.into()))
                         }
                         Ok(TransferEvent::AutoDownload(event)) => {
                             Some(TransferDispatch::AutoDownload(event.into()))
@@ -5414,6 +5432,29 @@ impl SoulbeetCoreHandle {
         let core = self.core.clone();
         self.run_async(async move { Ok(core.transfer_snapshot().await.into()) })
             .await
+    }
+
+    /// Makes sure that the end of a song asked for here is told, also after a break in the
+    /// connection.
+    pub async fn follow_request(
+        &self,
+        request_id: String,
+        job_id: String,
+        artist: String,
+        title: String,
+    ) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        let request = FollowedRequest {
+            request_id,
+            job_id,
+            artist,
+            title,
+        };
+        self.run_async(async move {
+            core.follow_request(request).await;
+            Ok(())
+        })
+        .await
     }
 
     /// Stops the downloads of `items`, one after the other.

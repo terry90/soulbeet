@@ -17,6 +17,7 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use url::Url;
 
+use super::followed::{ask_after_each_list, Records};
 use super::{
     build_snapshot, collect_newly_imported, hear, TransferEvent, TransferSnapshot, TransfersInner,
 };
@@ -48,7 +49,7 @@ fn first_list_wait(failures: u32) -> Duration {
 
 /// The attempts at a connection, counted.
 #[derive(Clone, Copy, Default)]
-struct Attempts {
+pub(super) struct Attempts {
     begun: u64,
     /// The last one that brought a list or failed.
     over: u64,
@@ -108,7 +109,7 @@ impl Feed {
         }
     }
 
-    fn now(&self) -> u64 {
+    pub(super) fn now(&self) -> u64 {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
@@ -123,7 +124,7 @@ impl Feed {
     }
 
     /// None once a newer connection, or none at all, took the place of this one.
-    async fn change_as<T>(
+    pub(super) async fn change_as<T>(
         &self,
         gen: u64,
         change: impl FnOnce(&mut TransfersInner, u64) -> T,
@@ -164,6 +165,10 @@ impl Feed {
         let changed = change(inner, now);
         let _ = self.snapshot_tx.send(build_snapshot(inner, now));
         changed
+    }
+
+    pub(super) fn attempts(&self) -> watch::Receiver<Attempts> {
+        self.attempts.subscribe()
     }
 
     fn attempt_begins(&self) {
@@ -243,7 +248,7 @@ impl Supervisor {
         &self,
         feed: &Feed,
         ws_url: Url,
-        auth: Arc<RwLock<Option<SoulbeetAuth>>>,
+        records: Records,
     ) -> oneshot::Receiver<CoreResult<()>> {
         let (tell_first, first) = oneshot::channel();
         let mut task = self.task();
@@ -251,8 +256,9 @@ impl Supervisor {
         let feed = feed.clone();
         let next = tokio::spawn(async move {
             tokio::select! {
-                () = supervise(&feed, gen, &ws_url, &auth, tell_first) => {}
+                () = supervise(&feed, gen, &ws_url, &records.auth, tell_first) => {}
                 () = feed.tell_time() => {}
+                () = ask_after_each_list(&feed, gen, &records) => {}
             }
         });
         if let Some(last) = task.replace(next) {
@@ -533,20 +539,23 @@ fn has_slept(before: (Instant, SystemTime), now: (Instant, SystemTime)) -> bool 
 mod tests {
     use std::cell::Cell;
     use std::net::SocketAddr;
-    use std::sync::atomic::{AtomicU16, AtomicUsize};
+    use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize};
 
     use axum::extract::ws::{Message as Frame, WebSocket, WebSocketUpgrade};
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
-    use axum::routing::get;
-    use axum::Router;
-    use shared::download::{DownloadProgress, DownloadState};
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use serde_json::{json, Value};
+    use shared::download::{
+        AcquireAndPlayEvent, AcquireAndPlayStage, DownloadProgress, DownloadState,
+    };
     use shared::events::DomainRevisions;
     use shared::freshness::Freshness;
     use tokio::sync::mpsc;
 
     use super::*;
-    use crate::transfers::TransfersClient;
+    use crate::transfers::{FollowedRequest, TransfersClient};
 
     thread_local! {
         /// By how much the clock went on while the device of this test slept.
@@ -571,6 +580,9 @@ mod tests {
         accepted: mpsc::UnboundedSender<WebSocket>,
         dials: Arc<AtomicUsize>,
         refuses: Arc<AtomicU16>,
+        /// The jobs that were asked for, and what it says of one: its state is its name.
+        asked: Arc<StdMutex<Vec<String>>>,
+        knows_all: Arc<AtomicBool>,
         running: JoinHandle<()>,
     }
 
@@ -583,6 +595,8 @@ mod tests {
                 accepted,
                 dials: Arc::default(),
                 refuses: Arc::default(),
+                asked: Arc::default(),
+                knows_all: Arc::default(),
                 running: tokio::spawn(async {}),
             };
             server.start().await;
@@ -605,7 +619,20 @@ mod tests {
                     }),
                 }
             };
-            let app = Router::new().route("/api/downloads/updates", get(updates));
+            let (asked, knows_all) = (self.asked.clone(), self.knows_all.clone());
+            let recorded = move |Json(body): Json<Value>| async move {
+                let job = body["job_id"].as_str().unwrap().to_string();
+                asked.lock().unwrap().push(job.clone());
+                let state = match job.as_str() {
+                    "nobody knows" if knows_all.load(Ordering::SeqCst) => "downloading",
+                    "nobody knows" => return StatusCode::NOT_FOUND.into_response(),
+                    state => state,
+                };
+                Json(json!({ "job_id": job, "state": state })).into_response()
+            };
+            let app = Router::new()
+                .route("/api/downloads/updates", get(updates))
+                .route("/api/downloads/diagnostics", post(recorded));
             let listener = tokio::net::TcpListener::bind(self.addr).await.unwrap();
             self.addr = listener.local_addr().unwrap();
             self.running = tokio::spawn(async move {
@@ -925,6 +952,117 @@ mod tests {
         say(&mut socket, list(&[("a.flac", 77.0)])).await;
         assert!(pressed.await.unwrap());
         assert_eq!(server.dials(), dials + 1);
+    }
+
+    fn request(job: &str) -> FollowedRequest {
+        FollowedRequest {
+            request_id: format!("request of {job}"),
+            job_id: job.into(),
+            artist: "Artist".into(),
+            title: job.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_end_of_a_song_that_was_missed_is_told_after_the_next_list() {
+        let mut server = Server::new().await;
+        let client = client_of(&server);
+        let ends = ["done", "failed", "needs_source_choice", "nobody knows"];
+        // The connection can be asked for because of the first song.
+        client.follow(request(ends[0])).await;
+        client.connect().await.unwrap();
+        for job in &ends[1..] {
+            client.follow(request(job)).await;
+        }
+        for job in ["searching", "downloading", "heard"] {
+            client.follow(request(job)).await;
+        }
+        let mut news = client.subscribe_events();
+        let mut socket = server.socket().await;
+        let heard = AcquireAndPlayEvent {
+            request_id: "request of heard".into(),
+            artist: "Artist".into(),
+            title: "heard".into(),
+            recording_mbid: None,
+            stage: AcquireAndPlayStage::Ready {
+                navidrome_song_id: Some("song".into()),
+                codec: None,
+                is_lossy: false,
+                already_owned: false,
+                backend_id: None,
+            },
+        };
+        say(&mut socket, DownloadEvent::AcquireAndPlay(heard)).await;
+        news.recv().await.unwrap();
+        let moving = DownloadProgress {
+            job_id: Some("downloading".into()),
+            ..row("d.flac", 10.0)
+        };
+        say(&mut socket, DownloadEvent::Snapshot(vec![moving.clone()])).await;
+
+        let mut told = Vec::new();
+        for _ in ends {
+            let next = tokio::time::timeout(Duration::from_secs(5), news.recv());
+            told.push(match next.await.expect("news of every end").unwrap() {
+                TransferEvent::AcquireAndPlay(news) => match news.stage {
+                    AcquireAndPlayStage::Ready {
+                        navidrome_song_id, ..
+                    } => {
+                        assert_eq!(navidrome_song_id, None, "nothing starts to play");
+                        (news.title, "in the library")
+                    }
+                    AcquireAndPlayStage::Failed { .. } => (news.title, "failed"),
+                    AcquireAndPlayStage::NeedsManualChoice { .. } => (news.title, "needs a source"),
+                    stage => panic!("{stage:?}"),
+                },
+                TransferEvent::Unconfirmed(request) => (request.title, "not known"),
+                other => panic!("{other:?}"),
+            });
+        }
+        let told: Vec<_> = told.iter().map(|(job, end)| (job.as_str(), *end)).collect();
+        let said = ["in the library", "failed", "needs a source", "not known"];
+        assert_eq!(told, ends.into_iter().zip(said).collect::<Vec<_>>());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let asked = std::mem::take(&mut *server.asked.lock().unwrap());
+        assert_eq!(asked.len(), 5, "not what is listed or was heard: {asked:?}");
+        let rows = rows_of(&client.snapshot().await);
+        assert!(rows.contains(&("Artist - done".into(), 100)), "{rows:?}");
+
+        // Only what nobody could say is asked for once more, and what still goes on.
+        for knows_all in [false, true, true] {
+            server.knows_all.store(knows_all, Ordering::SeqCst);
+            say(&mut socket, DownloadEvent::Snapshot(vec![moving.clone()])).await;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let mut asked = std::mem::take(&mut *server.asked.lock().unwrap());
+            asked.sort();
+            assert_eq!(asked, ["nobody knows", "searching"]);
+        }
+        let next = news.try_recv();
+        assert!(matches!(next, Ok(TransferEvent::Unconfirmed(_))));
+        // It goes on after all, which is said once.
+        let next = news.try_recv();
+        let Ok(TransferEvent::AcquireAndPlay(next)) = next else {
+            panic!("{next:?}");
+        };
+        assert_eq!(next.title, "nobody knows");
+        assert!(matches!(next.stage, AcquireAndPlayStage::Acquiring { .. }));
+        assert!(news.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn the_songs_of_another_account_are_not_asked_for() {
+        let mut server = Server::new().await;
+        let client = client_of(&server);
+        client.connect().await.unwrap();
+        client.follow(request("done")).await;
+        let _first = server.socket().await;
+        *client.soulbeet_auth.write().await = signed_in("second");
+        client.account_changed().await;
+        let mut second = server.socket().await;
+        say(&mut second, list(&[])).await;
+        becomes(&client, Freshness::Live).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(server.asked.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

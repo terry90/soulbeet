@@ -9,17 +9,19 @@ use std::rc::Rc;
 #[cfg(feature = "web")]
 use dioxus::prelude::*;
 #[cfg(any(feature = "web", test))]
-use shared::download::AcquireAndPlayEvent;
-#[cfg(feature = "web")]
-use shared::download::DownloadEvent;
+use shared::download::{is_out_of_sight, AcquireAndPlayEvent, DownloadProgress, RequestEnd};
 use shared::download::{
     AcquireAndPlayInitialStatus, AcquireAndPlayRequest, AcquireAndPlayResponse, AcquireAndPlayStage,
 };
+#[cfg(feature = "web")]
+use shared::download::{DownloadEvent, JobDiagnostics};
 #[cfg(any(feature = "web", test))]
 use shared::events::StateDomain;
 #[cfg(feature = "web")]
 use shared::navidrome::{GenerationStatus, ProfilePhase};
 use ui::AcquireStageBadge;
+#[cfg(any(feature = "web", test))]
+use ui::Translator;
 #[cfg(feature = "web")]
 use ui::{Auth, PlayerContext};
 
@@ -47,6 +49,12 @@ pub(super) enum AcquireEffect {
         codec: Option<String>,
     },
     Toast(String),
+}
+
+impl AcquireEffect {
+    fn added(request: &AcquireAndPlayRequest) -> Self {
+        Self::Toast(format!("Added “{}” to your library.", request.title))
+    }
 }
 
 /// Only the HTTP response identifies which user-wide events belong to this tab.
@@ -111,7 +119,7 @@ pub(super) fn apply_acquire_event(
         return None;
     }
     let matched = states.iter().find_map(|(key, state)| {
-        (state.request_id.as_deref() == Some(ev.request_id.as_str()) && state.badge.is_in_flight())
+        (state.request_id.as_deref() == Some(ev.request_id.as_str()) && state.is_awaited())
             .then(|| key.clone())
     });
     if let Some(key) = matched {
@@ -160,7 +168,8 @@ fn apply_acquire_stage(
             // Consume the local intent before dispatching any command, including to Connect.
             let state = states.remove(key)?;
             let request = state.request;
-            if state.auto_play && state.playback_device_id.as_deref() == device {
+            let is_expected = state.auto_play && !state.is_unconfirmed;
+            if is_expected && state.playback_device_id.as_deref() == device {
                 if let Some(song_id) = navidrome_song_id.filter(|id| !id.trim().is_empty()) {
                     return Some(AcquireEffect::Play {
                         request,
@@ -169,16 +178,17 @@ fn apply_acquire_stage(
                     });
                 }
             }
-            Some(AcquireEffect::Toast(if already_owned {
-                format!("“{}” is already in your library.", request.title)
+            Some(if already_owned {
+                AcquireEffect::Toast(format!("“{}” is already in your library.", request.title))
             } else {
-                format!("Added “{}” to your library.", request.title)
-            }))
+                AcquireEffect::added(&request)
+            })
         }
         AcquireAndPlayStage::NeedsManualChoice {
             search_id, results, ..
         } => {
             let state = states.get_mut(key)?;
+            state.is_unconfirmed = false;
             state.badge = AcquireStageBadge::NeedsManualChoice {
                 message: Some("Choose the version you want to download.".to_string()),
             };
@@ -187,12 +197,106 @@ fn apply_acquire_stage(
         }
         other => {
             let state = states.get_mut(key)?;
+            state.is_unconfirmed = false;
             state.badge = AcquireStageBadge::from_stage(&other)?;
             if let AcquireAndPlayStage::Failed { failure } = other {
                 state.failure = Some(failure);
             }
             None
         }
+    }
+}
+
+/// A request of this tab that the complete list says nothing about.
+#[cfg(any(feature = "web", test))]
+#[derive(Debug, PartialEq)]
+pub(super) struct MissedRequest {
+    pub(super) key: String,
+    pub(super) request_id: String,
+    pub(super) job_id: String,
+}
+
+#[cfg(any(feature = "web", test))]
+pub(super) fn missed_requests(
+    states: &HashMap<String, AcquireTrackState>,
+    listed: &HashMap<String, DownloadProgress>,
+) -> Vec<MissedRequest> {
+    (states.iter())
+        .filter(|(_, state)| state.is_awaited())
+        .filter_map(|(key, state)| {
+            let job_id = state.job_id.clone()?;
+            is_out_of_sight(&job_id, listed.values()).then_some(MissedRequest {
+                key: key.clone(),
+                request_id: state.request_id.clone()?,
+                job_id,
+            })
+        })
+        .collect()
+}
+
+/// Says what became of a request, or that nobody knows with None. The request of a song that is in
+/// the library by now comes back. It is not played: its listener has gone on.
+#[cfg(any(feature = "web", test))]
+pub(super) fn apply_missed_end(
+    states: &mut HashMap<String, AcquireTrackState>,
+    missed: &MissedRequest,
+    end: Option<RequestEnd>,
+    t: Translator,
+) -> Option<Rc<AcquireAndPlayRequest>> {
+    let state = states.get_mut(&missed.key).filter(|state| {
+        state.is_awaited() && state.request_id.as_deref() == Some(missed.request_id.as_str())
+    })?;
+    let was_unconfirmed = std::mem::replace(&mut state.is_unconfirmed, end.is_none());
+    match end {
+        Some(RequestEnd::Running) if !was_unconfirmed => {}
+        Some(RequestEnd::Running) => state.badge = AcquireStageBadge::Acquiring { label: None },
+        Some(RequestEnd::InLibrary) => {
+            return states.remove(&missed.key).map(|state| state.request);
+        }
+        Some(RequestEnd::NeedsSource) => {
+            state.badge = AcquireStageBadge::NeedsManualChoice { message: None };
+        }
+        Some(RequestEnd::Failed(failure)) => {
+            state.badge = AcquireStageBadge::Failed { message: None };
+            state.failure = failure;
+        }
+        None => {
+            let look = t.search_reason_on_its_way(&state.request.title);
+            state.badge = AcquireStageBadge::Failed {
+                message: Some(format!("{}. {look}", t.search_state_not_confirmed())),
+            };
+        }
+    }
+    None
+}
+
+/// Asks once for each request whose end came while the connection was gone.
+#[cfg(feature = "web")]
+fn ask_for_missed_ends(auth: Auth, mut studio: WebStudioContext, player: PlayerContext) {
+    let missed = missed_requests(&studio.acquire_states.peek(), &studio.downloads.peek());
+    let session = *studio.session_gen.peek();
+    for missed in missed {
+        spawn(async move {
+            let answer = api::get_job_diagnostics(missed.job_id.clone());
+            let recorded = auth.call(answer).await.ok();
+            if *studio.session_gen.peek() != session {
+                return;
+            }
+            let end = recorded.as_ref().and_then(JobDiagnostics::end);
+            let t = crate::views::active_translator();
+            let ready = apply_missed_end(&mut studio.acquire_states.write(), &missed, end, t);
+            let Some((request, job)) = ready.zip(recorded) else {
+                return;
+            };
+            let mut downloads = studio.downloads;
+            let is_listed = (downloads.peek().values())
+                .any(|row| row.job_id.as_deref() == Some(missed.job_id.as_str()));
+            if !is_listed {
+                let row = job.finished_row(&request.artist, &request.title);
+                downloads.write().insert(row.item.clone(), row);
+            }
+            studio.apply_acquire_effect(player, Some(AcquireEffect::added(&request)));
+        });
     }
 }
 
@@ -514,6 +618,7 @@ pub(super) fn use_downloads_and_state_sync_ws(
                 DownloadEvent::Snapshot(rows) => {
                     shared::download::apply_snapshot(&mut dl_sig.write(), rows);
                     list_freshness.listed();
+                    ask_for_missed_ends(auth, studio, player_ctx);
                 }
                 DownloadEvent::Replaced {
                     previous_item,

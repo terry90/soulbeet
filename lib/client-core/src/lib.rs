@@ -35,7 +35,7 @@ pub use crate::share::{
     ShareTargetCheck, ShareTrackEntry, ShareTracksRequest, ShareTracksResponse,
 };
 pub use crate::transfers::{
-    TransferEvent, TransferItem, TransferSnapshot, TransferState, TransfersClient,
+    FollowedRequest, TransferEvent, TransferItem, TransferSnapshot, TransferState, TransfersClient,
 };
 pub use shared::endless::{EndlessFeel, EndlessRequest, EndlessResponse, EndlessTrack};
 
@@ -1228,6 +1228,11 @@ impl SoulbeetCore {
     /// attempt. Resolves once that attempt is over, to whether the list is up to date.
     pub async fn retry_transfers_now(&self) -> bool {
         self.transfers.retry_now().await
+    }
+
+    /// See [`TransfersClient::follow`].
+    pub async fn follow_request(&self, request: FollowedRequest) {
+        self.transfers.follow(request).await;
     }
 
     pub async fn disconnect_transfers_ws(&self) {

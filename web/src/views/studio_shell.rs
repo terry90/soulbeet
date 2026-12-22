@@ -984,7 +984,7 @@ fn StudioShellContent() -> Element {
                 return_focus_to: studio.downloads_toggle_ref,
                 acquire_items,
                 on_pick_acquire_source: Some(EventHandler::new(move |key: String| {
-                    studio.open_acquire_picker(&key);
+                    studio.open_acquire_picker(auth, player, &key);
                 })),
                 on_retry_acquire: Some(EventHandler::new(move |key: String| {
                     studio.retry_acquire(auth, player, &key);

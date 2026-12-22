@@ -9,14 +9,14 @@ use std::collections::HashMap;
 use shared::client::{ConnectDevice, ConnectRepeatMode, PlaybackSnapshot};
 use shared::download::{
     AcquireAndPlayEvent, AcquireAndPlayInitialStatus, AcquireAndPlayRequest, AcquireAndPlayResponse,
-    AcquireAndPlayStage, DownloadProgress,
+    AcquireAndPlayStage, DownloadProgress, RequestEnd,
 };
 use shared::endless::QueueItemOrigin;
 use shared::navidrome::DiscoveryTrack;
 use shared::replaygain::{ReplayGainInfo, ReplayGainMode};
 use ui::{
-    AcquireStageBadge, ConnectHubStatus, PendingDropQueue, PlaybackStatus, PlayerState,
-    PlayerTrack, RepeatMode,
+    AcquireStageBadge, ConnectHubStatus, Locale, PendingDropQueue, PlaybackStatus, PlayerState,
+    PlayerTrack, RepeatMode, Translator,
 };
 
 #[test]
@@ -284,6 +284,80 @@ fn acquire_key_distinguishes_deezer_tracks_without_mbid_and_correlates_ws_events
         Some(AcquireEffect::Play { song_id, .. }) if song_id == "song-111"
     ));
     assert!(apply_acquire_event(&mut states, ready_event("111"), None).is_none());
+}
+
+/// Two requests under way, and what is asked about once a complete list came.
+fn missed() -> (HashMap<String, AcquireTrackState>, MissedRequest) {
+    let mut states = HashMap::new();
+    for id in ["1", "2"] {
+        let state = pending_acquire(id, true, None);
+        let request = state.request.clone();
+        states.insert(id.to_string(), state);
+        let answer = Ok(started_acquire(id));
+        assert!(apply_acquire_response(&mut states, id, &request, answer, None).is_none());
+    }
+    states.insert("sent".into(), pending_acquire("sent", true, None));
+    let moving = DownloadProgress {
+        job_id: Some("job-2".into()),
+        ..DownloadProgress::queued("a".into(), "peer".into(), "a.flac".into(), 1)
+    };
+    let listed = HashMap::from([(moving.item.clone(), moving)]);
+    let mut missed = missed_requests(&states, &listed);
+    assert_eq!(missed.len(), 1, "one is listed, one not answered yet");
+    (states, missed.remove(0))
+}
+
+const EN: Translator = Translator(Locale::En);
+
+#[test]
+fn a_request_whose_end_was_missed_says_how_it_ended_and_plays_nothing() {
+    let (mut states, one) = missed();
+    assert!(apply_missed_end(&mut states, &one, Some(RequestEnd::Running), EN).is_none());
+    assert!(states["1"].badge.is_in_flight());
+    let ready = apply_missed_end(&mut states, &one, Some(RequestEnd::InLibrary), EN);
+    assert_eq!(ready.unwrap().title, "(Don't Fear) The Reaper");
+    assert!(!states.contains_key("1"), "nothing is left that could play");
+
+    let (mut states, one) = missed();
+    let end = Some(RequestEnd::NeedsSource);
+    assert!(apply_missed_end(&mut states, &one, end, EN).is_none());
+    let needs_source = AcquireStageBadge::NeedsManualChoice { message: None };
+    assert_eq!(states["1"].badge, needs_source);
+    assert!(states["1"].retry().is_some(), "Pick source starts it again");
+
+    let (mut states, one) = missed();
+    let end = Some(RequestEnd::Failed(None));
+    assert!(apply_missed_end(&mut states, &one, end, EN).is_none());
+    let failed = AcquireStageBadge::Failed { message: None };
+    assert_eq!(states["1"].badge, failed);
+
+    // The listener tried again before the answer came.
+    let (mut states, one) = missed();
+    states.insert("1".into(), pending_acquire("1", true, None));
+    let end = Some(RequestEnd::InLibrary);
+    assert!(apply_missed_end(&mut states, &one, end, EN).is_none());
+    assert!(states["1"].badge.is_in_flight());
+}
+
+#[test]
+fn a_request_nobody_can_say_anything_about_is_asked_for_again_with_the_next_list() {
+    let (mut states, one) = missed();
+    assert!(apply_missed_end(&mut states, &one, None, EN).is_none());
+    let said = match &states["1"].badge {
+        AcquireStageBadge::Failed { message } => message.clone().unwrap(),
+        badge => panic!("{badge:?}"),
+    };
+    assert!(said.starts_with("Couldn’t confirm. "), "{said}");
+    assert!(said.contains("Check Transfers"), "{said}");
+
+    let asked = missed_requests(&states, &HashMap::new());
+    assert!(asked.contains(&one));
+    let mut later = states.clone();
+    assert!(apply_missed_end(&mut later, &one, Some(RequestEnd::Running), EN).is_none());
+    assert!(later["1"].badge.is_in_flight(), "it goes on after all");
+    // News that come late count, but the song does not start any more.
+    let effect = apply_acquire_event(&mut states, ready_event("1"), None);
+    assert!(matches!(effect, Some(AcquireEffect::Toast(_))));
 }
 
 #[test]

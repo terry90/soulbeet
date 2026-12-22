@@ -357,6 +357,60 @@ pub struct JobDiagnostics {
     pub timeline: Vec<DiagnosticEvent>,
 }
 
+/// What became of a request for one song, for a client that missed the news.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RequestEnd {
+    /// It goes on, and the news of it still comes.
+    Running,
+    InLibrary,
+    NeedsSource,
+    Failed(Option<Failure>),
+}
+
+impl JobDiagnostics {
+    /// None for a state this client does not know.
+    pub fn end(&self) -> Option<RequestEnd> {
+        match self.state.as_str() {
+            "searching" | "queued" | "downloading" | "importing" | "indexing" => {
+                Some(RequestEnd::Running)
+            }
+            "done" => Some(RequestEnd::InLibrary),
+            "needs_source_choice" => Some(RequestEnd::NeedsSource),
+            "needs_decision" | "failed" | "cancelled" | "dismissed" => {
+                Some(RequestEnd::Failed(self.failure.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The row of a song that is in the library, which the server does not list any more.
+    pub fn finished_row(&self, artist: &str, title: &str) -> DownloadProgress {
+        let name = format!("{artist} - {title}").replace(['/', '\\'], " ");
+        let last = self.attempts.last();
+        let source = last.and_then(|attempt| attempt.source.clone());
+        DownloadProgress {
+            backend: last.and_then(|attempt| attempt.backend.clone()),
+            index: self.failure.clone().map(IndexState::Failed),
+            job_id: Some(self.job_id.clone()),
+            percent: 100.0,
+            batch_label: Some(name.clone()),
+            ..DownloadProgress::queued(name.clone(), source.unwrap_or_default(), name, 0)
+                .with_state(DownloadState::Imported)
+        }
+    }
+}
+
+/// Whether the end of the request `job` may have been missed: the complete list has nothing of it
+/// that still moves.
+pub fn is_out_of_sight<'a>(
+    job: &str,
+    listed: impl IntoIterator<Item = &'a DownloadProgress>,
+) -> bool {
+    !listed
+        .into_iter()
+        .any(|row| row.in_flight() && row.job_id.as_deref() == Some(job))
+}
+
 /// A group of downloadable items (e.g., album from one source)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DownloadableGroup {
@@ -1515,6 +1569,72 @@ mod tests {
             RetryAdvice::SameSourceLater,
             "stopped",
         )
+    }
+
+    fn job(answer: serde_json::Value) -> JobDiagnostics {
+        serde_json::from_value(answer).unwrap()
+    }
+
+    #[test]
+    fn a_missed_end_is_read_from_what_the_server_recorded() {
+        let end = |state: &str| job(serde_json::json!({ "job_id": "j", "state": state })).end();
+        for state in ["searching", "queued", "downloading", "importing"] {
+            assert_eq!(end(state), Some(RequestEnd::Running), "{state}");
+        }
+        assert_eq!(end("indexing"), Some(RequestEnd::Running));
+        assert_eq!(end("done"), Some(RequestEnd::InLibrary));
+        assert_eq!(end("needs_source_choice"), Some(RequestEnd::NeedsSource));
+        for state in ["needs_decision", "failed", "cancelled", "dismissed"] {
+            assert_eq!(end(state), Some(RequestEnd::Failed(None)), "{state}");
+        }
+        assert_eq!(end("of a newer server"), None);
+
+        let failed = JobDiagnostics {
+            failure: Some(failure()),
+            ..job(serde_json::json!({ "job_id": "j", "state": "failed" }))
+        };
+        assert_eq!(failed.end(), Some(RequestEnd::Failed(Some(failure()))));
+    }
+
+    #[test]
+    fn a_song_that_was_missed_is_in_the_library_under_its_own_name() {
+        let done = job(serde_json::json!({
+            "job_id": "j",
+            "state": "done",
+            "attempts": [
+                { "slot": 0, "attempt": 1, "source": "first", "outcome": "failed" },
+                { "slot": 0, "attempt": 2, "source": "peer", "backend": "slskd", "outcome": "done" },
+            ],
+        }));
+        let row = done.finished_row("AC/DC", "Night Prowler");
+        assert!(row.is_history());
+        assert_eq!(row.source, "peer");
+        assert_eq!(row.job_id.as_deref(), Some("j"));
+        let cards = transfer_cards([&row]);
+        assert_eq!(cards[0].artist, "AC DC");
+        assert_eq!(cards[0].title, "Night Prowler");
+        assert_eq!(history_items(&cards), [row.item.clone()]);
+
+        let not_listed = JobDiagnostics {
+            failure: Some(failure()),
+            ..done
+        };
+        assert!(!not_listed.finished_row("Artist", "Title").is_history());
+    }
+
+    #[test]
+    fn a_request_is_out_of_sight_once_nothing_of_it_moves() {
+        let moving = |state| DownloadProgress {
+            job_id: Some("j".into()),
+            ..row("a.flac", None, state)
+        };
+        let other = row("b.flac", None, DownloadState::InProgress);
+        assert!(is_out_of_sight("j", []));
+        assert!(is_out_of_sight("j", [&other]));
+        let queued = moving(DownloadState::Queued);
+        assert!(!is_out_of_sight("j", [&other, &queued]));
+        let kept = moving(DownloadState::ImportSkipped);
+        assert!(is_out_of_sight("j", [&kept]));
     }
 
     #[test]
