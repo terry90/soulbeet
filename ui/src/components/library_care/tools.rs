@@ -17,7 +17,7 @@ use super::server::CareApi;
 use crate::{
     button_classes, BatchDeleteGuardModal, ButtonShape, ButtonSize, ButtonVariant, ChangingWords,
     Checkbox, IconAlertTriangle, IconArrowRight, IconAudioBars, IconCopy, IconDownload, IconFolder,
-    IconLoader, IconMusic, IconPencil, IconTrash2, ListMessage,
+    IconMusic, IconPencil, IconTrash2, ListMessage,
 };
 
 /// What counts as low quality before the listener picks a filter.
@@ -119,6 +119,7 @@ fn NoList(
             on_action: move |_| on_retry.call(()),
             busy: loading,
             failed: broken,
+            room_for: t.care_check_failed(),
         }
     }
 }
@@ -275,27 +276,20 @@ pub(super) fn DuplicatesTool(
                     }
                     button {
                         r#type: "button",
-                        class: "{button_classes(ButtonVariant::DangerSolid, ButtonSize::Lg, ButtonShape::Pill)}",
+                        class: "{button_classes(ButtonVariant::DangerSolid, ButtonSize::Lg, ButtonShape::Pill)} tabular-nums",
                         class: if count == 0 { "opacity-50 cursor-default" },
                         aria_busy: reviewing(),
                         aria_disabled: count == 0 || busy,
                         onclick: open_review,
-                        if reviewing() {
-                            IconLoader { size: 16 }
-                        } else {
-                            IconTrash2 { size: 16 }
-                        }
                         ChangingWords {
-                            words: vec![
-                                t.care_checking_protection().to_string(),
-                                t.care_review_remove_n(MAX_DUPLICATE_DELETE_BATCH),
-                            ],
+                            words: vec![t.care_review_remove_n(MAX_DUPLICATE_DELETE_BATCH)],
+                            working: t.care_checking_protection(),
                             showing: if reviewing() {
                                 t.care_checking_protection().to_string()
                             } else {
                                 t.care_review_remove_n(count)
                             },
-                            align: "items-center justify-items-start",
+                            icon: rsx! { IconTrash2 { size: 16 } },
                         }
                     }
                 }
@@ -568,15 +562,11 @@ pub(super) fn QualityTool(
                                             aria_disabled: busy,
                                             class: "{button_classes(ButtonVariant::Primary, ButtonSize::Sm, ButtonShape::Pill)} {SMALL}",
                                             onclick: move |_| upgrade.call(item.clone()),
-                                            if busy {
-                                                IconLoader { size: 16 }
-                                            } else {
-                                                IconDownload { size: 16 }
-                                            }
                                             ChangingWords {
-                                                words: vec![t.care_queueing().to_string(), t.care_upgrade_to_flac().to_string()],
+                                                words: vec![t.care_upgrade_to_flac().to_string()],
+                                                working: t.care_queueing(),
                                                 showing: if busy { t.care_queueing() } else { t.care_upgrade_to_flac() },
-                                                align: "items-center justify-items-start",
+                                                icon: rsx! { IconDownload { size: 16 } },
                                             }
                                         }
                                     } else if !item.has_musicbrainz_match && item.is_own_folder {

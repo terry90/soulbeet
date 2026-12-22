@@ -347,17 +347,13 @@ pub fn TrackRetagDialog(
                                 r#type: "button",
                                 aria_busy: submitting(),
                                 aria_disabled: submitting(),
-                                class: "inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[13px] font-semibold cursor-pointer transition-[filter]",
+                                class: "inline-flex items-center min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[13px] font-semibold cursor-pointer transition-[filter]",
                                 onclick: move |_| run_retag.call(false),
-                                if submitting() {
-                                    IconLoader { size: 14 }
-                                } else {
-                                    IconCheck { size: 14 }
-                                }
                                 ChangingWords {
-                                    words: vec![t.modal_saving().to_string(), t.care_retag_apply().to_string()],
+                                    words: vec![t.care_retag_apply().to_string()],
+                                    working: t.modal_saving(),
                                     showing: if submitting() { t.modal_saving() } else { t.care_retag_apply() },
-                                    align: "items-center justify-items-start",
+                                    icon: rsx! { IconCheck { size: 16 } },
                                 }
                             }
                         }

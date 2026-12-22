@@ -40,14 +40,32 @@ fn is_outdated(error: &ServerFnError) -> bool {
         .is_ok_and(|failure| failure.code == FailureCode::DeleteChangedSincePreview)
 }
 
+fn covers_and_all(files: &[&ReplacementFile]) -> (u64, u64) {
+    let covers = files.iter().filter(|f| f.asset == CareAsset::Artwork);
+    (covers.count() as u64, files.len() as u64)
+}
+
 fn confirm_label(picked: &[&ReplacementFile], t: Translator) -> String {
-    let covers = picked.iter().filter(|f| f.asset == CareAsset::Artwork);
-    match (covers.count() as u64, picked.len() as u64) {
+    match covers_and_all(picked) {
         (_, 0) => t.care_replace().to_string(),
         (0, songs) => t.care_replace_n_lyrics(songs),
         (covers, all) if covers == all => t.care_replace_n_covers(all),
         (_, all) => t.care_replace_n_files(all),
     }
+}
+
+/// Every length the button can have while files of this list are ticked and unticked: each form of
+/// each word, with one digit and with as many as the list needs.
+fn confirm_labels(listed: &[&ReplacementFile], t: Translator) -> Vec<String> {
+    let (covers, all) = covers_and_all(listed);
+    let lyrics = all - covers;
+    let up_to = |most: u64| (1..=most.min(9)).chain(most.saturating_sub(9).max(10)..=most);
+    let files = if covers > 0 && lyrics > 0 { all } else { 0 };
+    (up_to(covers).map(|n| t.care_replace_n_covers(n)))
+        .chain(up_to(lyrics).map(|n| t.care_replace_n_lyrics(n)))
+        .chain(up_to(files).map(|n| t.care_replace_n_files(n)))
+        .chain([t.care_replace().to_string()])
+        .collect()
 }
 
 /// Shows the exact existing files and replaces only the ones ticked here.
@@ -136,10 +154,10 @@ pub(super) fn ReplaceDialog(
         .flat_map(|review| &review.files)
         .filter(|file| picked.read().contains(&file.file_id))
         .collect();
-    let most = (listed.iter())
+    let every = (listed.iter())
         .flat_map(|review| &review.files)
         .collect::<Vec<_>>();
-    let most = confirm_label(&most, t);
+    let labels = confirm_labels(&every, t);
     let all = listed.is_some_and(|review| review.files.len() == ticked.len());
     let all_ids: Vec<String> = (listed.iter())
         .flat_map(|review| &review.files)
@@ -171,13 +189,13 @@ pub(super) fn ReplaceDialog(
                     if listed.is_some() {
                         button {
                             r#type: "button",
-                            class: "{button_classes(ButtonVariant::DangerSolid, ButtonSize::Lg, ButtonShape::Pill)}",
+                            class: "{button_classes(ButtonVariant::DangerSolid, ButtonSize::Lg, ButtonShape::Pill)} tabular-nums",
                             class: if ticked.is_empty() { "opacity-50 cursor-default" },
                             aria_disabled: starting || ticked.is_empty(),
                             aria_busy: starting,
                             onclick: move |_| replace.call(()),
                             ChangingWords {
-                                words: vec![most.clone()],
+                                words: labels,
                                 working: t.care_starting(),
                                 showing: if starting { t.care_starting().to_string() } else { confirm_label(&ticked, t) },
                             }
@@ -298,6 +316,46 @@ fn FileRow(
             span { class: "min-w-0 flex-1",
                 span { class: "block truncate text-[14px] leading-[20px] font-medium text-beet-text-primary", "{file.title}" }
                 span { class: "block truncate text-[13px] leading-[18px] text-beet-text-secondary", "{under}" }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soulbeet_i18n::Locale;
+
+    #[test]
+    fn the_button_has_room_for_whatever_is_ticked() {
+        let file = |asset| ReplacementFile {
+            file_id: String::new(),
+            asset,
+            song_id: String::new(),
+            title: String::new(),
+            artist: String::new(),
+            album: String::new(),
+            file_name: String::new(),
+        };
+        let files: Vec<_> = (0..23)
+            .map(|_| file(CareAsset::Artwork))
+            .chain((0..9).map(|_| file(CareAsset::Lyrics)))
+            .collect();
+        let (covers, lyrics) = files.split_at(23);
+        // Digits are equally wide.
+        let form = |label: &str| label.replace(|c: char| c.is_ascii_digit(), "0");
+        for locale in [Locale::En, Locale::De, Locale::Fr, Locale::Es, Locale::Ru] {
+            let t = Translator(locale);
+            let room: Vec<_> = confirm_labels(&files.iter().collect::<Vec<_>>(), t)
+                .iter()
+                .map(|label| form(label))
+                .collect();
+            for c in 0..=covers.len() {
+                for l in 0..=lyrics.len() {
+                    let ticked: Vec<_> = covers[..c].iter().chain(&lyrics[..l]).collect();
+                    let label = confirm_label(&ticked, t);
+                    assert!(room.contains(&form(&label)), "{label}");
+                }
             }
         }
     }
