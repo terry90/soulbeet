@@ -244,6 +244,9 @@ pub fn DiscoveryDecision(
     /// The song that plays: the tooltips name its keys.
     #[props(default)]
     shortcuts: bool,
+    /// Nothing can be decided now. The buttons stay in their places.
+    #[props(default)]
+    off: bool,
     #[props(default)] class: String,
 ) -> Element {
     let decisions = use_hook(try_consume_context::<Decisions>);
@@ -295,7 +298,7 @@ pub fn DiscoveryDecision(
     };
 
     rsx! {
-        DecisionButtons { song, stage, size, on_decide, keeps_room, shortcuts, class }
+        DecisionButtons { song, stage, size, on_decide, keeps_room, shortcuts, off, class }
     }
 }
 
@@ -308,6 +311,7 @@ fn DecisionButtons(
     on_decide: EventHandler<SongDecision>,
     #[props(default)] keeps_room: bool,
     #[props(default)] shortcuts: bool,
+    #[props(default)] off: bool,
     #[props(default)] class: String,
 ) -> Element {
     let t = use_i18n();
@@ -410,7 +414,9 @@ fn DecisionButtons(
                     {
                         let busy = matches!(stage, DecisionStage::Saving(_))
                             && is_running(stage, face, faces);
-                        let off = matches!(stage, DecisionStage::Saving(_)) || face == Face::Kept;
+                        let off = off
+                            || matches!(stage, DecisionStage::Saving(_))
+                            || face == Face::Kept;
                         let word = face.word(t);
                         let tooltip = match face.shortcut().filter(|_| shortcuts) {
                             Some(key) => format!("{word} ({key})"),
@@ -947,6 +953,42 @@ mod tests {
             tokio::time::advance(std::time::Duration::from_millis(ms)).await;
             testing::settle(&mut self.dom);
         }
+    }
+
+    #[tokio::test]
+    async fn switched_off_the_buttons_stay_and_take_no_press() {
+        let asked = Asked::default();
+        let mut html = Vec::new();
+        for off in [false, true] {
+            for size in SIZES {
+                let mut dom = VirtualDom::new_with_props(
+                    |(size, off, asked): (DecisionSize, bool, Asked)| {
+                        use_decisions_provider();
+                        rsx! {
+                            LocaleProvider {
+                                initial_locale: Locale::En,
+                                initial_preference: Some(Locale::En),
+                                DiscoveryDecision {
+                                    song: pick("a"),
+                                    size,
+                                    off,
+                                    on_decide: move |decision| asked.borrow_mut().push(("a".into(), decision)),
+                                }
+                            }
+                        }
+                    },
+                    (size, off, asked.clone()),
+                );
+                let buttons = testing::listeners(&mut dom, "click");
+                let drawn = dioxus_ssr::render(&dom);
+                assert_eq!(drawn.matches("aria-disabled=\"true\"").count(), if off { buttons.len() } else { 0 });
+                testing::click(&mut dom, buttons[0]);
+                assert_eq!(asked.take().len(), usize::from(!off), "{size:?}");
+                html.push(tooltips(&drawn));
+            }
+        }
+        let (on, off) = html.split_at(SIZES.len());
+        assert_eq!(on, off, "the same buttons in the same places");
     }
 
     #[tokio::test(start_paused = true)]

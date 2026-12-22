@@ -290,6 +290,7 @@ fn MiniPlayerBody(props: MiniPlayerProps) -> Element {
                             DiscoveryDecision {
                                 song: DecisionSong::from(&track),
                                 size: DecisionSize::Mini,
+                                off: snap.leaving,
                                 on_decide: move |decision| {
                                     let _ = tx_decide.send(MiniPlayerAction::Decide(track.clone(), decision));
                                 },

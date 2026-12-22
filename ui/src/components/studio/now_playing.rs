@@ -15,7 +15,9 @@ use crate::{
 use super::cover_image::{ArtFallbackKind, CoverImage};
 use super::playback_failure::{PlayButton, PlaybackNoticeLine};
 use super::player_bar::{repeat_aria_label, ConnectEqBars, DevicePlatformIcon, PlayerScrubber};
-use super::{DecisionSize, DiscoveryDecision, DrawerTab, StudioMenuButton, StudioMenuItem};
+use super::{
+    is_leaving, DecisionSize, DiscoveryDecision, DrawerTab, StudioMenuButton, StudioMenuItem,
+};
 
 /// "Discovery · 9d left", as far as the time is known.
 fn discovery_line(t: Translator, days_remaining: Option<u32>) -> String {
@@ -203,6 +205,7 @@ pub(super) fn NowPlayingSheet(
                                 DiscoveryDecision {
                                     song,
                                     size: DecisionSize::Page,
+                                    off: is_leaving(&track),
                                     on_decide: {
                                         let track = track.clone();
                                         move |decision| on_decide.call((track.clone(), decision))

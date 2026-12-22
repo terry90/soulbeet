@@ -116,6 +116,19 @@ impl PendingDropQueue {
     }
 }
 
+/// Creates the list of the songs that wait for Undo and hands it to everything below.
+pub fn use_pending_drops() -> Signal<PendingDropQueue> {
+    let waiting = use_signal(PendingDropQueue::default);
+    use_context_provider(|| waiting)
+}
+
+/// The song was dropped or deleted and its device plays on until it has heard of it. Reading it
+/// subscribes the component.
+pub(super) fn is_leaving(track: &PlayerTrack) -> bool {
+    try_consume_context::<Signal<PendingDropQueue>>()
+        .is_some_and(|waiting| waiting.read().waits(&PendingDropItem::from(track)))
+}
+
 /// Drops and deletions of songs, each with five seconds to take it back.
 #[derive(Clone, Copy)]
 pub struct SongRemovals {
@@ -263,6 +276,24 @@ mod tests {
             });
             assert_eq!(log, ["undo b"], "{removal:?}");
         }
+    }
+
+    #[test]
+    fn a_song_on_another_device_is_removed_with_one_command() {
+        with_host(|undo, log, _| async move {
+            let mut state = Signal::new(PlayerState::default());
+            state.write().remote_device_id = Some("kitchen".into());
+            let sent = log.clone();
+            let send = Callback::new(move |cmd: PlayerCommand| sent.borrow_mut().push(format!("{cmd:?}")));
+            let (pos, dur) = (Signal::new(0.0), Signal::new(0.0));
+            let player = PlayerContext::new(state, pos, dur, Memo::new(|| false), send);
+            let songs = SongRemovals { player, undo, waiting: Signal::new(Default::default()) };
+            assert!(remove(songs, &log, "b", Removal::Drop));
+            for again in [Removal::Drop, Removal::Delete] {
+                assert!(!remove(songs, &log, "b", again));
+            }
+            assert_eq!(*log.borrow(), ["RemoveTrackFromQueue(\"b\")"]);
+        });
     }
 
     #[test]
