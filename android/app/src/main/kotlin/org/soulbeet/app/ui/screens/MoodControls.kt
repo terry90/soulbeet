@@ -64,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.soulbeet.app.R
@@ -102,7 +103,7 @@ internal fun MoodCard(
             .border(1.dp, spec.borderColor, CardShape)
             .testTag("MoodCard"),
     ) {
-        MixSleeveBackdrop(slug = sleeve, layout = MixSleeveLayout.SQUARE, modifier = Modifier.fillMaxSize())
+        MixSleeveBackdrop(slug = sleeve, layout = MixSleeveLayout.WIDE, modifier = Modifier.fillMaxSize())
         Box(
             Modifier
                 .fillMaxSize()
@@ -203,7 +204,7 @@ internal fun MoodRange(
     val type = LocalSoulbeetTypography.current
     Column(modifier.testTag("MoodRange_$art")) {
         Row(
-            Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+            Modifier.fillMaxWidth().heightIn(min = 20.dp).semantics(mergeDescendants = true) {},
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(title, style = type.rowTitle(), color = colors.textPrimary, modifier = Modifier.alignByBaseline())
@@ -242,9 +243,13 @@ internal fun MoodRange(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 6.dp, bottom = 2.dp)
+                .heightIn(min = 48.dp)
                 .semantics { contentDescription = title; stateDescription = value },
         )
-        Row(Modifier.fillMaxWidth().clearAndSetSemantics {}, horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 16.dp).clearAndSetSemantics {},
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
             val style = type.bodySm.copy(fontSize = 12.sp, lineHeight = 16.sp)
             Text(words.first, style = style, color = colors.textMuted)
             Text(words.second, style = style, color = colors.textMuted)
@@ -360,6 +365,14 @@ internal fun MoodChoices(choices: List<MoodChoice>, most: Int = Int.MAX_VALUE) {
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val columns = with(density) { choiceColumns(maxWidth.toPx(), cell, ChoiceGap.toPx(), most) }
+        val noteRoom = with(density) { ((maxWidth + ChoiceGap) / columns - ChoiceGap - 40.dp).roundToPx().coerceAtLeast(0) }
+        val noteStyle = type.note()
+        // One note that needs a second line gives every cell that line.
+        val noteLines = remember(choices.map { it.note }, noteRoom, noteStyle) {
+            choices.mapNotNull { it.note }.maxOfOrNull {
+                measurer.measure(it, noteStyle, constraints = Constraints(maxWidth = noteRoom)).lineCount
+            } ?: 1
+        }
         Column(verticalArrangement = Arrangement.spacedBy(ChoiceGap)) {
             choices.chunked(columns).forEach { row ->
                 Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(ChoiceGap)) {
@@ -371,6 +384,7 @@ internal fun MoodChoices(choices: List<MoodChoice>, most: Int = Int.MAX_VALUE) {
                             modifier = Modifier.weight(1f).fillMaxHeight(),
                             countText = choice.count?.toString(),
                             note = choice.note,
+                            noteLines = noteLines,
                             enabled = choice.enabled,
                         )
                     }
@@ -387,6 +401,8 @@ private fun SoulbeetTypography.choice(chosen: Boolean): TextStyle = body.copy(
     fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Medium,
 )
 
+private fun SoulbeetTypography.note(): TextStyle = bodySm.copy(fontSize = 12.sp, lineHeight = 16.sp)
+
 private fun SoulbeetTypography.count(): TextStyle =
     monoSm.copy(fontWeight = FontWeight.Normal, letterSpacing = 0.sp)
 
@@ -399,6 +415,7 @@ internal fun StudioFilterChip(
     modifier: Modifier = Modifier,
     countText: String? = null,
     note: String? = null,
+    noteLines: Int = 1,
     leadingDotColor: Color? = null,
     enabled: Boolean = true,
 ) {
@@ -435,7 +452,8 @@ internal fun StudioFilterChip(
                     if (note != null) {
                         Text(
                             note,
-                            style = type.bodySm.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                            style = type.note(),
+                            minLines = noteLines,
                             color = if (selected) Color.White.copy(alpha = 0.9f) else colors.textMuted,
                         )
                     }

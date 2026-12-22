@@ -294,16 +294,16 @@
   "vibe.mood.rotation_unheard_hint": "Aucune lecture",
   "vibe.mood.rotation_rediscover_hint": "Pas écoutés récemment",
   "vibe.mood.songs_match": {
-    "one": "{count} titre",
-    "other": "{count} titres"
+    "one": "{formatted} titre",
+    "other": "{formatted} titres"
   },
   "vibe.mood.plays_up_to": "Lit jusqu'à {count}",
   "vibe.mood.plays_all": "Les lit tous",
   "vibe.mood.share_plays_up_to": "{pct} % de votre bibliothèque. Lit jusqu'à {count}.",
   "vibe.mood.share_plays_all": "{pct} % de votre bibliothèque. Les lit tous.",
   "vibe.mood.last_preview": {
-    "one": "Dernier aperçu : {count} titre",
-    "other": "Dernier aperçu : {count} titres"
+    "one": "Dernier aperçu : {formatted} titre",
+    "other": "Dernier aperçu : {formatted} titres"
   },
   "vibe.mood.checking_library": "Analyse de votre bibliothèque…",
   "vibe.mood.load_failed": "Impossible de charger votre mix",

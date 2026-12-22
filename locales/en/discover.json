@@ -294,16 +294,16 @@
   "vibe.mood.rotation_unheard_hint": "Never played",
   "vibe.mood.rotation_rediscover_hint": "Not heard lately",
   "vibe.mood.songs_match": {
-    "one": "{count} song matches",
-    "other": "{count} songs match"
+    "one": "{formatted} song matches",
+    "other": "{formatted} songs match"
   },
   "vibe.mood.plays_up_to": "Plays up to {count}",
   "vibe.mood.plays_all": "Plays all of them",
   "vibe.mood.share_plays_up_to": "{pct}% of your library. Plays up to {count}.",
   "vibe.mood.share_plays_all": "{pct}% of your library. Plays all of them.",
   "vibe.mood.last_preview": {
-    "one": "Last preview: {count} song",
-    "other": "Last preview: {count} songs"
+    "one": "Last preview: {formatted} song",
+    "other": "Last preview: {formatted} songs"
   },
   "vibe.mood.checking_library": "Checking your library…",
   "vibe.mood.load_failed": "Couldn't load your mix",

@@ -300,20 +300,20 @@
   "vibe.mood.rotation_unheard_hint": "Ни разу не звучали",
   "vibe.mood.rotation_rediscover_hint": "Давно не звучали",
   "vibe.mood.songs_match": {
-    "one": "Подходит {count} трек",
-    "few": "Подходят {count} трека",
-    "many": "Подходят {count} треков",
-    "other": "Подходят {count} трека"
+    "one": "Подходит {formatted} трек",
+    "few": "Подходят {formatted} трека",
+    "many": "Подходят {formatted} треков",
+    "other": "Подходят {formatted} трека"
   },
   "vibe.mood.plays_up_to": "Играет до {count}",
   "vibe.mood.plays_all": "Играет все",
   "vibe.mood.share_plays_up_to": "{pct}% медиатеки. Играет до {count}.",
   "vibe.mood.share_plays_all": "{pct}% медиатеки. Играет все.",
   "vibe.mood.last_preview": {
-    "one": "Последний подсчёт: {count} трек",
-    "few": "Последний подсчёт: {count} трека",
-    "many": "Последний подсчёт: {count} треков",
-    "other": "Последний подсчёт: {count} трека"
+    "one": "Последний подсчёт: {formatted} трек",
+    "few": "Последний подсчёт: {formatted} трека",
+    "many": "Последний подсчёт: {formatted} треков",
+    "other": "Последний подсчёт: {formatted} трека"
   },
   "vibe.mood.checking_library": "Проверяем медиатеку…",
   "vibe.mood.load_failed": "Не удалось загрузить микс",

@@ -3,7 +3,7 @@
 
 use dioxus::prelude::*;
 use shared::recommendation::ContextualMixTrack;
-use soulbeet_i18n::{use_i18n, Translator};
+use soulbeet_i18n::{format::format_number, use_i18n, Translator};
 
 use super::mood_controls::text_width;
 use super::mood_preview::{MoodStage, MOOD_PLAY_LIMIT};
@@ -19,7 +19,7 @@ const SAMPLE_ROWS: usize = 6;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MainAction {
     Play { ready: bool, starting: bool },
-    Retry,
+    Retry { keeps_filters: bool },
     Reset,
     /// Nothing helps right now, the button keeps its place.
     None,
@@ -32,7 +32,8 @@ impl MainAction {
             MoodStage::Match { .. } => Self::Play { ready: true, starting: false },
             MoodStage::Updating { .. } => Self::Play { ready: false, starting: false },
             MoodStage::NoMatch => Self::Reset,
-            MoodStage::FirstFailed | MoodStage::Stale { .. } if online => Self::Retry,
+            MoodStage::FirstFailed if online => Self::Retry { keeps_filters: false },
+            MoodStage::Stale { .. } if online => Self::Retry { keeps_filters: true },
             MoodStage::FirstFailed | MoodStage::Stale { .. } | MoodStage::Checking => Self::None,
         }
     }
@@ -52,6 +53,16 @@ fn share_percent(count: u32, total: u32) -> String {
     }
 }
 
+fn songs_match(count: u32, t: Translator) -> String {
+    let count = u64::from(count);
+    t.vibe_mood_songs_match(count, format_number(t.0, count))
+}
+
+fn last_preview(count: u32, t: Translator) -> String {
+    let count = u64::from(count);
+    t.vibe_mood_last_preview(count, format_number(t.0, count))
+}
+
 fn bar_words(stage: MoodStage, t: Translator) -> Words {
     let (title, line) = match stage {
         MoodStage::Checking => (t.vibe_mood_checking_library().to_string(), String::new()),
@@ -61,14 +72,14 @@ fn bar_words(stage: MoodStage, t: Translator) -> Words {
         ),
         MoodStage::Updating { last } => (
             t.vibe_mood_updating_short().to_string(),
-            t.vibe_mood_last_preview(u64::from(last)),
+            last_preview(last, t),
         ),
         MoodStage::Stale { .. } => (
             t.vibe_mood_changes_kept().to_string(),
             t.vibe_mood_preview_failed_short().to_string(),
         ),
         MoodStage::Match { count, .. } => (
-            t.vibe_mood_songs_match(u64::from(count)),
+            songs_match(count, t),
             if count > u32::from(MOOD_PLAY_LIMIT) {
                 t.vibe_mood_plays_up_to(MOOD_PLAY_LIMIT)
             } else {
@@ -96,7 +107,7 @@ fn panel_words(stage: MoodStage, t: Translator) -> Words {
     match stage {
         MoodStage::Updating { .. } => words.title = t.vibe_mood_updating().to_string(),
         MoodStage::Stale { last } => {
-            let last = t.vibe_mood_last_preview(u64::from(last));
+            let last = last_preview(last, t);
             // A title of two lines leaves room for one line below it.
             words.line = if text_width(&words.title, 20.0) > PANEL_INSIDE {
                 last
@@ -162,12 +173,12 @@ fn MainButton(
             ready,
             t.vibe_mood_play_mix(),
         ),
-        MainAction::Retry | MainAction::Reset => (
+        MainAction::Retry { .. } | MainAction::Reset => (
             "border border-beet-border-default bg-beet-surface-high text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer",
             true,
             match action {
                 MainAction::Reset => t.vibe_mood_reset_filters(),
-                _ if wide => t.vibe_mood_retry_filters(),
+                MainAction::Retry { keeps_filters: true } if wide => t.vibe_mood_retry_filters(),
                 _ => t.vibe_mood_retry(),
             },
         ),
@@ -185,19 +196,19 @@ fn MainButton(
             class: "h-[48px] shrink-0 rounded-full inline-flex items-center justify-center gap-[8px] text-[15px] font-bold leading-[20px] whitespace-nowrap transition-colors {look} {class}",
             onclick: move |_| match action {
                 MainAction::Play { ready: true, starting: false } => on_play.call(()),
-                MainAction::Retry => on_retry.call(()),
+                MainAction::Retry { .. } => on_retry.call(()),
                 MainAction::Reset => on_reset.call(()),
                 MainAction::Play { .. } | MainAction::None => {}
             },
             if starting {
                 IconLoader { size: 16, class: "animate-spin motion-reduce:animate-none".to_string() }
-            } else if matches!(action, MainAction::Retry | MainAction::Reset) {
+            } else if matches!(action, MainAction::Retry { .. } | MainAction::Reset) {
                 IconRefreshCw { size: 16 }
             } else {
                 IconPlay { size: 16, filled: true }
             }
             span { class: "beet-mood-pill-words",
-                if matches!(action, MainAction::Retry | MainAction::Reset) {
+                if matches!(action, MainAction::Retry { .. } | MainAction::Reset) {
                     "{name}"
                 } else {
                     ChangingWords {
@@ -269,7 +280,7 @@ const BAR_AROUND: f32 = 28.0 + 8.0 + 48.0 + 8.0;
 fn pill_thresholds(t: Translator) -> (f32, f32) {
     let pill = |words: &str| 56.0 + text_width(words, 15.0) * 1.01;
     let play = pill(t.vibe_mood_play_mix()).max(pill(t.vibe_mood_starting()));
-    let count = text_width(&t.vibe_mood_songs_match(142), 17.0) * 1.01;
+    let count = text_width(&songs_match(142, t), 17.0) * 1.01;
     let recover = pill(t.vibe_mood_retry()).max(pill(t.vibe_mood_reset_filters()));
     let title = [t.vibe_mood_no_match(), t.vibe_mood_changes_kept()]
         .map(|title| text_width(title, 17.0) / 2.0 + 17.0)
@@ -479,8 +490,8 @@ mod tests {
 
     #[test]
     fn retry_is_offered_only_with_a_connection() {
-        for stage in [MoodStage::FirstFailed, MoodStage::Stale { last: 142 }] {
-            assert_eq!(MainAction::of(stage, true, false), MainAction::Retry);
+        for (stage, keeps_filters) in [(MoodStage::FirstFailed, false), (MoodStage::Stale { last: 142 }, true)] {
+            assert_eq!(MainAction::of(stage, true, false), MainAction::Retry { keeps_filters });
             assert_eq!(MainAction::of(stage, false, false), MainAction::None);
         }
     }
@@ -490,6 +501,8 @@ mod tests {
         let t = Translator(Locale::En);
         let many = MoodStage::Match { count: 142, total: 2_384 };
         assert_eq!(bar_words(many, t).title, "142 songs match");
+        assert_eq!(songs_match(2384, t), "2,384 songs match");
+        assert_eq!(last_preview(2384, Translator(Locale::De)), "Letzte Vorschau: 2.384 Titel");
         assert_eq!(bar_words(many, t).line, "Plays up to 50");
         assert_eq!(panel_words(many, t).line, "5% of your library. Plays up to 50.");
         let few = MoodStage::Match { count: 9, total: 2_384 };

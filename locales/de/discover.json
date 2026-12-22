@@ -294,16 +294,16 @@
   "vibe.mood.rotation_unheard_hint": "Noch nie gespielt",
   "vibe.mood.rotation_rediscover_hint": "Lange nicht gehört",
   "vibe.mood.songs_match": {
-    "one": "{count} Titel passt",
-    "other": "{count} Titel passen"
+    "one": "{formatted} Titel passt",
+    "other": "{formatted} Titel passen"
   },
   "vibe.mood.plays_up_to": "Spielt bis zu {count}",
   "vibe.mood.plays_all": "Spielt alle",
   "vibe.mood.share_plays_up_to": "{pct} % deiner Mediathek. Spielt bis zu {count}.",
   "vibe.mood.share_plays_all": "{pct} % deiner Mediathek. Spielt alle.",
   "vibe.mood.last_preview": {
-    "one": "Letzte Vorschau: {count} Titel",
-    "other": "Letzte Vorschau: {count} Titel"
+    "one": "Letzte Vorschau: {formatted} Titel",
+    "other": "Letzte Vorschau: {formatted} Titel"
   },
   "vibe.mood.checking_library": "Mediathek wird geprüft…",
   "vibe.mood.load_failed": "Dein Mix konnte nicht geladen werden",

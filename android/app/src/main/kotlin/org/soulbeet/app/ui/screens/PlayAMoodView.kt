@@ -232,29 +232,29 @@ private fun QuickMoodsHeading(canReset: Boolean, onReset: () -> Unit) {
             color = colors.textPrimary,
             modifier = Modifier.weight(1f).semantics { heading() },
         )
-        if (canReset) {
-            Row(
-                Modifier
-                    .clip(SoulbeetShapes.sm)
-                    .clickable(role = Role.Button, onClick = onReset)
-                    .heightIn(min = 48.dp)
-                    .testTag("MoodReset"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    Icons.Filled.Refresh,
-                    contentDescription = null,
-                    tint = colors.textSecondary,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    stringResource(R.string.vibe_mood_reset),
-                    style = type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                )
-            }
+        // Holds its room without filters too, so the title never breaks anew beside it.
+        Row(
+            Modifier
+                .then(if (canReset) Modifier else Modifier.alpha(0f).clearAndSetSemantics {})
+                .clip(SoulbeetShapes.sm)
+                .clickable(enabled = canReset, role = Role.Button, onClick = onReset)
+                .heightIn(min = 48.dp)
+                .testTag("MoodReset"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                Icons.Filled.Refresh,
+                contentDescription = null,
+                tint = colors.textSecondary,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                stringResource(R.string.vibe_mood_reset),
+                style = type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                color = colors.textSecondary,
+                maxLines = 1,
+            )
         }
     }
 }
@@ -316,11 +316,34 @@ private fun MoodSkeleton() {
     Column(Modifier.clearAndSetSemantics {}) {
         CardGrid(List(4) { it }) { _, cell -> Box(cell.height(104.dp).then(block)) }
         Spacer(Modifier.height(16.dp))
-        Column(Modifier.fillMaxWidth().then(block).padding(horizontal = 14.dp)) {
-            listOf(116, 116, 56, 56, 56, 56).forEachIndexed { index, height ->
-                if (index > 0) HorizontalDivider(color = colors.borderSubtle)
-                Box(Modifier.height(height.dp), contentAlignment = Alignment.CenterStart) {
-                    Box(Modifier.size(width = 72.dp, height = 12.dp).background(colors.surfaceHigh, SoulbeetShapes.xs))
+        val word = Modifier.size(width = 72.dp, height = 12.dp).background(colors.surfaceHigh, SoulbeetShapes.xs)
+        Column(Modifier.testTag("MoodFilters").fillMaxWidth().then(block).padding(1.dp).padding(horizontal = 14.dp)) {
+            repeat(2) {
+                Column(Modifier.height(120.dp).padding(vertical = 14.dp)) {
+                    Box(Modifier.height(32.dp).padding(top = 4.dp)) { Box(word) }
+                    Box(Modifier.fillMaxWidth().height(36.dp).background(colors.surfaceHigh, SoulbeetShapes.xs))
+                }
+                HorizontalDivider(color = colors.borderSubtle)
+            }
+            repeat(4) { row ->
+                if (row > 0) HorizontalDivider(color = colors.borderSubtle)
+                Box(Modifier.height(56.dp), contentAlignment = Alignment.CenterStart) { Box(word) }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        Column(
+            Modifier.testTag("MoodSamples").fillMaxWidth().then(block).padding(1.dp).padding(start = 14.dp, end = 14.dp, top = 14.dp),
+        ) {
+            Box(Modifier.height(32.dp).padding(top = 4.dp)) { Box(word) }
+            repeat(SAMPLE_ROWS) {
+                HorizontalDivider(color = colors.borderSubtle)
+                Row(
+                    Modifier.height(55.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(Modifier.size(40.dp).background(colors.surfaceHigh, SoulbeetShapes.xs))
+                    Box(word)
                 }
             }
         }
@@ -347,6 +370,7 @@ private fun MoodSamples(
     ) {
         Column(
             Modifier
+                .padding(1.dp)
                 .padding(start = 14.dp, end = 14.dp, top = 14.dp)
                 .heightIn(min = (32 + SAMPLE_ROWS * 56).dp)
                 .alpha(if (waiting) 0.45f else 1f),

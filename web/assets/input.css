@@ -630,8 +630,27 @@ input[type="search"]::-webkit-search-results-decoration {
 
 /* What takes the keyboard focus scrolls clear of the bar. */
 @media (max-width: 63.99rem) {
-    .beet-mood :is(button, input) {
+    .beet-mood :is(button, input):not(.beet-mood-bar *) {
         scroll-margin-bottom: 88px;
+    }
+}
+
+/* A notice stands 16px above the bar, so above the player and the tabs of that width as well. */
+@media (max-width: 63.99rem) {
+    :root:has(.beet-mood-bar) {
+        --beet-notice-above-mood-bar: calc(124px + 72px + 16px);
+    }
+}
+
+@media (min-width: 40rem) and (max-width: 47.99rem) {
+    :root:has(.beet-mood-bar) {
+        --beet-notice-above-mood-bar: calc(168px + 72px + 16px);
+    }
+}
+
+@media (min-width: 48rem) and (max-width: 63.99rem) {
+    :root:has(.beet-mood-bar) {
+        --beet-notice-above-mood-bar: calc(143px + 72px + 16px);
     }
 }
 

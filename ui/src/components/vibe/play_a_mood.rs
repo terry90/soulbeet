@@ -304,7 +304,6 @@ fn MoodSkeleton(waiting: bool) -> Element {
     }
 }
 
-
 /// Modal to save a Play a Mood configuration as a personal Living Mix.
 /// Keeps basic saving 1-step (Name + Save), while collapsing optional Schedule & Weather cleanly.
 #[component]

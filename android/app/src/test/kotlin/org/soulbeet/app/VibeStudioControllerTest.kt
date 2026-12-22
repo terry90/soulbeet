@@ -941,7 +941,7 @@ class VibeStudioControllerTest {
         assertEquals(35, upsertBody.getJSONObject("selection_rules").getJSONObject("vibe").getInt("energy_max"))
         assertNull(controller.state.value.tuningMix)
 
-        // Picking a preset or resetting filters clears tuningMix.
+        // A mood or a reset changes the filters of the mix that is edited, only Save as new lets go of it.
         controller.tuneMixInPlayAMood(existing, cfg)
         controllerScope.advanceUntilIdle()
         assertNotNull(controller.state.value.tuningMix)
@@ -949,12 +949,10 @@ class VibeStudioControllerTest {
             VibePresetUi("deep_cuts", "Deep Cuts", "Sub", VibeFilterUi(rotation = VibeRotationUi.REDISCOVER)),
             cfg,
         )
-        assertNull(controller.state.value.tuningMix)
-
-        controller.tuneMixInPlayAMood(existing, cfg)
-        controllerScope.advanceUntilIdle()
-        assertNotNull(controller.state.value.tuningMix)
+        assertEquals("late_vinyl", controller.state.value.tuningMix?.slug)
         controller.resetFilter(cfg)
+        assertEquals("late_vinyl", controller.state.value.tuningMix?.slug)
+        controller.clearTuningMix()
         assertNull(controller.state.value.tuningMix)
     }
 

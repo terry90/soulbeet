@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.R
@@ -89,9 +90,9 @@ internal fun MoodFilterCard(
         color = colors.surface,
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, colors.borderSubtle),
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().testTag("MoodFilters"),
     ) {
-        Column(Modifier.padding(horizontal = 14.dp)) {
+        Column(Modifier.padding(1.dp).padding(horizontal = 14.dp)) {
             if (capabilities.tier != AudioAnalysisTierUi.LIBRARY_ONLY) {
                 MoodRange(
                     title = stringResource(R.string.vibe_mood_energy),
@@ -288,4 +289,4 @@ private fun RotationRow(
 
 @Composable
 private fun chosenOf(count: Int, most: Int): String? =
-    if (count == 0) null else stringResource(R.string.vibe_mood_chosen_of, count.toString(), most.toString())
+    if (count == 0) null else stringResource(R.string.vibe_mood_chosen_of, count, most.toString())

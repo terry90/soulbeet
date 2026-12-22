@@ -1091,8 +1091,8 @@
     <string name="vibe_mood_era">Époque</string>
     <string name="vibe_mood_feel">Atmosphère</string>
     <plurals name="vibe_mood_last_preview">
-        <item quantity="one">Dernier aperçu : %1$d titre</item>
-        <item quantity="other">Dernier aperçu : %1$d titres</item>
+        <item quantity="one">Dernier aperçu : %1$s titre</item>
+        <item quantity="other">Dernier aperçu : %1$s titres</item>
     </plurals>
     <string name="vibe_mood_library_only_fallback">Énergie, tempo et atmosphère demandent une analyse sonore de votre bibliothèque.</string>
     <string name="vibe_mood_library_only_title">Style, époque et rotation pour l\'instant</string>
@@ -1119,8 +1119,8 @@
     <string name="vibe_mood_save_living_mix">Enregistrer en Mix évolutif</string>
     <string name="vibe_mood_select_preset">Choisir %1$s</string>
     <plurals name="vibe_mood_songs_match">
-        <item quantity="one">%1$d titre</item>
-        <item quantity="other">%1$d titres</item>
+        <item quantity="one">%1$s titre</item>
+        <item quantity="other">%1$s titres</item>
     </plurals>
     <string name="vibe_mood_start_failed">Le mix n\'a pas pu démarrer. Vérifiez votre connexion et réessayez.</string>
     <string name="vibe_mood_starting">Démarrage…</string>

@@ -726,7 +726,7 @@ fn StudioShellContent() -> Element {
                 {
                     let drop_key = drop_item.key.clone();
                     rsx! {
-                        div { class: "pointer-events-none fixed bottom-[calc(var(--beet-bottom-chrome-h)+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 px-4 w-full max-w-md",
+                        div { class: "pointer-events-none fixed bottom-[calc(var(--beet-notice-above-mood-bar,var(--beet-bottom-chrome-h))+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 px-4 w-full max-w-md",
                             div { class: "pointer-events-auto",
                                 UndoSnackbar {
                                     message: drop_item.snackbar_message(),

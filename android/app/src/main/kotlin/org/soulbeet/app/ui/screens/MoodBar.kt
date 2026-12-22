@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui.screens
 
+import androidx.annotation.PluralsRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
@@ -30,7 +32,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -52,11 +53,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import java.text.NumberFormat
+import java.util.Locale
 import org.soulbeet.app.R
 import org.soulbeet.app.data.MOOD_PLAY_LIMIT
 import org.soulbeet.app.data.MoodStage
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
+import org.soulbeet.app.ui.components.ChangingWords
 
 /** The one main button of the bar. */
 internal sealed interface MoodAction {
@@ -78,17 +82,21 @@ internal fun moodActionFor(stage: MoodStage, online: Boolean, starting: Boolean)
 }
 
 @Composable
+private fun countedSongs(@PluralsRes words: Int, count: Int): String =
+    pluralStringResource(words, count, NumberFormat.getIntegerInstance(Locale.getDefault()).format(count))
+
+@Composable
 private fun moodWords(stage: MoodStage): Pair<String, String> = when (stage) {
     MoodStage.Checking -> stringResource(R.string.vibe_mood_checking_library) to ""
     MoodStage.FirstFailed ->
         stringResource(R.string.vibe_mood_load_failed) to stringResource(R.string.vibe_mood_check_connection)
     is MoodStage.Updating -> stringResource(R.string.vibe_mood_updating_short) to
-        pluralStringResource(R.plurals.vibe_mood_last_preview, stage.last, stage.last)
+        countedSongs(R.plurals.vibe_mood_last_preview, stage.last)
     is MoodStage.Stale ->
         stringResource(R.string.vibe_mood_changes_kept) to stringResource(R.string.vibe_mood_preview_failed_short)
-    is MoodStage.Match -> pluralStringResource(R.plurals.vibe_mood_songs_match, stage.count, stage.count) to
+    is MoodStage.Match -> countedSongs(R.plurals.vibe_mood_songs_match, stage.count) to
         if (stage.count > MOOD_PLAY_LIMIT) {
-            stringResource(R.string.vibe_mood_plays_up_to, MOOD_PLAY_LIMIT.toString())
+            stringResource(R.string.vibe_mood_plays_up_to, MOOD_PLAY_LIMIT)
         } else {
             stringResource(R.string.vibe_mood_plays_all)
         }
@@ -160,15 +168,14 @@ internal fun MoodBar(
                             )
                         }
                     }
-                    if (line.isNotEmpty()) {
-                        Text(
-                            line,
-                            style = type.bodySm.copy(lineHeight = 17.sp),
-                            color = colors.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    // Also without words, so the title stays on its line.
+                    Text(
+                        line,
+                        style = type.bodySm.copy(lineHeight = 17.sp),
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 when (action) {
                     is MoodAction.Play -> {
@@ -204,7 +211,7 @@ private fun pillRoom(action: MoodAction, titleStyle: TextStyle, width: Dp): Bool
         listOf(stringResource(R.string.vibe_mood_retry), stringResource(R.string.vibe_mood_reset_filters))
     }
     val titles = if (plays) {
-        listOf(pluralStringResource(R.plurals.vibe_mood_songs_match, 142, 142))
+        listOf(countedSongs(R.plurals.vibe_mood_songs_match, 142))
     } else {
         listOf(stringResource(R.string.vibe_mood_no_match), stringResource(R.string.vibe_mood_changes_kept))
     }
@@ -253,30 +260,21 @@ private fun SaveMixButton(editing: Boolean, ready: Boolean, onSave: () -> Unit) 
 private fun PlayMixButton(action: MoodAction.Play, withWords: Boolean, onPlay: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     val lit = action.ready || action.starting
-    val name = stringResource(if (action.starting) R.string.vibe_mood_starting else R.string.vibe_mood_play_mix)
+    val ink = if (lit) colors.leafInk else colors.textMuted
+    val play = stringResource(R.string.vibe_mood_play_mix)
+    val starting = stringResource(R.string.vibe_mood_starting)
     PillButton(
-        name = name,
-        withWords = withWords,
-        enabled = action.ready,
+        name = if (action.starting) starting else play,
+        words = listOf(play, starting).takeIf { withWords },
+        enabled = lit,
         color = if (lit) colors.leafSolid else colors.surfaceHighest,
-        border = null,
-        onClick = onPlay,
+        ink = ink,
+        onClick = { if (action.ready) onPlay() },
     ) {
-        val ink = if (lit) colors.leafInk else colors.textMuted
-        // Both words share one place, so the button keeps its width.
-        listOf(false, true).forEach { busy ->
-            val words = stringResource(if (busy) R.string.vibe_mood_starting else R.string.vibe_mood_play_mix)
-            PillContent(words, withWords, ink, Modifier.alpha(if (busy == action.starting) 1f else 0f)) {
-                if (busy) {
-                    if (action.starting) {
-                        CircularProgressIndicator(color = ink, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                    } else {
-                        Box(Modifier.size(16.dp))
-                    }
-                } else {
-                    PillIcon(Icons.Filled.PlayArrow, ink, withWords)
-                }
-            }
+        if (action.starting) {
+            CircularProgressIndicator(color = ink, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+        } else {
+            PillIcon(Icons.Filled.PlayArrow, 21.dp, ink, withWords)
         }
     }
 }
@@ -286,50 +284,41 @@ private fun RecoverButton(name: String, withWords: Boolean, onClick: () -> Unit)
     val colors = LocalSoulbeetColors.current
     PillButton(
         name = name,
-        withWords = withWords,
+        words = listOf(name).takeIf { withWords },
         enabled = true,
         color = colors.surfaceHigh,
+        ink = colors.textPrimary,
         border = BorderStroke(1.dp, colors.borderDefault),
         onClick = onClick,
-    ) {
-        PillContent(name, withWords, colors.textPrimary) { PillIcon(Icons.Filled.Refresh, colors.textPrimary, withWords) }
-    }
+    ) { PillIcon(Icons.Filled.Refresh, 18.dp, colors.textPrimary, withWords) }
 }
 
 @Composable
-private fun PillIcon(icon: ImageVector, ink: Color, withWords: Boolean) {
-    Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(if (withWords) 16.dp else 20.dp))
-}
-
-@Composable
-private fun PillContent(
-    words: String,
-    withWords: Boolean,
-    ink: Color,
-    modifier: Modifier = Modifier,
-    icon: @Composable () -> Unit,
-) {
-    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        icon()
-        if (withWords) Text(words, style = pillStyle(), color = ink, maxLines = 1, softWrap = false)
+private fun PillIcon(icon: ImageVector, size: Dp, ink: Color, withWords: Boolean) {
+    // These icons leave a rim around their drawing, which may reach over their room of 16.
+    Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+        Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.requiredSize(if (withWords) size else size + 3.dp))
     }
 }
 
+/** [words] is all the button can say, or null where only its icon has room. It says [name]. */
 @Composable
 private fun PillButton(
     name: String,
-    withWords: Boolean,
+    words: List<String>?,
     enabled: Boolean,
     color: Color,
-    border: BorderStroke?,
+    ink: Color,
     onClick: () -> Unit,
-    content: @Composable () -> Unit,
+    border: BorderStroke? = null,
+    icon: @Composable () -> Unit,
 ) {
     Surface(
         onClick = onClick,
         enabled = enabled,
         shape = CircleShape,
         color = color,
+        contentColor = ink,
         border = border,
         modifier = Modifier
             .heightIn(min = 48.dp)
@@ -337,9 +326,15 @@ private fun PillButton(
             .testTag("MoodMain")
             .semantics { contentDescription = name },
     ) {
-        Box(
-            Modifier.padding(horizontal = if (withWords) 16.dp else 0.dp).clearAndSetSemantics {},
-            contentAlignment = Alignment.Center,
-        ) { content() }
+        Row(
+            Modifier.padding(horizontal = if (words == null) 0.dp else 16.dp).clearAndSetSemantics {},
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        ) {
+            icon()
+            if (words != null) {
+                ChangingWords(words, name, style = pillStyle(), contentAlignment = Alignment.CenterStart)
+            }
+        }
     }
 }

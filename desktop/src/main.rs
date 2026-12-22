@@ -678,7 +678,7 @@ fn DesktopShell() -> Element {
                     let key_id = pending.key.clone();
                     let msg = pending.snackbar_message();
                     rsx! {
-                        div { class: "fixed bottom-[152px] lg:bottom-24 left-1/2 -translate-x-1/2 z-50 px-4 w-full max-w-md",
+                        div { class: "fixed bottom-[var(--beet-notice-above-mood-bar,152px)] lg:bottom-24 left-1/2 -translate-x-1/2 z-50 px-4 w-full max-w-md",
                             UndoSnackbar {
                                 message: msg,
                                 duration_ms: 5000,

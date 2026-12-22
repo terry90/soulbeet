@@ -13,6 +13,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -20,6 +21,7 @@ import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
@@ -199,6 +201,7 @@ class PlayAMoodComposeTest {
     private fun capture(name: String) {
         val folder = System.getenv("SOULBEET_SCREENSHOT_DIR") ?: return
         compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(450)
         val bitmap = compose.runOnIdle {
             Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
         }
@@ -218,7 +221,18 @@ class PlayAMoodComposeTest {
             "failed" to VibeStudioUiState(discoverMode = DiscoverStudioMode.PLAY_A_MOOD, capabilitiesFailed = true),
         )
 
-    private fun bounds(tag: String) = compose.onNodeWithTag(tag).getUnclippedBoundsInRoot()
+    /** Scrolls a part into view and out from under the bar. */
+    private fun SemanticsNodeInteraction.scrollClear(): SemanticsNodeInteraction {
+        performScrollTo()
+        val hidden = getUnclippedBoundsInRoot().bottom - bounds("MoodBar").top
+        if (hidden > 0.dp) {
+            compose.onNode(hasScrollAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+                .performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, with(compose.density) { (hidden + 8.dp).toPx() }) }
+        }
+        return this
+    }
+
+    private fun bounds(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true).getUnclippedBoundsInRoot()
 
     private fun nothingMovesBetweenStates(prefix: String) {
         show()
@@ -238,6 +252,23 @@ class PlayAMoodComposeTest {
                 assertEquals(name, save, bounds("MoodSave"))
             }
         }
+    }
+
+    @Test
+    fun theFirstLoadTakesTheRoomOfWhatFollows() {
+        vibe.value = states.getValue("loading")
+        show()
+        val waiting = bounds("PlayAMood")
+        val card = bounds("MoodFilters")
+        val samples = bounds("MoodSamples")
+        val title = compose.onNodeWithText("Checking your library…").getUnclippedBoundsInRoot().top
+        compose.runOnIdle { vibe.value = found }
+        for ((tag, room) in listOf("PlayAMood" to waiting, "MoodFilters" to card, "MoodSamples" to samples)) {
+            val loaded = bounds(tag)
+            assertEquals("$tag top", loaded.top.value, room.top.value, 0.6f)
+            assertEquals("$tag bottom", loaded.bottom.value, room.bottom.value, 0.6f)
+        }
+        assertEquals(compose.onNodeWithText("142 songs match").getUnclippedBoundsInRoot().top.value, title.value, 0.6f)
     }
 
     @Test
@@ -270,7 +301,7 @@ class PlayAMoodComposeTest {
         compose.onNodeWithTag("MoodMain").assertIsNotEnabled()
         compose.onNodeWithTag("MoodSave").assertIsNotEnabled()
         compose.runOnIdle { vibe.value = states.getValue("starting") }
-        compose.onNodeWithTag("MoodMain").assertIsNotEnabled()
+        compose.onNodeWithTag("MoodMain").assertIsEnabled().performClick()
         compose.onNodeWithTag("MoodSave").assertIsNotEnabled()
         compose.runOnIdle { vibe.value = states.getValue("stale") }
         compose.onNodeWithText("Your changes are still here").assertExists()
@@ -288,6 +319,17 @@ class PlayAMoodComposeTest {
         compose.onNodeWithText("Your changes are still here").assertExists()
         compose.onAllNodesWithTag("MoodMain").assertCountEquals(0)
         compose.runOnIdle { assertEquals(listOf("play", "save", "retry", "reset", "retry"), actions) }
+    }
+
+    @Test
+    @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun resetComesAndGoesWithoutMovingTheTitle() {
+        show()
+        val title = compose.onNodeWithText("Schnelle Stimmungen").getUnclippedBoundsInRoot()
+        compose.onNodeWithTag("MoodReset").assertIsEnabled()
+        compose.runOnIdle { vibe.value = found.copy(filter = VibeFilterUi(), moodPreview = MoodPreview(VibeFilterUi(), reply)) }
+        compose.onNodeWithTag("MoodReset").assertDoesNotExist()
+        assertEquals(title, compose.onNodeWithText("Schnelle Stimmungen").getUnclippedBoundsInRoot())
     }
 
     @Test
@@ -314,26 +356,26 @@ class PlayAMoodComposeTest {
     @Test
     fun oneRowIsOpenAtATimeAndChoosingMovesNothing() {
         show()
-        compose.onNodeWithTag("MoodRow_feel").performScrollTo().performClick()
+        compose.onNodeWithTag("MoodRow_feel").scrollClear().performClick()
         compose.onNodeWithText("2 of 6").assertExists()
-        val before = choices().map { it.boundsInRoot }
+        val before = choices()
         assertEquals(VibeFeelUi.PRIMARY.size, before.size)
-        assertTrue(before.all { it.height / 2 >= 47.5f })
-        assertEquals("equal columns", 1, before.map { it.width.toInt() / 2 }.distinct().size)
+        assertTrue(before.all { it.size.height / 2 >= 48 })
+        assertEquals("equal columns", 1, before.map { it.size.width / 2 }.distinct().size)
+        compose.onNodeWithText("Intimate").scrollClear()
         capture("android-rows")
-        compose.onNodeWithText("Warm").performScrollTo()
-        val still = choices().map { it.boundsInRoot }
+        val still = choices().map { it.positionInRoot to it.size }
         compose.onNodeWithText("Warm").performClick()
         compose.onNodeWithText("3 of 6").assertExists()
-        assertEquals(still, choices().map { it.boundsInRoot })
+        assertEquals(still, choices().map { it.positionInRoot to it.size })
 
-        val rotation = compose.onNodeWithTag("MoodRow_rotation").performScrollTo()
+        val rotation = compose.onNodeWithTag("MoodRow_rotation").scrollClear()
         val held = rotation.fetchSemanticsNode().boundsInRoot.top
         rotation.performClick()
         compose.onNodeWithText("Hearts and 4 stars up").assertExists()
         assertEquals(4, choices().size)
         assertTrue(abs(rotation.fetchSemanticsNode().boundsInRoot.top - held) < 2f)
-        compose.onNodeWithText("Not heard lately").performScrollTo()
+        compose.onNodeWithText("Not heard lately").scrollClear()
         capture("android-rotation")
         compose.onNodeWithText("Not heard lately").performClick()
         compose.runOnIdle { assertEquals(VibeRotationUi.REDISCOVER, vibe.value.filter.rotation) }
@@ -345,7 +387,7 @@ class PlayAMoodComposeTest {
     fun theRestIsClosedAtTheLimit() {
         vibe.value = found.copy(filter = filter.copy(feels = VibeFeelUi.PRIMARY.take(6)))
         show()
-        compose.onNodeWithTag("MoodRow_feel").performScrollTo().performClick()
+        compose.onNodeWithTag("MoodRow_feel").scrollClear().performClick()
         compose.onNodeWithText("6 of 6").assertExists()
         compose.onNode(hasText("Acoustic") and isSelectable()).assertIsEnabled().assertIsSelected()
         compose.onNode(hasText("Intimate") and isSelectable()).assertIsNotEnabled().assertIsNotSelected()
@@ -358,7 +400,7 @@ class PlayAMoodComposeTest {
             hasAnyAncestor(hasTestTag("MoodRange_ENERGY"))
         fun set(end: Int, value: Float) =
             compose.onAllNodes(ends)[end].performSemanticsAction(SemanticsActions.SetProgress) { it(value) }
-        compose.onNodeWithTag("MoodRange_ENERGY").performScrollTo()
+        compose.onNodeWithTag("MoodRange_ENERGY").scrollClear()
         compose.onNodeWithText("Up to Warm").assertExists()
         set(0, 44f)
         compose.runOnIdle { assertEquals(41 to 45, vibe.value.filter.run { energyMin to energyMax }) }
@@ -371,7 +413,7 @@ class PlayAMoodComposeTest {
     @Test
     fun aSampleStartsOnlyWhileItBelongsToTheFilters() {
         show()
-        compose.onNodeWithText("Moth Lantern").performScrollTo().performClick()
+        compose.onNodeWithText("Moth Lantern").scrollClear().performClick()
         capture("android-samples")
         compose.runOnIdle { vibe.value = states.getValue("updating") }
         compose.onNodeWithText("Moth Lantern").performClick()

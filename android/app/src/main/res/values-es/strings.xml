@@ -1091,8 +1091,8 @@
     <string name="vibe_mood_era">Época</string>
     <string name="vibe_mood_feel">Sensación</string>
     <plurals name="vibe_mood_last_preview">
-        <item quantity="one">Última vista previa: %1$d canción</item>
-        <item quantity="other">Última vista previa: %1$d canciones</item>
+        <item quantity="one">Última vista previa: %1$s canción</item>
+        <item quantity="other">Última vista previa: %1$s canciones</item>
     </plurals>
     <string name="vibe_mood_library_only_fallback">Energía, ritmo y sensación necesitan un análisis de sonido de tu biblioteca.</string>
     <string name="vibe_mood_library_only_title">Por ahora, estilo, época y rotación</string>
@@ -1119,8 +1119,8 @@
     <string name="vibe_mood_save_living_mix">Guardar como Mix dinámico</string>
     <string name="vibe_mood_select_preset">Elegir %1$s</string>
     <plurals name="vibe_mood_songs_match">
-        <item quantity="one">%1$d canción</item>
-        <item quantity="other">%1$d canciones</item>
+        <item quantity="one">%1$s canción</item>
+        <item quantity="other">%1$s canciones</item>
     </plurals>
     <string name="vibe_mood_start_failed">El mix no pudo empezar. Revisa tu conexión e inténtalo de nuevo.</string>
     <string name="vibe_mood_starting">Iniciando…</string>

@@ -294,16 +294,16 @@
   "vibe.mood.rotation_unheard_hint": "Nunca reproducidas",
   "vibe.mood.rotation_rediscover_hint": "Hace tiempo que no suenan",
   "vibe.mood.songs_match": {
-    "one": "{count} canción",
-    "other": "{count} canciones"
+    "one": "{formatted} canción",
+    "other": "{formatted} canciones"
   },
   "vibe.mood.plays_up_to": "Reproduce hasta {count}",
   "vibe.mood.plays_all": "Reproduce todas",
   "vibe.mood.share_plays_up_to": "{pct} % de tu biblioteca. Reproduce hasta {count}.",
   "vibe.mood.share_plays_all": "{pct} % de tu biblioteca. Reproduce todas.",
   "vibe.mood.last_preview": {
-    "one": "Última vista previa: {count} canción",
-    "other": "Última vista previa: {count} canciones"
+    "one": "Última vista previa: {formatted} canción",
+    "other": "Última vista previa: {formatted} canciones"
   },
   "vibe.mood.checking_library": "Revisando tu biblioteca…",
   "vibe.mood.load_failed": "No se pudo cargar tu mix",

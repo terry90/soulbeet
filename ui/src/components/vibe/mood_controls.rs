@@ -95,7 +95,7 @@ pub fn MoodCard(
             class: "relative h-[104px] min-w-0 rounded-[14px] border transition-[filter] duration-150 hover:brightness-110",
             style: "background:{theme.background};border-color:{theme.border};",
             div { class: "absolute inset-0 overflow-hidden rounded-[13px] pointer-events-none", "aria-hidden": "true",
-                {render_mix_sleeve_stage(sleeve, &format!("mood-{sleeve}"), MixSleeveLayout::Square, false, true)}
+                {render_mix_sleeve_stage(sleeve, &format!("mood-{sleeve}"), MixSleeveLayout::Wide, false, true)}
                 div {
                     class: "absolute inset-0",
                     style: "background:linear-gradient(180deg,rgba(11,4,20,0) 0%,rgba(11,4,20,.12) 45%,rgba(11,4,20,.78) 100%);",
@@ -335,12 +335,18 @@ pub fn MoodRow(
     }
 }
 
-/// The grid that keeps every choice of a row the same width.
+/// The grid that keeps every choice of a row the same width, and with `same_height` every cell
+/// as high as the highest.
 #[component]
-pub fn MoodChoices(width: f32, #[props(default)] most: Option<u8>, children: Element) -> Element {
+pub fn MoodChoices(
+    width: f32,
+    #[props(default)] most: Option<u8>,
+    #[props(default)] same_height: bool,
+    children: Element,
+) -> Element {
     rsx! {
         div {
-            class: "grid gap-[8px] pt-[4px] pb-[14px] lg:pb-[16px]",
+            class: if same_height { "grid gap-[8px] auto-rows-fr pt-[4px] pb-[14px] lg:pb-[16px]" } else { "grid gap-[8px] pt-[4px] pb-[14px] lg:pb-[16px]" },
             style: "{choice_columns(width, most)}",
             {children}
         }

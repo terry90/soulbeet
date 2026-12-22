@@ -1147,10 +1147,10 @@
     <string name="vibe_mood_era">Эпоха</string>
     <string name="vibe_mood_feel">Характер</string>
     <plurals name="vibe_mood_last_preview">
-        <item quantity="one">Последний подсчёт: %1$d трек</item>
-        <item quantity="few">Последний подсчёт: %1$d трека</item>
-        <item quantity="many">Последний подсчёт: %1$d треков</item>
-        <item quantity="other">Последний подсчёт: %1$d трека</item>
+        <item quantity="one">Последний подсчёт: %1$s трек</item>
+        <item quantity="few">Последний подсчёт: %1$s трека</item>
+        <item quantity="many">Последний подсчёт: %1$s треков</item>
+        <item quantity="other">Последний подсчёт: %1$s трека</item>
     </plurals>
     <string name="vibe_mood_library_only_fallback">Для энергии, темпа и характера нужен анализ звучания медиатеки.</string>
     <string name="vibe_mood_library_only_title">Пока только стиль, эпоха и ротация</string>
@@ -1177,10 +1177,10 @@
     <string name="vibe_mood_save_living_mix">Сохранить как микс</string>
     <string name="vibe_mood_select_preset">Выбрать %1$s</string>
     <plurals name="vibe_mood_songs_match">
-        <item quantity="one">Подходит %1$d трек</item>
-        <item quantity="few">Подходят %1$d трека</item>
-        <item quantity="many">Подходят %1$d треков</item>
-        <item quantity="other">Подходят %1$d трека</item>
+        <item quantity="one">Подходит %1$s трек</item>
+        <item quantity="few">Подходят %1$s трека</item>
+        <item quantity="many">Подходят %1$s треков</item>
+        <item quantity="other">Подходят %1$s трека</item>
     </plurals>
     <string name="vibe_mood_start_failed">Микс не запустился. Проверьте подключение и попробуйте ещё раз.</string>
     <string name="vibe_mood_starting">Запуск…</string>

@@ -377,6 +377,7 @@ pub(super) fn MoodFilters(
                     MoodChoices {
                         width: choice_width(rotations.iter().map(|(rotation, _)| format_vibe_rotation_localized(*rotation, t))),
                         most: 2,
+                        same_height: true,
                         for (rotation, hint) in rotations {
                             {
                                 let filter = filter.clone();
@@ -463,7 +464,7 @@ pub(super) fn MoodFilterSkeleton(waiting: bool) -> Element {
             div { class: "beet-mood-ranges",
                 for range in 0..2 {
                     div { key: "{range}",
-                        span { class: "beet-mood-blank w-[72px] h-[20px]" }
+                        div { class: "h-[20px]", span { class: "beet-mood-blank align-top w-[72px] h-[20px]" } }
                         div { class: "beet-mood-range bg-beet-surface-high rounded-[6px]" }
                         div { class: "h-[16px]" }
                     }

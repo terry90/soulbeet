@@ -528,7 +528,7 @@ mod tests {
         let library = use_signal(|| Some("home".to_string()));
         let mixer = use_mood_mixer(
             VibeFilter::default,
-            move || library(),
+            move || library.read().clone(),
             || async { Some(capabilities()) },
             |request| async move {
                 let (sender, receiver) = oneshot::channel();
