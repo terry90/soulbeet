@@ -642,6 +642,8 @@ private fun MainStudioShell(
                     onPlayShuffledLibraryTracks = { viewModel.libraryTracks.play(LibraryTracksQueue.SHUFFLE) },
                     onSubmitLibraryTrackQuery = viewModel.libraryTracks::submit,
                     onPlayLibraryTrack = viewModel::playLibraryTrack,
+                    onTakeOffFavorites = viewModel::takeOffFavorites,
+                    onPlayStarredTrack = viewModel::playStarredTrack,
                     onPlayAllStarredTracks = viewModel::playAllStarredTracks,
                     onPlayShuffledStarredTracks = viewModel::playShuffledStarredTracks,
                     onOpenMix = viewModel::openMixDetail,

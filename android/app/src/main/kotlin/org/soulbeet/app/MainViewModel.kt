@@ -167,7 +167,6 @@ import org.soulbeet.core.FfiTransferItem
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiTransferState
 import org.soulbeet.core.FfiUserNotification
-import org.soulbeet.core.HeartRefusal
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.AutoBrowseTree
@@ -2270,6 +2269,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     unpinningTargets = emptySet(),
                 )
             }
+            sendLastHearts()
             undoHost.withdrawAll()
             mediaRepository.setPendingDropTrackIds(emptySet())
             mediaBridge.cancelSleepTimer()
@@ -6247,6 +6247,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val source = pb.sourceLabel?.trim().orEmpty()
         setShowNowPlayingSheet(false)
 
+        // A playlist can have the name of a section.
+        (state.playbackOrigin as? PlaybackOrigin.Playlist)?.let { origin ->
+            state.playlists.firstOrNull { it.id == origin.playlistId }?.let { pl ->
+                setLibraryCategory(LibraryCategory.PLAYLISTS)
+                selectTab(AppTab.LIBRARY)
+                openPlaylistDetail(pl)
+                return
+            }
+        }
         if (source.equals("Discovery Triage", ignoreCase = true) || source.equals("Discovery", ignoreCase = true)) {
             selectTab(AppTab.DISCOVER)
             return
@@ -6560,24 +6569,105 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleStarTrack(trackId: String, currentlyStarred: Boolean, discoveryTrackId: String? = null) {
         val nextStarred = !currentlyStarred
+        // It replaces a press that can still be undone.
+        undoHost.withdraw(heartKey(trackId))
+        pressHeart(trackId, nextStarred) { saveHeart(trackId, nextStarred, discoveryTrackId) }
+    }
+
+    /** Takes a song out of the list of favorites. The server hears of it when Undo is over. */
+    fun takeOffFavorites(track: FfiTrack) {
+        val before = _uiState.value
+        undoHost.offer(
+            UndoOffer(
+                key = heartKey(track.id),
+                message = UndoMessage.Text(R.string.undo_unfavorited, track.title),
+                group = UNDO_HEARTS,
+                onUndo = {
+                    val back: (AppUiState) -> AppUiState = { restoreStarToggle(it, before, track.id, wasStarred = true) }
+                    pressHeart(track.id, starred = true, show = back) { saveHeart(track.id, starred = true, null) }
+                },
+                onCommit = { sendHeart(track.id) },
+            ),
+        )
+        pressHeart(track.id, starred = false) { takeHeartOff(track.id) }
+    }
+
+    private fun heartKey(trackId: String) = "heart:$trackId"
+
+    private fun pressHeart(
+        trackId: String,
+        starred: Boolean,
+        show: (AppUiState) -> AppUiState = {
+            showHeart(applyOptimisticStarToRemoteState(it, trackId, starred), trackId, starred)
+        },
+        save: suspend () -> Boolean,
+    ) {
         val prevState = _uiState.value
-        val press = heartPresses.add(trackId, nextStarred)
-        _uiState.update { state ->
-            showHeart(applyOptimisticStarToRemoteState(state, trackId, nextStarred), trackId, nextStarred)
-        }
+        val press = heartPresses.add(trackId, show)
+        _uiState.update(show)
         viewModelScope.launch {
-            val saved = heartPresses.save(press) { saveHeart(trackId, nextStarred, discoveryTrackId) }
-            if (!saved) {
-                if (!heartPresses.waitsFor(trackId)) {
-                    _uiState.update { state -> restoreStarToggle(state, prevState, trackId, currentlyStarred) }
-                }
-                val title = prevState.findStarSource(trackId)?.title
-                    ?: prevState.starredTracks.firstOrNull { it.id == trackId }?.title
-                    ?: prevState.effectivePlayback.title
-                showHeartFailed(title, nextStarred, R.string.player_heart_reason_unsaved)
+            if (heartPresses.save(press, save)) {
+                settleHeart(trackId, starred)
                 return@launch
             }
-            refreshLibrarySnapshot()
+            if (!heartPresses.waitsFor(trackId)) {
+                undoHost.withdraw(heartKey(trackId))
+                _uiState.update { state -> restoreStarToggle(state, prevState, trackId, !starred) }
+            }
+            val title = prevState.findStarSource(trackId)?.title
+                ?: prevState.starredTracks.firstOrNull { it.id == trackId }?.title
+                ?: prevState.effectivePlayback.title
+            showHeartFailed(title, starred, R.string.player_heart_reason_unsaved)
+        }
+    }
+
+    /** The screens show the heart already. The other favorites are read again with the next sync. */
+    private suspend fun settleHeart(trackId: String, starred: Boolean) {
+        val core = coreClientProvider() ?: return
+        val (song, waiting) = withContext(ioDispatcher) {
+            val song = if (starred) runCatching { core.getTrack(trackId) }.getOrNull() else null
+            song to runCatching { core.outboxSummary() }.getOrNull()
+        }
+        _uiState.update { state ->
+            val isMissing = song != null && !heartPresses.waitsFor(trackId) && state.starredTracks.none { it.id == trackId }
+            state.copy(
+                starredTracks = if (isMissing) listOfNotNull(song) + state.starredTracks else state.starredTracks,
+                outboxSummary = waiting ?: state.outboxSummary,
+            )
+        }
+    }
+
+    private suspend fun takeHeartOff(trackId: String): Boolean {
+        val core = coreClientProvider()
+        val saved = withContext(ioDispatcher) {
+            runCatching { checkNotNull(core).takeHeartOffWithUndo(trackId) }.isSuccess
+        }
+        if (saved) {
+            drainOutboxSoon()
+            showHeartInPlayer(trackId, starred = false)
+        }
+        return saved
+    }
+
+    /** Undo is over. */
+    private suspend fun sendHeart(trackId: String) {
+        val core = coreClientProvider() ?: return
+        heartPresses.afterThem { withContext(ioDispatcher) { runCatching { core.sendHeart(trackId) } } }
+        drainOutboxSoon()
+    }
+
+    private suspend fun drainOutboxSoon() {
+        withContext(ioDispatcher) {
+            runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext) }
+        }
+    }
+
+    /** Hearts that wait, also for Undo, go out while the sign-in still counts. */
+    private suspend fun sendLastHearts() {
+        val core = coreClientProvider() ?: return
+        withTimeoutOrNull(LAST_HEARTS_MS) {
+            undoHost.finish(UNDO_HEARTS)
+            withContext(ioDispatcher) { runCatching { core.drainOutbox() } }
         }
     }
 
@@ -6599,9 +6689,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { checkNotNull(core).enqueueMutation(mutation) }.isSuccess
         }
         if (!saved) return false
-        withContext(ioDispatcher) {
-            runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext) }
-        }
+        drainOutboxSoon()
         showHeartInPlayer(trackId, starred)
         return true
     }
@@ -6635,16 +6723,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { showHeart(it, heart.songId, !heart.starred) }
                 showHeartInPlayer(heart.songId, !heart.starred)
             }
-            showHeartFailed(
-                heart.title,
-                heart.starred,
-                when (heart.reason) {
-                    HeartRefusal.GONE -> R.string.player_heart_reason_gone
-                    HeartRefusal.REFUSED -> R.string.player_heart_reason_refused
-                    HeartRefusal.UNSENT -> R.string.player_heart_reason_unsent
-                },
-            )
         }
+        heartsBackText(LocalizedContext.wrapSaved(appContext), refused)?.let { showNotice(it, isError = true) }
         return refused.isNotEmpty()
     }
 
@@ -8600,15 +8680,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    /** Plays the favorites from one of them on. */
+    fun playStarredTrack(trackId: String, sourceLabel: String) {
+        val tracks = _uiState.value.run { staying(starredTracks) }
+        val index = tracks.indexOfFirst { it.id == trackId }
+        if (index >= 0) playQueue(tracks, startIndex = index, sourceLabel = sourceLabel)
+    }
+
     fun playAllStarredTracks(sourceLabel: String) {
-        val tracks = _uiState.value.starredTracks
+        val tracks = _uiState.value.run { staying(starredTracks) }
         if (tracks.isEmpty()) return
         playQueue(tracks = tracks, startIndex = 0, sourceLabel = sourceLabel, shuffle = false)
     }
 
     fun playShuffledStarredTracks(sourceLabel: String) {
         val state = _uiState.value
-        val tracks = state.starredTracks
+        val tracks = state.staying(state.starredTracks)
         if (tracks.isEmpty()) return
         val startIndex = if (state.config.offlineOnly && !state.isRemoteControlling) {
             tracks.indices.filter { tracks[it].id in state.offlineTrackIds }.randomOrNull() ?: 0
@@ -10110,7 +10197,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     internal fun applyRemoteCurationPatch(patch: FfiCurationPatch) {
         val songId = patch.songId.trim()
         if (songId.isEmpty()) return
-        val patchStarred = patch.starred
+        patch.starred?.let { showRemoteHeart(songId, it) }
         val patchRating = patch.rating?.toInt()?.coerceIn(0, 5)
         val removedFromDiscovery = patch.kept == true || patch.dropped == true
         if (removedFromDiscovery) {
@@ -10131,7 +10218,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             patchTrackAcrossUiState(
                 state = state,
                 songId = songId,
-                starred = patchStarred,
+                starred = null,
                 rating = patchRating,
                 kept = patch.kept,
                 dropped = patch.dropped == true,
@@ -10143,12 +10230,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             after.playback.toTrackActionContext()?.let { ctx ->
                 SoulbeetMediaRepository.shared.updateTrackContext(
                     ctx.copy(
-                        isStarred = patchStarred ?: ctx.isStarred,
                         userRating = patchRating ?: ctx.userRating,
                         isPendingDiscovery = if (removedFromDiscovery) false else ctx.isPendingDiscovery,
                     ),
                 )
             }
+        }
+    }
+
+    /** A heart that is newer here than the message of the server stays as it is. */
+    private fun showRemoteHeart(songId: String, starred: Boolean) {
+        viewModelScope.launch {
+            val core = coreClientProvider()
+            val isNewerHere = withContext(ioDispatcher) { runCatching { core?.isHeartAhead(songId) }.getOrNull() }
+            if (isNewerHere == true || heartPresses.waitsFor(songId)) return@launch
+            _uiState.update { showHeart(it, songId, starred) }
+            showHeartInPlayer(songId, starred)
         }
     }
 
@@ -10281,6 +10378,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val core = coreClientProvider() ?: return
         val gen = librarySnapshotGen.incrementAndGet()
         val hidden = hiddenTriageIds.value
+        heartPresses.beginRead()
         showRefusedHearts(core)
 
         withContext(ioDispatcher) {
@@ -11254,7 +11352,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun showNotice(message: String, isError: Boolean = false) {
-        postNotice(UiNotice(message, isError = isError), if (isError) ERROR_NOTICE_DURATION_MS else INFO_NOTICE_DURATION_MS)
+        // As long as it takes to read, like on the other clients.
+        val error = (message.length * NOTICE_MS_PER_LETTER).coerceIn(ERROR_NOTICE_DURATION_MS, LONGEST_NOTICE_MS)
+        postNotice(UiNotice(message, isError = isError), if (isError) error else INFO_NOTICE_DURATION_MS)
     }
 
     private fun postNotice(next: UiNotice, durationMs: Long) {
@@ -11414,10 +11514,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val UNDO_DROPS = "drops"
         /** Nothing shortens the five seconds of a deletion, so several can wait. */
         private const val UNDO_DELETIONS = "deletions"
+        private const val UNDO_HEARTS = "hearts"
+        /** How long signing out waits for the last hearts. */
+        private const val LAST_HEARTS_MS = 2_000L
         private const val MAX_KNOWN_QUEUE_TRACKS = 4_000
         private const val CONFIRMATION_DURATION_MS = 1_800L
         private const val INFO_NOTICE_DURATION_MS = 3_000L
         private const val ERROR_NOTICE_DURATION_MS = 4_500L
+        private const val LONGEST_NOTICE_MS = 8_000L
+        private const val NOTICE_MS_PER_LETTER = 55L
         private const val LOCAL_SEARCH_DEBOUNCE_MS = 60L
         private const val REMOTE_SEARCH_DEBOUNCE_MS = 250L
         private const val COARSE_LOCATION_DELTA_THRESHOLD = 0.05

@@ -69,6 +69,7 @@ import org.soulbeet.app.isFavoritesName
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.localizedMixTitle
 import org.soulbeet.media.MediaPlaybackUiState
 
@@ -119,7 +120,7 @@ internal fun TvHome(
         ) {
             Row(Modifier.fillMaxWidth().weight(1f)) {
                 if (split) {
-                    LaunchedEffect(target) { if (target == null) side.requestFocus() }
+                    LaunchedEffect(target) { if (target == null) side.requestFocusIfPresent() }
                     TvPreview(
                         state.playback,
                         remote,
@@ -262,7 +263,7 @@ private fun TvShelf(
         ) {
             itemsIndexed(cards, key = { _, card -> card.id }) { i, card ->
                 val focus = remember { FocusRequester() }
-                LaunchedEffect(target == card.id) { if (target == card.id) focus.requestFocus() }
+                LaunchedEffect(target == card.id) { if (target == card.id) focus.requestFocusIfPresent() }
                 val playing = card.id == activeId
                 TvTile(
                     card = card,
@@ -454,7 +455,7 @@ private fun EmptyShelves(busy: Boolean, focusRetry: Boolean, onRetry: () -> Unit
         )
         if (!busy) {
             TvAction(stringResource(R.string.android_common_retry), onRetry, Modifier.focusRequester(focus))
-            LaunchedEffect(focusRetry) { if (focusRetry) focus.requestFocus() }
+            LaunchedEffect(focusRetry) { if (focusRetry) focus.requestFocusIfPresent() }
         }
     }
 }

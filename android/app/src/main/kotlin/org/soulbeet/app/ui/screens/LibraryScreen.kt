@@ -1,6 +1,5 @@
 package org.soulbeet.app.ui.screens
 
-import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -100,6 +99,8 @@ import org.soulbeet.app.ui.components.MenuEntry
 import org.soulbeet.app.ui.components.MenuTone
 import org.soulbeet.app.ui.components.OfflineCircle
 import org.soulbeet.app.ui.components.SheetList
+import org.soulbeet.app.ui.components.SongReach
+import org.soulbeet.app.ui.components.reachesOver
 import org.soulbeet.app.ui.components.sheetSection
 import org.soulbeet.app.ui.components.songRow
 import org.soulbeet.app.ui.localizedMixTitle
@@ -160,6 +161,8 @@ fun LibraryScreen(
     onSubmitLibraryTrackQuery: () -> Unit = {},
     onPlayLibraryTrack: (trackId: String) -> Unit = {},
     onPlayShuffledLibraryTracks: () -> Unit,
+    onTakeOffFavorites: (FfiTrack) -> Unit = {},
+    onPlayStarredTrack: (trackId: String, sourceLabel: String) -> Unit = { _, _ -> },
     onPlayAllStarredTracks: (sourceLabel: String) -> Unit = {},
     onPlayShuffledStarredTracks: (sourceLabel: String) -> Unit = {},
     onOpenMix: (ContextualMixUi) -> Unit = {},
@@ -208,7 +211,7 @@ fun LibraryScreen(
 
     val listPadding = bottomContentPadding.tabListPadding()
     val favorites = stringResource(R.string.android_library_cat_starred)
-    val leaving = remember { LeavingSongs() }
+    val slid = if (state.libraryCategory == LibraryCategory.STARRED) slidSongs(state.starredTracks) else emptySet()
     LibraryRefreshBox(
         isRefreshing = state.isSyncing,
         libraryOpenFailed = state.libraryOpenFailed,
@@ -641,7 +644,7 @@ fun LibraryScreen(
                     onFindSong = onFindSong,
                     onGoOnline = onToggleOfflineOnly,
                 ),
-            ) { index, track, place ->
+            ) { track, place ->
                 val isCached = state.offlineTrackIds.contains(track.id)
                 TrackRow(
                     title = track.title,
@@ -652,11 +655,11 @@ fun LibraryScreen(
                     isPlaying = state.playback.currentTrackId == track.id,
                     isOfflineCached = isCached,
                     isUnavailableOffline = state.config.offlineOnly && !isCached,
-                    modifier = place,
+                    modifier = place.passedOver(track.id in slid),
                     isStarred = true,
                     userRating = track.userRating.toInt(),
-                    onClick = { onPlayQueue(state.starredTracks, index, favorites) },
-                    onStarClick = { if (leaving.takes(track.id, SystemClock.uptimeMillis())) onStarTrack(track) },
+                    onClick = { onPlayStarredTrack(track.id, favorites) },
+                    onStarClick = { onTakeOffFavorites(track) },
                     onRemoveClick = { onRemoveTrack(track) },
                     onAddToPlaylistClick = { onAddToPlaylist(track) },
                     onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
@@ -847,11 +850,12 @@ private fun PinnableContainerRow(
     val type = LocalSoulbeetTypography.current
     Row(
         modifier = Modifier
+            .reachesOver(start = SongReach, end = SongReach)
             .fillMaxWidth()
             .heightIn(min = 64.dp)
             .clip(SoulbeetShapes.sm)
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 6.dp),
+            .padding(start = SongReach, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (fallbackKind == ArtworkFallbackKind.PLAYLIST) {
@@ -982,11 +986,12 @@ private fun PreparingMixPlaylistRow(
 
     Row(
         modifier = Modifier
+            .reachesOver(start = SongReach, end = SongReach)
             .fillMaxWidth()
             .heightIn(min = 64.dp)
             .clip(SoulbeetShapes.sm)
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 6.dp),
+            .padding(start = SongReach, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(modifier = Modifier.alpha(0.78f)) {

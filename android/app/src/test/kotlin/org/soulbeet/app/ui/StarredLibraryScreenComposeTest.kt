@@ -2,7 +2,6 @@ package org.soulbeet.app.ui
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.os.SystemClock
 import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -23,6 +22,8 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
@@ -37,6 +38,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -166,6 +168,11 @@ class StarredLibraryScreenComposeTest {
                                 done += "heart ${track.id}"
                                 shown.value = showHeart(shown.value, track.id, !track.starred)
                             },
+                            onTakeOffFavorites = { track ->
+                                done += "off ${track.id}"
+                                shown.value = showHeart(shown.value, track.id, starred = false)
+                            },
+                            onPlayStarredTrack = { id, label -> done += "$id of $label" },
                             onRemoveTrack = {},
                             onAddToPlaylist = {},
                             onShareTrack = {},
@@ -208,7 +215,7 @@ class StarredLibraryScreenComposeTest {
         compose.onNodeWithText("Shuffle").performClick()
         compose.onNodeWithText("Instant Crush").performClick()
         assertEquals(
-            listOf("all of Favorites", "shuffled Favorites", "queue t-new, t-mid, t-old from 1 of Favorites"),
+            listOf("all of Favorites", "shuffled Favorites", "t-mid of Favorites"),
             taken(),
         )
     }
@@ -265,7 +272,7 @@ class StarredLibraryScreenComposeTest {
         compose.onNodeWithText("Couldn’t refresh").assertIsDisplayed()
         compose.onNodeWithText("3 songs").assertDoesNotExist()
         captureIfRequested(rootView, "android-library-favorites-refresh-failed")
-        compose.onNodeWithText("Retry").performClick()
+        compose.onNodeWithContentDescription("Retry").performClick()
         assertEquals(listOf("sync"), taken())
         compose.runOnIdle { shown.value = favorites }
         assertEquals(song, compose.onNodeWithText("Midnight City").getUnclippedBoundsInRoot())
@@ -279,15 +286,72 @@ class StarredLibraryScreenComposeTest {
         compose.onNodeWithText("2 songs").assertIsDisplayed()
         assertEquals("the next song took the place", place, hearts()[0].getUnclippedBoundsInRoot())
         hearts()[0].performClick()
-        assertEquals(listOf("heart t-new"), taken())
-        SystemClock.sleep(600)
+        assertEquals(listOf("off t-new"), taken())
+        rest()
         hearts()[0].performClick()
-        SystemClock.sleep(600)
+        rest()
         hearts()[0].performClick()
-        assertEquals(listOf("heart t-mid", "heart t-old"), taken())
+        assertEquals(listOf("off t-mid", "off t-old"), taken())
         compose.onNodeWithText("Your favorite songs").assertIsDisplayed()
         compose.onNodeWithText("Play All").assertIsNotEnabled()
     }
+
+    /** The rows that slid can be pressed again. */
+    private fun rest() {
+        compose.mainClock.advanceTimeBy(600)
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun onlyThePlaceThatSlidUnderTheFingerIsPassedOver() {
+        val more = songs + track("t-last", "Teardrop", "Massive Attack")
+        showLibrary(favorites.copy(starredTracks = more))
+        hearts()[0].performClick()
+        compose.onNodeWithText("Instant Crush").performClick()
+        assertEquals("the row that slid is not meant", listOf("off t-new"), taken())
+        hearts()[1].performClick()
+        assertEquals("another place is", listOf("off t-old"), taken())
+        compose.onNodeWithText("Teardrop").performClick()
+        assertEquals(emptyList<String>(), taken())
+        rest()
+        compose.onNodeWithText("Teardrop").performClick()
+        assertEquals(listOf("t-last of Favorites"), taken())
+    }
+
+    private fun theLineKeepsItsButtons(playAll: String, shuffle: String, retry: String) {
+        showLibrary()
+        val names = listOf(playAll, shuffle)
+        fun place(name: String) = compose.onNode(
+            hasClickAction() and (hasText(name) or hasContentDescription(name)),
+        ).assertIsDisplayed().getUnclippedBoundsInRoot()
+        val before = names.map(::place)
+        for (busy in listOf(false, true)) {
+            compose.runOnIdle {
+                shown.value = favorites.copy(
+                    favorites = FavoritesStatus(linked = true, known = true, outdated = true),
+                    isSyncing = busy,
+                )
+            }
+            assertEquals(before, names.map(::place))
+            val again = place(retry)
+            assertEquals("48 high", 48f, (again.bottom - again.top).value, 0.6f)
+            assertTrue("$again beside ${before[0]}", again.right <= before[0].left)
+            compose.onNode(hasClickAction() and (hasText(retry) or hasContentDescription(retry))).performClick()
+            assertEquals(if (busy) emptyList() else listOf("sync"), taken())
+        }
+    }
+
+    @Test
+    fun aFailureChangesNoButton() = theLineKeepsItsButtons("Play All", "Shuffle", "Retry")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w390dp-h844dp-xhdpi")
+    fun aFailureChangesNoButtonInGerman() = theLineKeepsItsButtons("Alle abspielen", "Zufall", "Erneut versuchen")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "ru-w320dp-h640dp-xhdpi")
+    fun aFailureChangesNoButtonInRussianOnANarrowPhone() =
+        theLineKeepsItsButtons("Слушать все", "Перемешать", "Повторить")
 
     @Test
     @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi")

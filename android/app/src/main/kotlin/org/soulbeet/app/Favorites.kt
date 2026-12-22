@@ -1,8 +1,11 @@
 package org.soulbeet.app
 
+import android.content.Context
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.soulbeet.core.HeartRefusal
+import org.soulbeet.core.RefusedHeart
 
 /** What is known about the favorites beside the songs. */
 data class FavoritesStatus(
@@ -49,27 +52,55 @@ internal fun isFavoritesName(source: String): Boolean = source.trim().lowercase(
 
 /**
  * Hearts that were pressed and are not saved yet. They are saved one after the other, and a list
- * that was read before one of them is shown with it.
+ * that was read before one of them was saved is shown with it.
  */
 internal class HeartPresses {
-    class Press(val songId: String, val starred: Boolean)
+    /** What the screens show of it. */
+    class Press(val songId: String, val show: (AppUiState) -> AppUiState)
 
     private val waiting = CopyOnWriteArrayList<Press>()
+
+    /** Saved since the last read began, which may not know them. */
+    private val saved = CopyOnWriteArrayList<Press>()
     private val order = Mutex()
 
-    fun add(songId: String, starred: Boolean) = Press(songId, starred).also(waiting::add)
+    fun add(songId: String, show: (AppUiState) -> AppUiState) = Press(songId, show).also(waiting::add)
 
     fun waitsFor(songId: String): Boolean = waiting.any { it.songId == songId }
 
     suspend fun save(press: Press, send: suspend () -> Boolean): Boolean = try {
-        order.withLock { send() }
+        order.withLock { send() }.also { if (it) saved.add(press) }
     } finally {
         waiting.remove(press)
     }
 
-    fun over(state: AppUiState): AppUiState = waiting.fold(state) { shown, press ->
-        showHeart(shown, press.songId, press.starred)
+    /** Runs [then] once every press until now is saved. */
+    suspend fun afterThem(then: suspend () -> Unit) = order.withLock { then() }
+
+    /** The library is read from here on. Only the read that began last is shown. */
+    fun beginRead() = saved.clear()
+
+    fun over(state: AppUiState): AppUiState = (saved + waiting).fold(state) { shown, press -> press.show(shown) }
+}
+
+/** One notice for all [hearts] that went back at the same time. */
+internal fun heartsBackText(context: Context, hearts: List<RefusedHeart>): String? {
+    val first = hearts.firstOrNull() ?: return null
+    val reason = context.getString(
+        when {
+            // Holds for a song that is gone, too.
+            hearts.any { it.reason != first.reason } -> R.string.player_heart_reason_refused
+            first.reason == HeartRefusal.REFUSED -> R.string.player_heart_reason_refused
+            first.reason == HeartRefusal.UNSENT -> R.string.player_heart_reason_unsent
+            hearts.size > 1 -> R.string.player_hearts_reason_gone
+            else -> R.string.player_heart_reason_gone
+        },
+    )
+    if (hearts.size > 1) {
+        return context.resources.getQuantityString(R.plurals.player_hearts_failed, hearts.size, hearts.size, reason)
     }
+    val text = if (first.starred) R.string.player_heart_add_failed else R.string.player_heart_remove_failed
+    return context.getString(text, first.title, reason)
 }
 
 /** A heart keeps a song of Discovery. */

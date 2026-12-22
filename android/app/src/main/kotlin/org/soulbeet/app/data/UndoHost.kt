@@ -98,6 +98,9 @@ class UndoHost(
         take { true }
     }
 
+    /** Commits what is open in a group before the caller goes on. */
+    suspend fun finish(group: String) = take { it.group == group }.forEach { it.onCommit() }
+
     /** Commits everything now, before the screen goes. */
     fun flush() = commit(take { true })
 

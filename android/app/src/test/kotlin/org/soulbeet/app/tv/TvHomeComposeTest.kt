@@ -181,6 +181,25 @@ class TvHomeComposeTest {
     }
 
     @Test
+    fun aCardThatGoesUnderTheFocusGivesItToTheFirstOneWhereverTheRowStands() {
+        val favorites = TvCard(FAVORITES_CARD, "Favorites", null, null)
+        playlists.value = listOf(favorites) + playlists.value
+        showHome()
+        press("Favorites", Key.DirectionLeft)
+        // The last favorite was taken off on the phone.
+        compose.runOnIdle { playlists.value = playlists.value - favorites }
+        repeat(8) { press("Playlist $it", Key.DirectionRight) }
+        compose.onNodeWithText("Playlist 8").assertIsFocused()
+        compose.runOnIdle { playlists.value = playlists.value.filter { it.id != "p8" } }
+        press("Playlist 0", Key.DirectionCenter)
+        compose.runOnIdle { playlists.value = emptyList() }
+        press("Mix 0", Key.DirectionCenter)
+        compose.runOnIdle { mixes.value = emptyList() }
+        press("Retry", Key.DirectionCenter)
+        compose.runOnIdle { assertEquals(listOf("p0", "m0", "retry"), actions) }
+    }
+
+    @Test
     fun emptyRowsDisappearAndRetryGivesFocusToTheFirstNewItem() {
         playlists.value = emptyList()
         mixes.value = emptyList()
