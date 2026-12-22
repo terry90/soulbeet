@@ -18,6 +18,8 @@ data class DevicePairingUiState(
     /** From the code until its session is set up. */
     val isRedeeming: Boolean = false,
     val failure: SignInFailure? = null,
+    /** The code went through, so it is used up whatever becomes of its session. */
+    val codeSpent: Boolean = false,
     val pendingCleartextConfirm: ParsedPairingUri? = null,
 )
 
@@ -51,7 +53,19 @@ class DevicePairingController(
 
     /** What the failure was about has been changed. */
     fun forgetFailure() {
-        _state.update { it.copy(failure = null) }
+        _state.update { it.copy(failure = null, codeSpent = false) }
+    }
+
+    /** Another sign-in is running: a code works once, so none is sent now. */
+    fun refuseWhileBusy() {
+        _state.update {
+            it.copy(
+                isRedeeming = false,
+                failure = SignInFailure.Unavailable,
+                codeSpent = false,
+                pendingCleartextConfirm = null,
+            )
+        }
     }
 
     /** The code went through, but its session could not be set up. */
@@ -105,7 +119,7 @@ class DevicePairingController(
     }
 
     private fun <T> turnedDown(failure: SignInFailure): Result<T> {
-        _state.update { it.copy(isRedeeming = false, failure = failure) }
+        _state.update { it.copy(isRedeeming = false, failure = failure, codeSpent = false) }
         return Result.failure(SignInException(failure))
     }
 
@@ -117,7 +131,7 @@ class DevicePairingController(
     ): Result<Pair<String, NativeAuthExchangeResult>> {
         val mine = ++latest
         shown = mine
-        _state.update { it.copy(isRedeeming = true, failure = null) }
+        _state.update { it.copy(isRedeeming = true, failure = null, codeSpent = false) }
         return apiClient.redeemPairingCode(
             baseUrl = serverUrl,
             token = token,
@@ -126,6 +140,7 @@ class DevicePairingController(
         ).fold(
             // Another code was sent meanwhile, so that one decides.
             onSuccess = {
+                if (mine == shown) _state.update { it.copy(codeSpent = true) }
                 if (mine == latest) {
                     Result.success(serverUrl to it)
                 } else {

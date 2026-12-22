@@ -404,6 +404,12 @@ class SignInScreenTest {
         assertNull(pairing.failure)
         assertEquals("A", typed(code))
 
+        // A code that went through is used up as well, also when the library did not open then.
+        pairing = pairing.copy(failure = SignInFailure.Unavailable, codeSpent = true)
+        assertEquals("", typed(code.assertIsFocused()))
+        code.performTextInput("B")
+        assertEquals("B", typed(code))
+
         // Nor does it follow the listener to the camera.
         pairing = pairing.copy(failure = SignInFailure.Unavailable)
         compose.onNodeWithText(words(R.string.android_qr_tab_scan)).performClick()

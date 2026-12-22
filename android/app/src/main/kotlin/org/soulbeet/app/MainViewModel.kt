@@ -1075,6 +1075,7 @@ data class AppUiState(
 class MainViewModel @JvmOverloads constructor(
     application: Application,
     private val apiClient: SoulbeetApiClient = SoulbeetApiClient(),
+    preferencesStore: AppPreferencesStore? = null,
 ) : AndroidViewModel(application) {
 
     private val soulbeetApp: SoulbeetApplication? = application as? SoulbeetApplication
@@ -1082,7 +1083,7 @@ class MainViewModel @JvmOverloads constructor(
     private val appScope: CoroutineScope =
         soulbeetApp?.appScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefsStore: AppPreferencesStore =
-        soulbeetApp?.preferencesStore ?: AppPreferencesStore(appContext)
+        preferencesStore ?: soulbeetApp?.preferencesStore ?: AppPreferencesStore(appContext)
     internal var shareNotificationStateStore: ShareNotificationStateStore =
         soulbeetApp?.shareNotificationStateStore ?: ShareNotificationStateStore(appContext)
     private val discoveryCache = DiscoveryCacheStore(application)
@@ -1951,6 +1952,7 @@ class MainViewModel @JvmOverloads constructor(
                         role = resolvedRole,
                     )
                     sessionSaved = true
+                    runCatching { nativeOidcController.giveUp() }
                 } catch (e: Exception) {
                     withContext(Dispatchers.IO) {
                         runCatching { core.shutdown() }
@@ -4673,12 +4675,13 @@ class MainViewModel @JvmOverloads constructor(
 
             is IncomingRoute.OidcCallback -> {
                 viewModelScope.launch {
-                    val deviceName = prefsStore.getSnapshot().deviceName
+                    val saved = prefsStore.getSnapshot()
+                    if (saved.isConfigured || _uiState.value.connecting != null) return@launch
                     val result = nativeOidcController.handleCallback(
                         code = route.code,
                         error = route.error,
                         returnedState = route.state,
-                        deviceName = deviceName,
+                        deviceName = saved.deviceName,
                     )
                     result.fold(
                         onSuccess = { (serverUrl, exchange) ->
@@ -4738,41 +4741,26 @@ class MainViewModel @JvmOverloads constructor(
 
     fun dismissQrScanner() = devicePairingController.closeSheet()
 
-    fun onQrScanned(rawPayload: String) {
-        viewModelScope.launch {
-            val deviceName = prefsStore.getSnapshot().deviceName
-            val outcome = devicePairingController.handleScannedQrPayload(
-                rawQr = rawPayload,
-                deviceName = deviceName,
-            ) ?: return@launch
-            outcome.onSuccess { (serverUrl, exchange) ->
-                finishNativeAuthExchange(SignInPlace.PAIRING, serverUrl, exchange)
-            }
-        }
-    }
+    fun onQrScanned(rawPayload: String) = pair { handleScannedQrPayload(rawPayload, deviceName = it) }
 
-    fun confirmCleartextQrRedemption() {
-        viewModelScope.launch {
-            val deviceName = prefsStore.getSnapshot().deviceName
-            val outcome = devicePairingController.confirmCleartextRedemption(deviceName) ?: return@launch
-            outcome.onSuccess { (serverUrl, exchange) ->
-                finishNativeAuthExchange(SignInPlace.PAIRING, serverUrl, exchange)
-            }
-        }
-    }
+    fun confirmCleartextQrRedemption() = pair { confirmCleartextRedemption(it) }
 
     fun dismissCleartextQrRedemption() = devicePairingController.dismissCleartextConfirm()
 
-    fun redeemManualPairingCode(serverUrl: String, manualCode: String) {
+    fun redeemManualPairingCode(serverUrl: String, manualCode: String) =
+        pair { redeemManualCode(serverUrl, manualCode, deviceName = it) }
+
+    /** Signs in with the code [send] sends for the device's name, unless another sign-in is running. */
+    private fun pair(send: suspend DevicePairingController.(String) -> Result<Pair<String, NativeAuthExchangeResult>>?) {
         viewModelScope.launch {
-            val deviceName = prefsStore.getSnapshot().deviceName
-            val outcome = devicePairingController.redeemManualCode(
-                serverUrl = serverUrl,
-                rawCode = manualCode,
-                deviceName = deviceName,
-            )
-            outcome.onSuccess { (resolvedServerUrl, exchange) ->
-                finishNativeAuthExchange(SignInPlace.PAIRING, resolvedServerUrl, exchange)
+            val saved = prefsStore.getSnapshot()
+            if (saved.isConfigured) return@launch
+            if (_uiState.value.connecting != null) {
+                devicePairingController.refuseWhileBusy()
+                return@launch
+            }
+            devicePairingController.send(saved.deviceName)?.onSuccess { (serverUrl, exchange) ->
+                finishNativeAuthExchange(SignInPlace.PAIRING, serverUrl, exchange)
             }
         }
     }
@@ -4791,6 +4779,7 @@ class MainViewModel @JvmOverloads constructor(
 
     /** [onLaunchUrl] opens a browser and says whether one came. */
     fun startNativeSsoSignIn(serverUrl: String, onLaunchUrl: (String) -> Boolean) {
+        if (_uiState.value.connecting != null) return
         _uiState.update { it.copy(failedSignIn = null) }
         viewModelScope.launch {
             nativeOidcController.startSignIn(serverUrl, onLaunchUrl)
@@ -4803,8 +4792,11 @@ class MainViewModel @JvmOverloads constructor(
         serverUrl: String,
         exchange: NativeAuthExchangeResult,
     ) {
-        // The listener closed the sheet and is signing in another way.
-        if (_uiState.value.connecting != null) return
+        // The listener is signing in or did so another way since.
+        if (_uiState.value.connecting != null || _uiState.value.config.isConfigured) {
+            if (pairingState.value.isRedeeming) devicePairingController.refuseWhileBusy()
+            return
+        }
         beginSignIn(place)
         completeSessionSetup(
             place = place,

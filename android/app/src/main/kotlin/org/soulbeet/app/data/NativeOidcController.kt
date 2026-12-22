@@ -107,6 +107,12 @@ class NativeOidcController(
         return Result.failure(SignInException(SignInFailure.BrowserStopped))
     }
 
+    /** Somebody signed in another way, so what the browser may still bring counts no more. */
+    suspend fun giveUp() {
+        clearPendingFlow()
+        _state.update { it.copy(isAwaitingBrowser = false, isExchanging = false) }
+    }
+
     fun onResumedWithoutCallback() {
         if (_state.value.isAwaitingBrowser && !_state.value.isExchanging) {
             _state.update { it.copy(isAwaitingBrowser = false) }

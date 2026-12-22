@@ -151,15 +151,16 @@ fun QrScannerSheet(
         }
     }
 
-    // The cursor goes to what has to change. A code that was turned down is used up.
+    // The cursor goes to what has to change.
     LaunchedEffect(pairingState.failure) {
         val failure = pairingState.failure ?: return@LaunchedEffect
         // Then it was a code the camera read.
         if (activeTab != 1) return@LaunchedEffect
-        if (failure == SignInFailure.CodeRefused) manualCode = ""
+        val codeUsedUp = failure == SignInFailure.CodeRefused || pairingState.codeSpent
+        if (codeUsedUp) manualCode = ""
         when {
+            codeUsedUp || failure == SignInFailure.CodeIncomplete -> codeFocus.requestFocus()
             !failure.answered -> addressFocus.requestFocus()
-            failure == SignInFailure.CodeRefused || failure == SignInFailure.CodeIncomplete -> codeFocus.requestFocus()
         }
     }
 

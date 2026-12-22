@@ -83,6 +83,7 @@ internal fun TvPairing(viewModel: MainViewModel, state: AppUiState) {
     TvPairingContent(
         busy = pairing.isRedeeming || state.connecting != null || state.isCompletingInitialSync,
         failure = pairing.failure,
+        codeSpent = pairing.codeSpent,
         onLink = viewModel::redeemManualPairingCode,
     )
 }
@@ -100,7 +101,12 @@ internal fun tvServerAddress(raw: String): String? {
 }
 
 @Composable
-internal fun TvPairingContent(busy: Boolean, failure: SignInFailure?, onLink: (String, String) -> Unit) {
+internal fun TvPairingContent(
+    busy: Boolean,
+    failure: SignInFailure?,
+    codeSpent: Boolean,
+    onLink: (String, String) -> Unit,
+) {
     var address by remember { mutableStateOf("") }
     var enteringCode by remember { mutableStateOf(false) }
     var attempted by remember { mutableStateOf(false) }
@@ -149,6 +155,7 @@ internal fun TvPairingContent(busy: Boolean, failure: SignInFailure?, onLink: (S
                         compact = compact,
                         busy = busy,
                         failure = failure.takeIf { attempted },
+                        codeSpent = codeSpent,
                         onEdit = { attempted = false },
                         onSubmit = { code ->
                             attempted = true
@@ -298,6 +305,7 @@ private fun TvPairingKeypad(
     compact: Boolean,
     busy: Boolean,
     failure: SignInFailure?,
+    codeSpent: Boolean,
     onEdit: () -> Unit,
     onSubmit: (String) -> Unit,
 ) {
@@ -317,9 +325,9 @@ private fun TvPairingKeypad(
         if (busy || code.length != MANUAL_CODE_LEN) return
         onSubmit(code)
     }
-    // A refused code is used up. After any other failure the same one can be sent again.
+    // A code that was refused or went through is used up. Otherwise the same one can be sent again.
     LaunchedEffect(busy, failure) {
-        if (!busy && failure == SignInFailure.CodeRefused) code = ""
+        if (!busy && failure != null && (codeSpent || failure == SignInFailure.CodeRefused)) code = ""
     }
     LaunchedEffect(complete) {
         if (complete) link.requestFocus() else first.requestFocus()

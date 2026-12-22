@@ -19,6 +19,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import kotlin.time.Duration.Companion.milliseconds
 
 private const val SERVER = "https://music.example.com"
 private const val SERVER_TEXT = "no account named mara on music.example.com"
@@ -96,6 +97,29 @@ class SignInFailureTest {
         assertEquals("nobody", SignInFailure.NoAnswer, failure())
         for (missing in listOf("", "  ", "https://", "music example")) {
             assertEquals(missing, SignInFailure.Address, (signIn(client, missing) as SignInException).failure)
+        }
+    }
+
+    @Test
+    fun aSignInEndsAtItsLimitAndTheLateAnswerIsNotTaken() = runTest {
+        val body = """{"username":"mara"}"""
+        val answer = "HTTP/1.1 200 OK\r\nSet-Cookie: auth_token=late\r\nContent-Length: ${body.length}\r\n\r\n$body"
+        ServerSocket(0, 5, InetAddress.getLoopbackAddress()).use { socket ->
+            // Never silent for long, so no pause between two bytes ends it.
+            val slow = thread {
+                socket.accept().use { listener ->
+                    runCatching {
+                        for (byte in answer.toByteArray()) {
+                            listener.getOutputStream().write(byte.toInt())
+                            Thread.sleep(20)
+                        }
+                    }
+                }
+            }
+            val client = SoulbeetApiClient(OkHttpClient(), signInLimit = 500.milliseconds)
+            val outcome = client.login("http://127.0.0.1:${socket.localPort}", "mara", "pw")
+            assertEquals(SignInFailure.NoAnswer, (outcome.exceptionOrNull() as? SignInException)?.failure)
+            slow.join()
         }
     }
 

@@ -20,11 +20,13 @@ import org.soulbeet.core.FfiNavidromeCredentials
 import org.soulbeet.media.SoulbeetHttp
 import org.soulbeet.media.isSoulbeetProxyUrl
 import java.io.IOException
-import java.net.SocketTimeoutException
+import java.io.InterruptedIOException
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 data class LoginResult(
     val authKind: StoredAuthKind,
@@ -400,6 +402,8 @@ class SoulbeetApiClient(
         .pingInterval(20, TimeUnit.SECONDS)
         .build(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** After this a sign-in is taken back, as on the web and on the desktop. */
+    private val signInLimit: Duration = 20.seconds,
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
@@ -453,6 +457,7 @@ class SoulbeetApiClient(
     ): T {
         val reached = AtomicBoolean(false)
         val client = httpClient.newBuilder()
+            .callTimeout(signInLimit.inWholeMilliseconds, TimeUnit.MILLISECONDS)
             .eventListener(
                 object : EventListener() {
                     override fun connectionAcquired(call: Call, connection: Connection) = reached.set(true)
@@ -470,7 +475,7 @@ class SoulbeetApiClient(
             }
         } catch (e: SignInException) {
             throw e
-        } catch (e: SocketTimeoutException) {
+        } catch (e: InterruptedIOException) {
             throw SignInException(SignInFailure.NoAnswer)
         } catch (e: IOException) {
             throw SignInException(if (reached.get()) SignInFailure.Unavailable else SignInFailure.NoAnswer)

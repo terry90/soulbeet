@@ -61,6 +61,7 @@ class TvPairingTest {
 
     private val busy = mutableStateOf(false)
     private val failure = mutableStateOf<SignInFailure?>(null)
+    private val codeSpent = mutableStateOf(false)
     private val attempts = mutableListOf<Pair<String, String>>()
     private val server get() = compose.onNodeWithContentDescription(compose.activity.getString(R.string.android_qr_server_label))
 
@@ -69,7 +70,7 @@ class TvPairingTest {
             val input = LocalInputModeManager.current
             LaunchedEffect(Unit) { input.requestInputMode(InputMode.Keyboard) }
             SoulbeetTheme {
-                TvPairingContent(busy.value, failure.value) { address, code ->
+                TvPairingContent(busy.value, failure.value, codeSpent.value) { address, code ->
                     attempts.add(address to code)
                     failure.value = null
                     busy.value = true
@@ -159,6 +160,22 @@ class TvPairingTest {
         compose.onNodeWithText(compose.activity.getString(R.string.auth_code_refused)).assertIsDisplayed()
         assertEquals(rest, places())
         compose.onNodeWithText("Link TV").assertIsNotEnabled()
+
+        // One that went through is used up as well, also when the library did not open then.
+        "K7P4M9X2".forEach { compose.onNodeWithText(it.toString()).performClick() }
+        compose.onNodeWithText("Link TV").performClick()
+        compose.runOnIdle {
+            codeSpent.value = true
+            failure.value = SignInFailure.Unavailable
+            busy.value = false
+        }
+        compose.onNodeWithText(compose.activity.getString(R.string.auth_unavailable)).assertIsDisplayed()
+        assertEquals(rest, places())
+        compose.onNodeWithText("0").assertIsFocused()
+        // The next code is typed as usual.
+        "K7P4M9X2".forEach { compose.onNodeWithText(it.toString()).performClick() }
+        compose.onNodeWithText("Link TV").assertIsFocused().performClick()
+        compose.runOnIdle { assertEquals(4, attempts.size) }
     }
 
     @Test

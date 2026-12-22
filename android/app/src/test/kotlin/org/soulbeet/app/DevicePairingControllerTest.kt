@@ -175,6 +175,7 @@ class DevicePairingControllerTest {
         val res = controller.redeemManualCode("https://music.example.com/", "k7p4 m9x2", "Pixel 9")
         assertTrue(res.isSuccess)
         assertTrue("Works until the session is set up", controller.state.value.isRedeeming)
+        assertTrue(controller.state.value.codeSpent)
         assertEquals("K7P4-M9X2", capturedBody?.getString("manual_code"))
         assertEquals("android", capturedBody?.getString("platform"))
         assertEquals("Pixel 9", capturedBody?.getString("device_name"))
@@ -279,6 +280,8 @@ class DevicePairingControllerTest {
             }
             slow.letGo.countDown()
             assertEquals("another: $another", !another, first.await().isSuccess)
+            // The sheet was closed, so this is not the code that stands there.
+            assertFalse("another: $another", controller.state.value.codeSpent)
             assertEquals(SignInFailure.Unavailable.takeIf { another }, controller.state.value.failure)
         }
     }
