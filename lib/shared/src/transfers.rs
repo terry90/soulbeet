@@ -611,7 +611,8 @@ impl TransferCard {
                 .filter(|row| is_counted(song_status(row)))
                 .count()
         };
-        let parts: [(fn(usize) -> TransferNote, usize); 7] = [
+        type Part = (fn(usize) -> TransferNote, usize);
+        let parts: [Part; 7] = [
             (TransferNote::NeedAttention, self.missing()),
             (
                 TransferNote::AlreadyIn,
@@ -738,6 +739,18 @@ impl TransferCard {
 
     pub fn song_title(&self, row: &DownloadProgress) -> String {
         song_name(row, self.is_album).1
+    }
+
+    /// One of its songs as a card of its own, for the details of that song.
+    pub fn of_song(&self, item: &str) -> Option<Self> {
+        let row = self.rows.iter().find(|row| row.item == item)?;
+        Some(Self {
+            key: row.item.clone(),
+            is_album: false,
+            title: self.song_title(row),
+            artist: self.artist.clone(),
+            rows: vec![row.clone()],
+        })
     }
 }
 

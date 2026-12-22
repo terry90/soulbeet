@@ -4,8 +4,8 @@
 use shared::backends::BackendMeta;
 use shared::download::DownloadProgress;
 use shared::transfers::{
-    is_active, SongStatus, TransferAction, TransferCard, TransferNote, TransferProblem,
-    TransferRefusal, TransferSection,
+    is_active, problem, song_status, SongStatus, TransferAction, TransferCard, TransferNote,
+    TransferProblem, TransferRefusal, TransferSection,
 };
 use soulbeet_i18n::format::format_number;
 use soulbeet_i18n::Translator;
@@ -36,6 +36,10 @@ pub struct SongRow {
     pub item: String,
     pub title: String,
     pub status: SongStatus,
+    /// Why it failed, if it did.
+    pub reason: Option<&'static str>,
+    /// What it offers by itself, where the button of the card is not about it.
+    pub menu: Vec<TransferAction>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -82,14 +86,22 @@ impl ListRow {
     pub(super) fn needs_no_import(&self, item: &str) -> bool {
         self.has_moved_on(item)
             && match self.song(item) {
-                Some(status) => matches!(
+                Some(status) => !matches!(
                     status,
-                    SongStatus::Queued
-                        | SongStatus::Downloading(_)
-                        | SongStatus::InLibrary
-                        | SongStatus::Cancelled
+                    SongStatus::NeedsMatch
+                        | SongStatus::Failed
+                        | SongStatus::Waiting
+                        | SongStatus::Organizing
                 ),
-                None => self.section == TransferSection::Completed || !self.stoppable.is_empty(),
+                None => match self.section {
+                    TransferSection::InProgress => !self.stoppable.is_empty(),
+                    section => {
+                        matches!(
+                            section,
+                            TransferSection::NeedsAttention | TransferSection::Completed
+                        )
+                    }
+                },
             }
     }
 }
@@ -129,10 +141,15 @@ pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
         main: offer.main,
         menu: offer.menu,
         songs: (songs.iter())
-            .map(|row| SongRow {
-                item: row.item.clone(),
-                title: card.song_title(row),
-                status: shared::transfers::song_status(row),
+            .map(|row| {
+                let status = song_status(row);
+                SongRow {
+                    item: row.item.clone(),
+                    title: card.song_title(row),
+                    status,
+                    reason: (status == SongStatus::Failed).then(|| problem_text(t, problem(row))),
+                    menu: card.song_offer(row),
+                }
             })
             .collect(),
         import: card.importable().map(|row| ImportTarget {
