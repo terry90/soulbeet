@@ -56,13 +56,12 @@ class DevicePairingController(
         _state.update { it.copy(failure = null, codeSpent = false) }
     }
 
-    /** Another sign-in is running: a code works once, so none is sent now. */
+    /** Another sign-in is running, so this one ends here. A code that was not sent yet still works. */
     fun refuseWhileBusy() {
         _state.update {
             it.copy(
                 isRedeeming = false,
                 failure = SignInFailure.Unavailable,
-                codeSpent = false,
                 pendingCleartextConfirm = null,
             )
         }

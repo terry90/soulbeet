@@ -4666,7 +4666,7 @@ class MainViewModel @JvmOverloads constructor(
             is IncomingRoute.DevicePairingUri -> {
                 viewModelScope.launch {
                     val cfg = if (_uiState.value.isBooting) prefsStore.getSnapshot() else _uiState.value.config
-                    if (!cfg.isConfigured) {
+                    if (!cfg.isConfigured && !pairingState.value.isRedeeming) {
                         devicePairingController.openSheet()
                         onQrScanned(route.rawUri)
                     }
@@ -4676,7 +4676,7 @@ class MainViewModel @JvmOverloads constructor(
             is IncomingRoute.OidcCallback -> {
                 viewModelScope.launch {
                     val saved = prefsStore.getSnapshot()
-                    if (saved.isConfigured || _uiState.value.connecting != null) return@launch
+                    if (saved.isConfigured || isSigningIn()) return@launch
                     val result = nativeOidcController.handleCallback(
                         code = route.code,
                         error = route.error,
@@ -4687,7 +4687,7 @@ class MainViewModel @JvmOverloads constructor(
                         onSuccess = { (serverUrl, exchange) ->
                             finishNativeAuthExchange(SignInPlace.BROWSER, serverUrl, exchange)
                         },
-                        onFailure = { signInFailed(SignInPlace.BROWSER, SignInFailure.of(it)) },
+                        onFailure = ::browserSignInFailed,
                     )
                 }
             }
@@ -4754,8 +4754,9 @@ class MainViewModel @JvmOverloads constructor(
     private fun pair(send: suspend DevicePairingController.(String) -> Result<Pair<String, NativeAuthExchangeResult>>?) {
         viewModelScope.launch {
             val saved = prefsStore.getSnapshot()
-            if (saved.isConfigured) return@launch
-            if (_uiState.value.connecting != null) {
+            // The sheet already tells about a code on its way.
+            if (saved.isConfigured || pairingState.value.isRedeeming) return@launch
+            if (isSigningIn()) {
                 devicePairingController.refuseWhileBusy()
                 return@launch
             }
@@ -4782,9 +4783,18 @@ class MainViewModel @JvmOverloads constructor(
         if (_uiState.value.connecting != null) return
         _uiState.update { it.copy(failedSignIn = null) }
         viewModelScope.launch {
-            nativeOidcController.startSignIn(serverUrl, onLaunchUrl)
-                .onFailure { signInFailed(SignInPlace.BROWSER, SignInFailure.of(it)) }
+            nativeOidcController.startSignIn(serverUrl, onLaunchUrl).onFailure(::browserSignInFailed)
         }
+    }
+
+    /** Whether a password, a key, the browser or a code is signing in now. */
+    private fun isSigningIn() =
+        _uiState.value.connecting != null || oidcState.value.isExchanging || pairingState.value.isRedeeming
+
+    private fun browserSignInFailed(error: Throwable) {
+        // What another sign-in says stands.
+        if (isSigningIn() || _uiState.value.config.isConfigured) return
+        signInFailed(SignInPlace.BROWSER, SignInFailure.of(error))
     }
 
     private suspend fun finishNativeAuthExchange(
@@ -4794,7 +4804,7 @@ class MainViewModel @JvmOverloads constructor(
     ) {
         // The listener is signing in or did so another way since.
         if (_uiState.value.connecting != null || _uiState.value.config.isConfigured) {
-            if (pairingState.value.isRedeeming) devicePairingController.refuseWhileBusy()
+            if (place == SignInPlace.PAIRING && pairingState.value.isRedeeming) devicePairingController.refuseWhileBusy()
             return
         }
         beginSignIn(place)

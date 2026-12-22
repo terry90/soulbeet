@@ -44,6 +44,10 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 private const val SERVER = "https://music.example.com"
+private const val LOGIN = "/api/auth/login"
+private const val EXCHANGE = "/api/auth/handoff/exchange"
+private const val REDEEM = "/api/auth/pairing/redeem"
+private val PAIRING_LINK = "soulbeet://pair?v=1&s=https%3A%2F%2Fmusic.example.com&t=${"a".repeat(32)}"
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -79,7 +83,15 @@ class SignInViewModelTest {
     /** Paths whose answer stays back until its latch is released. */
     private val held = ConcurrentHashMap<String, CountDownLatch>()
 
-    /** A server that lets everybody in, and a library that answers [bootstrap], or opens without one. */
+    private fun hold(path: String) = CountDownLatch(1).also { held[path] = it }
+
+    /** Paths the server turns down, with the status it gives. */
+    private val refused = ConcurrentHashMap<String, Int>()
+
+    /** What was asked of the server to sign in. */
+    private fun signInsAsked() = asked.filter { it.startsWith("/api/auth/") }
+
+    /** A server that lets everybody in unless [refused], and a library that answers [bootstrap], or opens without one. */
     private suspend fun model(bootstrap: FfiException?): MainViewModel {
         val server = OkHttpClient.Builder().addInterceptor(
             Interceptor { chain ->
@@ -88,8 +100,8 @@ class SignInViewModelTest {
                 Response.Builder()
                     .request(chain.request())
                     .protocol(Protocol.HTTP_1_1)
-                    .code(200)
-                    .message("OK")
+                    .code(refused[chain.request().url.encodedPath] ?: 200)
+                    .message("")
                     .header("Set-Cookie", "auth_token=session; Path=/")
                     .body(
                         """{"auth_token":"t","auth_kind":"bearer","user_id":"u","username":"mara","role":"user"}"""
@@ -145,7 +157,7 @@ class SignInViewModelTest {
             assertEquals(FailedSignIn(SignInPlace.PASSWORD, SignInFailure.Unavailable, 1), model.failure())
             assertNull(model.uiState.value.connecting)
             assertFalse(model.uiState.value.config.isConfigured)
-            assertEquals(listOf("/api/auth/login"), asked)
+            assertEquals(listOf(LOGIN), asked)
         }
     }
 
@@ -175,18 +187,17 @@ class SignInViewModelTest {
         assertTrue(told.isSheetOpen)
         assertFalse(told.isRedeeming)
         assertNull(model.uiState.first { it.connecting == null }.failedSignIn)
-        assertEquals(listOf("/api/auth/pairing/redeem"), asked)
+        assertEquals(listOf(REDEEM), asked)
     }
 
     @Test
     fun aPairingLinkDuringAnotherSignInIsNotSentAndSaysSo() = runTest(dispatcher) {
-        val link = "soulbeet://pair?v=1&s=https%3A%2F%2Fmusic.example.com&t=${"a".repeat(32)}"
         val model = model(FfiException.ServerHttp(503u, "the text of the server"))
-        val answer = CountDownLatch(1).also { held["/api/auth/login"] = it }
+        val answer = hold(LOGIN)
         model.connectWithPassword(SERVER, "mara", "secret")
         val everyWay = listOf<(MainViewModel) -> Unit>(
-            { it.handleIncomingRoute(IncomingRoute.DevicePairingUri(link)) },
-            { it.onQrScanned(link) },
+            { it.handleIncomingRoute(IncomingRoute.DevicePairingUri(PAIRING_LINK)) },
+            { it.onQrScanned(PAIRING_LINK) },
             { it.redeemManualPairingCode(SERVER, "K7P4-M9X2") },
         )
         for (send in everyWay) {
@@ -200,7 +211,7 @@ class SignInViewModelTest {
         }
         answer.countDown()
         assertEquals(SignInPlace.PASSWORD, model.failure().place)
-        assertEquals(listOf("/api/auth/login"), asked)
+        assertEquals(listOf(LOGIN), asked)
     }
 
     @Test
@@ -214,7 +225,7 @@ class SignInViewModelTest {
 
         model.handleIncomingRoute(callback)
         advanceUntilIdle()
-        assertEquals(listOf("/api/auth/login"), asked.filter { it.startsWith("/api/auth/") })
+        assertEquals(listOf(LOGIN), signInsAsked())
         assertNull(model.uiState.value.failedSignIn)
         assertEquals("mara", model.uiState.value.config.username)
     }
@@ -223,7 +234,7 @@ class SignInViewModelTest {
     fun anAnswerForTheBrowserAfterAnotherSignInReplacesNobody() = runTest(dispatcher) {
         val model = model(bootstrap = null)
         val callback = model.openBrowser()
-        val answer = CountDownLatch(1).also { held["/api/auth/handoff/exchange"] = it }
+        val answer = hold(EXCHANGE)
         model.handleIncomingRoute(callback)
         model.oidcState.first { it.isExchanging }
         model.connectWithPassword(SERVER, "mara", "secret")
@@ -235,5 +246,97 @@ class SignInViewModelTest {
         assertEquals(signedIn.authToken, model.uiState.value.config.authToken)
         assertEquals(StoredAuthKind.COOKIE, model.uiState.value.config.authKind)
         assertNull(model.uiState.value.connecting)
+    }
+
+    @Test
+    fun noCodeIsSentWhileTheBrowserSignsIn() = runTest(dispatcher) {
+        val model = model(bootstrap = null)
+        val callback = model.openBrowser()
+        val answer = hold(EXCHANGE)
+        model.handleIncomingRoute(callback)
+        model.oidcState.first { it.isExchanging }
+        model.handleIncomingRoute(IncomingRoute.DevicePairingUri(PAIRING_LINK))
+        val told = model.pairingState.first { it.failure != null || it.isRedeeming }
+        assertEquals(SignInFailure.Unavailable, told.failure)
+        assertFalse("The code can be sent again", told.codeSpent)
+        answer.countDown()
+        model.uiState.first { it.config.isConfigured && it.connecting == null }
+        assertEquals(listOf(EXCHANGE), signInsAsked())
+    }
+
+    @Test
+    fun theBrowserIsNotAnsweredWhileACodeSignsIn() = runTest(dispatcher) {
+        val model = model(bootstrap = null)
+        val callback = model.openBrowser()
+        val answer = hold(REDEEM)
+        model.openQrScanner()
+        model.redeemManualPairingCode(SERVER, "K7P4-M9X2")
+        model.pairingState.first { it.isRedeeming }
+        model.handleIncomingRoute(callback)
+        // What the callback reads first comes from a disk.
+        repeat(5) {
+            store.getSnapshot()
+            advanceUntilIdle()
+        }
+        assertTrue(model.pairingState.value.isRedeeming)
+        answer.countDown()
+        model.uiState.first { it.config.isConfigured && it.connecting == null }
+        assertEquals(listOf(REDEEM), signInsAsked())
+        assertNull(model.uiState.value.failedSignIn)
+    }
+
+    @Test
+    fun aSecondLinkWhileACodeSignsInIsNotSent() = runTest(dispatcher) {
+        val model = model(bootstrap = null)
+        val answer = hold(REDEEM)
+        model.handleIncomingRoute(IncomingRoute.DevicePairingUri(PAIRING_LINK))
+        model.pairingState.first { it.isRedeeming }
+        model.handleIncomingRoute(IncomingRoute.DevicePairingUri(PAIRING_LINK.dropLast(1) + "b"))
+        repeat(5) {
+            store.getSnapshot()
+            advanceUntilIdle()
+        }
+        assertTrue(model.pairingState.value.isRedeeming)
+        answer.countDown()
+        model.uiState.first { it.config.isConfigured && it.connecting == null }
+        assertEquals(listOf(REDEEM), signInsAsked())
+    }
+
+    @Test
+    fun aFailedBrowserSignInLeavesTheOneThatRunsAlone() = runTest(dispatcher) {
+        val model = model(bootstrap = null)
+        val callback = model.openBrowser()
+        val (browser, password) = hold(EXCHANGE) to hold(LOGIN)
+        refused[EXCHANGE] = 503
+        model.handleIncomingRoute(callback)
+        model.oidcState.first { it.isExchanging }
+        model.connectWithPassword(SERVER, "mara", "secret")
+        browser.countDown()
+        model.oidcState.first { !it.isExchanging }
+        advanceUntilIdle()
+        assertEquals(SignInPlace.PASSWORD, model.uiState.value.connecting)
+        assertNull(model.uiState.value.failedSignIn)
+        password.countDown()
+        model.uiState.first { it.config.isConfigured && it.connecting == null }
+        assertNull(model.uiState.value.failedSignIn)
+    }
+
+    @Test
+    fun aCodeThatWentThroughBesideAnotherSignInIsUsedUp() = runTest(dispatcher) {
+        val model = model(bootstrap = null)
+        val (code, password) = hold(REDEEM) to hold(LOGIN)
+        model.openQrScanner()
+        model.redeemManualPairingCode(SERVER, "K7P4-M9X2")
+        model.pairingState.first { it.isRedeeming }
+        model.connectWithPassword(SERVER, "mara", "secret")
+        code.countDown()
+        val told = model.pairingState.first { it.failure != null }
+        assertEquals(SignInFailure.Unavailable, told.failure)
+        assertFalse(told.isRedeeming)
+        assertTrue("The code cannot be sent again", told.codeSpent)
+        assertEquals(SignInPlace.PASSWORD, model.uiState.value.connecting)
+        password.countDown()
+        model.uiState.first { it.config.isConfigured && it.connecting == null }
+        assertEquals(StoredAuthKind.COOKIE, model.uiState.value.config.authKind)
     }
 }
