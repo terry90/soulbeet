@@ -86,6 +86,7 @@ class PlaylistImportSheetTest {
         title = "Night Garden Radio",
         tracks = songs,
     )
+    private var imports = 0
     private val state = mutableStateOf(ShareCaptureUiState(isOpen = true, rawText = collection.sourceUrl))
     private var review: PlaylistReviewUi
         get() = state.value.review!!
@@ -106,6 +107,7 @@ class PlaylistImportSheetTest {
                         rename = { review = review.rename(it) },
                         toggle = { review = review.toggle(it) },
                         toggleAll = { review = review.toggleAll() },
+                        import = { imports++ },
                         openRefused = { review = review.openRefused() },
                         backToResult = { review = review.backToResult() },
                     ),
@@ -156,6 +158,17 @@ class PlaylistImportSheetTest {
         list().performScrollToNode(hasText("Clear selection"))
         button("Clear selection").assertHeightIsAtLeast(48.dp).performClick()
         assertEquals(button, button("Import songs").assertIsNotEnabled().getUnclippedBoundsInRoot())
+    }
+
+    @Test
+    fun theButtonKeepsItsPlaceAndStrengthWhileTheImportRunsAndIgnoresPresses() {
+        showReview()
+        val before = button("Import 9 songs").performClick().getUnclippedBoundsInRoot()
+        assertEquals(1, imports)
+        compose.runOnIdle { review = review.importing("one")!! }
+        assertEquals(before, button("Importing...").assertIsEnabled().performClick().getUnclippedBoundsInRoot())
+        assertEquals(1, imports)
+        shoot("android-390-importing")
     }
 
     @Test

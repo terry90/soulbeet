@@ -30,12 +30,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -88,6 +89,7 @@ import org.soulbeet.app.data.SharePreviewTrackUi
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.ChangingWords
 
 /** What a listener can do in a playlist import. */
 data class PlaylistImportActions(
@@ -796,19 +798,19 @@ private fun buttonText(): TextStyle = LocalSoulbeetTypography.current.body.copy(
 private fun MainButton(text: String, onClick: () -> Unit, enabled: Boolean = true, busy: Boolean = false) {
     val colors = LocalSoulbeetColors.current
     val solid = enabled || busy
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             .clip(SoulbeetShapes.full)
             .background(if (solid) colors.leafSolid else colors.surfaceHighest)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clickable(enabled = solid, role = Role.Button) { if (!busy) onClick() }
             .padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
+        contentAlignment = Alignment.Center,
     ) {
-        if (busy) CircularProgressIndicator(color = colors.leafInk, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-        Text(text, style = buttonText(), color = if (solid) colors.leafInk else colors.textMuted)
+        CompositionLocalProvider(LocalContentColor provides if (solid) colors.leafInk else colors.textMuted) {
+            ChangingWords(emptyList(), text, working = text.takeIf { busy }, style = buttonText())
+        }
     }
 }
 
@@ -830,15 +832,10 @@ private fun QuietButton(
             .alpha(if (enabled) 1f else 0.45f),
         contentAlignment = Alignment.CenterEnd,
     ) {
-        others.filter { it != text }.forEach { Held(it, style) }
-        Text(text, style = style, color = LocalSoulbeetColors.current.textSecondary)
+        CompositionLocalProvider(LocalContentColor provides LocalSoulbeetColors.current.textSecondary) {
+            ChangingWords(others, text, style = style, contentAlignment = Alignment.CenterEnd)
+        }
     }
-}
-
-/** Takes the place of a text without being seen or read out. */
-@Composable
-private fun Held(text: String, style: TextStyle) {
-    Text(text, style = style, modifier = Modifier.alpha(0f).clearAndSetSemantics {})
 }
 
 /** One line above a button, as high as the longest of [all], so that no change moves the list. */
@@ -858,7 +855,7 @@ private fun SteadyLine(
             .then(if (action != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier),
         contentAlignment = Alignment.CenterStart,
     ) {
-        all.distinct().forEach { Held(it, style) }
+        all.distinct().forEach { Text(it, style = style, modifier = Modifier.alpha(0f).clearAndSetSemantics {}) }
         Text(
             text = buildAnnotatedString {
                 append(text)

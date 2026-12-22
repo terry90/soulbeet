@@ -7,7 +7,7 @@ use soulbeet_i18n::{use_i18n, Translator};
 
 use super::import_calls::ImportFailure;
 use super::import_review::{totals_of, Blocker, PlaylistReview, RefusedSong, ReviewStage, Totals};
-use crate::{Checkbox, FieldLook, IconLoader, TextInput};
+use crate::{ChangingWords, Checkbox, FieldLook, TextInput};
 
 const TOTALS_ID: &str = "playlist-import-totals";
 const NOTE: &str = "text-[13px] leading-[18px] [overflow-wrap:anywhere]";
@@ -155,11 +155,6 @@ const COUNT_ROW: &str = "flex items-center justify-between gap-[12px] min-h-[44p
 fn CountRow(review: PlaylistReview, picked: usize) -> Element {
     let t = use_i18n();
     let (clear, all) = (t.playlists_review_clear(), t.playlists_review_select_all());
-    let (word, other) = if picked > 0 {
-        (clear, all)
-    } else {
-        (all, clear)
-    };
     rsx! {
         div { class: COUNT_ROW,
             p { class: "text-[14px] leading-[20px] font-semibold tabular-nums text-beet-text-primary",
@@ -167,11 +162,14 @@ fn CountRow(review: PlaylistReview, picked: usize) -> Element {
             }
             button {
                 r#type: "button",
-                class: "{QUIET} grid content-center justify-items-end text-[13px] aria-disabled:opacity-45 aria-disabled:cursor-default",
+                class: "{QUIET} text-[13px] aria-disabled:opacity-45 aria-disabled:cursor-default",
                 aria_disabled: review.locked(),
                 onclick: move |_| review.toggle_all(),
-                span { class: "[grid-area:1/1]", "{word}" }
-                span { class: "[grid-area:1/1] invisible", aria_hidden: true, "{other}" }
+                ChangingWords {
+                    words: vec![clear.to_string(), all.to_string()],
+                    showing: if picked > 0 { clear } else { all },
+                    align: "items-center justify-items-end",
+                }
             }
         }
     }
@@ -537,12 +535,22 @@ fn ImportFoot(review: PlaylistReview) -> Element {
         (_, true) => READY,
         _ => NOT_READY,
     };
+    let word = if importing {
+        t.playlists_importing().to_string()
+    } else if trouble == Some(ImportFailure::NoAnswer) {
+        again.to_string()
+    } else if chosen.is_empty() {
+        t.playlists_review_import_none().to_string()
+    } else {
+        t.playlists_review_import(chosen.len() as u64)
+    };
     rsx! {
         div { class: "flex flex-col gap-[8px]",
             Line { review, all, text, tone, again: can_check }
             button {
                 r#type: "button",
                 class: "{MAIN_BUTTON} {class}",
+                aria_busy: importing,
                 aria_disabled: !ready,
                 aria_describedby: TOTALS_ID,
                 onclick: move |_| {
@@ -550,16 +558,7 @@ fn ImportFoot(review: PlaylistReview) -> Element {
                         review.import();
                     }
                 },
-                if importing {
-                    IconLoader { size: 16 }
-                    "{t.playlists_importing()}"
-                } else if trouble == Some(ImportFailure::NoAnswer) {
-                    "{again}"
-                } else if chosen.is_empty() {
-                    "{t.playlists_review_import_none()}"
-                } else {
-                    "{t.playlists_review_import(chosen.len() as u64)}"
-                }
+                ChangingWords { words: vec![], showing: word, working: t.playlists_importing() }
             }
         }
     }
@@ -582,6 +581,13 @@ fn RetryFoot(review: PlaylistReview) -> Element {
         (_, 0) => NOT_READY,
         _ => READY,
     };
+    let word = if retrying {
+        t.playlists_review_retrying().to_string()
+    } else if picked == 0 {
+        t.playlists_review_retry_none().to_string()
+    } else {
+        t.playlists_review_retry(picked as u64)
+    };
     rsx! {
         div { class: "flex flex-col gap-[8px]",
             Line { review, all, text, tone }
@@ -596,16 +602,10 @@ fn RetryFoot(review: PlaylistReview) -> Element {
                 button {
                     r#type: "button",
                     class: "{MAIN_BUTTON} {class}",
+                    aria_busy: retrying,
                     aria_disabled: retrying || picked == 0,
                     onclick: move |_| review.retry(),
-                    if retrying {
-                        IconLoader { size: 16 }
-                        "{t.playlists_review_retrying()}"
-                    } else if picked == 0 {
-                        "{t.playlists_review_retry_none()}"
-                    } else {
-                        "{t.playlists_review_retry(picked as u64)}"
-                    }
+                    ChangingWords { words: vec![], showing: word, working: t.playlists_review_retrying() }
                 }
             }
         }
@@ -651,6 +651,21 @@ mod tests {
             opening_tag(&button, "aria-describedby=\"playlist-import-totals\"")
                 .contains("aria-disabled=true")
         );
+    }
+
+    #[test]
+    fn a_running_import_keeps_its_button_focusable_and_says_it_is_busy() {
+        let mut page = Page::with(Server::default(), night_walk());
+        let tag = |page: &Page| {
+            opening_tag(&page.html(), "aria-describedby=\"playlist-import-totals\"").to_string()
+        };
+        assert!(tag(&page).contains("aria-busy=false"), "{}", tag(&page));
+        page.act(|review| review.import());
+        has(&page, "Importing...");
+        let busy = tag(&page);
+        assert!(busy.contains("aria-busy=true"), "{busy}");
+        assert!(busy.contains("aria-disabled=true"), "{busy}");
+        assert!(!busy.contains(" disabled"), "{busy}");
     }
 
     #[test]

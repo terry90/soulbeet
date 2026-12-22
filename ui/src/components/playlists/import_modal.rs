@@ -4,7 +4,7 @@ use soulbeet_i18n::use_i18n;
 use super::import_calls::{ImportFailure, ImportService};
 use super::import_review::{use_playlist_review, ReviewStage};
 use super::review_view::{ReviewBody, ReviewFoot, ReviewSource};
-use crate::{FieldLook, Modal, TextInput};
+use crate::{ChangingWords, FieldLook, Modal, TextInput};
 
 /// Imports a playlist from a pasted link: the link, the review of its songs, then the result.
 /// An import goes on when the window closes; `service` tells the app how it ended.
@@ -155,18 +155,15 @@ fn LinkStep(
                 },
             }
             // The reason takes the place of the hint, so the field and the buttons stay.
-            div { id: "playlist-import-hint", class: "mt-[8px] grid text-[13px] leading-[18px]",
-                p {
-                    class: if failure.is_some() { "[grid-area:1/1] invisible" } else { "[grid-area:1/1] text-beet-text-tertiary" },
-                    aria_hidden: failure.is_some(),
-                    "{hint}"
-                }
-                p {
-                    role: "status",
-                    class: "[grid-area:1/1] text-beet-crimson-text",
-                    if let Some(failure) = failure {
-                        "{link_failure_line(t, failure)}"
-                    }
+            p {
+                id: "playlist-import-hint",
+                role: "status",
+                class: "mt-[8px] text-[13px] leading-[18px]",
+                class: if failure.is_some() { "text-beet-crimson-text" } else { "text-beet-text-tertiary" },
+                ChangingWords {
+                    words: vec![hint.to_string()],
+                    showing: failure.map_or(hint, |failure| link_failure_line(t, failure)),
+                    align: "justify-items-start",
                 }
             }
         }
@@ -195,10 +192,9 @@ fn LinkFoot(
                 disabled: !ready,
                 class: "min-h-[44px] px-[20px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 cursor-pointer transition-[filter] disabled:bg-beet-surface-high disabled:text-beet-text-tertiary disabled:cursor-not-allowed",
                 onclick: move |_| on_look_up.call(()),
-                if again {
-                    "{t.modal_try_again()}"
-                } else {
-                    "{t.playlists_preview_btn()}"
+                ChangingWords {
+                    words: vec![t.modal_try_again().to_string(), t.playlists_preview_btn().to_string()],
+                    showing: if again { t.modal_try_again() } else { t.playlists_preview_btn() },
                 }
             }
         }
