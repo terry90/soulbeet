@@ -10,11 +10,10 @@ use std::time::{Duration, Instant};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use shared::handoff::{
-    format_manual_code, normalize_manual_code, CreatePairingResponse, PairingState,
-    PairingStatusResponse, CROCKFORD_ALPHABET, MANUAL_CODE_LEN,
+    format_manual_code, is_public_http_address, normalize_manual_code, CreatePairingResponse,
+    PairingState, PairingStatusResponse, CROCKFORD_ALPHABET, MANUAL_CODE_LEN,
 };
 use sqlx::{SqliteConnection, SqlitePool};
-use url::{Host, Url};
 use uuid::Uuid;
 
 use crate::auth::{Role, UserCtx};
@@ -247,43 +246,7 @@ pub fn render_qr_svg(payload: &str) -> Result<String, String> {
 /// Returns true when `base` uses cleartext `http://` on a non-local, non-private host
 /// (such as a public domain or public IP address).
 pub fn is_cleartext_public_http(base: &BaseUrl) -> bool {
-    if base.is_https() || base.is_loopback() {
-        return false;
-    }
-    let Ok(parsed) = Url::parse(&base.to_string()) else {
-        return true;
-    };
-    let Some(host) = parsed.host() else {
-        return true;
-    };
-    match host {
-        Host::Ipv4(ip) => {
-            let [a, b, _, _] = ip.octets();
-            let is_private = ip.is_private()
-                || ip.is_loopback()
-                || ip.is_link_local()
-                // Tailscale / CGNAT 100.64.0.0/10
-                || (a == 100 && (64..=127).contains(&b));
-            !is_private
-        }
-        Host::Ipv6(ip) => {
-            let seg0 = ip.segments()[0];
-            let is_unique_local = (seg0 & 0xfe00) == 0xfc00;
-            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
-            !(ip.is_loopback() || is_unique_local || is_link_local)
-        }
-        Host::Domain(domain) => {
-            let lower = domain.to_ascii_lowercase();
-            let is_local_name = lower == "localhost"
-                || !lower.contains('.')
-                || lower.ends_with(".local")
-                || lower.ends_with(".lan")
-                || lower.ends_with(".home")
-                || lower.ends_with(".internal")
-                || lower.ends_with(".ts.net");
-            !is_local_name
-        }
-    }
+    !base.is_https() && !base.is_loopback() && is_public_http_address(&base.to_string())
 }
 
 /// Sanitizes an optional client device name and falls back to a friendly platform label.
@@ -428,6 +391,8 @@ pub async fn get_pairing_status_in(
         } else {
             None
         },
+        expires_in_secs: (state == PairingState::Pending)
+            .then(|| expires_at.saturating_sub(now).unsigned_abs()),
     }))
 }
 
@@ -946,6 +911,7 @@ mod tests {
             .unwrap();
         assert_eq!(st.state, PairingState::Pending);
         assert_eq!(st.redeemed_device_name, None);
+        assert_eq!(st.expires_in_secs, Some(80));
         assert_eq!(
             get_pairing_status_in(&db, &created.pairing_id, "u2", 1_010)
                 .await
@@ -987,6 +953,7 @@ mod tests {
             .unwrap();
         assert_eq!(st.state, PairingState::Redeemed);
         assert_eq!(st.redeemed_device_name.as_deref(), Some("Pixel 8"));
+        assert_eq!(st.expires_in_secs, None);
 
         // Replaying either token or manual code is rejected with AlreadyUsed.
         assert_eq!(

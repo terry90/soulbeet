@@ -26,9 +26,11 @@ use crate::{
         client::build_client_bootstrap_for_user,
         forbidden_error,
         guard::{extract_session_token, load_session_claims, AuthSession},
-        rate_limited_error, refusal_error, server_error, unauthorized_error,
+        rate_limited_error, refusal_error, server_error, unauthorized_error, RATE_LIMITED_CODE,
     },
 };
+#[cfg(feature = "server")]
+use shared::handoff::PairingRefusal;
 
 #[cfg(feature = "server")]
 fn is_cross_site_fetch(headers: &HeaderMap) -> bool {
@@ -53,6 +55,16 @@ fn map_handoff_error(err: HandoffError) -> ServerFnError {
             tracing::error!("Device handoff database error: {detail}");
             server_error(err.user_message())
         }
+    }
+}
+
+#[cfg(feature = "server")]
+fn too_many_codes_error(wait: std::time::Duration) -> ServerFnError {
+    let seconds = retry_after_seconds(wait);
+    ServerFnError::ServerError {
+        message: format!("Too many pairing codes created. {}", try_again_in(seconds)),
+        code: RATE_LIMITED_CODE,
+        details: Some(serde_json::json!(PairingRefusal::Wait { seconds })),
     }
 }
 
@@ -95,10 +107,7 @@ pub async fn create_pairing_code() -> Result<CreatePairingResponse, ServerFnErro
     }
 
     if let Err(wait) = PAIRING_CREATE_LIMITER.admit(&auth.0.user_id, std::time::Instant::now()) {
-        return Err(rate_limited_error(format!(
-            "Too many pairing codes created. {}",
-            try_again_in(retry_after_seconds(wait))
-        )));
+        return Err(too_many_codes_error(wait));
     }
 
     let token = extract_session_token(Some(&cookies), &headers);
@@ -244,4 +253,31 @@ pub async fn exchange_native_handoff(
     };
 
     finish_native_exchange(redeemed).await
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn too_many_codes_name_the_wait_beside_the_text() {
+        let error = too_many_codes_error(std::time::Duration::from_millis(41_200));
+        let ServerFnError::ServerError {
+            message,
+            code,
+            details,
+        } = error
+        else {
+            panic!("not a server error");
+        };
+        assert_eq!(code, 429);
+        assert_eq!(
+            message,
+            "Too many pairing codes created. Try again in 42 seconds."
+        );
+        assert_eq!(
+            details,
+            Some(serde_json::json!({"reason": "wait", "seconds": 42}))
+        );
+    }
 }
