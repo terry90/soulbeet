@@ -151,4 +151,26 @@ class PlaylistImportViewModelTest {
             assertEquals("Wisteria", vm.shareCaptureState.value.review?.result?.refusedSongs?.single()?.track?.title)
         }
     }
+
+    @Test
+    fun aRefusedSongThatIsOpenOrGivenUpIsNotToldOnceMore() {
+        refused = 1
+        import(meanwhile = { it.dismissShareCapture() }) { vm, _ ->
+            vm.uiState.first { it.notice != null }
+            vm.openPlaylistImport()
+            vm.playlistImport.openKept()
+            assertNull(vm.uiState.value.notice)
+        }
+    }
+
+    @Test
+    fun aDismissedImportTakesItsNoticeAlong() {
+        refused = 1
+        import(meanwhile = { it.dismissShareCapture() }) { vm, _ ->
+            vm.uiState.first { it.notice != null }
+            vm.openPlaylistImport()
+            vm.playlistImport.dropKept()
+            assertNull(vm.uiState.value.notice)
+        }
+    }
 }

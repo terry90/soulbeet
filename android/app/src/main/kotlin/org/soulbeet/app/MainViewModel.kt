@@ -5017,24 +5017,39 @@ class MainViewModel @JvmOverloads constructor(
         },
         openPlaylist = ::openImportedPlaylist,
         openKept = ::openRefusedSongs,
-        dropKept = shareCaptureController::dropKept,
+        dropKept = {
+            shareCaptureController.dropKept()
+            clearNoticeOfRefusedSongs()
+        },
         bringBackKept = shareCaptureController::bringBackKept,
         putAside = shareCaptureController::putAside,
     )
 
     fun openPlaylistImport() = shareCaptureController.openImport(_uiState.value.config.offlineOnly)
 
-    private fun openRefusedSongs() = shareCaptureController.openKept(_uiState.value.config.offlineOnly)
+    private fun openRefusedSongs() {
+        clearNoticeOfRefusedSongs()
+        shareCaptureController.openKept(_uiState.value.config.offlineOnly)
+    }
+
+    private var refusedSongsNotice: UiNotice? = null
+
+    /** The songs are on screen or given up, so nothing tells of them once more. */
+    private fun clearNoticeOfRefusedSongs() {
+        val notice = _uiState.value.notice ?: return
+        if (notice == refusedSongsNotice) dismissNotice()
+    }
 
     /** Tells of songs that could not start, once no sheet of an import covers it. */
     private suspend fun tellOfRefusedSongs(kept: KeptImportUi) {
         val state = shareCaptureController.state.first {
-            !it.isOpen || it.kept != kept || it.review?.result?.batchId == kept.result.batchId
+            !it.isOpen || it.kept != kept || it.review?.result?.let { shown -> shown.batchId == kept.result.batchId } == true
         }
         if (state.isOpen || state.kept != kept) return
         val resources = LocalizedContext.wrapSaved(appContext).resources
         val action = NoticeAction(kept.openWord(resources), ::openRefusedSongs)
-        postNotice(UiNotice(kept.line(resources), action = action), ACTION_NOTICE_DURATION_MS)
+        val notice = UiNotice(kept.line(resources), action = action).also { refusedSongsNotice = it }
+        postNotice(notice, ACTION_NOTICE_DURATION_MS)
     }
 
     private fun openImportedPlaylist() {
@@ -5061,7 +5076,13 @@ class MainViewModel @JvmOverloads constructor(
     private fun importReviewedPlaylist() {
         val session = sessionGen.get()
         viewModelScope.launch {
-            val end = shareCaptureController.importSongs(_uiState.value.config) ?: return@launch
+            val username = _uiState.value.config.username
+            val hasPlaylist = { name: String ->
+                _uiState.value.playlists.any {
+                    it.name == name && (it.owner.isNullOrBlank() || it.owner.equals(username, ignoreCase = true))
+                }
+            }
+            val end = shareCaptureController.importSongs(_uiState.value.config, hasPlaylist) ?: return@launch
             if (sessionGen.get() != session) return@launch
             if (end.answer.isSuccess) triggerManualSync(forceFull = false, isAsked = false)
             if (!end.unseen) return@launch

@@ -76,8 +76,10 @@ data class PlaylistImportRequest(
     val name: String,
     val comment: String,
     val tracks: List<SharePreviewTrackUi>,
-    /** Sent before without an answer. */
-    val isRepeated: Boolean = false,
+    /** A try of the same name had no answer, so it may have made the playlist. */
+    val isAfterLost: Boolean = false,
+    /** The listener had a playlist of this name before the first try. */
+    val hadName: Boolean = false,
 )
 
 /** A song that could not start, at its position in the import. */
@@ -195,8 +197,13 @@ data class PlaylistReviewUi(
     val checking: Boolean = false,
     /** What went wrong last, until something changes. */
     val trouble: ImportFailure? = null,
-    /** The request sent last, repeated as it is when nothing came back. */
+    /** The request sent last. */
     val sent: PlaylistImportRequest? = null,
+    /**
+     * The last request nothing came back for, until its name has an answer. Repeated as it is while
+     * the review still asks for the same.
+     */
+    val lost: PlaylistImportRequest? = null,
     val result: PlaylistImportResultUi? = null,
     /** The positions picked to try again. */
     val again: Set<Int> = emptySet(),
@@ -234,13 +241,22 @@ data class PlaylistReviewUi(
         get() = result?.takeIf { it.refusedSongs.isNotEmpty() }?.let { KeptImportUi(collection, it) }
 
     /**
-     * Something changed, so what went wrong before no longer holds. Only looking at the library
-     * again tells whether that answers.
+     * Something changed, so what went wrong before no longer holds. Before the import only looking
+     * at the library again tells whether that answers, and only another name is free.
      */
-    private fun troubleOver(): PlaylistReviewUi =
-        copy(trouble = trouble.takeIf { it == ImportFailure.LIBRARY_AWAY }, stillRefused = 0)
+    private fun troubleOver(): PlaylistReviewUi = copy(
+        trouble = trouble.takeIf {
+            stage == ReviewStage.CHOOSING && (it == ImportFailure.LIBRARY_AWAY || it == ImportFailure.NAME_TAKEN)
+        },
+        stillRefused = 0,
+    )
 
-    fun rename(to: String): PlaylistReviewUi = if (locked) this else troubleOver().copy(name = to)
+    fun rename(to: String): PlaylistReviewUi {
+        if (locked) return this
+        val isOther = to.trim() != name.trim()
+        val now = troubleOver()
+        return now.copy(name = to, trouble = now.trouble.takeUnless { isOther && it == ImportFailure.NAME_TAKEN })
+    }
 
     fun toggle(index: Int): PlaylistReviewUi = when {
         locked -> this
@@ -268,41 +284,53 @@ data class PlaylistReviewUi(
         trouble = trouble.takeUnless { found && it == ImportFailure.FOLDER_REQUIRED },
     )
 
-    /** The review with its import running, or null when it cannot start. */
-    fun importing(newId: String): PlaylistReviewUi? {
+    /**
+     * The review with its import running, or null when it cannot start.
+     * @param hasPlaylist whether the listener has a playlist of a name.
+     */
+    fun importing(newId: String, hasPlaylist: (String) -> Boolean = { false }): PlaylistReviewUi? {
         if (stage != ReviewStage.CHOOSING || blocker != null || checking) return null
         if (trouble == ImportFailure.ALREADY_THERE) return null
-        val repeated = sent.takeIf { trouble == ImportFailure.NO_ANSWER }?.copy(isRepeated = true)
-        val request = repeated ?: PlaylistImportRequest(
+        val asked = name.trim()
+        val tracks = collection.tracks.filter { it.index in chosen }
+        val before = lost?.takeIf { it.name == asked }
+        val request = before?.takeIf { it.tracks == tracks }?.copy(isAfterLost = true) ?: PlaylistImportRequest(
             id = newId,
-            name = name.trim(),
+            name = asked,
             comment = "Imported from ${ShareCaptureController.friendlyPlatformLabel(collection.platform)} (${collection.sourceUrl})",
-            tracks = collection.tracks.filter { it.index in chosen },
+            tracks = tracks,
+            isAfterLost = before != null,
+            hadName = before?.hadName ?: hasPlaylist(asked),
         )
         return copy(stage = ReviewStage.IMPORTING, trouble = null, sent = request)
     }
 
     fun answered(answer: Result<CommitPlaylistImportResult>): PlaylistReviewUi = answer.fold(
         onSuccess = {
-            copy(stage = ReviewStage.RESULT, result = PlaylistImportResultUi.of(it, sent?.tracks.orEmpty()))
+            copy(stage = ReviewStage.RESULT, result = PlaylistImportResultUi.of(it, sent?.tracks.orEmpty()), lost = null)
         },
         onFailure = {
             val failure = importFailure(it)
             copy(
                 stage = ReviewStage.CHOOSING,
                 trouble = failure,
+                lost = when (failure) {
+                    ImportFailure.NO_ANSWER -> sent
+                    ImportFailure.NAME_TAKEN, ImportFailure.ALREADY_THERE -> null
+                    else -> lost
+                },
                 hasFolder = if (failure == ImportFailure.FOLDER_REQUIRED) false else hasFolder,
             )
         },
     )
 
-    /** The answer to a repeated request is read against the try before it, which may have worked. */
+    /** An answer is read against a try before it that had none, which may have worked. */
     private fun importFailure(error: Throwable): ImportFailure {
         val failure = ImportFailure.of(error)
         return when {
-            sent?.isRepeated != true -> failure
+            sent?.isAfterLost != true -> failure
             failure == ImportFailure.UNREACHABLE -> ImportFailure.NO_ANSWER
-            failure == ImportFailure.NAME_TAKEN -> ImportFailure.ALREADY_THERE
+            failure == ImportFailure.NAME_TAKEN && !sent.hadName -> ImportFailure.ALREADY_THERE
             else -> failure
         }
     }
