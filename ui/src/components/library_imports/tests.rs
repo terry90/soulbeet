@@ -239,6 +239,21 @@ fn what_is_old_can_be_looked_at_but_nothing_is_changed() {
 }
 
 #[test]
+fn a_new_import_can_be_started_before_the_list_is_there_but_not_without_a_connection() {
+    let of = |load: ImportsLoad, is_offline: bool| {
+        everything_pressed(|| ImportsView {
+            load,
+            is_held: true,
+            is_offline,
+            ..ImportsView::default()
+        })
+    };
+    assert_eq!(of(ImportsLoad::Loading, false), ["new"]);
+    assert_eq!(of(ImportsLoad::Loading, true), Vec::<String>::new());
+    assert_eq!(of(ImportsLoad::Known, false), Vec::<String>::new());
+}
+
+#[test]
 fn a_song_that_was_sent_is_not_sent_again() {
     let sent = |sent| {
         move || {

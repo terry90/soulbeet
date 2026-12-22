@@ -2237,10 +2237,7 @@ mod tests {
         );
         dom_hidden.rebuild_in_place();
         let html_hidden = dioxus::ssr::render(&dom_hidden);
-        assert!(
-            !html_hidden.contains("New import"),
-            "{html_hidden}"
-        );
+        assert!(!html_hidden.contains("New import"), "{html_hidden}");
     }
 
     #[test]

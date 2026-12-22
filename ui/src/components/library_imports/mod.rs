@@ -74,6 +74,7 @@ pub fn LibraryImports(
 
     let view = view.read();
     let held = view.is_held.then(|| t.downloads_reconnecting());
+    let is_first_load = view.load == ImportsLoad::Loading && !view.is_offline;
     let room = width().unwrap_or(0.0);
     let wide = room >= WIDE_LIST_PX;
     // Its margins and border, the dots, and 12 px to the button.
@@ -123,7 +124,7 @@ pub fn LibraryImports(
                     name: t.activity_new_import(),
                     is_circle: is_new_circle,
                     has_icon: true,
-                    held,
+                    held: held.filter(|_| !is_first_load),
                     onclick: on_new,
                 }
                 RefreshIcon {
