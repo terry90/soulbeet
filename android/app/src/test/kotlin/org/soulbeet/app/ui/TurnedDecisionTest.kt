@@ -45,7 +45,7 @@ import org.soulbeet.media.MediaPlaybackUiState
 /** The phone is turned and turned back, which makes the activity anew each time. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "en-w390dp-h844dp-port-xhdpi")
-class TurnedPhoneTest {
+class TurnedDecisionTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val waiting = AppUiState(

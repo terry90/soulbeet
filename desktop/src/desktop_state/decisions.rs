@@ -319,6 +319,7 @@ mod tests {
         assert!(waiting().await.is_empty());
         core.drain_outbox().await.unwrap();
         assert!(was_refused(&core, seq).await);
+        assert!(waiting().await.is_empty(), "the refusal alone changes nothing here");
 
         wait_again(&core, &song, true).await.unwrap();
         assert_eq!(waiting().await, [song]);

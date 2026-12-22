@@ -218,6 +218,17 @@ class NowPlayingDecisionTest {
         compose.runOnIdle { assertEquals(listOf("playlist", "album", "artist", "share"), opened) }
     }
 
+    @Test
+    fun theDotsCloseWhenTheSongChanges() {
+        show()
+        compose.onNodeWithContentDescription("More options", substring = true).performClick()
+        compose.waitForIdle()
+        compose.onNode(hasTextIn("Add to Playlist"), useUnmergedTree = true).assertExists()
+        show { it.copy(playback = it.playback.copy(currentTrackId = "song-b", title = "Moth Lantern")) }
+        compose.onNode(hasTextIn("Add to Playlist"), useUnmergedTree = true).assertDoesNotExist()
+        compose.runOnIdle { assertTrue("nothing was opened for another song", opened.isEmpty()) }
+    }
+
     private fun hasTextIn(text: String): SemanticsMatcher =
         hasText(text, substring = true)
             .and(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult))
