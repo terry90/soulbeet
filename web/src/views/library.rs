@@ -1798,20 +1798,20 @@ pub(super) fn LibraryEmptyActions(
                 to: Route::SearchPage {
                     query: SearchRouteQuery::default(),
                 },
-                class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-4 rounded-full border border-transparent bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[color,background-color,border-color,filter]",
+                class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] py-1.5 px-4 rounded-full border border-transparent bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[color,background-color,border-color,filter]",
                 IconSearch { size: 14 }
                 span { "{t.library_empty_cta_search()}" }
             }
             button {
                 r#type: "button",
-                class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-4 rounded-full bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-beet-text-primary text-[13px] font-medium transition-colors cursor-pointer",
+                class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] py-1.5 px-4 rounded-full bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-beet-text-primary text-[13px] font-medium transition-colors cursor-pointer",
                 onclick: move |_| on_import_playlist.call(()),
                 IconListMusic { size: 14 }
                 span { "{t.library_empty_cta_import_playlist()}" }
             }
             button {
                 r#type: "button",
-                class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-4 rounded-full bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-beet-text-primary text-[13px] font-medium transition-colors cursor-pointer",
+                class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] py-1.5 px-4 rounded-full bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-beet-text-primary text-[13px] font-medium transition-colors cursor-pointer",
                 onclick: move |_| on_import_disk.call(()),
                 IconFolderInput { size: 14 }
                 span { "{t.library_empty_cta_import_disk()}" }
