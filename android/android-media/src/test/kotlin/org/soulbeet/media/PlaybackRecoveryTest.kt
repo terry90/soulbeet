@@ -177,6 +177,32 @@ class PlaybackRecoveryTest {
     }
 
     @Test
+    fun signOutAnotherSongAndAnotherDeviceEndTheAttempt() {
+        setOnline(true)
+        val ends = mapOf<String, (Player) -> Unit>(
+            "sign-out" to { player -> player.stop(); player.clearMediaItems() },
+            "another device" to { player -> player.pause(); repository.setRemoteControlling(true) },
+            "another song" to { player -> player.seekToNext() },
+        )
+        for ((name, end) in ends) {
+            val asked = mutableListOf<String>()
+            core.playbackSourceHandler = { id, _ ->
+                asked += id
+                throw unreachable
+            }
+            playing("a", "b") { player ->
+                assertTrue(name, waitFor { notice == PlaybackNotice.Trying })
+                end(player)
+                waitFor(500L) { false }
+                val before = asked.count { it == "a" }
+                waitFor(10_000L) { false }
+                assertEquals(name, before, asked.count { it == "a" })
+                if (name != "another song") assertNull(name, notice)
+            }
+        }
+    }
+
+    @Test
     fun nextLeavesAFailedSongAndPlays() {
         setOnline(true)
         val file = wav()

@@ -41,6 +41,19 @@ fn next_attempt_ms(
     attempts.next_delay_ms(failure, position_secs)
 }
 
+/// Whether the attempt that waited for the load `attempt_gen` may start. Another song and sign-out
+/// begin a newer load, and a pause changes the status.
+fn attempt_is_due(
+    status: &PlaybackStatus,
+    attempt_gen: u64,
+    current_gen: u64,
+    another_device_plays: bool,
+) -> bool {
+    *status == PlaybackStatus::Recovering(Recovery::Automatic)
+        && attempt_gen == current_gen
+        && !another_device_plays
+}
+
 impl DesktopStudio {
     /// Whether mpv still holds the song that Play would resume.
     pub(super) fn has_live_source(&self) -> bool {
@@ -93,11 +106,13 @@ impl DesktopStudio {
             let mut studio = *self;
             spawn(async move {
                 tokio::time::sleep(Duration::from_millis(u64::from(delay))).await;
-                if studio.load_gen.peek().load(Ordering::SeqCst) == load_gen
-                    && studio.controlled_device_id.peek().is_none()
-                    && player.state_signal().peek().status
-                        == PlaybackStatus::Recovering(Recovery::Automatic)
-                {
+                let due = attempt_is_due(
+                    &player.state_signal().peek().status,
+                    load_gen,
+                    studio.load_gen.peek().load(Ordering::SeqCst),
+                    studio.controlled_device_id.peek().is_some(),
+                );
+                if due {
                     studio.reload_current_track(player);
                 }
             });
@@ -150,5 +165,17 @@ mod tests {
         let trying = Recovering(Recovery::Automatic);
         assert_eq!(next_attempt_ms(&trying, &mut attempts, server, 0.0), Some(2_000));
         assert_eq!(next_attempt_ms(&trying, &mut attempts, server, 0.0), None, "then it stops");
+    }
+
+    #[test]
+    fn a_waiting_attempt_ends_with_a_pause_another_song_sign_out_or_another_device() {
+        use PlaybackStatus::*;
+        let trying = Recovering(Recovery::Automatic);
+        assert!(attempt_is_due(&trying, 7, 7, false));
+        assert!(!attempt_is_due(&trying, 7, 8, false), "another song or sign-out");
+        assert!(!attempt_is_due(&trying, 7, 7, true), "another device");
+        for status in [Paused, Idle, Playing, Recovering(Recovery::Retry)] {
+            assert!(!attempt_is_due(&status, 7, 7, false), "{status:?}");
+        }
     }
 }

@@ -1590,6 +1590,33 @@ test("A pause wins over the second try", () => {
   assert.deepEqual(kinds(h), []);
 });
 
+test("A pause, another song or an emptied player ends the second try", () => {
+  const ends = {
+    pause: (h) => h.engine.pause(),
+    song: (h) => h.engine.loadTrack(makeTrack("next")),
+    // Sign-out and a switch to another device empty the player.
+    clear: (h) => h.engine.clear(),
+  };
+  for (const [name, end] of Object.entries(ends)) {
+    const h = createAudioEngineHarness({ isIos: true });
+    const deck = h.engine._audioElement();
+    h.engine.loadTrack(makeTrack("s"));
+    h.clearEvents();
+    deck.simulateError(4);
+    assert.deepEqual(kinds(h), ["recovering"], name);
+    end(h);
+    h.clearEvents();
+    const plays = deck.playCalls;
+    deck.simulateMetadata(180);
+    assert.equal(h.events.filter((e) => e.trackId === "s" && e.type !== "loadedmetadata").length, 0, name);
+    if (name === "song") {
+      assert.equal(deck.getAttribute("src"), "/api/stream/next");
+    } else {
+      assert.equal(deck.playCalls, plays, `${name} never starts the song`);
+    }
+  }
+});
+
 test("The lock screen starts a failed song once, through the app", () => {
   const h = createAudioEngineHarness({ isIos: true });
   const deck = h.engine._audioElement();
