@@ -118,7 +118,8 @@ test('shows 5-tab mobile nav and opens Settings from the top bar gear', async ({
   ]);
   await expect(page.getByRole('tablist')).toHaveCount(0);
   await picker.focus();
-  for (const section of ['library', 'discovery', 'account', 'advanced']) {
+  // Discovery is last: opening or closing a mix moves focus to its row a moment later.
+  for (const section of ['library', 'account', 'advanced', 'discovery']) {
     await picker.selectOption(section);
     await expect(page.locator(`#settings-panel-${section}`)).toBeVisible();
     await expect(picker).toBeFocused();
@@ -141,9 +142,9 @@ test('shows 5-tab mobile nav and opens Settings from the top bar gear', async ({
       await row.tap();
       await expect(row).toHaveAttribute('aria-expanded', 'false');
       expect(await shellPositions(page)).toEqual(positions);
-      await picker.focus();
     }
   }
+  await picker.selectOption('advanced');
   await page.locator('#settings-focus-history').tap();
   await expect(page.getByRole('switch', { name: 'Include Discovery previews in listening history' })).toBeVisible();
   await assertNoExcessiveTextCropping(page, 'mobile-settings-history');
