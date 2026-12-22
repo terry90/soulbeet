@@ -535,7 +535,7 @@ impl SourcePick {
                 .filter(|(at, sent)| !sent.is_spoken_for() && !taken.contains(at))
         };
         (missing().find(|(_, sent)| sent.is_surely(song)))
-            .or_else(|| missing().find(|(_, sent)| song.replaces(&sent.tries[0].identity)))
+            .or_else(|| missing().find(|(_, sent)| song.stands_for(&sent.tries[0].identity)))
             .map(|(at, _)| at)
     }
 

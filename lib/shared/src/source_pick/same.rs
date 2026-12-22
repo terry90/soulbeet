@@ -1,6 +1,6 @@
 //! When two files are the same song.
 
-use super::names;
+use super::{facts, names};
 use crate::download::DownloadableItem;
 use crate::search_norm::{canonical_title_key, fold_search_text};
 use crate::transfers::strip_track_number;
@@ -25,13 +25,30 @@ pub(super) struct Identity {
     seconds: Option<u32>,
     /// The folder of one source, and the name of the file in it without its ending.
     place: Option<(String, String)>,
+    /// The folders the file is in, from the last one up, without the one of its disc.
+    folders: Vec<Folder>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Folder {
+    name: String,
+    /// As in "Artist - Album".
+    names_two: bool,
 }
 
 impl Identity {
     pub(super) fn of(item: &DownloadableItem) -> Self {
         let (artist, title) = names(item);
         let named = Self::named(&artist, &title);
+        let folder = |name: &&str| Folder {
+            name: fold_search_text(name),
+            names_two: name.contains(" - "),
+        };
         Self {
+            folders: (facts::folders(item).iter().rev())
+                .skip_while(|name| facts::names_a_disc(name))
+                .map(folder)
+                .collect(),
             number: track_number(file_stem(&item.id), &named.title),
             seconds: item.duration.filter(|&seconds| seconds > 0),
             place: item.id.rsplit_once(['/', '\\']).map(|(folder, _)| {
@@ -63,7 +80,7 @@ impl Identity {
                 return name == other_name;
             }
         }
-        if self.title.is_empty() || self.title != other.title || self.is_by_another(other) {
+        if self.title.is_empty() || self.title != other.title || !self.is_by_the_same(other) {
             return false;
         }
         match (self.seconds, other.seconds, self.number, other.number) {
@@ -71,6 +88,11 @@ impl Identity {
             (_, _, Some(one), Some(two)) => one == two,
             _ => !self.artist.is_empty() && self.artist == other.artist,
         }
+    }
+
+    /// Close enough to count as the other one from now on, without anybody asked.
+    pub(super) fn stands_for(&self, other: &Self) -> bool {
+        self.replaces(other) && self.is_by_the_same(other)
     }
 
     /// Close enough to be sent in place of the other.
@@ -91,6 +113,32 @@ impl Identity {
             && self.artist == other.artist
             && !self.plain_title.is_empty()
             && self.plain_title == other.plain_title
+    }
+
+    /// Direct search names no artist. Then the folders have to, or two songs called "Intro" would
+    /// be one.
+    fn is_by_the_same(&self, other: &Self) -> bool {
+        match (self.artist.is_empty(), other.artist.is_empty()) {
+            (false, false) => !self.is_by_another(other),
+            (false, true) => other.is_in_folder_of(&self.artist),
+            (true, false) => self.is_in_folder_of(&other.artist),
+            (true, true) => match (&self.folders[..], &other.folders[..]) {
+                ([one, above @ ..], [two, other_above @ ..]) => {
+                    let is_above = above.first().is_some_and(|folder| {
+                        (other_above.first()).is_some_and(|other| other.name == folder.name)
+                    });
+                    !one.name.is_empty()
+                        && one.name == two.name
+                        && (is_above || one.names_two && two.names_two)
+                }
+                _ => false,
+            },
+        }
+    }
+
+    fn is_in_folder_of(&self, artist: &str) -> bool {
+        let artist = format!(" {artist} ");
+        (self.folders.iter()).any(|folder| format!(" {} ", folder.name).contains(&artist))
     }
 
     fn is_by_another(&self, other: &Self) -> bool {
@@ -220,9 +268,9 @@ mod tests {
             BAND,
             None
         ));
-        // Direct search names neither the artist nor the title alone.
+        // Direct search names neither the artist nor the title alone, but the folders do.
         assert!(is_it(
-            "b:x/03 - Rust and Salt.flac",
+            "b:Static Harbor/Codes/03 - Rust and Salt.flac",
             "03 - Rust and Salt",
             "",
             Some(201)
@@ -259,6 +307,12 @@ mod tests {
                 Some(200),
             ),
             ("b:x/song", "Rust and Salt", "", None),
+            (
+                "b:x/03 - Rust and Salt.flac",
+                "Rust and Salt",
+                "",
+                Some(200),
+            ),
         ] {
             assert!(
                 !is_it(id, title, artist, seconds),
@@ -274,6 +328,66 @@ mod tests {
         assert!(first.is_surely(&intro("a:Codes/01 - Intro.mp3")));
         assert!(!first.is_surely(&intro("a:Codes/09 - Intro.flac")));
         assert!(!intro("a:Codes/Intro.flac").is_surely(&intro("a:Codes/Intro 2.flac")));
+    }
+
+    /// Files of a direct search, which names no artist.
+    fn found(id: &str, seconds: Option<u32>) -> Identity {
+        file(id, "01 - Intro", "", seconds)
+    }
+
+    #[test]
+    fn one_title_by_two_artists_nobody_names_is_not_one_song() {
+        let lengths = [
+            (Some(62), Some(62)),
+            (Some(62), Some(66)),
+            (Some(62), None),
+            (None, None),
+        ];
+        for (one, two) in lengths {
+            for (a, b) in [
+                ("Hollow Pines/Dusk", "Static Harbor/Driftwood Codes"),
+                ("Hollow Pines - Dusk", "Static Harbor - Driftwood Codes"),
+                ("Music/Dusk", "Music/Driftwood Codes"),
+                ("Hollow Pines/Greatest Hits", "Static Harbor/Greatest Hits"),
+                ("Greatest Hits", "Greatest Hits"),
+                ("Hollow Pines/Dusk/CD1", "Static Harbor/Dusk/CD1"),
+            ] {
+                let a = found(&format!("a:{a}/01 - Intro.flac"), one);
+                let b = found(&format!("b:{b}/01 - Intro.flac"), two);
+                assert!(!a.is_surely(&b) && !b.is_surely(&a), "{a:?} {b:?}");
+                assert!(!a.stands_for(&b), "{a:?} {b:?}");
+            }
+        }
+        assert!(
+            !found("a:01 - Intro.flac", Some(62)).is_surely(&found("b:01 - Intro.flac", Some(62)))
+        );
+    }
+
+    #[test]
+    fn the_folders_name_the_artist_where_the_file_does_not() {
+        for (a, b) in [
+            (
+                "Static Harbor/Driftwood Codes",
+                "static harbor/Driftwood  Codes",
+            ),
+            (
+                "Static Harbor - Driftwood Codes",
+                "x/Static Harbor - Driftwood Codes",
+            ),
+            ("Static Harbor/Dusk/CD1", "Static Harbor/Dusk/Disc 1"),
+        ] {
+            let a = found(&format!("a:{a}/01 - Intro.flac"), Some(62));
+            let b = found(&format!("b:{b}/01 - Intro.flac"), Some(63));
+            assert!(a.is_surely(&b) && b.is_surely(&a), "{a:?} {b:?}");
+        }
+        let named = file("a:x/1.flac", "Intro", "Static Harbor", Some(62));
+        assert!(named.is_surely(&found("b:Static Harbor/Codes/01 - Intro.flac", Some(62))));
+        assert!(named.is_surely(&found("b:Static Harbor - Codes/01 - Intro.flac", Some(62))));
+        assert!(!named.is_surely(&found("b:Hollow Pines/Codes/01 - Intro.flac", Some(62))));
+        assert!(!named.is_surely(&found(
+            "b:Static Harbormasters/Codes/01 - Intro.flac",
+            Some(62)
+        )));
     }
 
     #[test]
