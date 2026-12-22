@@ -3625,6 +3625,9 @@
   .break-all {
     word-break: break-all;
   }
+  .text-ellipsis {
+    text-overflow: ellipsis;
+  }
   .whitespace-normal {
     white-space: normal;
   }
@@ -4250,11 +4253,6 @@
   }
   :is(:where(.peer):focus-visible ~ .peer-focus-visible\:outline-beet-leaf) {
     outline-color: var(--color-beet-leaf);
-  }
-  .placeholder\:truncate::placeholder {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .placeholder\:text-beet-text-disabled::placeholder {
     color: var(--color-beet-text-disabled);

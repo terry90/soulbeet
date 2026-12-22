@@ -1638,10 +1638,6 @@
   "library.desktop_no_offline_tracks_hint": "Fija una playlist o un álbum estando en línea para escucharlos sin conexión.",
   "library.desktop_no_tracks_mirrored": "Aún no hay canciones sincronizadas",
   "library.desktop_no_tracks_mirrored_hint": "Pulsa Sincronizar ahora para cargar tu biblioteca.",
-  "library.desktop_showing_tracks_of": {
-    "one": "Mostrando {shown} / {total} canción",
-    "other": "Mostrando {shown} / {total} canciones"
-  },
   "library.desktop_confirm_delete_pl": "¿Eliminar la playlist \"{name}\"? Tus canciones de la biblioteca no se borrarán.",
   "library.desktop_volume_badge": "Volumen: {mode}",
   "library.desktop_volume_tooltip": "Abrir ajustes de volumen",

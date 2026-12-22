@@ -1638,10 +1638,6 @@
   "library.desktop_no_offline_tracks_hint": "Hefte online eine Playlist oder ein Album an, um offline zu hören.",
   "library.desktop_no_tracks_mirrored": "Noch keine Titel synchronisiert",
   "library.desktop_no_tracks_mirrored_hint": "Klicke auf Jetzt synchronisieren, um deine Mediathek zu laden.",
-  "library.desktop_showing_tracks_of": {
-    "one": "Zeige {shown} / {total} Titel",
-    "other": "Zeige {shown} / {total} Titel"
-  },
   "library.desktop_confirm_delete_pl": "Playlist „{name}“ löschen? Deine Mediathek-Titel bleiben erhalten.",
   "library.desktop_volume_badge": "Lautstärke: {mode}",
   "library.desktop_volume_tooltip": "Lautstärkeeinstellungen öffnen",

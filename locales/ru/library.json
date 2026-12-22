@@ -1790,12 +1790,6 @@
   "library.desktop_no_offline_tracks_hint": "Закрепите плейлист или альбом, пока вы в сети, чтобы слушать офлайн.",
   "library.desktop_no_tracks_mirrored": "Треки ещё не загружены",
   "library.desktop_no_tracks_mirrored_hint": "Нажмите «Синхронизировать», чтобы загрузить медиатеку.",
-  "library.desktop_showing_tracks_of": {
-    "one": "Показано {shown} из {total} трека",
-    "few": "Показано {shown} из {total} треков",
-    "many": "Показано {shown} из {total} треков",
-    "other": "Показано {shown} из {total} треков"
-  },
   "library.desktop_confirm_delete_pl": "Удалить плейлист «{name}»? Треки в медиатеке не будут удалены.",
   "library.desktop_volume_badge": "Громкость: {mode}",
   "library.desktop_volume_tooltip": "Открыть настройки громкости",
