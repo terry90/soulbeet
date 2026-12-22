@@ -146,6 +146,7 @@ impl SoulbeetCore {
     }
 
     async fn with_pool(mut config: ClientConfig, pool: SqlitePool) -> CoreResult<Self> {
+        outbox::end_earlier_deletions(&pool, &config.db_path).await?;
         config.soulbeet_base_url = normalize_base_url(config.soulbeet_base_url);
         let runtime = tokio::runtime::Handle::current();
         let locale = Arc::new(LocaleState::load_from_db(&pool).await?);
@@ -246,6 +247,7 @@ impl SoulbeetCore {
             config.platform,
             soulbeet_auth.clone(),
         ));
+        runtime.spawn(outbox.clone().send_when_connected(connect.subscribe_state()));
 
         Ok(Self {
             pool,
@@ -502,7 +504,8 @@ impl SoulbeetCore {
         if self.is_offline_only() {
             return Err(CoreError::Offline("sync disabled in offline_only mode".into()));
         }
-        self.sync.sync(force_full).await
+        let never = AtomicBool::new(false);
+        self.sync_now_cancellable(force_full, &never).await
     }
 
     pub async fn sync_now_cancellable(
@@ -513,7 +516,9 @@ impl SoulbeetCore {
         if self.is_offline_only() {
             return Err(CoreError::Offline("sync disabled in offline_only mode".into()));
         }
-        self.sync.sync_cancellable(force_full, cancelled).await
+        let report = self.sync.sync_cancellable(force_full, cancelled).await?;
+        self.outbox.server_is_back(cancelled).await?;
+        Ok(report)
     }
 
     /// Fetches a single song (and its parent album when available) from Navidrome and persists
@@ -925,6 +930,28 @@ impl SoulbeetCore {
     /// The hearts that went back since the last call, each told once.
     pub async fn take_refused_hearts(&self) -> CoreResult<Vec<RefusedHeart>> {
         hearts::take_refused(&self.pool).await
+    }
+
+    /// Takes a song out of the favorites here and tells the server once Undo is over, see
+    /// [`Self::send_heart`]. Undo is a press that puts the heart on again.
+    pub async fn take_heart_off_with_undo(&self, song_id: &str) -> CoreResult<()> {
+        self.outbox.enqueue_with_undo(song_id).await
+    }
+
+    /// Undo is over: the heart goes out with the next [`Self::drain_outbox`].
+    pub async fn send_heart(&self, song_id: &str) -> CoreResult<()> {
+        hearts::release(&self.pool, song_id).await
+    }
+
+    /// Whether the heart of a song is newer here than what a message of the server says about it.
+    pub async fn is_heart_ahead(&self, song_id: &str) -> CoreResult<bool> {
+        hearts::is_ahead(&self.pool, song_id).await
+    }
+
+    /// Sends what waited for the server without its pause.
+    pub async fn send_waiting(&self) -> CoreResult<DrainReport> {
+        self.outbox.server_is_back(&AtomicBool::new(false)).await?;
+        self.outbox.drain().await
     }
 
     pub async fn drain_outbox(&self) -> CoreResult<DrainReport> {

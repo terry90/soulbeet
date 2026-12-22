@@ -162,6 +162,7 @@ pub struct SyncEngine {
     locale: Arc<LocaleState>,
     sync_lock: Arc<TokioMutex<()>>,
     single_song_protection: Arc<StdMutex<SingleSongSyncProtection>>,
+    reads: crate::hearts::Reads,
 }
 
 impl SyncEngine {
@@ -187,6 +188,7 @@ impl SyncEngine {
             locale: Arc::new(LocaleState::default()),
             sync_lock: Arc::new(TokioMutex::new(())),
             single_song_protection: Arc::new(StdMutex::new(SingleSongSyncProtection::default())),
+            reads: Default::default(),
         }
     }
 
@@ -441,6 +443,7 @@ impl SyncEngine {
         cancelled: &AtomicBool,
     ) -> CoreResult<SyncReport> {
         let _sync_guard = self.sync_lock.lock().await;
+        let _read = self.reads.begin(&self.pool).await?;
         let result = self.sync_locked(force_full, cancelled).await;
         if let Err(CoreError::Subsonic { code: 40, .. }) = &result {
             *self.navidrome.write().await = None;
@@ -465,6 +468,7 @@ impl SyncEngine {
             .await
             .clone()
             .ok_or(CoreError::NotConfigured("navidrome credentials"))?;
+        let _read = self.reads.begin(&self.pool).await?;
         let subsonic = SubsonicClient::with_session_auth(
             self.subsonic_http.clone(),
             creds,
@@ -1111,6 +1115,9 @@ impl SyncEngine {
                           AND NOT EXISTS (
                               SELECT 1 FROM mutation_outbox
                               WHERE song_id = tracks.id AND dead_letter = 0
+                          )
+                          AND NOT EXISTS (
+                              SELECT 1 FROM sync_cursor WHERE key = 'heart:' || tracks.id
                           )
                         "#,
                     )
@@ -3066,6 +3073,7 @@ impl SyncEngine {
         if !force && self.contextual_mixes_are_fresh().await? {
             return Ok(false);
         }
+        let _read = self.reads.begin(&self.pool).await?;
         self.sync_contextual_mixes(base, now_unix(), cancelled).await
     }
 

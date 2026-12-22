@@ -47,6 +47,8 @@ mod car_moods;
 mod discovery_play;
 #[path = "engine/hearts.rs"]
 mod hearts;
+#[path = "engine/refusals.rs"]
+mod refusals;
 
 #[derive(Default)]
 struct StubState {
@@ -55,7 +57,11 @@ struct StubState {
     static_playlist_fetch_count: AtomicUsize,
     remote_search_hits: AtomicUsize,
     fail_star_409_retryable: AtomicBool,
-    refuse_star_404: AtomicBool,
+    /// Status and body in place of the usual answer to a heart.
+    curation_answer: Mutex<Option<(u16, String)>>,
+    starred: Mutex<Vec<String>>,
+    starred2_entered: Mutex<Option<Arc<Notify>>>,
+    starred2_release: Mutex<Option<Arc<Notify>>>,
     fail_rate_once: AtomicBool,
     fail_drop_409_permanent: AtomicBool,
     curation_log: Mutex<Vec<String>>,
@@ -574,39 +580,44 @@ async fn handle_download_album(
     )
 }
 
+/// What a server function answers when it refuses.
+fn refusal(details: Value) -> (StatusCode, Json<Value>) {
+    let message = details["message"].clone();
+    let answer = json!({
+        "message": format!("error running server function: {message}"),
+        "code": 409,
+        "data": { "ServerError": { "message": message, "code": 409, "details": details } }
+    });
+    (StatusCode::CONFLICT, Json(answer))
+}
+
 async fn handle_curation_star(
     State(st): State<Arc<StubState>>,
     headers: HeaderMap,
     Json(body): Json<Value>,
-) -> impl IntoResponse {
+) -> axum::response::Response {
     if !check_soulbeet_auth(&st, &headers).await {
-        return (StatusCode::UNAUTHORIZED, Json(json!({ "message": "unauthorized" })));
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "message": "unauthorized" }))).into_response();
     }
     let Some(req) = body.get("req") else {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({ "message": "missing Dioxus req wrapper" })),
-        );
+        )
+            .into_response();
     };
     if st.fail_star_409_retryable.load(Ordering::SeqCst) {
-        return (
-            StatusCode::CONFLICT,
-            Json(json!({
-                "message": "Navidrome temporarily unreachable",
-                "code": 409,
-                "details": {
-                    "code": "navidrome_unreachable",
-                    "stage": "library_check",
-                    "message": "Navidrome temporarily unreachable",
-                    "retry": "same_source_later",
-                    "retry_advice": "retryable",
-                    "retry_after_seconds": 30
-                }
-            })),
-        );
+        return refusal(json!({
+            "code": "navidrome_unreachable",
+            "stage": "library_check",
+            "message": "Navidrome temporarily unreachable",
+            "retry": "same_source_later",
+            "retry_after_seconds": 30
+        }))
+        .into_response();
     }
-    if st.refuse_star_404.load(Ordering::SeqCst) {
-        return (StatusCode::NOT_FOUND, Json(json!({ "message": "data not found" })));
+    if let Some((status, body)) = st.curation_answer.lock().await.clone() {
+        return (StatusCode::from_u16(status).unwrap(), body).into_response();
     }
     let id = req["song_id"].as_str().unwrap_or_default();
     let starred = req["starred"].as_bool().unwrap_or(false);
@@ -614,7 +625,7 @@ async fn handle_curation_star(
         .lock()
         .await
         .push(format!("star:{id}:{starred}"));
-    (StatusCode::OK, Json(json!({ "ok": true })))
+    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
 
 async fn handle_curation_rate(
@@ -673,6 +684,10 @@ async fn handle_curation_drop(
     if !check_soulbeet_auth(&st, &headers).await {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "message": "unauthorized" })));
     }
+    if let Some((status, body)) = st.curation_answer.lock().await.clone() {
+        let body = serde_json::from_str(&body).unwrap();
+        return (StatusCode::from_u16(status).unwrap(), Json(body));
+    }
     let Some(req) = body.get("req") else {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -680,20 +695,12 @@ async fn handle_curation_drop(
         );
     };
     if st.fail_drop_409_permanent.load(Ordering::SeqCst) {
-        return (
-            StatusCode::CONFLICT,
-            Json(json!({
-                "message": "Track protected by another listener",
-                "code": 409,
-                "details": {
-                    "code": "delete_blocked_by_other_user",
-                    "stage": "delete",
-                    "message": "Track protected by another listener",
-                    "retry": "not_retryable",
-                    "retry_advice": "not_retryable"
-                }
-            })),
-        );
+        return refusal(json!({
+            "code": "delete_blocked_by_other_user",
+            "stage": "delete",
+            "message": "Track protected by another listener",
+            "retry": "not_retryable"
+        }));
     }
     let id = req["song_id"].as_str().unwrap_or_default();
     st.curation_log.lock().await.push(format!("drop:{id}"));
@@ -987,14 +994,25 @@ async fn handle_get_playlist(
     }))
 }
 
-async fn handle_get_starred2() -> Json<Value> {
+async fn handle_get_starred2(State(st): State<Arc<StubState>>) -> Json<Value> {
+    let songs: Vec<Value> = (st.starred.lock().await.iter())
+        .map(|id| json!({ "id": id, "title": id, "starred": "2026-11-20T10:00:00Z" }))
+        .collect();
+    let entered = st.starred2_entered.lock().await.clone();
+    if let Some(entered) = entered {
+        entered.notify_one();
+    }
+    let release = st.starred2_release.lock().await.clone();
+    if let Some(release) = release {
+        release.notified().await;
+    }
     Json(json!({
         "subsonic-response": {
             "status": "ok",
             "starred2": {
                 "artist": [{ "id": "ar1", "name": "Daft Punk", "albumCount": 2 }],
                 "album": [{ "id": "al1", "name": "Random Access Memories", "artist": "Daft Punk" }],
-                "song": []
+                "song": songs
             }
         }
     }))
@@ -1015,6 +1033,7 @@ async fn handle_search3(
     State(st): State<Arc<StubState>>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Json<Value> {
+    let starred = st.starred.lock().await.clone();
     let entered = st.search3_entered_notify.lock().await.clone();
     if let Some(entered) = entered {
         entered.notify_one();
@@ -1067,6 +1086,9 @@ async fn handle_search3(
                 if r > 0 {
                     obj["userRating"] = json!(r);
                 }
+            }
+            if starred.iter().any(|song| song == id) {
+                obj["starred"] = json!("2026-11-20T10:00:00Z");
             }
             obj
         })
@@ -1999,7 +2021,14 @@ async fn outbox_bootstrap_failure_preserves_attempts_and_song_order() {
         assert_eq!(report.remaining, 3);
         assert_eq!(report.failed, 0);
         assert!(report.next_retry_at.unwrap() > before);
-        assert_eq!(core.pending_outbox().await.unwrap(), pending);
+        let mut waiting = core.pending_outbox().await.unwrap();
+        for row in &mut waiting {
+            // Tries that reach nobody are counted beside the attempts.
+            let mut change: Value = serde_json::from_str(&row.payload_json).unwrap();
+            change.as_object_mut().unwrap().remove("unreached");
+            row.payload_json = change.to_string();
+        }
+        assert_eq!(waiting, pending);
         assert!(core.dead_letter_outbox().await.unwrap().is_empty());
         assert_eq!(*state.curation_log.lock().await, ["star:s3:true"]);
         let waiting = core.drain_outbox().await.unwrap();

@@ -259,6 +259,47 @@ mod tests {
         );
     }
 
+    /// `client-core` reads the same file in its tests, so this keeps the format it expects true.
+    #[tokio::test]
+    async fn the_apps_test_with_the_refusals_the_server_sends() {
+        use dioxus::fullstack::{MakeAxumError, ServerFnDecoder};
+
+        let now = 1_760_000_000;
+        let later = crate::core::ratings::sync_running();
+        let limit = crate::core::delete_guard::quota::daily_limit(
+            50,
+            1,
+            chrono::DateTime::from_timestamp(now + 400, 0).unwrap(),
+            now,
+        );
+        let gone = Failure::new(
+            FailureCode::UnknownHandle,
+            Stage::LibraryCheck,
+            RetryAdvice::NotRetryable,
+            "No song with this id",
+        );
+        let mut sent = serde_json::Map::new();
+        for (name, failure) in [
+            ("later", later),
+            ("later_in_400_seconds", limit),
+            ("final", gone.clone()),
+            ("final_with_400_seconds", gone.with_retry_after(400)),
+        ] {
+            let answer = (&&&ServerFnDecoder::<Result<(), ServerFnError>>::new())
+                .make_axum_error(Err(failure_error(failure)));
+            assert_eq!(answer.status().as_u16(), REFUSAL_CODE, "{name}");
+            let body = axum::body::to_bytes(answer.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            sent.insert(name.into(), serde_json::from_slice(&body).unwrap());
+        }
+        let sent = serde_json::Value::from(sent);
+        let expected: serde_json::Value =
+            serde_json::from_str(include_str!("../../../lib/client-core/tests/refusals.json"))
+                .unwrap();
+        assert_eq!(sent, expected, "the server sends\n{sent:#}");
+    }
+
     #[tokio::test]
     async fn removes_empty_dirs_up_to_but_not_including_the_root() {
         let root = tempfile::tempdir().unwrap();

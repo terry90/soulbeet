@@ -1,17 +1,22 @@
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use chrono::DateTime;
 use reqwest::header::HeaderMap;
 use reqwest::Client;
+use serde::Deserialize;
 use serde_json::json;
 use sqlx::SqlitePool;
-use tokio::sync::{Mutex as TokioMutex, RwLock};
+use tokio::sync::{watch, Mutex as TokioMutex, RwLock};
 use uuid::Uuid;
 
 use crate::cache::CacheManager;
-use crate::db::{delete_tracks_local_tx, now_unix, now_unix_millis};
+use crate::connect::ConnectState;
+use crate::db::{
+    clear_dropped_song_tombstones_tx, delete_tracks_local_tx, now_unix, now_unix_millis,
+};
 use crate::discovery_play::classify_song;
 use crate::error::{CoreError, CoreResult};
 use crate::hearts::{self, HeartRefusal};
@@ -19,19 +24,92 @@ use crate::models::{
     DrainReport, NavidromeCredentials, OutboxMutation, OutboxRow, OutboxSummary, SoulbeetAuth,
 };
 use crate::subsonic::SubsonicClient;
-use crate::sync::SyncEngine;
+use crate::sync::{SyncEngine, CURSOR_LAST_FULL_SYNC};
 
 const MAX_OUTBOX_ATTEMPTS: i64 = 20;
 const MAX_RETRY_AFTER_SECS: i64 = 3600;
 const CREDENTIAL_RETRY_SECS: i64 = 300;
+/// Longer than the notice with Undo stands, so that Undo always comes in time. The end of the notice
+/// sends the change, and this does when the app is closed before.
+const UNDO_SECS: i64 = 10;
+/// Between two tries once the server has stayed away for long, so that a phone can sleep.
+const AWAY_RETRY_SECS: i64 = 3600;
+
+fn pause_secs(tries: i64) -> i64 {
+    (5i64 << tries.clamp(0, 6)).min(300)
+}
 
 enum DispatchError {
     AwaitingCredentials,
+    /// Nobody said anything about the change: no connection, no answer in time, signed out, or an
+    /// answer from something in front of the server. It never counts as an attempt.
+    Unreached {
+        err: CoreError,
+        retry_after_secs: Option<i64>,
+    },
+    /// The server is busy and says to ask later. That decides nothing, so it is no attempt either.
+    Later {
+        err: CoreError,
+        retry_after_secs: Option<i64>,
+    },
     Retryable {
         err: CoreError,
         retry_after_secs: Option<i64>,
     },
     Permanent(CoreError),
+}
+
+/// Why nothing was decided about a change, as its count of tries is called beside the payload.
+#[derive(Clone, Copy)]
+enum Undecided {
+    Unreached,
+    Later,
+}
+
+/// The stores this run of the app has opened.
+static OPENED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
+
+/// A confirmed deletion is tried again while the app runs, never at a later start. What an earlier
+/// run could not send is given up, and its songs come back with the next sync.
+pub(crate) async fn end_earlier_deletions(pool: &SqlitePool, store: &Path) -> CoreResult<()> {
+    let is_first = (OPENED.lock().unwrap_or_else(PoisonError::into_inner)).insert(store.into());
+    if !is_first {
+        return Ok(());
+    }
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let songs: Vec<String> = sqlx::query_scalar(
+        "DELETE FROM mutation_outbox
+         WHERE kind = 'drop' AND json_valid(payload_json)
+           AND json_extract(payload_json, '$.confirm_delete')
+         RETURNING song_id",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    readmit_songs_tx(&mut tx, &songs).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Lets the next sync bring back songs whose removal did not happen.
+async fn readmit_songs_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    song_ids: &[String],
+) -> CoreResult<()> {
+    if song_ids.is_empty() {
+        return Ok(());
+    }
+    clear_dropped_song_tombstones_tx(tx, song_ids).await?;
+    for song_id in song_ids {
+        sqlx::query("DELETE FROM discovery_tracks WHERE song_id = ? AND status = 'removed'")
+            .bind(song_id)
+            .execute(&mut **tx)
+            .await?;
+    }
+    sqlx::query("DELETE FROM sync_cursor WHERE key = ?")
+        .bind(CURSOR_LAST_FULL_SYNC)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -59,6 +137,8 @@ pub struct MutationOutbox {
     cache: Option<CacheManager>,
     session: Option<ReplaySession>,
     drain_lock: Arc<TokioMutex<DrainState>>,
+    /// Two quick presses are saved in the order they were made.
+    press_lock: Arc<TokioMutex<()>>,
 }
 
 impl MutationOutbox {
@@ -80,6 +160,7 @@ impl MutationOutbox {
             cache: None,
             session: None,
             drain_lock: Arc::new(TokioMutex::new(DrainState::default())),
+            press_lock: Arc::default(),
         }
     }
 
@@ -106,6 +187,28 @@ impl MutationOutbox {
         mutation: OutboxMutation,
         idempotency_key: String,
     ) -> CoreResult<i64> {
+        self.enqueue_at(mutation, idempotency_key, 0).await
+    }
+
+    /// Takes a heart off and holds it back while the listener can still press Undo. Undo presses the
+    /// heart again, and then nothing is sent.
+    pub(crate) async fn enqueue_with_undo(&self, song_id: &str) -> CoreResult<()> {
+        let off = OutboxMutation::Star {
+            song_id: song_id.to_string(),
+            starred: false,
+            discovery_track_id: None,
+        };
+        let due = now_unix().saturating_add(UNDO_SECS);
+        self.enqueue_at(off, Uuid::new_v4().to_string(), due).await?;
+        Ok(())
+    }
+
+    async fn enqueue_at(
+        &self,
+        mutation: OutboxMutation,
+        idempotency_key: String,
+        due: i64,
+    ) -> CoreResult<i64> {
         if let OutboxMutation::Rate { rating, .. } = &mutation {
             if *rating > 5 {
                 return Err(CoreError::InvalidInput(format!(
@@ -126,6 +229,10 @@ impl MutationOutbox {
             None
         };
 
+        let _press_guard = match &mutation {
+            OutboxMutation::Star { .. } => Some(self.press_lock.lock().await),
+            _ => None,
+        };
         let auth = if matches!(mutation, OutboxMutation::Scrobble { .. }) {
             Some(self.soulbeet_auth.read().await)
         } else {
@@ -163,13 +270,16 @@ impl MutationOutbox {
             }
         }
 
-        let (payload_json, replaced) = hearts::press(&mut tx, &mutation).await?;
+        let Some((payload_json, replaced)) = hearts::press(&mut tx, &mutation).await? else {
+            tx.commit().await?;
+            return Ok(0);
+        };
         let res = sqlx::query(
             r#"
             INSERT OR IGNORE INTO mutation_outbox (
                 idempotency_key, kind, song_id, payload_json, created_at, attempts, next_retry_at, dead_letter
             )
-            VALUES (?, ?, ?, ?, ?, 0, 0, 0)
+            VALUES (?, ?, ?, ?, ?, 0, ?, 0)
             "#,
         )
         .bind(&idempotency_key)
@@ -177,6 +287,7 @@ impl MutationOutbox {
         .bind(&song_id)
         .bind(&payload_json)
         .bind(now)
+        .bind(due)
         .execute(&mut *tx)
         .await?;
 
@@ -467,12 +578,108 @@ impl MutationOutbox {
     }
 
     pub async fn retry_dead_letters(&self) -> CoreResult<usize> {
+        // A heart that was given up went back, so it is pressed again.
+        let hearts = self.dead_lettered().await?;
+        let hearts = (hearts.iter())
+            .filter(|row| row.kind == "star")
+            .filter_map(|row| serde_json::from_str(&row.payload_json).ok());
+        let mut again = 0;
+        for heart in hearts {
+            self.enqueue(heart).await?;
+            again += 1;
+        }
         let res = sqlx::query(
             "UPDATE mutation_outbox SET dead_letter = 0, attempts = 0, last_error = NULL, next_retry_at = 0 WHERE dead_letter = 1",
         )
         .execute(&self.pool)
         .await?;
-        Ok(res.rows_affected() as usize)
+        Ok(again + res.rows_affected() as usize)
+    }
+
+    /// The server can be reached again, so what waits for that goes out now.
+    pub(crate) async fn server_is_back(&self, cancelled: &AtomicBool) -> CoreResult<()> {
+        if self.wake(&[]).await? {
+            self.drain_cancellable(cancelled).await?;
+        }
+        Ok(())
+    }
+
+    /// An opened connection is the first sign that the server is back.
+    pub(crate) async fn send_when_connected(self, mut link: watch::Receiver<ConnectState>) {
+        let mut connected = false;
+        while link.changed().await.is_ok() {
+            let was = std::mem::replace(&mut connected, link.borrow_and_update().connected);
+            if connected && !was {
+                if let Err(err) = self.server_is_back(&AtomicBool::new(false)).await {
+                    tracing::warn!("could not send what waited for the server: {err}");
+                }
+            }
+        }
+    }
+
+    /// Ends the pause of every change that reached nobody, except `tried`.
+    async fn wake(&self, tried: &[i64]) -> CoreResult<bool> {
+        let res = sqlx::query(
+            "UPDATE mutation_outbox SET next_retry_at = 0
+             WHERE dead_letter = 0 AND next_retry_at > 0 AND json_valid(payload_json)
+               AND json_extract(payload_json, '$.unreached') IS NOT NULL
+               AND seq NOT IN (SELECT value FROM json_each(?))",
+        )
+        .bind(serde_json::to_string(tried)?)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Counts a try that decided nothing, beside the attempts.
+    async fn count_undecided(&self, row: &OutboxRow, why: Undecided) -> CoreResult<i64> {
+        let (counted, over) = match why {
+            Undecided::Unreached => ("$.unreached", "$.later"),
+            Undecided::Later => ("$.later", "$.unreached"),
+        };
+        Ok(sqlx::query_scalar(
+            "UPDATE mutation_outbox
+             SET payload_json = json_set(json_remove(payload_json, ?3), ?2,
+                 COALESCE(json_extract(payload_json, ?2), 0) + 1)
+             WHERE seq = ?1 RETURNING json_extract(payload_json, ?2)",
+        )
+        .bind(row.seq)
+        .bind(counted)
+        .bind(over)
+        .fetch_optional(&self.pool)
+        .await?
+        .unwrap_or_default())
+    }
+
+    /// Leaves a change waiting about which nothing was decided. Returns when it is tried again.
+    async fn wait_on(
+        &self,
+        row: &OutboxRow,
+        why: Undecided,
+        err: &CoreError,
+        retry_after_secs: Option<i64>,
+    ) -> CoreResult<i64> {
+        let tries = self.count_undecided(row, why).await?;
+        let pause = if tries >= MAX_OUTBOX_ATTEMPTS {
+            AWAY_RETRY_SECS
+        } else {
+            pause_secs(tries).max(retry_after_secs.unwrap_or_default())
+        };
+        let next_retry_at = now_unix().saturating_add(pause);
+        sqlx::query("UPDATE mutation_outbox SET last_error = ?, next_retry_at = ? WHERE seq = ?")
+            .bind(err.to_string())
+            .bind(next_retry_at)
+            .bind(row.seq)
+            .execute(&self.pool)
+            .await?;
+        Ok(next_retry_at)
+    }
+
+    /// When to look again for a session or for the library a play needs.
+    async fn missing_until(&self, row: &OutboxRow) -> CoreResult<i64> {
+        let long = self.count_undecided(row, Undecided::Unreached).await? >= MAX_OUTBOX_ATTEMPTS;
+        let pause = if long { AWAY_RETRY_SECS } else { CREDENTIAL_RETRY_SECS };
+        Ok(now_unix().saturating_add(pause))
     }
 
     /// Replays due outbox mutations strictly in chronological order (`seq ASC`).
@@ -521,6 +728,9 @@ impl MutationOutbox {
             *earliest = (*earliest).min(deadline);
         };
         let total = rows.len();
+        let mut answered = false;
+        let mut unreached = Vec::new();
+        let mut unreached_in_a_row = 0;
 
         for (idx, row) in rows.into_iter().enumerate() {
             if stopped() {
@@ -599,7 +809,7 @@ impl MutationOutbox {
                     .fetch_one(&self.pool)
                     .await?;
                     if *submission && can_wait && now.saturating_sub(row.created_at) < 30 * 86_400 {
-                        schedule_retry(now.saturating_add(CREDENTIAL_RETRY_SECS));
+                        schedule_retry(self.missing_until(&row).await?);
                         blocked_songs.insert(song_id.clone());
                         report.remaining += 1;
                         continue;
@@ -635,27 +845,64 @@ impl MutationOutbox {
                     continue;
                 }
             }
+            if matches!(mutation, OutboxMutation::Star { .. }) && !hearts::ask(&self.pool, &row).await? {
+                continue;
+            }
             match self.dispatch(&row.idempotency_key, &mutation).await {
                 Ok(()) => {
-                    sqlx::query("DELETE FROM mutation_outbox WHERE seq = ?")
-                        .bind(row.seq)
-                        .execute(&self.pool)
-                        .await?;
+                    (answered, unreached_in_a_row) = (true, 0);
+                    if matches!(mutation, OutboxMutation::Star { .. }) {
+                        hearts::delivered(&self.pool, &row).await?;
+                    } else {
+                        sqlx::query("DELETE FROM mutation_outbox WHERE seq = ?")
+                            .bind(row.seq)
+                            .execute(&self.pool)
+                            .await?;
+                    }
                     report.replayed += 1;
                 }
                 Err(DispatchError::AwaitingCredentials) => {
                     // No scrobble was sent. Keep its retry budget and defer later edits to this song.
-                    let deadline = drain
-                        .credentials_retry_at
-                        .get_or_insert_with(|| now_unix().saturating_add(CREDENTIAL_RETRY_SECS));
-                    schedule_retry(*deadline);
+                    let until = self.missing_until(&row).await?;
+                    schedule_retry(*drain.credentials_retry_at.get_or_insert(until));
                     blocked_songs.insert(row.song_id.clone());
+                    report.remaining += 1;
+                }
+                Err(DispatchError::Unreached {
+                    err,
+                    retry_after_secs,
+                }) => {
+                    schedule_retry(
+                        self.wait_on(&row, Undecided::Unreached, &err, retry_after_secs).await?,
+                    );
+                    blocked_songs.insert(row.song_id.clone());
+                    report.failed += 1;
+                    report.remaining += 1;
+                    unreached.push(row.seq);
+                    unreached_in_a_row += 1;
+                    // Two songs in a row: it is the server, not the song.
+                    if unreached_in_a_row == 2 {
+                        report.remaining += total - idx - 1;
+                        break;
+                    }
+                }
+                Err(DispatchError::Later {
+                    err,
+                    retry_after_secs,
+                }) => {
+                    (answered, unreached_in_a_row) = (true, 0);
+                    schedule_retry(
+                        self.wait_on(&row, Undecided::Later, &err, retry_after_secs).await?,
+                    );
+                    blocked_songs.insert(row.song_id.clone());
+                    report.failed += 1;
                     report.remaining += 1;
                 }
                 Err(DispatchError::Retryable {
                     err,
                     retry_after_secs,
                 }) => {
+                    (answered, unreached_in_a_row) = (true, 0);
                     let attempts = row.attempts.saturating_add(1).max(1);
                     if attempts >= MAX_OUTBOX_ATTEMPTS {
                         tracing::warn!(
@@ -665,26 +912,11 @@ impl MutationOutbox {
                             attempts,
                             "dead-lettering outbox mutation after max retry attempts: {err}"
                         );
-                        sqlx::query(
-                            r#"
-                            UPDATE mutation_outbox
-                            SET dead_letter = 1, attempts = ?, last_error = ?, next_retry_at = 0
-                            WHERE seq = ?
-                            "#,
-                        )
-                        .bind(attempts)
-                        .bind(err.to_string())
-                        .bind(row.seq)
-                        .execute(&self.pool)
-                        .await?;
-                        if matches!(mutation, OutboxMutation::Star { .. }) {
-                            hearts::refuse(&self.pool, &row, HeartRefusal::Unsent).await?;
-                        }
+                        self.give_up(&row, &err, HeartRefusal::Unsent).await?;
                         report.failed += 1;
                         continue;
                     }
-                    let shift = attempts.clamp(0, 6) as u32;
-                    let exp_backoff = (5i64 * (1i64 << shift)).min(300);
+                    let exp_backoff = pause_secs(attempts);
                     let backoff_secs = retry_after_secs
                         .map(|s| s.clamp(1, MAX_RETRY_AFTER_SECS))
                         .unwrap_or(exp_backoff)
@@ -715,27 +947,38 @@ impl MutationOutbox {
                         kind = %row.kind,
                         "dead-lettering permanent outbox mutation failure: {err}"
                     );
-                    sqlx::query(
-                        r#"
-                        UPDATE mutation_outbox
-                        SET dead_letter = 1, attempts = ?, last_error = ?, next_retry_at = 0
-                        WHERE seq = ?
-                        "#,
-                    )
-                    .bind(row.attempts.saturating_add(1).max(1))
-                    .bind(err.to_string())
-                    .bind(row.seq)
-                    .execute(&self.pool)
-                    .await?;
-                    if matches!(mutation, OutboxMutation::Star { .. }) {
-                        hearts::refuse(&self.pool, &row, HeartRefusal::of(&err)).await?;
-                    }
+                    (answered, unreached_in_a_row) = (true, 0);
+                    self.give_up(&row, &err, HeartRefusal::of(&err)).await?;
                     report.failed += 1;
                 }
             }
         }
 
+        drop(drain);
+        if answered && !stopped() && self.wake(&unreached).await? {
+            let rest = Box::pin(self.drain_cancellable(cancelled)).await?;
+            report.replayed += rest.replayed;
+            report.failed += rest.failed;
+            report.remaining = rest.remaining;
+            report.next_retry_at = rest.next_retry_at;
+        }
         Ok(report)
+    }
+
+    async fn give_up(&self, row: &OutboxRow, err: &CoreError, reason: HeartRefusal) -> CoreResult<()> {
+        if row.kind == "star" {
+            return hearts::give_up(&self.pool, row, reason, &err.to_string()).await;
+        }
+        sqlx::query(
+            "UPDATE mutation_outbox SET dead_letter = 1, attempts = ?, last_error = ?, next_retry_at = 0
+             WHERE seq = ?",
+        )
+        .bind(row.attempts.saturating_add(1).max(1))
+        .bind(err.to_string())
+        .bind(row.seq)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     pub(crate) async fn preview_status(&self, song_id: &str) -> CoreResult<Option<bool>> {
@@ -820,9 +1063,8 @@ impl MutationOutbox {
                         .read()
                         .await
                         .clone()
-                        .ok_or_else(|| DispatchError::Retryable {
-                            err: CoreError::NotConfigured("navidrome credentials"),
-                            retry_after_secs: None,
+                        .ok_or_else(|| {
+                            classify_subsonic_error(CoreError::NotConfigured("navidrome credentials"))
                         })?;
                     SubsonicClient::with_session_auth(
                         self.subsonic_http.clone(),
@@ -859,9 +1101,8 @@ impl MutationOutbox {
                         .read()
                         .await
                         .clone()
-                        .ok_or_else(|| DispatchError::Retryable {
-                            err: CoreError::NotConfigured("navidrome credentials"),
-                            retry_after_secs: None,
+                        .ok_or_else(|| {
+                            classify_subsonic_error(CoreError::NotConfigured("navidrome credentials"))
                         })?;
                     SubsonicClient::with_session_auth(
                         self.subsonic_http.clone(),
@@ -918,17 +1159,18 @@ impl MutationOutbox {
             let (name, val) = auth.header_name_and_value();
             req = req.header(name, val);
         }
-        let resp = req.send().await.map_err(|e| DispatchError::Retryable {
-            err: CoreError::from(e),
+        let unreached = |err: reqwest::Error| DispatchError::Unreached {
+            err: err.into(),
             retry_after_secs: None,
-        })?;
+        };
+        let resp = req.send().await.map_err(unreached)?;
         let status = resp.status();
         if status.is_success() {
             return Ok(());
         }
         let status_code = status.as_u16();
         let header_retry_after = parse_retry_after_header(resp.headers());
-        let text = resp.text().await.unwrap_or_default();
+        let text = resp.text().await.map_err(unreached)?;
         Err(classify_http_failure(status_code, text, header_retry_after))
     }
 }
@@ -948,47 +1190,74 @@ pub(crate) fn parse_retry_after_header(headers: &HeaderMap) -> Option<i64> {
     None
 }
 
-/// Classifies Soulbeet HTTP error responses, including HTTP 409 `Failure` envelopes whose
-/// `details.retry_advice` / `details.retry` dictates retryability.
+/// The part of a server function's `Failure` that decides here, as words, so that the codes of a
+/// newer server are understood too.
+#[derive(Deserialize)]
+pub(crate) struct Refusal {
+    pub code: String,
+    retry: String,
+    retry_after_seconds: Option<i64>,
+    pub cause: Option<RefusalCause>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RefusalCause {
+    pub service: String,
+    pub status: Option<i32>,
+}
+
+pub(crate) fn refusal_of(body: &str) -> Option<Refusal> {
+    let mut answer: serde_json::Value = serde_json::from_str(body).ok()?;
+    let details = answer.pointer_mut("/data/ServerError/details")?.take();
+    serde_json::from_value(details).ok()
+}
+
+/// Whether Soulbeet answered. Something in front of it does not write a message as JSON.
+fn is_from_soulbeet(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body)
+        .is_ok_and(|answer| answer.get("message").is_some_and(|text| text.is_string()))
+}
+
+/// Soulbeet sends every refusal as HTTP 409 and says in the failure whether a later try can help.
 fn classify_http_failure(
     status: u16,
     body: String,
     header_retry_after: Option<i64>,
 ) -> DispatchError {
-    if status == 409 {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) {
-            let advice = val
-                .pointer("/details/retry_advice")
-                .or_else(|| val.pointer("/details/retry"))
-                .or_else(|| val.get("retry_advice"))
-                .or_else(|| val.get("retry"))
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_ascii_lowercase());
-            let retry_after_secs = val
-                .pointer("/details/retry_after_seconds")
-                .or_else(|| val.get("retry_after_seconds"))
-                .and_then(|v| v.as_i64())
-                .map(|s| s.clamp(1, MAX_RETRY_AFTER_SECS))
-                .or(header_retry_after);
-
-            if matches!(advice.as_deref(), Some("retryable" | "same_source_later")) {
-                return DispatchError::Retryable {
-                    err: CoreError::ServerHttp { status, body },
-                    retry_after_secs,
-                };
-            }
+    let refusal = refusal_of(&body);
+    let retry_after_secs = (refusal.as_ref())
+        .and_then(|refusal| refusal.retry_after_seconds)
+        .map(|secs| secs.clamp(1, MAX_RETRY_AFTER_SECS))
+        .or(header_retry_after);
+    let later = (refusal.as_ref()).is_some_and(|refusal| refusal.retry == "same_source_later");
+    let away = match &refusal {
+        Some(refusal) => {
+            matches!(&*refusal.code, "navidrome_unreachable" | "navidrome_circuit_open")
         }
-        return DispatchError::Permanent(CoreError::ServerHttp { status, body });
+        None => {
+            matches!(status, 300..=399 | 401 | 403 | 404 | 408)
+                || (matches!(status, 502..=504) && !is_from_soulbeet(&body))
+        }
+    };
+    let err = CoreError::ServerHttp { status, body };
+    if away {
+        DispatchError::Unreached {
+            err,
+            retry_after_secs,
+        }
+    } else if later || status == 429 {
+        DispatchError::Later {
+            err,
+            retry_after_secs,
+        }
+    } else if status >= 500 {
+        DispatchError::Retryable {
+            err,
+            retry_after_secs,
+        }
+    } else {
+        DispatchError::Permanent(err)
     }
-
-    if matches!(status, 401 | 403 | 408 | 429) || status >= 500 {
-        return DispatchError::Retryable {
-            err: CoreError::ServerHttp { status, body },
-            retry_after_secs: header_retry_after,
-        };
-    }
-
-    DispatchError::Permanent(CoreError::ServerHttp { status, body })
 }
 
 fn classify_subsonic_error(err: CoreError) -> DispatchError {
@@ -1003,6 +1272,14 @@ fn classify_subsonic_error(err: CoreError) -> DispatchError {
         CoreError::ServerHttp { status, body } => {
             classify_http_failure(*status, body.clone(), None)
         }
+        // 40 to 44 say that the session is not valid any more.
+        CoreError::Subsonic { code: 40..=44, .. }
+        | CoreError::Http(_)
+        | CoreError::Json(_)
+        | CoreError::NotConfigured(_) => DispatchError::Unreached {
+            err,
+            retry_after_secs: None,
+        },
         _ => DispatchError::Retryable {
             err,
             retry_after_secs: None,

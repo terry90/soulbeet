@@ -1035,6 +1035,9 @@ class ShareViewModelTest {
         override suspend fun hasSynced(): Boolean = true
         override suspend fun hasMusicServer(): Boolean = true
         override suspend fun takeRefusedHearts(): List<org.soulbeet.core.RefusedHeart> = emptyList()
+        override suspend fun takeHeartOffWithUndo(songId: String) = Unit
+        override suspend fun sendHeart(songId: String) = Unit
+        override suspend fun isHeartAhead(songId: String): Boolean = false
         override suspend fun listTracks(query: String?, sort: FfiTrackSort, ascending: Boolean, offlineOnly: Boolean, starredOnly: Boolean, limit: UInt, offset: UInt): FfiTrackPage = FfiTrackPage(emptyList(), 0uL)
         override suspend fun listTracksByAlbum(albumId: String): List<FfiTrack> = emptyList()
         override suspend fun listTracksByPlaylist(playlistId: String): List<FfiTrack> = emptyList()

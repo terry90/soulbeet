@@ -4510,6 +4510,32 @@ impl SoulbeetCoreHandle {
             .await
     }
 
+    /// Takes a song out of the favorites here and tells the server once Undo is over, see
+    /// `send_heart`. Undo is a press that puts the heart on again.
+    pub async fn take_heart_off_with_undo(&self, song_id: String) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            core.take_heart_off_with_undo(&song_id).await.map_err(FfiError::from)
+        })
+        .await
+    }
+
+    /// Undo is over: the heart goes out with the next `drain_outbox`.
+    pub async fn send_heart(&self, song_id: String) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            core.send_heart(&song_id).await.map_err(FfiError::from)
+        })
+        .await
+    }
+
+    /// Whether the heart of a song is newer here than what a message of the server says about it.
+    pub async fn is_heart_ahead(&self, song_id: String) -> Result<bool, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move { core.is_heart_ahead(&song_id).await.map_err(FfiError::from) })
+            .await
+    }
+
     // --- Playback, Cache & Cover Art ---
 
     pub async fn playback_session_headers(
