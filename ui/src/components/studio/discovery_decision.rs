@@ -269,6 +269,10 @@ pub fn DiscoveryDecision(
         }
         shown.song = song.clone();
         if waiting {
+            // Refused after it was kept: the choices come back under the finger.
+            if let Some(decisions) = decisions.filter(|_| shown.kept) {
+                decisions.place_changed(&song, &song);
+            }
             shown.waited = true;
             shown.kept = false;
         } else if std::mem::take(&mut shown.waited) {
@@ -578,7 +582,8 @@ pub(crate) fn DecisionRuler() -> Element {
         div {
             class: "fixed left-0 top-0 w-screen h-0 overflow-hidden invisible pointer-events-none",
             aria_hidden: "true",
-            onresize: move |e| decisions.measure(|m| m.window = width(&e)),
+            // Nothing measured stands in another one: the desktop app tells a size to all around it.
+            div { class: "h-px", onresize: move |e| decisions.measure(|m| m.window = width(&e)) }
             // The room in the card on Discover: 14 beside the card, its line and 14 inside. The full
             // player on its side has less beside the cover.
             div { class: "safe-x",
@@ -609,13 +614,13 @@ pub(crate) fn DecisionRuler() -> Element {
                     }
                 }
             }
+            // The widest word there is, for three equal places. In plain lines, as WebKit finds no
+            // smallest width for words in a grid.
             div {
-                class: "grid w-max grid-cols-3 gap-[8px]",
-                onresize: move |e| decisions.measure(|m| m.below = width(&e)),
-                for (at, words) in places.iter().enumerate() {
-                    span { key: "{at}", class: "w-min text-[12px] font-semibold",
-                        ChangingWords { words: words.clone(), showing: "" }
-                    }
+                class: "w-min text-[12px] font-semibold",
+                onresize: move |e| decisions.measure(|m| m.below = width(&e).map(|word| 3.0 * word + 16.0)),
+                for (at, word) in places.iter().flatten().enumerate() {
+                    div { key: "{at}", "{word}" }
                 }
             }
         }
@@ -858,6 +863,30 @@ mod tests {
         }
     }
 
+    /// The desktop app tells a size to the elements around the measured one too.
+    #[test]
+    fn a_wide_window_stays_wide_when_the_words_are_measured() {
+        let mut dom = VirtualDom::new(|| {
+            let decisions = use_decisions_provider();
+            rsx! {
+                LocaleProvider {
+                    initial_locale: Locale::En,
+                    initial_preference: Some(Locale::En),
+                    DecisionRuler {}
+                    if decisions.on_phone() { "a phone" }
+                }
+            }
+        });
+        let measured = testing::listeners(&mut dom, "resize");
+        let widths = [1360.0, 1302.0, 260.0, 310.0, 250.0];
+        assert_eq!(measured.len(), widths.len());
+        for (at, width) in measured.into_iter().zip(widths) {
+            testing::resize(&mut dom, at, width);
+        }
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("a phone"), "{html}");
+    }
+
     #[test]
     fn a_song_that_was_always_in_the_library_shows_only_its_heart_in_circles() {
         for size in SIZES.into_iter().filter(|size| !size.has_words()) {
@@ -1030,6 +1059,29 @@ mod tests {
         }
         place.click(1);
         assert_eq!(place.asked(), [("a".to_string(), SongDecision::FavoriteAndKeep)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn choices_that_come_back_later_take_no_press_for_a_moment() {
+        let mut place = Place::new(DecisionSize::Page).await;
+        place.change(|_, decisions| decisions.begin(&["a".into()], SongDecision::Keep));
+        place.change(|mut song, decisions| {
+            decisions.end_kept(&["a".into()]);
+            song.write().discovery = false;
+        });
+        place.wait(3_000).await;
+        assert_eq!(tooltips(&place.html()), ["Remove", "Favorite", "Radio"]);
+
+        place.change(|mut song, decisions| {
+            decisions.end_refused(&["a".into()]);
+            song.write().discovery = true;
+        });
+        assert_eq!(tooltips(&place.html()), ["Drop", "Favorite & keep", "Keep"]);
+        place.click(0);
+        assert_eq!(place.asked(), [], "Remove stood here a moment ago");
+        place.wait(NEXT_SONG_LOCK_MS).await;
+        place.click(2);
+        assert_eq!(place.asked(), [("a".to_string(), SongDecision::Keep)]);
     }
 
     #[tokio::test(start_paused = true)]
