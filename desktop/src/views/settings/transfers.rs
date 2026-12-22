@@ -210,8 +210,18 @@ fn Matches(choices: MatchChoices, busy: bool, on_choose: Callback<ImportChoice>)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop_state::transfer_refusal;
+    use client_core::error::CoreError;
+    use dioxus::core::{ElementId, Mutation, Mutations};
+    use dioxus::html::{PlatformEventData, SerializedMouseData};
     use shared::download::{DownloadProgress, DownloadState as State};
-    use shared::transfers::transfer_cards;
+    use shared::transfers::{transfer_cards, TransferRefusal};
+    use std::any::Any;
+    use std::cell::RefCell;
+    use std::pin::pin;
+    use std::rc::Rc;
+    use std::task::{Context, Waker};
+    use tokio::sync::oneshot;
 
     fn song(item: &str, state: State) -> DownloadProgress {
         DownloadProgress::queued(item.into(), "peer".into(), item.into(), 1).with_state(state)
@@ -241,6 +251,130 @@ mod tests {
         );
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
+    }
+
+    thread_local! {
+        static DOWNLOADS: RefCell<Option<Signal<Vec<DownloadProgress>>>> =
+            const { RefCell::new(None) };
+        static ANSWER: RefCell<Option<oneshot::Receiver<()>>> = const { RefCell::new(None) };
+    }
+
+    /// Answers as a server does that keeps nothing of the download any more.
+    async fn nothing_kept(notices: ui::Notices) -> String {
+        let answer = ANSWER.take().unwrap();
+        answer.await.unwrap();
+        let refusal = CoreError::TransferRefused {
+            reason: TransferRefusal::FilesGone,
+            gone: true,
+        };
+        transfer_refusal(Translator(ui::Locale::En), notices, &refusal)
+    }
+
+    /// One download that waits for a match, on a server that has lost it.
+    fn lost_download() -> VirtualDom {
+        VirtualDom::new(|| {
+            let notices = ui::use_notices();
+            let downloads = use_signal(|| {
+                vec![DownloadProgress {
+                    retryable: true,
+                    ..song("Kept.flac", State::ImportSkipped)
+                }]
+            });
+            use_hook(|| DOWNLOADS.set(Some(downloads)));
+            let handlers = ListHandlers {
+                on_action: use_callback(|_| {}),
+                stop: None,
+                load_choices: use_callback(move |_| {
+                    Box::pin(async move { Err(nothing_kept(notices).await) })
+                        as Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>>
+                }),
+                import: use_callback(move |_| {
+                    Box::pin(async move { Err(nothing_kept(notices).await) })
+                        as Pin<Box<dyn Future<Output = Result<(), String>>>>
+                }),
+                matches: None,
+                sources: None,
+            };
+            let cards = transfer_cards(&*downloads.read());
+            rsx! {
+                TransferList { rows: rows(use_i18n(), &cards), handlers, on_clear: |_| {} }
+                ui::FloatingNotice { notices }
+            }
+        })
+    }
+
+    /// Runs what is pending, and returns what it rendered that can be clicked.
+    fn settle(dom: &mut VirtualDom) -> Vec<ElementId> {
+        let mut found = Vec::new();
+        loop {
+            let rendered = dom.render_immediate_to_vec();
+            found.extend(clickable(rendered));
+            let mut cx = Context::from_waker(Waker::noop());
+            if pin!(dom.wait_for_work()).poll(&mut cx).is_pending() {
+                return found;
+            }
+        }
+    }
+
+    fn clickable(rendered: Mutations) -> impl Iterator<Item = ElementId> {
+        (rendered.edits.into_iter()).filter_map(|edit| match edit {
+            Mutation::NewEventListener { name, id } if name == "click" => Some(id),
+            _ => None,
+        })
+    }
+
+    fn click(dom: &mut VirtualDom, target: ElementId) -> Vec<ElementId> {
+        dioxus::html::set_event_converter(Box::new(dioxus::html::SerializedHtmlEventConverter));
+        let data = PlatformEventData::new(Box::<SerializedMouseData>::default());
+        let event = Event::new(Rc::new(data) as Rc<dyn Any>, true);
+        dom.runtime().handle_event("click", event, target);
+        settle(dom)
+    }
+
+    // A notice stays for as long as the timer of a runtime says.
+    #[tokio::test]
+    async fn why_nothing_is_kept_any_more_is_read_beside_a_card_that_starts_over() {
+        let lose = |dom: &mut VirtualDom| {
+            let mut downloads = DOWNLOADS.with_borrow(|downloads| downloads.unwrap());
+            dom.in_scope(ScopeId::ROOT, || {
+                downloads.write()[0] = song("Kept.flac", State::Failed("raw words".into()));
+            });
+        };
+        let mut unread = Vec::new();
+        for imports in [false, true] {
+            // The server tells of the lost download before it refuses, or the refusal does.
+            for told_first in [true, false] {
+                let (answer, wait) = oneshot::channel();
+                ANSWER.set(Some(wait));
+                let mut dom = lost_download();
+                let [button, dots, ..] = clickable(dom.rebuild_to_vec()).collect::<Vec<_>>()[..]
+                else {
+                    panic!("no button and menu")
+                };
+                if imports {
+                    // The current tags, then the discard, end the menu.
+                    let menu = click(&mut dom, dots);
+                    click(&mut dom, menu[menu.len() - 2]);
+                } else {
+                    click(&mut dom, button);
+                }
+                assert!(ANSWER.with_borrow(Option::is_none), "asked nothing");
+                lose(&mut dom);
+                if told_first {
+                    settle(&mut dom);
+                }
+                let _ = answer.send(());
+                settle(&mut dom);
+                let html = dioxus_ssr::render(&dom);
+                assert!(html.contains("Failed</h3>"), "{html}");
+                assert!(!html.contains("Choose match"), "{html}");
+                let notice = html.split_once("role=\"status\"").unwrap_or_default().1;
+                if !notice.contains("are gone or have changed. Download the music again.") {
+                    unread.push((imports, told_first));
+                }
+            }
+        }
+        assert_eq!(unread, []);
     }
 
     #[test]

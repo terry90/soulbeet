@@ -502,9 +502,10 @@ impl TransfersClient {
         let resp = self.authorized_post(&url).await.json(&body).send().await?;
         if !resp.status().is_success() {
             return Err(match self.import_refused(item, resp).await {
-                CoreError::TransferRefused(why) => {
-                    CoreError::TransferRefused(why.of_choice(&choice))
-                }
+                CoreError::TransferRefused { reason, gone } => CoreError::TransferRefused {
+                    reason: reason.of_choice(&choice),
+                    gone,
+                },
                 error => error,
             });
         }
@@ -514,12 +515,12 @@ impl TransfersClient {
     /// Nothing more is offered on a row whose download the server no longer keeps.
     async fn import_refused(&self, item: &str, resp: reqwest::Response) -> CoreError {
         let status = resp.status().as_u16();
-        let body = resp.text().await.unwrap_or_default();
-        if refusal_kept(&body) == Some(KeptImport::Gone) {
+        let error = transfer_refused(status, &resp.text().await.unwrap_or_default());
+        if matches!(error, CoreError::TransferRefused { gone: true, .. }) {
             self.update_rows(|rows| apply_discard(rows, item, &DiscardReply::Gone))
                 .await;
         }
-        transfer_refused(status, &body)
+        error
     }
 
     /// Takes those of `items` that are finished history off the list, and returns how many. The
@@ -1106,7 +1107,10 @@ fn refusal_kept(body: &str) -> Option<KeptImport> {
 /// The body can be a page of a proxy, so only a refusal of the server's own is read.
 fn transfer_refused(status: u16, body: &str) -> CoreError {
     match error_details(body).filter(|details| !details.is_null()) {
-        Some(details) => CoreError::TransferRefused(TransferRefusal::of(&details)),
+        Some(details) => CoreError::TransferRefused {
+            reason: TransferRefusal::of(&details),
+            gone: refusal_kept(body) == Some(KeptImport::Gone),
+        },
         None => CoreError::ServerHttp {
             status,
             body: extract_server_error(body),
@@ -1685,18 +1689,18 @@ mod tests {
             let conflict = StatusCode::CONFLICT;
             for picks in [true, false] {
                 let (client, _) = client_with(mixed_album(), conflict, refusal(kept)).await;
-                if picks {
-                    assert!(client
-                        .fetch_import_choices("needs-match.flac")
-                        .await
-                        .is_err());
+                let item = "needs-match.flac";
+                let refused = if picks {
+                    client.fetch_import_choices(item).await.err()
                 } else {
-                    let choice = ImportChoice::Auto;
-                    let answer = client
-                        .resolve_import_choice("needs-match.flac", choice)
-                        .await;
-                    assert!(answer.is_err());
-                }
+                    let answer = client.resolve_import_choice(item, ImportChoice::Auto);
+                    answer.await.err()
+                };
+                // The row is gone from what needs its listener, so the error has to say so.
+                let Some(CoreError::TransferRefused { gone, .. }) = refused else {
+                    panic!("{refused:?}")
+                };
+                assert_eq!(gone, !still_offered);
                 let rows = client.inner.read().await.raw_rows.clone();
                 assert_eq!(rows["needs-match.flac"].keeps_download(), still_offered);
                 assert!(rows["failed-import.flac"].keeps_download());
@@ -1721,7 +1725,7 @@ mod tests {
         ] {
             let answer = client.resolve_import_choice("needs-match.flac", choice);
             assert!(
-                matches!(answer.await, Err(CoreError::TransferRefused(told)) if told == why),
+                matches!(answer.await, Err(CoreError::TransferRefused { reason, .. }) if reason == why),
                 "{why:?}"
             );
         }
@@ -1767,7 +1771,7 @@ mod tests {
             ];
             for error in refused.map(Option::unwrap) {
                 let told = match &error {
-                    CoreError::TransferRefused(reason) => Some(*reason),
+                    CoreError::TransferRefused { reason, .. } => Some(*reason),
                     _ => None,
                 };
                 assert_eq!(told, reason);

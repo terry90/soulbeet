@@ -6,10 +6,13 @@ import android.view.WindowManager
 import android.view.inspector.WindowInspector
 import androidx.activity.ComponentDialog
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -18,9 +21,14 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -30,11 +38,15 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.ConnectRemoteControlTest
 import org.soulbeet.app.MatchPickerUiState
+import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.DiscardReviewUiState
 import org.soulbeet.app.data.DiscardStep
+import org.soulbeet.app.data.TransferImportController
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.TransfersSheet
+import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiMatchCandidate
 import org.soulbeet.core.FfiMatchChoices
@@ -44,9 +56,11 @@ import org.soulbeet.core.FfiTransferGroup
 import org.soulbeet.core.FfiTransferItem
 import org.soulbeet.core.FfiTransferNote
 import org.soulbeet.core.FfiTransferProblem
+import org.soulbeet.core.FfiTransferRefusal
 import org.soulbeet.core.FfiTransferSection
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiTransferState
+import org.soulbeet.corebindings.CoreClient
 import java.io.File
 
 /** SOULBEET_SCREENSHOT_DIR saves the sheet and its review. */
@@ -58,6 +72,7 @@ class TransfersSheetTest {
 
     private val state = mutableStateOf(AppUiState())
     private val asked = mutableListOf<String>()
+    private var imports: TransferImportController? = null
     private val names = listOf("Cold Frame", "Greenhouse Radio", "Moth Lantern", "Wisteria")
     private val files = names.mapIndexed { nth, name -> "0${nth + 1} $name.flac" }
 
@@ -161,9 +176,15 @@ class TransfersSheetTest {
                         asked += "keep"
                         state.value = state.value.copy(discardReview = null)
                     },
-                    onFindMatches = { asked += "match $it" },
+                    onFindMatches = {
+                        asked += "match $it"
+                        imports?.findMatches(it)
+                    },
                     onCloseMatchPicker = { asked += "hide" },
-                    onResolveImportChoice = { item, choice -> asked += "import $item $choice" },
+                    onResolveImportChoice = { item, choice ->
+                        asked += "import $item $choice"
+                        imports?.import(item, choice)
+                    },
                 )
             }
         }
@@ -179,11 +200,17 @@ class TransfersSheetTest {
         compose.focusSheet()
     }
 
-    /** Robolectric gives every window the origin, so the menu and the dialog are put in place here. */
     private fun save(name: String) {
         val dir = System.getenv("SOULBEET_SCREENSHOT_DIR") ?: return
+        val bitmap = drawn()
+        File(dir).mkdirs()
+        File(dir, "android-$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    /** Robolectric gives every window the origin, so the menu and the dialog are put in place here. */
+    private fun drawn(): Bitmap {
         compose.waitForIdle()
-        compose.runOnIdle {
+        return compose.runOnIdle {
             val views = WindowInspector.getGlobalWindowViews()
             val screen = views.maxBy { it.height }
             val bitmap = Bitmap.createBitmap(screen.width, screen.height, Bitmap.Config.ARGB_8888)
@@ -201,8 +228,61 @@ class TransfersSheetTest {
                 view.draw(canvas)
                 canvas.restore()
             }
-            File(dir).mkdirs()
-            File(dir, "android-$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bitmap
+        }
+    }
+
+    /** Where another colour starts among [size] pixels, in dp. */
+    private fun edges(size: Int, colorAt: (Int) -> Int): List<Float> =
+        (1 until size).filter { colorAt(it) != colorAt(it - 1) }.map { it / 2f }
+
+    /** What the card of [title] shows is 14 dp from its edge on every side, and its button 14 dp below its row. */
+    private fun assertOneMargin(title: String, button: String? = null) {
+        val name = compose.onNodeWithText(title, useUnmergedTree = true).performScrollTo().getUnclippedBoundsInRoot()
+        val sheet = drawn()
+        // Beside the icon in the tile, before its round corner.
+        val down = edges(sheet.height) { sheet.getPixel(2 * (20 + 14 + 34), it) }
+        val tileBottom = down.first { it > name.bottom.value }
+        val (cardTop, _, tileTop) = down.filter { it < tileBottom }.takeLast(3)
+        val across = edges(sheet.width) { sheet.getPixel(it, (2 * tileTop).toInt() + 20) }
+        // Three lines are higher than the tile, which is in their middle.
+        assertEquals("above $title", 14f, minOf(tileTop, name.top.value) - cardTop, 0f)
+        assertEquals("tile of $title", 44f, tileBottom - tileTop, 0f)
+        assertEquals("left of $title", 14f, across[2] - across[0], 0f)
+        val next = if (button == null) {
+            down.filter { it > tileBottom }[1]
+        } else {
+            val bounds = compose.onNodeWithText(button).getUnclippedBoundsInRoot()
+            assertEquals("left of the button of $title", 14f, bounds.left.value - across.first(), 0f)
+            assertEquals("right of the button of $title", 14f, across.last() - bounds.right.value, 0f)
+            val cardBottom = down.filter { it > bounds.bottom.value }[1]
+            assertEquals("below the button of $title", 14f, cardBottom - bounds.bottom.value, 0f)
+            bounds.top.value
+        }
+        assertEquals("above and below the tile of $title", tileTop - cardTop, next - tileBottom, 0.5f)
+    }
+
+    private fun assertOneMarginOnEveryCard(match: String, remove: String) {
+        val single = item("Low Water", "Tidal Glass", FfiTransferState.NEEDS_MATCH)
+        // Without an artist the ring, or what turns in its place, is the highest thing in the row.
+        val loading = item("Salt Lamp", "", FfiTransferState.DOWNLOADING)
+        val adding = item("Kiln Weather", "", FfiTransferState.ORGANIZING)
+        val cards = listOf(
+            nightGarden to match,
+            group("Low Water", FfiTransferSection.NEEDS_MATCH, single) to match,
+            glasshouse to remove,
+            quietAntenna to null,
+            group(
+                "Salt Lamp", FfiTransferSection.IN_PROGRESS, loading,
+                note = FfiTransferNote.Downloading(71u), percent = 71,
+            ) to null,
+            group("Kiln Weather", FfiTransferSection.IN_PROGRESS, adding, note = FfiTransferNote.Adding) to null,
+            paperLanterns to null,
+        )
+        show(*cards.map { it.first }.toTypedArray())
+        for ((group, button) in cards) {
+            compose.runOnIdle { state.value = listing(group) }
+            assertOneMargin(group.title, button)
         }
     }
 
@@ -328,13 +408,23 @@ class TransfersSheetTest {
 
     @Test
     fun whatARowShowsStartsAndEndsOnTheSameLines() {
+        assertOneMarginOnEveryCard("Choose match", "Remove from list")
+        for ((group, heading) in listOf(nightGarden to "Needs a match", glasshouse to "Failed")) {
+            compose.runOnIdle { state.value = listing(group) }
+            val line = compose.onNodeWithText(heading).performScrollTo().getUnclippedBoundsInRoot()
+            val sheet = drawn()
+            val rows = (2 * line.top.value).toInt() until (2 * line.bottom.value).toInt()
+            val icon = (1 until sheet.width).first { x -> rows.any { sheet.getPixel(x, it) != sheet.getPixel(0, it) } }
+            assertEquals("icon of $heading", 20f, icon / 2f, 0.5f)
+        }
+
         val album = group(
             "Night Garden", FfiTransferSection.NEEDS_MATCH,
             item(names[0], "Hollow Pines", FfiTransferState.NEEDS_MATCH, "Night Garden"),
             item(names[1], "Hollow Pines", FfiTransferState.IN_LIBRARY, "Night Garden"),
             note = FfiTransferNote.AlreadyIn(1u),
         )
-        show(album)
+        compose.runOnIdle { state.value = listing(album) }
         compose.onNodeWithText("Night Garden").performClick()
         val button = compose.onNodeWithText("Choose match").getUnclippedBoundsInRoot()
         val song = compose.onNodeWithText(names[1]).getUnclippedBoundsInRoot()
@@ -345,6 +435,90 @@ class TransfersSheetTest {
         assertEquals(button.right.value, inLibrary.right.value, 0.5f)
         // The dots are 3.3 dp wide, in the middle of their icon.
         assertEquals(button.right.value, (dots.left + dots.right).value / 2 + 1.7f, 0.5f)
+    }
+
+    @Test
+    @Config(qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun aNarrowPhoneKeepsTheSameMargin() = assertOneMarginOnEveryCard("Choose match", "Remove from list")
+
+    @Test
+    @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun aNarrowGermanPhoneKeepsTheSameMargin() = assertOneMarginOnEveryCard("Treffer wählen", "Aus der Liste entfernen")
+
+    @Test
+    fun whatIsTouchedReachesOverTheRowAndStaysLarge() {
+        show(nightGarden, quietAntenna)
+        for ((button, answer) in listOf(
+            "Cancel download" to "stop [Quiet Antenna]",
+            "More options for Night Garden" to "",
+        )) {
+            compose.onNodeWithContentDescription(button).performScrollTo()
+                .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+                .performTouchInput { click(Offset(centerX, 1f)) }
+            compose.runOnIdle { assertEquals(answer, asked.lastOrNull().orEmpty()) }
+            asked.clear()
+        }
+        compose.focusSheet()
+        compose.onNodeWithText("Discard downloaded files…").assertIsDisplayed()
+    }
+
+    @Test
+    fun whyNothingIsKeptAnyMoreIsReadInTheSheet() {
+        val kept = group(
+            "Low Water", FfiTransferSection.NEEDS_MATCH, item("Low Water", "Tidal Glass", FfiTransferState.NEEDS_MATCH),
+        )
+        val lost = lowWater.copy(keptItem = null, canImport = false, removable = listOf("Low Water.flac"))
+        var answer = CompletableDeferred<Nothing>()
+        val core = object : CoreClient by ConnectRemoteControlTest.StubCoreClient(emptyMap()) {
+            override suspend fun fetchImportChoices(item: String): FfiMatchChoices = answer.await()
+            override suspend fun resolveImportChoice(item: String, choice: FfiImportChoice) = answer.await()
+        }
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        imports = TransferImportController(
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            readState = { state.value },
+            updateState = { transform -> state.value = transform(state.value) },
+            coreProvider = { core },
+            text = context::getString,
+            onRefused = { state.value = state.value.copy(notice = UiNotice(it, isError = true)) },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+        show(kept)
+        val unread = mutableListOf<String>()
+        for (asks in listOf("a match", "an import")) {
+            // The list and the refusal come on two ways, so either can be the first.
+            for (listFirst in listOf(true, false)) {
+                compose.runOnIdle {
+                    answer = CompletableDeferred()
+                    state.value = listing(kept)
+                }
+                if (asks == "a match") {
+                    compose.onNodeWithText("Choose match").performClick()
+                } else {
+                    compose.onNodeWithContentDescription("More options for Low Water").performClick()
+                    compose.focusSheet()
+                    compose.onNodeWithText("Import with current tags").performClick()
+                }
+                val lose = { state.value = state.value.copy(transferSnapshot = listing(lost).transferSnapshot) }
+                compose.runOnIdle {
+                    if (listFirst) lose()
+                    answer.completeExceptionally(
+                        FfiException.TransferRefused(FfiTransferRefusal.FILES_GONE, gone = true),
+                    )
+                    if (!listFirst) lose()
+                }
+                compose.focusSheet()
+                save("transfers-files-gone")
+                compose.onNodeWithText("Could not be added to your library").assertIsDisplayed()
+                val reason = compose.onAllNodesWithText(
+                    "The downloaded files are gone or have changed. Download the music again.",
+                )
+                if (reason.fetchSemanticsNodes().isEmpty()) unread += "$asks, list first: $listFirst"
+                else reason[0].assertIsDisplayed()
+                compose.runOnIdle { assertNull(state.value.matchPickerState?.takeIf { it.isBusy }) }
+            }
+        }
+        assertEquals(emptyList<String>(), unread)
     }
 
     @Test

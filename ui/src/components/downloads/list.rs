@@ -6,7 +6,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 
-use dioxus::core::{spawn_forever, Task};
+use dioxus::core::{spawn_forever, Runtime, Task};
 use dioxus::prelude::*;
 use shared::download::{ImportChoice, MatchChoices};
 use shared::transfers::SongStatus;
@@ -155,6 +155,14 @@ fn use_kept(stop: Option<StopHandler>) -> Kept {
         stopping,
         refused,
         stop,
+    }
+}
+
+impl Kept {
+    /// A row is built anew once it has nothing kept any more. Its request goes on, as the client
+    /// still has to hear why the server refused it.
+    fn spawn(self, request: impl Future<Output = ()> + 'static) -> Task {
+        Runtime::current().in_scope(self.open.origin_scope(), || spawn(request))
     }
 }
 
@@ -329,9 +337,12 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, kept: Kept) -> Element 
         }
         notice.set(None);
         let answer = handlers.load_choices.call(target.item.clone());
-        let task = spawn(async move {
+        let task = kept.spawn(async move {
             let answer = answer.await;
-            loading.set(None);
+            match loading.try_write() {
+                Ok(mut loading) => *loading = None,
+                Err(_) => return,
+            }
             match answer {
                 Ok(choices) => {
                     draft.fill(choices, &target.item, target.batch_label.as_deref());
@@ -358,9 +369,9 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, kept: Kept) -> Element 
         importing.set(true);
         let answer = handlers.import.call((target.item, choice));
         // An accepted import stays busy until the row moves on.
-        spawn(async move {
-            if let Err(reason) = answer.await {
-                importing.set(false);
+        kept.spawn(async move {
+            if let (Err(reason), Ok(mut importing)) = (answer.await, importing.try_write()) {
+                *importing = false;
                 notice.set(Some(reason));
             }
         });
@@ -818,7 +829,7 @@ mod tests {
     thread_local! {
         static ASKED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
         static ROWS: RefCell<Option<Signal<Vec<DownloadProgress>>>> = const { RefCell::new(None) };
-        /// How many stops the server still answers, and who waits for the next answer.
+        /// How many requests the server still answers, and who waits for the next answer.
         static ANSWERS: Cell<usize> = const { Cell::new(0) };
         static WAITS: RefCell<Option<Waker>> = const { RefCell::new(None) };
         static CHOICES: RefCell<Option<Result<MatchChoices, String>>> =
@@ -833,7 +844,7 @@ mod tests {
         ASKED.with(|asked| std::mem::take(&mut *asked.borrow_mut()))
     }
 
-    /// Lets the server answer the next stop.
+    /// Lets the server answer the next request.
     fn answer(dom: &mut VirtualDom) {
         ANSWERS.set(ANSWERS.get() + 1);
         if let Some(waits) = WAITS.take() {
@@ -852,6 +863,13 @@ mod tests {
             Poll::Ready(())
         })
         .await
+    }
+
+    /// What a client does with a refusal once it comes.
+    async fn refused(item: String) -> String {
+        answered().await;
+        ask(format!("refused {item}"));
+        "The files are gone.".to_string()
     }
 
     /// The downloads change while the list is shown.
@@ -887,14 +905,14 @@ mod tests {
                         Box::pin(async move {
                             match answer {
                                 Some(answer) => answer,
-                                None => std::future::pending().await,
+                                None => Err(refused(item).await),
                             }
                         })
                             as Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>>
                     }),
                     import: use_callback(|(item, choice): (String, ImportChoice)| {
                         ask(format!("import {item} {choice:?}"));
-                        Box::pin(std::future::pending())
+                        Box::pin(async move { Err(refused(item).await) })
                             as Pin<Box<dyn Future<Output = Result<(), String>>>>
                     }),
                     matches: None,
@@ -1093,6 +1111,25 @@ mod tests {
         assert_eq!(asked(), ["import Unsure.flac AsIs"]);
         let page = html(&dom);
         assert!(page.contains("aria-busy=true"), "{page}");
+    }
+
+    #[test]
+    fn a_refusal_reaches_the_client_after_its_row_has_nothing_kept_any_more() {
+        for imports in [false, true] {
+            let (mut dom, clicks) = waiting(vec![kept(song("Unsure.flac", State::ImportSkipped))]);
+            if imports {
+                let items = crate::click_and_find(&mut dom, clicks[1], "click");
+                crate::click(&mut dom, items[3]);
+            } else {
+                crate::click(&mut dom, clicks[0]);
+            }
+            assert_eq!(asked().len(), 1);
+            let failed = song("Unsure.flac", State::Failed("gone".into()));
+            change(&mut dom, vec![failed]);
+            assert!(html(&dom).contains(">Failed</h3>"));
+            answer(&mut dom);
+            assert_eq!(asked(), ["refused Unsure.flac"], "imports {imports}");
+        }
     }
 
     #[test]

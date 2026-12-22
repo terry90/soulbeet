@@ -20,7 +20,7 @@ class TransferImportController(
     private val updateState: ((AppUiState) -> AppUiState) -> Unit,
     private val coreProvider: () -> CoreClient?,
     private val text: (Int) -> String,
-    /** Told why, when the card that asked is out of sight. */
+    /** Told why, when the card that asked is out of sight or has nothing kept any more. */
     private val onRefused: (reason: String) -> Unit,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
@@ -29,13 +29,9 @@ class TransferImportController(
         val finding = MatchPickerUiState(itemKey = item, loading = true)
         updateState { it.copy(matchPickerState = finding) }
         scope.launch {
-            val answer = ask { it.fetchImportChoices(item) }
-            advance(
-                finding,
-                answer.fold(
-                    onSuccess = { finding.copy(loading = false, choices = it) },
-                    onFailure = { finding.copy(loading = false, error = transferRefusal(it, text)) },
-                ),
+            ask { it.fetchImportChoices(item) }.fold(
+                onSuccess = { advance(finding, finding.copy(loading = false, choices = it)) },
+                onFailure = { refuse(finding, it) },
             )
         }
     }
@@ -52,15 +48,20 @@ class TransferImportController(
         scope.launch {
             ask { it.resolveImportChoice(item, choice) }.fold(
                 onSuccess = { advance(importing, null) },
-                onFailure = {
-                    val reason = transferRefusal(it, text)
-                    if (readState().matchPickerState == importing) {
-                        advance(importing, importing.copy(submitting = false, error = reason))
-                    } else {
-                        onRefused(reason)
-                    }
-                },
+                onFailure = { refuse(importing, it) },
             )
+        }
+    }
+
+    private fun refuse(asked: MatchPickerUiState, error: Throwable) {
+        val reason = transferRefusal(error, text)
+        val isGone = error is FfiException.TransferRefused && error.gone
+        val isOutOfSight = asked.submitting && readState().matchPickerState != asked
+        if (isGone || isOutOfSight) {
+            advance(asked, null)
+            onRefused(reason)
+        } else {
+            advance(asked, asked.copy(loading = false, submitting = false, error = reason))
         }
     }
 

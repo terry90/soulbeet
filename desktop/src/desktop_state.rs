@@ -2747,6 +2747,33 @@ fn triage_guard_keys(disc_id: Option<&str>, song_id: &str) -> Vec<String> {
     keys
 }
 
+/// Why a request about a download failed, for the card that asked. A card whose files are gone
+/// starts over with what is left to do and cannot say it, so a notice does.
+pub(crate) fn transfer_refusal(
+    t: ui::Translator,
+    notices: ui::Notices,
+    error: &CoreError,
+) -> String {
+    match error {
+        CoreError::TransferRefused { reason, gone } => {
+            let reason = ui::refusal_text(t, *reason);
+            if *gone {
+                notices.show(reason.into());
+            }
+            reason.into()
+        }
+        CoreError::ServerHttp { status: 401, .. } => t.errors_session_expired().into(),
+        _ => discard_error(t, error),
+    }
+}
+
+fn discard_error(t: ui::Translator, error: &CoreError) -> String {
+    match error {
+        CoreError::Http(_) | CoreError::Offline(_) => t.errors_server_unreachable().into(),
+        _ => t.errors_try_again().into(),
+    }
+}
+
 // Navigation may unmount the caller while the studio still owns a pin or outbox write.
 fn spawn_studio_task<T: 'static>(
     owner: Signal<T>,
@@ -5535,7 +5562,11 @@ impl DesktopStudio {
             };
             let answer = core.cancel_download(&row.id, &row.source, row.backend.as_deref());
             if let Err(e) = answer.await {
-                stopped = Err(self.transfer_refusal(&e));
+                stopped = Err(transfer_refusal(
+                    self.settings_translator(),
+                    self.notices,
+                    &e,
+                ));
             }
         }
         stopped
@@ -5550,7 +5581,7 @@ impl DesktopStudio {
     pub async fn fetch_transfer_match_choices(self, item: String) -> Result<MatchChoices, String> {
         let core = self.transfers_core()?;
         let choices = core.fetch_import_choices(&item).await;
-        choices.map_err(|e| self.transfer_refusal(&e))
+        choices.map_err(|e| transfer_refusal(self.settings_translator(), self.notices, &e))
     }
 
     pub async fn resolve_transfer_match(
@@ -5560,16 +5591,7 @@ impl DesktopStudio {
     ) -> Result<(), String> {
         let core = self.transfers_core()?;
         let accepted = core.resolve_import_choice(&item, choice).await;
-        accepted.map_err(|e| self.transfer_refusal(&e))
-    }
-
-    fn transfer_refusal(&self, error: &CoreError) -> String {
-        let t = self.settings_translator();
-        match error {
-            CoreError::TransferRefused(refusal) => ui::refusal_text(t, *refusal).to_string(),
-            CoreError::ServerHttp { status: 401, .. } => t.errors_session_expired().to_string(),
-            _ => self.discard_error(error),
-        }
+        accepted.map_err(|e| transfer_refusal(self.settings_translator(), self.notices, &e))
     }
 
     /// Takes finished songs off the list of transfers. The server is not asked.
@@ -5593,7 +5615,7 @@ impl DesktopStudio {
     pub async fn preview_discard(self, item: String) -> Result<DiscardReply, String> {
         let core = self.transfers_core()?;
         let reply = core.preview_discard(&item).await;
-        reply.map_err(|e| self.discard_error(&e))
+        reply.map_err(|e| discard_error(self.settings_translator(), &e))
     }
 
     pub async fn discard_downloads(
@@ -5603,7 +5625,7 @@ impl DesktopStudio {
     ) -> Result<DiscardReply, String> {
         let core = self.transfers_core()?;
         let reply = core.discard_downloads(&item, &scope).await;
-        reply.map_err(|e| self.discard_error(&e))
+        reply.map_err(|e| discard_error(self.settings_translator(), &e))
     }
 
     fn transfers_core(&self) -> Result<Arc<SoulbeetCore>, String> {
@@ -5613,14 +5635,6 @@ impl DesktopStudio {
                 .to_string()
         };
         self.core.peek().clone().ok_or_else(unreachable)
-    }
-
-    fn discard_error(&self, error: &CoreError) -> String {
-        let t = self.settings_translator();
-        match error {
-            CoreError::Http(_) | CoreError::Offline(_) => t.errors_server_unreachable().into(),
-            _ => t.errors_try_again().into(),
-        }
     }
 
     /// A successful password change can still fail to save the renewed session on disk.

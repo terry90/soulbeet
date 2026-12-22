@@ -97,7 +97,7 @@ class TransferCleanupControllerTest {
     @Test
     fun aSongIsStoppedOnceAndTheReasonOfARefusalIsToldOnce() = runTest {
         val h = Harness(this)
-        val refusal = FfiException.TransferRefused(FfiTransferRefusal.MOVED_ON)
+        val refusal = FfiException.TransferRefused(FfiTransferRefusal.MOVED_ON, gone = false)
         repeat(2) { h.stops += suspend { throw refusal } }
         val songs = listOf("a", "b").map { song(it) }
         h.controller.stop(songs)

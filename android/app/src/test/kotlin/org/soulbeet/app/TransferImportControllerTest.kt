@@ -87,12 +87,12 @@ class TransferImportControllerTest {
     @Test
     fun aRefusalIsReadOnTheCardInPlainWords() = runTest {
         for ((error, reason) in listOf(
-            FfiException.TransferRefused(FfiTransferRefusal.MOVED_ON) to "moved on",
-            FfiException.TransferRefused(FfiTransferRefusal.FILES_GONE) to "files gone",
-            FfiException.TransferRefused(FfiTransferRefusal.MATCH_UNUSABLE) to "no fit",
-            FfiException.TransferRefused(FfiTransferRefusal.LINK_UNUSABLE) to "wrong link",
-            FfiException.TransferRefused(FfiTransferRefusal.INPUT_UNUSABLE) to "check it",
-            FfiException.TransferRefused(FfiTransferRefusal.OTHER) to "again",
+            FfiException.TransferRefused(FfiTransferRefusal.MOVED_ON, gone = false) to "moved on",
+            FfiException.TransferRefused(FfiTransferRefusal.FILES_GONE, gone = false) to "files gone",
+            FfiException.TransferRefused(FfiTransferRefusal.MATCH_UNUSABLE, gone = false) to "no fit",
+            FfiException.TransferRefused(FfiTransferRefusal.LINK_UNUSABLE, gone = false) to "wrong link",
+            FfiException.TransferRefused(FfiTransferRefusal.INPUT_UNUSABLE, gone = false) to "check it",
+            FfiException.TransferRefused(FfiTransferRefusal.OTHER, gone = false) to "again",
             FfiException.ServerHttp(401u, "Unauthorized") to "signed out",
             FfiException.ServerHttp(403u, "<html>Forbidden</html>") to "again",
             FfiException.ServerHttp(500u, "panic at main.rs") to "again",
@@ -120,7 +120,22 @@ class TransferImportControllerTest {
         h.controller.import(kept, FfiImportChoice.AsIs)
         advanceUntilIdle()
         h.controller.findMatches(other)
-        late.completeExceptionally(FfiException.TransferRefused(FfiTransferRefusal.MOVED_ON))
+        late.completeExceptionally(FfiException.TransferRefused(FfiTransferRefusal.OTHER, gone = false))
+        advanceUntilIdle()
+        assertEquals(listOf("again"), h.refused)
+        assertEquals(MatchPickerUiState(other, choices = choices), h.picker)
+    }
+
+    @Test
+    fun aDownloadThatIsNotKeptAnyMoreLeavesTheOpenPickerOfAnotherCardAlone() = runTest {
+        val h = Harness(this)
+        val late = CompletableDeferred<Unit>()
+        h.finds += suspend { late.await(); choices }
+        h.finds += suspend { choices }
+        h.controller.findMatches(kept)
+        advanceUntilIdle()
+        h.controller.findMatches(other)
+        late.completeExceptionally(FfiException.TransferRefused(FfiTransferRefusal.MOVED_ON, gone = true))
         advanceUntilIdle()
         assertEquals(listOf("moved on"), h.refused)
         assertEquals(MatchPickerUiState(other, choices = choices), h.picker)

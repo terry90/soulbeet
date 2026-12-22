@@ -72,7 +72,11 @@ pub enum FfiError {
     #[error("server returned HTTP {status}: {body}")]
     ServerHttp { status: u16, body: String },
     #[error("the server refused: {reason:?}")]
-    TransferRefused { reason: FfiTransferRefusal },
+    TransferRefused {
+        reason: FfiTransferRefusal,
+        /// Nothing of the download is kept any more, so its row has no place left for the reason.
+        gone: bool,
+    },
     #[error("invalid input: {detail}")]
     InvalidInput { detail: String },
     #[error("internal runtime error: {detail}")]
@@ -113,8 +117,9 @@ impl From<CoreError> for FfiError {
                 detail: message,
             },
             CoreError::ServerHttp { status, body } => Self::ServerHttp { status, body },
-            CoreError::TransferRefused(reason) => Self::TransferRefused {
+            CoreError::TransferRefused { reason, gone } => Self::TransferRefused {
                 reason: reason.into(),
+                gone,
             },
             CoreError::InvalidInput(detail) => Self::InvalidInput { detail },
         }

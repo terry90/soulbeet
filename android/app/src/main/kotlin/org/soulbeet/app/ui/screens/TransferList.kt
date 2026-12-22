@@ -207,13 +207,21 @@ private fun SectionHeading(section: FfiTransferSection, listWidth: Dp, onClearHi
     }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            val icon: Pair<ImageVector, Color>? = when (section) {
-                FfiTransferSection.NEEDS_MATCH -> Icons.Outlined.WarningAmber to colors.gold
-                FfiTransferSection.FAILED -> Icons.Outlined.ErrorOutline to colors.crimsonText
+            // With how far inside its icon the drawing starts, which is where the cards do.
+            val icon: Triple<ImageVector, Color, Dp>? = when (section) {
+                FfiTransferSection.NEEDS_MATCH -> Triple(Icons.Outlined.WarningAmber, colors.gold, 0.75.dp)
+                FfiTransferSection.FAILED -> Triple(Icons.Outlined.ErrorOutline, colors.crimsonText, 1.5.dp)
                 else -> null
             }
-            icon?.let { (image, tint) ->
-                Icon(imageVector = image, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+            icon?.let { (image, tint, inset) ->
+                Icon(
+                    imageVector = image,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier
+                        .offset(x = -inset)
+                        .size(18.dp),
+                )
                 Spacer(Modifier.width(8.dp))
             }
             Text(
@@ -246,7 +254,7 @@ private fun SectionHeading(section: FfiTransferSection, listWidth: Dp, onClearHi
 }
 
 /** Reaches over what is around it, so a large target takes no more room than what is seen of it. */
-private fun Modifier.reachesOver(start: Dp, end: Dp, vertical: Dp = 0.dp) = layout { measurable, constraints ->
+private fun Modifier.reachesOver(start: Dp, end: Dp, vertical: Dp) = layout { measurable, constraints ->
     val (left, y) = start.roundToPx() to vertical.roundToPx()
     val sides = left + end.roundToPx()
     val placeable = measurable.measure(constraints.offset(sides, 2 * y))
@@ -476,14 +484,12 @@ private fun RowEnd(group: FfiTransferGroup, rowWidth: Dp, onStop: (List<FfiTrans
             val stoppable = group.items.filter { it.canCancel }
             if (stoppable.isEmpty()) {
                 // As large as the ring before it, which it follows.
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(RingSize, 48.dp)) {
-                    CircularProgressIndicator(
-                        color = colors.accentText,
-                        trackColor = colors.surfaceHighest,
-                        strokeWidth = RingStroke,
-                        modifier = Modifier.size(RingSize),
-                    )
-                }
+                CircularProgressIndicator(
+                    color = colors.accentText,
+                    trackColor = colors.surfaceHighest,
+                    strokeWidth = RingStroke,
+                    modifier = Modifier.size(RingSize),
+                )
             } else {
                 StopButton(
                     percent = group.percent.toInt(),
@@ -545,6 +551,9 @@ private fun InLibrary(room: Dp) {
     }
 }
 
+/** A target is 48 dp high and the tile beside it 44. It must not make the row higher. */
+private val TargetReach = 2.dp
+
 private val RingSize = 36.dp
 private val RingStroke = 2.5.dp
 
@@ -555,7 +564,7 @@ private fun StopButton(percent: Int, label: String, onClick: () -> Unit) {
     IconButton(
         onClick = onClick,
         modifier = Modifier
-            .reachesOver(start = 6.dp, end = 6.dp)
+            .reachesOver(start = 6.dp, end = 6.dp, vertical = TargetReach)
             .size(48.dp),
     ) {
         Canvas(Modifier.size(RingSize)) {
@@ -683,7 +692,7 @@ private fun RowMenu(group: FfiTransferGroup, margin: Dp, actions: TransferListAc
         expanded = false
         action()
     }
-    Box(Modifier.reachesOver(start = 12.dp, end = margin)) {
+    Box(Modifier.reachesOver(start = 12.dp, end = margin, vertical = TargetReach)) {
         Box(
             contentAlignment = Alignment.CenterEnd,
             modifier = Modifier
