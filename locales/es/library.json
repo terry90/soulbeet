@@ -1388,6 +1388,8 @@
   "activity.no_shares_all_hint": "Haz clic en Compartir en cualquier canción o álbum para enviarlo a otro usuario.",
   "activity.no_shares_received": "Aún no han compartido canciones contigo",
   "activity.no_shares_sent": "Aún no has compartido ninguna canción",
+  "activity.shares_offline_hint": "Desactiva este modo para cargar el historial de música compartida desde tu servidor.",
+  "activity.shares_no_server": "Ningún servidor conectado",
   "activity.migrated": "Migrado",
   "activity.migrated_from_legacy": "Migrado desde carpeta anterior",
   "activity.sent_to": "Enviado a {user}",

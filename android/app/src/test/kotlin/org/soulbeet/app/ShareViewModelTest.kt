@@ -543,6 +543,31 @@ class ShareViewModelTest {
     }
 
     @Test
+    fun offlineOnlyIsNoFailureOfTheShareHistory() = runTest {
+        val h = Harness(this)
+        var asked = 0
+        h.core.getShareHistoryHandler = { _, _, _ ->
+            asked += 1
+            throw FfiException.Http("Timed out")
+        }
+        h.controller.openShareHistory()
+        advanceUntilIdle()
+        assertEquals("Timed out", h.state.value.shareHistory.error)
+
+        h.state.update { it.copy(config = it.config.copy(offlineOnly = true)) }
+        h.controller.refreshShareHistory()
+        advanceUntilIdle()
+        assertNull(h.state.value.shareHistory.error)
+        assertFalse(h.state.value.shareHistory.isLoading)
+        assertEquals(1, asked)
+
+        h.state.update { it.copy(config = it.config.copy(offlineOnly = false)) }
+        h.controller.onReturnOnline()
+        advanceUntilIdle()
+        assertEquals("the open sheet loads again", 2, asked)
+    }
+
+    @Test
     fun loadAcceptSharesSurfacesErrorAndClearsOnRetrySuccess() = runTest {
         val h = Harness(this)
         h.core.getAcceptSharesHandler = {

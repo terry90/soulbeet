@@ -1388,6 +1388,8 @@
   "activity.no_shares_all_hint": "Click the Share button on any library track or album to share it with another household user's library.",
   "activity.no_shares_received": "No tracks have been shared with you yet",
   "activity.no_shares_sent": "You have not shared any tracks yet",
+  "activity.shares_offline_hint": "Turn this mode off to load shared music history from your server.",
+  "activity.shares_no_server": "No server connected",
   "activity.migrated": "Migrated",
   "activity.migrated_from_legacy": "Migrated from legacy folder",
   "activity.sent_to": "Sent to {user}",
