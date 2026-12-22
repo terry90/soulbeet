@@ -148,7 +148,7 @@ pub fn DownloadOptions(
             if let Some(missing) = &view.other_source {
                 ForSongs { missing: missing.clone() }
             } else {
-                div { class: "flex items-start gap-[12px]",
+                div { class: "flex items-center gap-[12px]",
                     SourcesLine {
                         view: view.clone(),
                         open: unavailable_open(),

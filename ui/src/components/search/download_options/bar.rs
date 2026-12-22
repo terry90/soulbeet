@@ -94,7 +94,8 @@ pub(super) fn Bar(
     let quiet = actions.len() > 1 && actions.contains(&Action::ViewTransfers);
     let pair = actions.len() - usize::from(quiet) > 1;
     let gap = match (wide, pair) {
-        (true, _) => "shrink-0 ml-auto gap-x-[8px]",
+        // At the lower edge, so that they stay where they are when the text gets longer.
+        (true, _) => "shrink-0 ml-auto self-end gap-x-[8px]",
         (false, true) => "flex-wrap gap-[8px]",
         (false, false) => "flex-wrap gap-x-[16px]",
     };
@@ -222,8 +223,7 @@ fn BarButton(
         (_, false, _) => "font-semibold bg-beet-surface-highest border border-beet-border-default text-beet-text-primary hover:border-beet-border-strong",
     };
     let size = match (wide, quiet, pair) {
-        (true, true, true) => "ml-[8px]",
-        (true, true, false) => "ml-[8px]",
+        (true, true, _) => "ml-[8px]",
         (true, false, false) if main => "min-w-[192px] px-[20px]",
         (true, false, _) => "px-[20px]",
         (false, true, true) => "flex-auto basis-full -mt-[8px]",
