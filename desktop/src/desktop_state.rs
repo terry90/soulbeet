@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use client_core::error::CoreError;
+use client_core::error::{CoreError, CoreResult};
 use client_core::models::{
     AudioQualityProfile, CachePolicy, CacheStats, ClientConfig, ConnectCommandDto,
     ConnectDeviceDto, ConnectQueueItemDto, ConnectRepeatMode as CoreConnectRepeatMode,
@@ -7221,15 +7221,16 @@ impl DesktopStudio {
     }
 
     /// Reads the library again after a change on the server, and fetches what is new in kept music.
-    async fn sync_changed_songs(&mut self, core: Option<Arc<SoulbeetCore>>) {
+    async fn sync_changed_songs(&mut self, core: Option<Arc<SoulbeetCore>>) -> CoreResult<()> {
         let Some(core) = core.filter(|core| self.is_current_core(core) && !core.is_offline_only())
         else {
-            return;
+            return Ok(());
         };
-        let _ = core.sync_now(false).await;
+        let synced = core.sync_now(false).await;
         self.refresh_cache_and_playlists().await;
         self.bump_library();
         self.refresh_pinned_downloads(core, None);
+        synced.map(|_| ())
     }
 
     /// Once the library is current, repair missing or replaced audio for manual
@@ -8518,6 +8519,7 @@ impl DesktopStudio {
         };
         let core_opt = self.core.peek().clone();
         let on_success = while_mounted(on_success);
+        let opened = self.selected_playlist_id.peek().clone();
         let mut studio = *self;
 
         let t = self.settings_translator();
@@ -8540,8 +8542,10 @@ impl DesktopStudio {
                         Ok(created) => {
                             let created_id = created.id.clone();
                             let created_name = created.name.clone();
-                            studio.sync_changed_songs(core_opt).await;
+                            let _ = studio.sync_changed_songs(core_opt).await;
+                            // The listener can have opened something else meanwhile.
                             if select_after_create
+                                && *studio.selected_playlist_id.peek() == opened
                                 && studio.selected_album_id.peek().is_none()
                                 && studio.selected_artist_id.peek().is_none()
                             {
@@ -8612,7 +8616,7 @@ impl DesktopStudio {
                         .await
                         .map(|r| r.name)
                         .unwrap_or_else(|_| "Playlist".to_string());
-                    studio.sync_changed_songs(core_opt).await;
+                    let _ = studio.sync_changed_songs(core_opt).await;
                     studio.notices.confirm(t.library_updated_playlist_toast(&updated_name));
                     on_success();
                 }
@@ -8729,7 +8733,7 @@ impl DesktopStudio {
             }
             match req.send().await {
                 Ok(resp) if resp.status().is_success() => {
-                    studio.sync_changed_songs(core_opt).await;
+                    let _ = studio.sync_changed_songs(core_opt).await;
                     studio.notices.confirm(t.library_added_to_playlist_toast(&playlist_name));
                     on_success();
                 }
@@ -8777,7 +8781,7 @@ impl DesktopStudio {
             }
             match req.send().await {
                 Ok(resp) if resp.status().is_success() => {
-                    studio.sync_changed_songs(core_opt).await;
+                    let _ = studio.sync_changed_songs(core_opt).await;
                     studio.notices.confirm(t.library_removed_from_playlist_toast(&track_title));
                 }
                 Ok(resp) => {
@@ -9890,29 +9894,12 @@ fn playback_source_to_mpv(core: &Arc<SoulbeetCore>, source: PlaybackSource) -> M
     }
 }
 
-/// Top-level Dioxus provider that owns the `libmpv` worker, `souvlaki` MPRIS2/SMTC bridge,
-/// `PlayerContext`, Mini-Player watch/action channels, and in-process `SoulbeetCore`.
-#[component]
-pub fn DesktopStudioProvider(children: Element) -> Element {
-    let initial_config = use_hook(DesktopConfig::load_from_disk);
-    let initial_offline = initial_config.offline_only;
-    let initial_volume = initial_config.volume;
-    let initial_replaygain = initial_config.replaygain;
-    let initial_endless = initial_config.endless_enabled;
-    let initial_endless_feel = initial_config.endless_feel;
-
-    let mut player_state = use_signal(move || {
-        let mut st = PlayerState::default();
-        st.volume = initial_volume;
-        st.offline_only = initial_offline;
-        st.endless = initial_endless;
-        st.endless_feel = initial_endless_feel;
-        st
-    });
-    let position_secs = use_signal(|| 0.0f64);
-    let duration_secs = use_signal(|| 0.0f64);
-    let offline_only = ui::use_offline_only_memo(player_state);
-
+/// What the studio knows, apart from the window it is in and its audio engine.
+fn use_studio(
+    initial_config: DesktopConfig,
+    media_controls: Signal<Arc<Mutex<MediaControlsBridge>>>,
+    mini_action_tx: Signal<mpsc::UnboundedSender<MiniPlayerAction>>,
+) -> DesktopStudio {
     let config = use_signal(move || initial_config);
     let server = use_desktop_server(config);
     let bootstrap = use_signal(|| None::<ClientBootstrap>);
@@ -10017,27 +10004,6 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     });
     let mini_snapshot_tx = use_signal(move || Arc::new(mini_snap_tx_raw));
 
-    let mini_action_pair = use_hook(|| {
-        let (tx, rx) = mpsc::unbounded_channel::<MiniPlayerAction>();
-        (tx, Arc::new(Mutex::new(Some(rx))))
-    });
-    let mini_action_tx = use_signal({
-        let tx = mini_action_pair.0.clone();
-        move || tx
-    });
-    let mini_action_rx_slot = mini_action_pair.1.clone();
-
-    let os_media_pair = use_hook(|| {
-        let (tx, rx) = mpsc::unbounded_channel::<MediaKeyAction>();
-        let hwnd = extract_windows_hwnd(&dioxus_desktop::window());
-        let bridge = MediaControlsBridge::init(hwnd, tx);
-        (Arc::new(Mutex::new(bridge)), Arc::new(Mutex::new(Some(rx))))
-    });
-    let media_controls = use_signal({
-        let mc = os_media_pair.0.clone();
-        move || mc
-    });
-    let os_media_rx_slot = os_media_pair.1.clone();
     let scrobbler = use_signal(ScrobbleTracker::default);
     let discovery_history = use_signal(|| None);
     let history_saving = use_signal(|| false);
@@ -10046,49 +10012,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let history_drain_id = use_signal(|| 0u64);
     let preview_can_count = use_signal(|| None);
 
-    // Reset LC_NUMERIC=C right after GTK3 initializes the window and before libmpv starts!
-    let mpv_events_slot = use_hook(|| {
-        ensure_c_numeric_locale();
-        match MpvEngine::new(initial_replaygain, initial_volume) {
-            Ok(mut engine) => {
-                let cmd_tx = engine.command_sender();
-                let events = engine.take_events();
-                (
-                    Arc::new(Mutex::new(Some(engine))),
-                    Some(cmd_tx),
-                    Arc::new(Mutex::new(events)),
-                    None::<String>,
-                )
-            }
-            Err(err) => {
-                tracing::error!("Failed to initialize native libmpv: {err}");
-                (
-                    Arc::new(Mutex::new(None)),
-                    None,
-                    Arc::new(Mutex::new(None)),
-                    Some(err),
-                )
-            }
-        }
-    });
-    let _mpv_guard = mpv_events_slot.0.clone();
-
-    // Seed mpv command sender & error once
-    use_hook({
-        let mut mpv_cmd_tx = mpv_cmd_tx;
-        let mut mpv_error = mpv_error;
-        let tx = mpv_events_slot.1.clone();
-        let err = mpv_events_slot.3.clone();
-        move || {
-            mpv_cmd_tx.set(tx);
-            mpv_error.set(err);
-        }
-    });
-
-    // Register local `/cover-art/{id}` asset handler for zero-network offline artwork
-    use_cover_art_asset_handler(move || core.peek().clone());
-
-    let studio = DesktopStudio {
+    DesktopStudio {
         config,
         server,
         bootstrap,
@@ -10185,7 +10109,107 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         history_drain_id,
         preview_can_count,
         locale_ctx,
-    };
+    }
+}
+
+/// Top-level Dioxus provider that owns the `libmpv` worker, `souvlaki` MPRIS2/SMTC bridge,
+/// `PlayerContext`, Mini-Player watch/action channels, and in-process `SoulbeetCore`.
+#[component]
+pub fn DesktopStudioProvider(children: Element) -> Element {
+    let initial_config = use_hook(DesktopConfig::load_from_disk);
+    let initial_offline = initial_config.offline_only;
+    let initial_volume = initial_config.volume;
+    let initial_replaygain = initial_config.replaygain;
+    let initial_endless = initial_config.endless_enabled;
+    let initial_endless_feel = initial_config.endless_feel;
+
+    let mut player_state = use_signal(move || {
+        let mut st = PlayerState::default();
+        st.volume = initial_volume;
+        st.offline_only = initial_offline;
+        st.endless = initial_endless;
+        st.endless_feel = initial_endless_feel;
+        st
+    });
+    let position_secs = use_signal(|| 0.0f64);
+    let duration_secs = use_signal(|| 0.0f64);
+    let offline_only = ui::use_offline_only_memo(player_state);
+
+    let mini_action_pair = use_hook(|| {
+        let (tx, rx) = mpsc::unbounded_channel::<MiniPlayerAction>();
+        (tx, Arc::new(Mutex::new(Some(rx))))
+    });
+    let mini_action_tx = use_signal({
+        let tx = mini_action_pair.0.clone();
+        move || tx
+    });
+    let mini_action_rx_slot = mini_action_pair.1.clone();
+
+    let os_media_pair = use_hook(|| {
+        let (tx, rx) = mpsc::unbounded_channel::<MediaKeyAction>();
+        let hwnd = extract_windows_hwnd(&dioxus_desktop::window());
+        let bridge = MediaControlsBridge::init(hwnd, tx);
+        (Arc::new(Mutex::new(bridge)), Arc::new(Mutex::new(Some(rx))))
+    });
+    let media_controls = use_signal({
+        let mc = os_media_pair.0.clone();
+        move || mc
+    });
+    let os_media_rx_slot = os_media_pair.1.clone();
+    let studio = use_studio(initial_config, media_controls, mini_action_tx);
+    let DesktopStudio {
+        config,
+        core,
+        mpv_cmd_tx,
+        mpv_error,
+        controlled_device_id,
+        notices,
+        locale_ctx,
+        ..
+    } = studio;
+
+    // Reset LC_NUMERIC=C right after GTK3 initializes the window and before libmpv starts!
+    let mpv_events_slot = use_hook(|| {
+        ensure_c_numeric_locale();
+        match MpvEngine::new(initial_replaygain, initial_volume) {
+            Ok(mut engine) => {
+                let cmd_tx = engine.command_sender();
+                let events = engine.take_events();
+                (
+                    Arc::new(Mutex::new(Some(engine))),
+                    Some(cmd_tx),
+                    Arc::new(Mutex::new(events)),
+                    None::<String>,
+                )
+            }
+            Err(err) => {
+                tracing::error!("Failed to initialize native libmpv: {err}");
+                (
+                    Arc::new(Mutex::new(None)),
+                    None,
+                    Arc::new(Mutex::new(None)),
+                    Some(err),
+                )
+            }
+        }
+    });
+    let _mpv_guard = mpv_events_slot.0.clone();
+
+    // Seed mpv command sender & error once
+    use_hook({
+        let mut mpv_cmd_tx = mpv_cmd_tx;
+        let mut mpv_error = mpv_error;
+        let tx = mpv_events_slot.1.clone();
+        let err = mpv_events_slot.3.clone();
+        move || {
+            mpv_cmd_tx.set(tx);
+            mpv_error.set(err);
+        }
+    });
+
+    // Register local `/cover-art/{id}` asset handler for zero-network offline artwork
+    use_cover_art_asset_handler(move || core.peek().clone());
+
     use_context_provider(|| studio);
 
     let noop = use_callback(|_: PlayerCommand| {});
@@ -10621,6 +10645,9 @@ pub fn remote_album_download_key(album: &RemoteCatalogAlbum) -> String {
         album.title.trim().to_lowercase()
     )
 }
+
+#[cfg(test)]
+mod studio_tests;
 
 #[cfg(test)]
 mod tests {

@@ -1768,6 +1768,8 @@
   "library.offline_later_toast": "«{name}» загрузится, когда вы снова будете онлайн",
   "library.offline_keep_failed_toast": "Не удалось сохранить «{name}» офлайн. Попробуйте еще раз.",
   "library.offline_partly_toast": "Не удалось загрузить «{name}» полностью. Попробуйте еще раз.",
+  "library.playlist_change_running": "Изменяется другой плейлист.",
+  "library.album_empty": "В этом альбоме нет треков.",
   "library.offline_removed_toast": "Офлайн-копия «{name}» удалена",
   "library.offline_remove_failed_toast": "Не удалось удалить офлайн-копию «{name}». Попробуйте еще раз.",
   "library.desktop_pin_pl_offline": "Закрепить плейлист офлайн",

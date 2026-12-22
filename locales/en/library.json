@@ -1618,6 +1618,8 @@
   "library.offline_later_toast": "“{name}” downloads when you are online again",
   "library.offline_keep_failed_toast": "Couldn’t keep “{name}” offline. Try again.",
   "library.offline_partly_toast": "Couldn’t download all of “{name}”. Try again.",
+  "library.playlist_change_running": "Another playlist is being changed.",
+  "library.album_empty": "No tracks in this album.",
   "library.offline_removed_toast": "Removed the offline copy of “{name}”",
   "library.offline_remove_failed_toast": "Couldn’t remove the offline copy of “{name}”. Try again.",
   "library.desktop_pin_pl_offline": "Pin playlist offline",

@@ -175,7 +175,10 @@ pub fn LibraryView() -> Element {
         .is_some_and(|u| !u.trim().is_empty());
     let playlist_mutating = (studio.playlist_mutating)();
     let can_edit_playlists = has_server && !offline_only && !playlist_mutating;
-    let no_edit_reason = no_server_reason(t, has_server, offline_only).map(str::to_string);
+    let offline_reason = no_server_reason(t, has_server, offline_only).map(str::to_string);
+    let no_edit_reason = offline_reason
+        .clone()
+        .or_else(|| playlist_mutating.then(|| t.library_playlist_change_running().to_string()));
 
     // All reactive reads happen INSIDE each `use_resource` closure so Dioxus tracks them!
     let albums_res = use_resource(move || {
@@ -891,7 +894,7 @@ pub fn LibraryView() -> Element {
                                                                     StudioMenuItem {
                                                                         icon: rsx! { IconRefreshCw { size: 16 } },
                                                                         label: t.mix_detail_refresh_mix(),
-                                                                        hint: no_edit_reason.clone(),
+                                                                        hint: offline_reason.clone(),
                                                                         disabled: !has_server || offline_only,
                                                                         on_pick: move |()| studio.refresh_mix(slug.clone()),
                                                                     }

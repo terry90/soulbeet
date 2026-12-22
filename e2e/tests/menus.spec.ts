@@ -315,6 +315,20 @@ test('a copy of a mix does not get the mark of the mix', async ({ context, page 
   expect(sent[0]).toMatchObject({ name: 'Slow Evenings (Copy)', comment: null });
 });
 
+test('Duplicate says that another playlist is being changed while a copy is made', async ({ context, page }) => {
+  await openLibrary(context, page);
+  await page.route('**/api/playlists/create', () => undefined);
+  await page.goto('/playlist/p');
+  const dots = page.getByRole('main').getByRole('button', { name: 'Playlist actions', exact: true });
+  await dots.click();
+  const copy = page.getByRole('menuitem', { name: 'Duplicate' });
+  await expect(copy).toHaveText('Duplicate');
+  await copy.click();
+  await dots.click();
+  await expect(copy).toBeDisabled();
+  await expect(copy).toContainText('Another playlist is being changed.');
+});
+
 test('a playlist called like a mix keeps its own cover and menu, and only a mix has the cover of one', async ({ context, page }) => {
   const sleeve = page.getByRole('main').locator('[id*="detail-pl-p"]');
   await openLibrary(context, page, undefined, 'The drive to work, after Soulbeet Discovery', 'Drive Mix');
@@ -701,3 +715,17 @@ for (const { what, entry, check, drop, answers } of removals) {
     });
   }
 }
+
+test('an album without songs says why nothing can be done with it', async ({ context, page }) => {
+  await openLibrary(context, page);
+  await page.route('**/rest/getAlbum*', (route) => (/getAlbum(\.view)?\?/.test(route.request().url())
+    ? route.fulfill(ok({ album: { id: 'night', name: 'Night Garden', artist: 'Hollow Pines', artistId: 'h', songCount: 0, song: [] } }))
+    : route.fallback()));
+  await page.goto('/album/night');
+  await page.getByRole('main').getByRole('button', { name: 'Album actions', exact: true }).click();
+  for (const entry of ['Add to Queue', 'Add to Playlist', 'Share Album', 'Delete Album']) {
+    const item = page.getByRole('menuitem', { name: entry });
+    await expect(item).toBeDisabled();
+    await expect(item).toContainText('No tracks in this album.');
+  }
+});

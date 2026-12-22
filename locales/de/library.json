@@ -1618,6 +1618,8 @@
   "library.offline_later_toast": "„{name}“ wird geladen, sobald du wieder online bist",
   "library.offline_keep_failed_toast": "„{name}“ konnte nicht offline behalten werden. Versuche es noch einmal.",
   "library.offline_partly_toast": "„{name}“ konnte nicht vollständig geladen werden. Versuche es noch einmal.",
+  "library.playlist_change_running": "Eine andere Playlist wird gerade geändert.",
+  "library.album_empty": "Keine Titel in diesem Album.",
   "library.offline_removed_toast": "Offline-Kopie von „{name}“ entfernt",
   "library.offline_remove_failed_toast": "Offline-Kopie von „{name}“ konnte nicht entfernt werden. Versuche es noch einmal.",
   "library.desktop_pin_pl_offline": "Playlist offline anheften",

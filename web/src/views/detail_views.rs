@@ -628,6 +628,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                         StudioMenuItem {
                                             icon: rsx! { IconCopy { size: 16 } },
                                             label: t.library_duplicate(),
+                                            hint: busy_mutation().then(|| t.library_playlist_change_running().to_string()),
                                             disabled: busy_mutation(),
                                             on_pick: move |()| {
                                                 if busy_mutation() {
@@ -1010,6 +1011,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                         .map(|t| t.id.clone())
                         .filter(|sid| !sid.is_empty())
                         .collect();
+                    let no_songs = display_tracks.is_empty().then(|| t.library_album_empty().to_string());
 
                     rsx! {
                         section { class: "rounded-[16px] bg-beet-surface-low border border-beet-border-subtle p-[14px] md:p-[24px] flex flex-col sm:flex-row items-start sm:items-end gap-[16px] md:gap-[20px]",
@@ -1084,18 +1086,21 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                         StudioMenuItem {
                                             icon: rsx! { IconListMusic { size: 16 } },
                                             label: t.player_add_to_queue(),
+                                            hint: no_songs.clone(),
                                             disabled: display_tracks.is_empty(),
                                             on_pick: move |()| player.enqueue_last_batch(tracks_for_queue.clone()),
                                         }
                                         StudioMenuItem {
                                             icon: rsx! { IconListPlus { size: 16 } },
                                             label: t.track_row_add_to_playlist(),
+                                            hint: no_songs.clone(),
                                             disabled: alb_ids.is_empty(),
                                             on_pick: move |()| studio.open_add_to_playlist(alb_name.clone(), alb_ids.clone()),
                                         }
                                         StudioMenuItem {
                                             icon: rsx! { IconShare2 { size: 16 } },
                                             label: t.share_title_album(),
+                                            hint: no_songs.clone(),
                                             disabled: display_tracks.is_empty(),
                                             on_pick: move |()| {
                                                 studio.open_share_modal(ShareModalTarget::Album {
@@ -1121,7 +1126,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                         StudioMenuItem {
                                             icon: rsx! { IconTrash2 { size: 16 } },
                                             label: t.guard_delete_album_btn(),
-                                            hint: offline_only.then(|| t.discover_offline_only_active().to_string()),
+                                            hint: offline_only.then(|| t.discover_offline_only_active().to_string()).or(no_songs),
                                             tone: MenuTone::Danger,
                                             disabled: offline_only || display_tracks.is_empty(),
                                             on_pick: move |()| {

@@ -135,6 +135,7 @@ pub fn map_media_key_action(event: MediaControlEvent) -> Option<MediaKeyAction> 
 }
 
 /// Managed wrapper around `souvlaki::MediaControls`.
+#[derive(Default)]
 pub struct MediaControlsBridge {
     controls: Option<MediaControls>,
 }

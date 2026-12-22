@@ -1618,6 +1618,8 @@
   "library.offline_later_toast": "\"{name}\" se descargará cuando vuelvas a tener conexión",
   "library.offline_keep_failed_toast": "No se pudo guardar \"{name}\" sin conexión. Inténtalo de nuevo.",
   "library.offline_partly_toast": "No se pudo descargar todo \"{name}\". Inténtalo de nuevo.",
+  "library.playlist_change_running": "Se está modificando otra playlist.",
+  "library.album_empty": "No hay canciones en este álbum.",
   "library.offline_removed_toast": "Copia sin conexión de \"{name}\" eliminada",
   "library.offline_remove_failed_toast": "No se pudo quitar la copia sin conexión de \"{name}\". Inténtalo de nuevo.",
   "library.desktop_pin_pl_offline": "Fijar playlist sin conexión",

@@ -200,7 +200,7 @@ impl DesktopStudio {
                     studio.show_notice(reason);
                     // Without an answer the server may still have removed some of the songs.
                     if matches!(err, CoreError::Http(_)) {
-                        studio.sync_changed_songs(Some(core)).await;
+                        let _ = studio.sync_changed_songs(Some(core)).await;
                     }
                 }
             }
@@ -215,17 +215,18 @@ impl DesktopStudio {
         refreshing.set(Some(slug.clone()));
         let mut studio = *self;
         spawn_studio_task(refreshing, async move {
-            let done = core.refresh_contextual_mix(&slug).await;
+            let mut done = core.refresh_contextual_mix(&slug).await;
+            if done.is_ok() {
+                // The songs of a mix that is stored as a playlist come only with a sync.
+                done = studio.sync_changed_songs(Some(core.clone())).await;
+            }
             if !studio.is_current_core(&core) {
                 return;
             }
             let t = studio.settings_translator();
             match done {
                 Ok(()) => {
-                    studio.refresh_cache_and_playlists().await;
                     studio.spawn_refresh_contextual_mixes();
-                    studio.bump_library();
-                    studio.refresh_pinned_downloads(core, None);
                     studio.show_notice(t.mix_detail_refreshed_toast());
                 }
                 Err(err) => {
