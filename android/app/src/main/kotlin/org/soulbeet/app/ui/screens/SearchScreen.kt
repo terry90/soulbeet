@@ -95,6 +95,7 @@ import org.soulbeet.app.SearchFilter
 import org.soulbeet.app.TrackAcquireState
 import org.soulbeet.app.UiNotice
 import org.soulbeet.app.acquireTrackKey
+import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.ManualSourceGroupUi
 import org.soulbeet.app.formatFanCount
@@ -124,15 +125,6 @@ import org.soulbeet.core.FfiPlaylist
 import org.soulbeet.core.FfiTrack
 import java.util.Locale
 
-private val QUICK_MOOD_PILLS = listOf(
-    "Synthpop",
-    "French Electro",
-    "Late Night Jazz",
-    "Ambient Focus",
-    "Drive Rock",
-    "Indie Chill",
-)
-
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun SearchScreen(
@@ -160,6 +152,8 @@ fun SearchScreen(
     onOpenRemoteAlbum: (FfiOnlineAlbumMatch) -> Unit,
     onOpenRemoteArtist: (FfiOnlineArtistMatch) -> Unit,
     onSearchDeepCatalog: () -> Unit,
+    onOpenMix: (ContextualMixUi) -> Unit = {},
+    onPlayMix: (ContextualMixUi) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -363,41 +357,20 @@ fun SearchScreen(
                     }
                 }
 
-                item(key = "quick_moods") {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(
-                            text = stringResource(R.string.android_search_quick_moods),
-                            style = type.titleMd,
-                            color = colors.textPrimary,
+                val mixes = searchMixes(state.contextualMixes)
+                if (mixes.isNotEmpty()) {
+                    item(key = "your_mixes") {
+                        SearchMixes(
+                            mixes = mixes,
+                            onOpenMix = { mix ->
+                                focusManager.clearFocus()
+                                onOpenMix(mix)
+                            },
+                            onPlayMix = { mix ->
+                                focusManager.clearFocus()
+                                onPlayMix(mix)
+                            },
                         )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            QUICK_MOOD_PILLS.forEach { mood ->
-                                Surface(
-                                    onClick = {
-                                        focusManager.clearFocus()
-                                        onSubmitQuery(mood)
-                                    },
-                                    color = colors.surfaceHigh,
-                                    shape = SoulbeetShapes.full,
-                                    border = BorderStroke(1.dp, colors.borderDefault),
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = mood,
-                                            style = type.bodySm,
-                                            color = colors.textPrimary,
-                                        )
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
             } else {

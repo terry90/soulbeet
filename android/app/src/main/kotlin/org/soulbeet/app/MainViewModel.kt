@@ -162,6 +162,8 @@ import org.soulbeet.media.MAX_ENDLESS_BATCH_SIZE
 import org.soulbeet.media.MAX_ENDLESS_TRIGGER_REMAINING
 import org.soulbeet.media.MIN_ENDLESS_BATCH_SIZE
 import org.soulbeet.media.MIN_ENDLESS_TRIGGER_REMAINING
+import org.soulbeet.app.data.MoodStart
+import org.soulbeet.app.ui.titleRes
 import org.soulbeet.media.ReplayGainCalculator
 import org.soulbeet.media.ReplayGainMode
 import org.soulbeet.media.MediaPlaybackUiState
@@ -1308,7 +1310,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         onRefused = { reason -> showNotice(reason, isError = true) },
     )
 
-    private fun savedLanguageString(id: Int): String = LocalizedContext.wrapSaved(appContext).getString(id)
+    private fun savedLanguageString(id: Int, vararg args: Any): String =
+        LocalizedContext.wrapSaved(appContext).getString(id, *args)
 
     private val devicePairingController = DevicePairingController(apiClient = apiClient)
     val pairingState: StateFlow<DevicePairingUiState> = devicePairingController.state
@@ -1385,6 +1388,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         liveWeatherLocationEnabled = cfg.liveWeatherLocationEnabled,
                     )
                 }
+                vibeStudioController.onConnectionChanged(cfg)
                 if (prev?.deviceId != cfg.deviceId && cfg.deviceId.isNotBlank()) {
                     _uiState.value.connectState?.let { onConnectStateUpdated(it) }
                 }
@@ -4889,7 +4893,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun quickPlayMoodPreset(preset: VibePresetUi) {
         vibeStudioController.applyPreset(preset, _uiState.value.config)
-        playMoodTracks(overrideFilter = preset.filter, overrideTitle = preset.title)
+        playMood(preset)
     }
 
     fun updateMoodFilter(filter: VibeFilterUi) {
@@ -4900,33 +4904,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         vibeStudioController.resetFilter(_uiState.value.config)
     }
 
-    fun playCurrentMoodNow() {
-        playMoodTracks(overrideFilter = null, overrideTitle = null)
-    }
-
-    private fun playMoodTracks(overrideFilter: VibeFilterUi?, overrideTitle: String?) {
+    fun playMood(preset: VibePresetUi? = null) {
         viewModelScope.launch {
-            vibeStudioController.fetchPlayNowTracks(
-                config = _uiState.value.config,
-                overrideFilter = overrideFilter,
-                overrideTitle = overrideTitle,
-            ).fold(
-                onSuccess = { (title, mixTracks) ->
-                    if (mixTracks.isEmpty()) {
-                        showNotice("No matching tracks to play right now")
-                        return@fold
-                    }
-                    val resolved = resolveMixTracksToFfi(mixTracks)
+            val plays = playsStarted
+            val stillWanted = { plays == playsStarted }
+            when (val start = vibeStudioController.startMood(_uiState.value.config, preset, stillWanted)) {
+                is MoodStart.Play -> {
+                    val resolved = resolveMixTracksToFfi(start.tracks)
+                    if (!stillWanted()) return@launch
+                    val title = start.preset?.titleRes()?.let(::savedLanguageString) ?: start.title
                     playQueue(tracks = resolved, startIndex = 0, sourceLabel = title)
-                },
-                onFailure = { err ->
-                    showNotice(err.localizedMessage ?: "Could not start mood session", isError = true)
-                },
-            )
+                }
+                MoodStart.Empty -> showNotice(savedLanguageString(R.string.vibe_mood_no_match))
+                MoodStart.Failed -> showNotice(savedLanguageString(R.string.vibe_mood_start_failed), isError = true)
+                MoodStart.Ignored -> Unit
+            }
         }
     }
 
     fun playMoodPreviewTrack(track: ContextualMixTrackUi) {
+        val online = _uiState.value.config.run { isConfigured && !offlineOnly }
+        if (!vibeStudioState.value.moodStage(online).playable) return
         viewModelScope.launch {
             val resolved = resolveMixTracksToFfi(listOf(track)).firstOrNull() ?: return@launch
             playTrack(resolved, sourceLabel = "Play a Mood")
@@ -4947,11 +4945,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             vibeStudioController.saveVibeAsLivingMix(_uiState.value.config, request).fold(
                 onSuccess = { saved ->
-                    showNotice("Saved \"${saved.displayTitle}\" to Living Mixes")
+                    showNotice(savedLanguageString(R.string.discover_saved_living_mix_toast, saved.displayTitle))
                 },
-                onFailure = { err ->
-                    showNotice(err.localizedMessage ?: "Could not save Living Mix", isError = true)
-                },
+                onFailure = {},
             )
         }
     }
@@ -4981,9 +4977,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val verb = if (isDraftCopy) "Created" else "Updated"
                     showNotice("$verb \"${saved.displayTitle}\"")
                 },
-                onFailure = { err ->
-                    showNotice(err.localizedMessage ?: "Could not update Living Mix", isError = true)
-                },
+                onFailure = {},
             )
         }
     }
@@ -5152,7 +5146,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun retryVibeCapabilities() = vibeStudioController.loadCapabilities(_uiState.value.config, force = true)
+    fun retryMood() = vibeStudioController.retryMood(_uiState.value.config)
 
     fun retryLivingMixDefinitions() = vibeStudioController.loadMixDefinitions(_uiState.value.config, force = true)
 
@@ -5246,12 +5240,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var pendingOriginDispatch: PendingOriginDispatch? = null
 
+    /** Counts what the listener starts, so a mix that took long to load does not replace it. */
+    private var playsStarted = 0L
+
     private fun recordPlaybackDispatch(
         origin: PlaybackOrigin,
         expectedSourceLabel: String? = null,
         expectedQueueIds: List<String>? = null,
         commitImmediately: Boolean = true,
     ) {
+        playsStarted++
         pendingOriginDispatch = PendingOriginDispatch(
             origin = origin,
             expectedSourceLabel = expectedSourceLabel?.trim()?.takeIf { it.isNotEmpty() },
@@ -5404,7 +5402,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun playTriageFrom(card: TriageCardItem) {
         val selected = card.track ?: run {
-            showNotice("Track is not indexed in Navidrome yet.")
+            showNotice(savedLanguageString(R.string.discover_preview_pending))
             return
         }
         val currentState = _uiState.value
@@ -9760,6 +9758,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (songIds.isEmpty()) return false
         val targetId = targetOverride ?: _controlledDeviceId.value ?: return false
         if (targetOverride == null && !_uiState.value.isRemoteControlling) return false
+        playsStarted++
         val safeIdx = startIndex.coerceIn(0, songIds.lastIndex)
         val deviceName = _uiState.value.connectState?.devices
             ?.firstOrNull { it.deviceId == targetId }?.name ?: "remote device"
