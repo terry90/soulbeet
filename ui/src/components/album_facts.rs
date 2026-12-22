@@ -68,21 +68,28 @@ fn said(text: Option<&str>) -> Option<&str> {
     text.map(str::trim).filter(|text| !text.is_empty())
 }
 
-/// Facts in a row, each with its dot behind it: no line begins with a dot, and no fact is broken.
+/// Facts in a row. No line begins or ends with a dot, and no fact is broken.
 #[component]
 pub fn FactLine(facts: Vec<String>, #[props(default)] class: String) -> Element {
-    let last = facts.len().saturating_sub(1);
     rsx! {
-        p { class: "flex flex-wrap gap-x-[8px] tabular-nums-mono {class}",
+        p { class: "{FACTS} tabular-nums-mono {class}",
             for (at , fact) in facts.into_iter().enumerate() {
-                span { key: "{at}", class: "inline-flex gap-[8px] whitespace-nowrap",
+                span { key: "{at}", class: "inline-flex whitespace-nowrap",
+                    Dot {}
                     "{fact}"
-                    if at < last {
-                        span { aria_hidden: "true", "·" }
-                    }
                 }
             }
         }
+    }
+}
+
+/// Every fact has its dot in front. The dot of the first one in a line is cut off with the edge.
+const FACTS: &str = "flex flex-wrap -ml-[23px] [clip-path:inset(-4px_-4px_-4px_18px)]";
+
+#[component]
+fn Dot() -> Element {
+    rsx! {
+        span { aria_hidden: "true", class: "w-[23px] shrink-0 text-center", "·" }
     }
 }
 
@@ -110,8 +117,9 @@ pub fn AlbumFactLine(
     let t = use_i18n();
     let artist = facts.artist.clone();
     rsx! {
-        div { class: "flex flex-col md:flex-row md:flex-wrap md:items-baseline gap-x-[8px] text-[14px] leading-[20px]",
-            div { class: "flex items-baseline gap-[8px] min-w-0 max-w-full",
+        p { class: "{FACTS} items-baseline text-[14px] leading-[20px] text-beet-text-tertiary",
+            span { class: "flex w-full md:w-auto max-w-full",
+                Dot {}
                 if let Some(on_open_artist) = on_open_artist {
                     button {
                         r#type: "button",
@@ -122,11 +130,12 @@ pub fn AlbumFactLine(
                 } else {
                     span { class: "min-w-0 break-words font-semibold text-beet-text-primary", "{artist}" }
                 }
-                span { aria_hidden: "true", class: "hidden md:inline tabular-nums-mono text-[12px] text-beet-text-tertiary", "·" }
             }
-            FactLine {
-                facts: facts_in_words(t, year, songs, &facts),
-                class: "text-[12px] leading-[18px] text-beet-text-tertiary",
+            for (at , fact) in facts_in_words(t, year, songs, &facts).into_iter().enumerate() {
+                span { key: "{at}", class: "inline-flex whitespace-nowrap tabular-nums-mono text-[12px] leading-[18px]",
+                    Dot {}
+                    "{fact}"
+                }
             }
         }
     }
@@ -216,7 +225,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_fact_leaves_no_dot_and_no_line_begins_with_one() {
+    fn a_missing_fact_leaves_no_dot_and_every_line_cuts_its_first_one_off() {
         let html = dioxus_ssr::render_element(rsx! {
             AlbumFactLine {
                 songs: 4,
@@ -224,9 +233,8 @@ mod tests {
             }
         });
         let text: String = html.split('<').filter_map(|part| part.split_once('>')).map(|(_, text)| text).collect();
-        assert_eq!(text, "Hollow Pines·4 TRACKS·FLAC 24/96", "{html}");
-        for fact in html.split("whitespace-nowrap").skip(1) {
-            assert!(!fact.trim_start_matches(['"', '>']).starts_with("<span"), "a dot in front: {html}");
-        }
+        assert_eq!(text, "·Hollow Pines·4 TRACKS·FLAC 24/96", "{html}");
+        assert_eq!(html.matches("w-[23px]").count(), 3, "{html}");
+        assert!(html.contains("-ml-[23px] [clip-path:"), "{html}");
     }
 }

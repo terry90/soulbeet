@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
@@ -21,7 +20,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -29,7 +31,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import org.soulbeet.app.R
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.theme.LocalSoulbeetColors
@@ -141,26 +145,31 @@ internal fun AlbumSongFacts(song: AlbumSong, isUnavailable: Boolean) {
 @Composable
 private fun FactWord(text: String, style: TextStyle, color: Color) = Text(text, style = style, color = color)
 
-/** Facts in a row, each with its dot behind it: no line begins with a dot. */
+/** Facts in a row, each with its dot in front. The dot of the first one in a line is cut off with the edge. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Facts(facts: List<@Composable () -> Unit>) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    val dot = with(LocalDensity.current) { 16.sp.toDp() }
     FlowRow(
-        modifier = Modifier.semantics(mergeDescendants = true) {},
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.semantics(mergeDescendants = true) {}.clipToBounds().startsBefore(dot),
     ) {
-        facts.forEachIndexed { at, fact ->
+        facts.forEach { fact ->
             Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f, fill = false)) { fact() }
-                if (at < facts.lastIndex) {
-                    Spacer(Modifier.width(6.dp))
-                    Text("·", Modifier.clearAndSetSemantics {}, style = type.bodySm, color = colors.textDisabled)
+                Box(Modifier.width(dot).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+                    Text("·", style = type.bodySm, color = colors.textDisabled)
                 }
+                fact()
             }
         }
     }
+}
+
+private fun Modifier.startsBefore(room: Dp) = layout { measurable, constraints ->
+    val cut = room.roundToPx()
+    val line = measurable.measure(constraints.copy(minWidth = 0, maxWidth = constraints.maxWidth + cut))
+    layout((line.width - cut).coerceAtLeast(constraints.minWidth), line.height) { line.place(-cut, 0) }
 }
 
 /** The number of a song, or what the player does with it. The number starts where the cover above it does. */

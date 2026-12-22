@@ -1,21 +1,27 @@
 package org.soulbeet.app.ui
 
 import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult
 import androidx.compose.ui.test.SemanticsMatcher.Companion.keyIsDefined
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isPopup
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
@@ -48,7 +54,7 @@ import org.soulbeet.media.MediaPlaybackUiState
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi")
 class AlbumTracksTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val done = mutableListOf<String>()
     private val state = mutableStateOf(AppUiState())
@@ -76,24 +82,27 @@ class AlbumTracksTest {
         ),
     )
 
+    @Composable
+    private fun Page() {
+        SoulbeetTheme {
+            ContainerDetailSheet(
+                detail = detail.value, state = state.value, artAuthority = "test.art", onDismiss = {},
+                onPlayAll = {}, onPlayIndex = { done += "play $it" }, onTogglePin = {},
+                onStarTrack = { done += "star ${it.id}" }, onAddToPlaylist = {}, onShareTrack = {}, onShareAlbum = {},
+                onRemoveFromPlaylist = {}, onRemoveFromLibrary = { done += "remove ${it.id}" },
+                onKeepTrack = { done += "keep ${it.id}" }, onDropTrack = { done += "drop ${it.id}" },
+                onRenamePlaylist = { _, _ -> }, onDeletePlaylist = { false },
+                onPlayNextTrack = {}, onAddTrackToQueue = {}, onStartTrackRadio = {}, onSoundProfileTrack = {},
+                onGoToTrackAlbum = {}, onGoToTrackArtist = {},
+            )
+        }
+    }
+
     private fun show() {
         Settings.Global.putFloat(
             RuntimeEnvironment.getApplication().contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f,
         )
-        compose.setContent {
-            SoulbeetTheme {
-                ContainerDetailSheet(
-                    detail = detail.value, state = state.value, artAuthority = "test.art", onDismiss = {},
-                    onPlayAll = {}, onPlayIndex = { done += "play $it" }, onTogglePin = {},
-                    onStarTrack = { done += "star ${it.id}" }, onAddToPlaylist = {}, onShareTrack = {}, onShareAlbum = {},
-                    onRemoveFromPlaylist = {}, onRemoveFromLibrary = { done += "remove ${it.id}" },
-                    onKeepTrack = { done += "keep ${it.id}" }, onDropTrack = { done += "drop ${it.id}" },
-                    onRenamePlaylist = { _, _ -> }, onDeletePlaylist = { false },
-                    onPlayNextTrack = {}, onAddTrackToQueue = {}, onStartTrackRadio = {}, onSoundProfileTrack = {},
-                    onGoToTrackAlbum = {}, onGoToTrackArtist = {},
-                )
-            }
-        }
+        compose.setContent { Page() }
         compose.focusSheet()
     }
 
@@ -232,7 +241,7 @@ class AlbumTracksTest {
         assertEquals(play, compose.onNode(hasClickAction() and hasText("Play")).getUnclippedBoundsInRoot())
     }
 
-    /** No line under a title is cut, no line begins with a dot, and every button keeps its size. */
+    /** A title has two lines before it is cut, no line under it is, and every button keeps its size. */
     private fun assertRowsFit(width: Int, picture: String) {
         detail.value = detail.value.copy(tracks = mixed)
         show()
@@ -249,12 +258,16 @@ class AlbumTracksTest {
                 texts[index].performSemanticsAction(GetTextLayoutResult) { it(layouts) }
                 val text = layouts.single()
                 val word = text.layoutInput.text.text
-                if (word != track.title) {
-                    for (line in 0 until text.lineCount) {
-                        assertTrue("$word is cut", !text.isLineEllipsized(line) && text.getLineRight(line) <= text.size.width + 1f)
-                    }
+                for (line in 0 until text.lineCount) {
+                    if (word == track.title && line == 1) continue
+                    assertTrue("$word is cut", !text.isLineEllipsized(line) && text.getLineRight(line) <= text.size.width + 1f)
                 }
                 val bounds = texts[index].getUnclippedBoundsInRoot()
+                // The dot that would begin a line stands outside its edge, where nothing is drawn.
+                if (texts[index].fetchSemanticsNode().boundsInRoot.isEmpty) {
+                    assertEquals("·", word)
+                    continue
+                }
                 // The number starts where the cover above it does.
                 if (index == 0) assertEquals(16.dp, bounds.left) else assertTrue("$word: $bounds", bounds.left >= 52.dp)
                 assertTrue("$word: $bounds", bounds.right <= width.dp)
@@ -277,5 +290,33 @@ class AlbumTracksTest {
     fun theRowsFitWithLargeText() {
         RuntimeEnvironment.setFontScale(1.5f)
         assertRowsFit(390, "album-rows-large")
+    }
+
+    private fun assertTurningKeepsThePage() {
+        detail.value = detail.value.copy(tracks = mixed)
+        show()
+        val last = hasClickAction() and hasContentDescription("Low Water", substring = true)
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(last)
+        for (way in listOf("w844dp-h390dp-land", "w390dp-h844dp-port")) {
+            RuntimeEnvironment.setQualifiers("+$way")
+            compose.activityRule.scenario.recreate()
+            compose.runOnUiThread { compose.activity.setContent { Page() } }
+            compose.focusSheet()
+            compose.onNode(hasScrollToNodeAction()).performScrollToNode(last)
+            compose.onNode(last).assertIsDisplayed()
+            inRow("Low Water", "Track options").performClick()
+            // On its side the phone has no room for the menu beside the dots, and it is a sheet.
+            compose.onNodeWithText("Play next", ignoreCase = true).assertExists()
+        }
+        assertEquals(emptyList<String>(), done)
+    }
+
+    @Test
+    fun turningThePhoneKeepsThePageOfTheAlbum() = assertTurningKeepsThePage()
+
+    @Test
+    fun turningThePhoneKeepsThePageOfTheAlbumWithTwiceTheTextSize() {
+        RuntimeEnvironment.setFontScale(2f)
+        assertTurningKeepsThePage()
     }
 }

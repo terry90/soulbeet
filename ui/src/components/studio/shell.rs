@@ -719,11 +719,12 @@ pub fn StudioTopBar(
                     r#type: "button",
                     aria_label: "{t.nav_open_command_palette()}",
                     title: "{palette_name}",
-                    class: "flex-1 min-w-0 max-w-md min-h-[44px] h-[44px] lg:min-h-[36px] lg:h-[36px] pl-[12px] pr-[7px] rounded-[8px] bg-beet-surface border border-beet-border-default hover:border-beet-border-strong text-beet-text-tertiary hover:text-beet-text-secondary flex items-center justify-between gap-2 overflow-hidden transition-colors cursor-pointer",
+                    class: "flex-1 min-w-0 max-w-md min-h-[44px] h-[44px] lg:min-h-[36px] lg:h-[36px] pl-[10px] pr-[5px] md:pl-[12px] md:pr-[7px] rounded-[8px] bg-beet-surface border border-beet-border-default hover:border-beet-border-strong text-beet-text-tertiary hover:text-beet-text-secondary flex items-center justify-between gap-2 overflow-hidden transition-colors cursor-pointer",
                     onclick: move |_| on_open_palette.call(()),
-                    span { class: "flex items-center gap-2 min-w-0 overflow-hidden text-[13px]",
-                        span { class: "shrink-0 inline-flex", IconSearch { size: 15 } }
-                        span { class: "md:hidden truncate", "{t.nav_search_short()}" }
+                    // On a phone a word without room falls to a second line, and only the icon is seen.
+                    span { class: "flex max-md:flex-wrap items-center gap-x-[6px] md:gap-x-[8px] h-[20px] min-w-0 overflow-hidden text-[13px] leading-[20px]",
+                        span { class: "shrink-0 inline-flex items-center h-[20px]", IconSearch { size: 15 } }
+                        span { class: "md:hidden whitespace-nowrap", "{t.nav_search_short()}" }
                         span { class: "hidden md:inline truncate", "{t.nav_search_placeholder()}" }
                     }
                     span { class: "hidden md:inline-flex items-center px-1.5 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle font-semibold text-beet-text-secondary shrink-0",

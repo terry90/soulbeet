@@ -828,7 +828,7 @@ fun TrackRow(
                             text = title,
                             style = type.body,
                             color = if (isPlaying) colors.leafText else colors.textPrimary,
-                            maxLines = 1,
+                            maxLines = if (inAlbum != null) 2 else 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
