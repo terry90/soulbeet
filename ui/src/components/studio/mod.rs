@@ -25,8 +25,8 @@ pub mod undo_queue;
 
 pub use collection_actions::{CollectionActions, CollectionCircle};
 pub use command_palette::{
-    filter_palette_commands, should_ignore_shortcut_target, CommandPalette, PaletteCategory,
-    PaletteCommand,
+    filter_palette_commands, is_undo_chord, should_ignore_shortcut_target, CommandPalette,
+    PaletteCategory, PaletteCommand,
 };
 pub use cover_image::{ArtFallbackKind, CoverImage, PlaylistArtwork};
 pub use discovery_decision::{DecisionSize, DiscoveryDecision};
