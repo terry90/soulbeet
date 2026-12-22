@@ -167,7 +167,7 @@ import kotlin.math.abs
 @Composable
 fun SoulbeetApp(
     viewModel: MainViewModel,
-    onLaunchCustomTab: (String) -> Unit = {},
+    onLaunchCustomTab: (String) -> Boolean = { false },
     onPromptNotificationPermissionOnce: () -> Unit = {},
 ) {
     val everything by viewModel.uiState.collectAsStateWithLifecycle()
@@ -226,6 +226,8 @@ fun SoulbeetApp(
                     oidcState = oidcState,
                     hasPendingSharedLink = shareCaptureState.pendingSharedTextWhileSignedOut != null,
                     onServerUrlChanged = viewModel::probeServerSsoOptions,
+                    onAddressEdited = viewModel::forgetSignInFailure,
+                    onPairingEdited = viewModel::forgetPairingFailure,
                     onRetryOptions = viewModel::retrySignInOptions,
                     onOpenQrScanner = { _ -> viewModel.openQrScanner() },
                     onDismissQrScanner = viewModel::dismissQrScanner,

@@ -381,6 +381,7 @@
     <string name="android_notif_plus_more">и ещё %1$d</string>
     <string name="android_notif_tap_view_shared">Нажмите, чтобы открыть общую музыку</string>
     <string name="android_onboarding_access_key">Ключ доступа</string>
+    <string name="android_onboarding_browser_hint">Откроет браузер для входа и сразу вернёт вас сюда.</string>
     <string name="android_onboarding_collapse_pw_cd">Свернуть вход по паролю</string>
     <string name="android_onboarding_connect_with_key">Войти по ключу</string>
     <string name="android_onboarding_continue_sso">Войти через %1$s</string>
@@ -389,7 +390,7 @@
     <string name="android_onboarding_finishing_signin">Завершение входа...</string>
     <string name="android_onboarding_hide_key">Скрыть ручной ключ доступа</string>
     <string name="android_onboarding_hide_pw_cd">Скрыть пароль</string>
-    <string name="android_onboarding_http_warning">Нешифрованный HTTP вне локальной сети. Для удалённого доступа используйте HTTPS.</string>
+    <string name="android_onboarding_http_warning">HTTP без шифрования вне домашней сети. Для доступа извне нужен HTTPS.</string>
     <string name="android_onboarding_link_computer">Привязать с другого устройства</string>
     <string name="android_onboarding_link_instructions">На устройстве, где вы уже вошли, откройте «Настройки &gt; Аккаунт» и выберите «Привязать устройство».</string>
     <string name="android_onboarding_password">Пароль</string>
@@ -887,7 +888,6 @@
     <string name="android_tv_invalid_address">Введите корректный адрес сервера.</string>
     <string name="android_tv_link">Привязать ТВ</string>
     <string name="android_tv_link_code">Нажмите «Привязать устройство» и введите код здесь.</string>
-    <string name="android_tv_link_error">Не удалось привязать ТВ. Проверьте адрес и получите новый код.</string>
     <string name="android_tv_link_expiry">Код действует 90 секунд.</string>
     <string name="android_tv_link_steps">На телефоне или компьютере, где вы вошли в Soulbeet, откройте «Настройки» и выберите «Аккаунт».</string>
     <string name="android_tv_link_title">Привязка ТВ</string>
@@ -922,10 +922,9 @@
     <string name="auth_refused">Войти здесь не получится. Обратитесь к тому, кто управляет этим сервером.</string>
     <string name="auth_retry_options">Загрузить снова</string>
     <string name="auth_signing_in">Вход...</string>
-    <string name="auth_sso_conflict">Это имя пользователя связано с другой учётной записью единого входа.</string>
     <string name="auth_sso_denied">Вход отменён или отклонён провайдером.</string>
     <string name="auth_sso_disabled">Единый вход на этом сервере не настроен.</string>
-    <string name="auth_sso_link_first">С этим входом пока не связан аккаунт Soulbeet. Войдите с паролем и привяжите его в разделе «Настройки &gt; Аккаунт».</string>
+    <string name="auth_sso_link_first">Вход не привязан. Войдите с паролем и привяжите его: Настройки &gt; Аккаунт.</string>
     <string name="auth_try_again">Повторить</string>
     <string name="auth_unavailable">Сейчас войти не получается. Попробуйте ещё раз чуть позже.</string>
     <string name="auth_wait_a_while">Слишком много попыток. Подождите несколько минут и попробуйте снова.</string>
@@ -1546,8 +1545,8 @@
     <string name="settings_tab_general">Общие</string>
     <string name="settings_tab_library">Моя медиатека</string>
     <string name="settings_tab_system">Система</string>
-    <string name="setup_default_password_error">В этом аккаунте всё ещё используется пароль по умолчанию. Сначала смените его в веб-версии Soulbeet, а затем войдите здесь.</string>
-    <string name="setup_default_password_pair_error">В этом аккаунте всё ещё используется пароль по умолчанию. Сначала смените его в веб-версии Soulbeet, а затем повторите привязку.</string>
+    <string name="setup_default_password_error">Смените стандартный пароль в веб-версии Soulbeet и вернитесь сюда.</string>
+    <string name="setup_default_password_pair_error">Смените стандартный пароль в веб-версии Soulbeet и повторите привязку.</string>
     <plurals name="share_added_n_queue">
         <item quantity="one">Добавлен %1$d трек в очередь</item>
         <item quantity="few">Добавлено %1$d трека в очередь</item>

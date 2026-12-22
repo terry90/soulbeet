@@ -381,12 +381,13 @@
     <string name="android_notif_plus_more">+%1$d de plus</string>
     <string name="android_notif_tap_view_shared">Touchez pour voir la musique partagée</string>
     <string name="android_onboarding_access_key">Clé d\'accès</string>
+    <string name="android_onboarding_browser_hint">Ouvre votre navigateur pour la connexion et vous ramène aussitôt ici.</string>
     <string name="android_onboarding_collapse_pw_cd">Réduire la connexion par mot de passe</string>
     <string name="android_onboarding_connect_with_key">Connecter avec la clé</string>
     <string name="android_onboarding_continue_sso">Continuer avec %1$s</string>
     <string name="android_onboarding_enter_code">Saisir le code</string>
     <string name="android_onboarding_expand_pw_cd">Afficher la connexion par mot de passe</string>
-    <string name="android_onboarding_finishing_signin">Finalisation de la connexion...</string>
+    <string name="android_onboarding_finishing_signin">Finalisation...</string>
     <string name="android_onboarding_hide_key">Masquer la clé d\'accès manuelle</string>
     <string name="android_onboarding_hide_pw_cd">Masquer le mot de passe</string>
     <string name="android_onboarding_http_warning">Adresse HTTP non chiffrée hors réseau local. Préférez HTTPS à distance.</string>
@@ -400,7 +401,7 @@
     <string name="android_onboarding_show_pw_cd">Afficher le mot de passe</string>
     <string name="android_onboarding_sign_in">Se connecter</string>
     <string name="android_onboarding_sign_in_address">Connexion par adresse du serveur</string>
-    <string name="android_onboarding_signin_browser">Se connecter via le navigateur</string>
+    <string name="android_onboarding_signin_browser">Connexion navigateur</string>
     <string name="android_onboarding_signin_password">Connexion par mot de passe</string>
     <string name="android_onboarding_subtitle">Connectez votre serveur musical pour écouter vos titres et garder vos favoris hors ligne.</string>
     <string name="android_onboarding_use_key">Utiliser une clé d\'accès manuelle</string>
@@ -851,7 +852,6 @@
     <string name="android_tv_invalid_address">Entrez une adresse de serveur valide.</string>
     <string name="android_tv_link">Associer la TV</string>
     <string name="android_tv_link_code">Choisissez « Associer un appareil », puis entrez le code ici.</string>
-    <string name="android_tv_link_error">Échec de l’association. Vérifiez l’adresse et générez un autre code.</string>
     <string name="android_tv_link_expiry">Chaque code est valable 90 secondes.</string>
     <string name="android_tv_link_steps">Sur un téléphone ou un ordinateur connecté à Soulbeet, ouvrez « Paramètres », puis « Compte ».</string>
     <string name="android_tv_link_title">Associer cette TV</string>
@@ -883,13 +883,12 @@
     <string name="auth_needs_https">Ouvrez Soulbeet avec une adresse en https:// pour vous connecter.</string>
     <string name="auth_no_answer">Soulbeet ne répond pas à cette adresse. Vérifiez-la et réessayez.</string>
     <string name="auth_options_failed">Impossible de charger les autres options de connexion</string>
-    <string name="auth_refused">Soulbeet ne peut pas vous connecter ici. Contactez la personne qui gère ce serveur.</string>
+    <string name="auth_refused">Connexion impossible ici. Contactez la personne qui gère ce serveur.</string>
     <string name="auth_retry_options">Recharger</string>
     <string name="auth_signing_in">Connexion...</string>
-    <string name="auth_sso_conflict">Ce nom d\'utilisateur est lié à une autre identité de connexion unique.</string>
     <string name="auth_sso_denied">La connexion a été annulée ou refusée par le fournisseur.</string>
     <string name="auth_sso_disabled">La connexion unique n\'est pas configurée sur ce serveur.</string>
-    <string name="auth_sso_link_first">Aucun compte Soulbeet n\'est encore lié à cette connexion. Connectez-vous avec votre mot de passe, puis liez-la dans Paramètres &gt; Compte.</string>
+    <string name="auth_sso_link_first">Utilisez votre mot de passe, puis liez cette connexion dans Paramètres &gt; Compte.</string>
     <string name="auth_try_again">Réessayer</string>
     <string name="auth_unavailable">Connexion impossible pour le moment. Réessayez dans un instant.</string>
     <string name="auth_wait_a_while">Trop de tentatives. Patientez quelques minutes, puis réessayez.</string>
@@ -1020,7 +1019,7 @@
     <string name="errors_invalid_credentials">Nom d\'utilisateur ou mot de passe incorrect</string>
     <string name="errors_server_unreachable">Impossible de joindre le serveur. Vérifiez votre connexion.</string>
     <string name="errors_session_expired">Session expirée. Veuillez vous reconnecter.</string>
-    <string name="errors_sso_failed">Échec de la connexion unique. Réessayez ou connectez-vous avec votre mot de passe.</string>
+    <string name="errors_sso_failed">Échec de la connexion unique. Réessayez ou utilisez votre mot de passe.</string>
     <string name="errors_try_again">Une erreur est survenue. Réessayez.</string>
     <plurals name="guard_album_protected_body">
         <item quantity="one">L’album reste dans la bibliothèque. Vous retirerez %1$d titre de vos favoris et lui donnerez 1 étoile.</item>
@@ -1418,8 +1417,8 @@
     <string name="settings_tab_general">Général</string>
     <string name="settings_tab_library">Ma bibliothèque</string>
     <string name="settings_tab_system">Système</string>
-    <string name="setup_default_password_error">Ce compte utilise encore le mot de passe par défaut. Modifiez-le d\'abord dans Soulbeet Web, puis reconnectez-vous ici.</string>
-    <string name="setup_default_password_pair_error">Ce compte utilise encore le mot de passe par défaut. Modifiez-le d\'abord dans Soulbeet Web, puis associez à nouveau.</string>
+    <string name="setup_default_password_error">Changez le mot de passe par défaut dans Soulbeet Web, puis revenez ici.</string>
+    <string name="setup_default_password_pair_error">Changez le mot de passe par défaut dans Soulbeet Web, puis réessayez ici.</string>
     <plurals name="share_added_n_queue">
         <item quantity="one">%1$d titre ajouté à la file</item>
         <item quantity="other">%1$d titres ajoutés à la file</item>

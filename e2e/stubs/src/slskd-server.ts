@@ -264,9 +264,10 @@ export function createSlskdServer(
             });
             return;
           }
-          const down = (body as { down?: boolean })?.down === true;
+          const { down = false, silent = false } = (body ?? {}) as { down?: boolean; silent?: boolean };
+          navidrome.setSilent(silent);
           await navidrome.setDown(down);
-          sendJson(res, 200, { ok: true, down });
+          sendJson(res, 200, { ok: true, down, silent });
         },
       },
       {

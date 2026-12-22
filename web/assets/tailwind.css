@@ -647,6 +647,9 @@
   .-mt-\[2px\] {
     margin-top: calc(2px * -1);
   }
+  .-mt-\[4px\] {
+    margin-top: calc(4px * -1);
+  }
   .-mt-\[8px\] {
     margin-top: calc(8px * -1);
   }
@@ -3740,9 +3743,6 @@
   }
   .pl-\[16px\] {
     padding-left: 16px;
-  }
-  .pl-\[24px\] {
-    padding-left: 24px;
   }
   .pl-\[36px\] {
     padding-left: 36px;

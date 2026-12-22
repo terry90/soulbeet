@@ -79,13 +79,13 @@ import org.soulbeet.app.ui.components.SoulbeetPixelLogo
 import java.net.URI
 import java.util.Locale
 
-/** What the browser button can say. A longer word that only comes with the return from the browser needs no room. */
 private val BrowserFailures = listOf(
     SignInFailure.SsoFailed,
     SignInFailure.SsoDenied,
-    SignInFailure.SsoConflict,
+    SignInFailure.SsoLinkFirst,
     SignInFailure.SsoDisabled,
     SignInFailure.BrowserStopped,
+    SignInFailure.DefaultPassword,
 )
 
 private val PasswordFailures = listOf(
@@ -141,6 +141,9 @@ fun OnboardingScreen(
     oidcState: NativeOidcUiState = NativeOidcUiState(),
     hasPendingSharedLink: Boolean = false,
     onServerUrlChanged: (String) -> Unit = {},
+    /** The address a failure was about has been changed. */
+    onAddressEdited: () -> Unit = {},
+    onPairingEdited: () -> Unit = {},
     onRetryOptions: (serverUrl: String) -> Unit = {},
     onOpenQrScanner: (startManual: Boolean) -> Unit = {},
     onDismissQrScanner: () -> Unit = {},
@@ -166,6 +169,7 @@ fun OnboardingScreen(
     var advancedTokenExpanded by rememberSaveable { mutableStateOf(false) }
     var startScannerManual by rememberSaveable { mutableStateOf(false) }
     var answeredAttempt by remember { mutableIntStateOf(failed?.attempt ?: 0) }
+    val addressFocus = remember { FocusRequester() }
     val usernameFocus = remember { FocusRequester() }
     val passwordFocus = remember { FocusRequester() }
 
@@ -177,10 +181,13 @@ fun OnboardingScreen(
         }
     }
 
-    // A refused password is never offered again.
+    // The cursor goes to what has to change. A password that a server turned down is never offered again.
     LaunchedEffect(failed) {
-        if (failed?.place == SignInPlace.PASSWORD && failed.attempt != answeredAttempt) {
-            answeredAttempt = failed.attempt
+        if (failed == null || failed.attempt == answeredAttempt) return@LaunchedEffect
+        answeredAttempt = failed.attempt
+        if (!failed.failure.answered) {
+            addressFocus.requestFocus()
+        } else if (failed.place == SignInPlace.PASSWORD && failed.failure.turnedDown) {
             password = ""
             if (passwordSectionExpanded) passwordFocus.requestFocus()
         }
@@ -305,11 +312,16 @@ fun OnboardingScreen(
                 style = type.titleMd,
                 color = colors.textPrimary,
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(8.dp))
             SignInStep {
                 OutlinedTextField(
                     value = serverUrl,
-                    onValueChange = { serverUrl = it },
+                    onValueChange = {
+                        // What was said about another address does not hold for this one.
+                        if (it != serverUrl) onAddressEdited()
+                        serverUrl = it
+                    },
+                    readOnly = working != null,
                     label = { Text(stringResource(R.string.android_onboarding_server_address)) },
                     placeholder = { Text("https://music.example.com", color = colors.textDisabled) },
                     singleLine = true,
@@ -321,12 +333,15 @@ fun OnboardingScreen(
                         keyboardType = KeyboardType.Uri,
                         imeAction = ImeAction.Done,
                     ),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(addressFocus),
                 )
                 SignInFailurePlace(
                     failure = failureAt(SignInPlace.BROWSER),
                     own = BrowserFailures,
                     cleartext = isCleartextNonPrivateUrl(serverUrl),
+                    calm = SignInMessage.Hint(stringResource(R.string.android_onboarding_browser_hint)),
                 )
 
                 // What the server said about itself, only while its address stands above.
@@ -397,6 +412,7 @@ fun OnboardingScreen(
                     OutlinedTextField(
                         value = username,
                         onValueChange = { username = it },
+                        readOnly = working != null,
                         label = { Text(stringResource(R.string.android_onboarding_username)) },
                         singleLine = true,
                         colors = fieldColors,
@@ -415,6 +431,7 @@ fun OnboardingScreen(
                         OutlinedTextField(
                             value = password,
                             onValueChange = { password = it },
+                            readOnly = working != null,
                             label = { Text(stringResource(R.string.android_onboarding_password)) },
                             singleLine = true,
                             visualTransformation = if (showPassword) {
@@ -493,7 +510,7 @@ fun OnboardingScreen(
                                 listOf(true to accessKeyLabel, false to sessionCookieLabel).forEach { (isBearerOpt, label) ->
                                     val selected = tokenIsBearer == isBearerOpt
                                     Surface(
-                                        onClick = { tokenIsBearer = isBearerOpt },
+                                        onClick = { if (working == null) tokenIsBearer = isBearerOpt },
                                         color = if (selected) colors.leafSurface else colors.surfaceLow,
                                         shape = SoulbeetShapes.full,
                                         border = BorderStroke(
@@ -522,6 +539,7 @@ fun OnboardingScreen(
                                 OutlinedTextField(
                                     value = token,
                                     onValueChange = { token = it },
+                                    readOnly = working != null,
                                     label = { Text(if (tokenIsBearer) accessKeyLabel else sessionCookieLabel) },
                                     singleLine = true,
                                     colors = fieldColors,
@@ -562,6 +580,7 @@ fun OnboardingScreen(
             onSubmitManualCode = onRedeemManualCode,
             onConfirmCleartextQr = onConfirmCleartextQr,
             onDismissCleartextQr = onDismissCleartextQr,
+            onEdited = onPairingEdited,
         )
     }
 }

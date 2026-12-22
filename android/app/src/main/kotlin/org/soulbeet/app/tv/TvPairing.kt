@@ -83,6 +83,8 @@ internal fun TvPairing(viewModel: MainViewModel, state: AppUiState) {
     TvPairingContent(
         busy = pairing.isRedeeming || state.connecting != null || state.isCompletingInitialSync,
         failure = pairing.failure,
+        codeSpent = pairing.codeSpent,
+        onEdited = viewModel::forgetPairingFailure,
         onLink = viewModel::redeemManualPairingCode,
     )
 }
@@ -100,7 +102,14 @@ internal fun tvServerAddress(raw: String): String? {
 }
 
 @Composable
-internal fun TvPairingContent(busy: Boolean, failure: SignInFailure?, onLink: (String, String) -> Unit) {
+internal fun TvPairingContent(
+    busy: Boolean,
+    failure: SignInFailure?,
+    codeSpent: Boolean,
+    /** The code a failure was about is another one now. */
+    onEdited: () -> Unit,
+    onLink: (String, String) -> Unit,
+) {
     var address by remember { mutableStateOf("") }
     var enteringCode by remember { mutableStateOf(false) }
     var attempted by remember { mutableStateOf(false) }
@@ -149,7 +158,11 @@ internal fun TvPairingContent(busy: Boolean, failure: SignInFailure?, onLink: (S
                         compact = compact,
                         busy = busy,
                         failure = failure.takeIf { attempted },
-                        onEdit = { attempted = false },
+                        codeSpent = codeSpent,
+                        onEdit = {
+                            attempted = false
+                            onEdited()
+                        },
                         onSubmit = { code ->
                             attempted = true
                             onLink(address, code)
@@ -180,12 +193,12 @@ private fun LinkStatus(busy: Boolean, failure: SignInFailure?) {
     val loading = stringResource(R.string.android_common_loading)
     val (showing, ink) = when {
         busy -> loading to colors.textPrimary
-        failure != null -> failure.onTv() to colors.crimsonText
+        failure != null -> failure.message() to colors.crimsonText
         else -> expiry to colors.textSecondary
     }
     CompositionLocalProvider(LocalContentColor provides colors.leafSolid) {
         ChangingWords(
-            words = failures.map { it.onTv() } + expiry,
+            words = failures.map { it.message() } + expiry,
             showing = showing,
             working = loading,
             style = style.copy(color = ink),
@@ -194,10 +207,6 @@ private fun LinkStatus(busy: Boolean, failure: SignInFailure?) {
         )
     }
 }
-
-@Composable
-private fun SignInFailure.onTv(): String =
-    if (this == SignInFailure.CodeRefused) stringResource(R.string.android_tv_link_error) else message()
 
 @Composable
 private fun ServerAddress(
@@ -302,6 +311,7 @@ private fun TvPairingKeypad(
     compact: Boolean,
     busy: Boolean,
     failure: SignInFailure?,
+    codeSpent: Boolean,
     onEdit: () -> Unit,
     onSubmit: (String) -> Unit,
 ) {
@@ -321,9 +331,9 @@ private fun TvPairingKeypad(
         if (busy || code.length != MANUAL_CODE_LEN) return
         onSubmit(code)
     }
-    // A refused code is used up. After any other failure the same one can be sent again.
+    // A code that was refused or went through is used up. Otherwise the same one can be sent again.
     LaunchedEffect(busy, failure) {
-        if (!busy && failure == SignInFailure.CodeRefused) code = ""
+        if (!busy && failure != null && (codeSpent || failure == SignInFailure.CodeRefused)) code = ""
     }
     LaunchedEffect(complete) {
         if (complete) link.requestFocus() else first.requestFocus()

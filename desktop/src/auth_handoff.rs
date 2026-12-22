@@ -121,7 +121,7 @@ pub(crate) fn sign_in_client() -> Result<reqwest::Client, SignInFailure> {
 
 /// A sign-in request that got no answer. The log leaves out its address.
 pub(crate) fn unanswered(e: reqwest::Error) -> SignInFailure {
-    let failure = if e.is_connect() {
+    let failure = if e.is_connect() || e.is_timeout() {
         SignInFailure::NoAnswer
     } else {
         SignInFailure::Unavailable
@@ -975,6 +975,11 @@ mod tests {
                 "<html>",
                 SignInFailure::Unavailable,
             ),
+            (
+                "503 Service Unavailable",
+                r#"{"message":"x","code":503,"data":{"ServerError":{"message":"x","code":503}}}"#,
+                SignInFailure::Unavailable,
+            ),
             // Something else answers there: no session comes back.
             ("200 OK", "<html>", SignInFailure::Unavailable),
         ] {
@@ -993,6 +998,25 @@ mod tests {
             signed_in("music.example.com".into()).await,
             Err(SignInFailure::Address)
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sign_in_is_taken_back_at_its_limit() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let taken_back = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            assert!(stream.read(&mut request).await.unwrap() > 0);
+            // A late answer would have nobody left to go to.
+            let end = stream.read(&mut request);
+            tokio::time::timeout(std::time::Duration::from_secs(60), end).await
+        });
+        let asked = tokio::time::Instant::now();
+        let signed_in = crate::desktop_state::login_with_password(&base, "ann", "pw").await;
+        assert_eq!(signed_in, Err(SignInFailure::NoAnswer));
+        assert_eq!(asked.elapsed().as_secs(), 20);
+        assert!(matches!(taken_back.await.unwrap(), Ok(Ok(0) | Err(_))));
     }
 
     #[tokio::test]
