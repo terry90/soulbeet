@@ -530,16 +530,6 @@ fn DesktopShell() -> Element {
                             StudioNavSection::Settings => rsx! { SettingsView { target: settings_target } },
                         }
                     }
-
-                    div {
-                        class: "absolute right-[24px] w-[384px] z-40",
-                        // Above the bar of the page, which has no height without the page.
-                        style: "bottom: {picks.pick.bar_height() + 16.0}px",
-                        PickNoticeCard {
-                            notice: picks.notice,
-                            on_view_transfers: move |_| picks.view_transfers(),
-                        }
-                    }
                 }
 
                 // Collapsible 320px Right Contextual Drawer (Queue / Lyrics / Inspector)
@@ -644,7 +634,12 @@ fn DesktopShell() -> Element {
                 return_focus_to: transfers_toggle,
                 on_open_activity: move |()| studio.open_activity(ActivityTab::Transfers),
             }
-            ui::UndoNotices { place: ui::UndoPlace::Page, class: "beet-undo-page" }
+            ui::PageNotices {
+                PickNoticeCard {
+                    notice: picks.notice,
+                    on_view_transfers: move |_| picks.view_transfers(),
+                }
+            }
 
             // Persistent 84px Studio Bottom Player Bar (+ Desktop Mini-Player Pop-Out)
             StudioPlayerBar {

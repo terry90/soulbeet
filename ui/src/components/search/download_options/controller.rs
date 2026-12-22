@@ -90,7 +90,6 @@ pub struct PickHandle {
     presses: CopyValue<Presses>,
     now_ms: Signal<i64>,
     watching: CopyValue<bool>,
-    bar_height: Signal<f64>,
     /// The change of the transfers that was looked at last, none when there is a song to look for.
     looked_at: CopyValue<Option<u64>>,
     /// Stays open once everything is queued.
@@ -133,7 +132,6 @@ pub fn use_source_pick(
         presses: use_hook(|| CopyValue::new(Presses::default())),
         now_ms: use_signal(clock),
         watching: use_hook(|| CopyValue::new(false)),
-        bar_height: use_signal(|| 0.0),
         looked_at: use_hook(|| CopyValue::new(None)),
         stays,
         beside: use_hook(|| CopyValue::new(Vec::new())),
@@ -176,19 +174,6 @@ impl PickHandle {
     pub(super) fn view(&self) -> Option<PickView> {
         let now = (self.now_ms)();
         self.of_open(|page| page.pick.view(now))
-    }
-
-    /// How much of the lower edge the bar covers, in px.
-    pub fn bar_height(&self) -> f64 {
-        (self.bar_height)()
-    }
-
-    /// Also told when the bar goes, which can be later than all of this.
-    pub(super) fn set_bar_height(&self, height: f64) {
-        let mut bar_height = self.bar_height;
-        if bar_height.try_peek().is_ok_and(|known| *known != height) {
-            bar_height.set(height);
-        }
     }
 
     pub(super) fn answers(&self) -> u64 {

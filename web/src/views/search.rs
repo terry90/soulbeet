@@ -34,16 +34,16 @@ use ui::{
     ArtFallbackKind, AutoDownloadSignal, CoverImage, DownloadIcon, DownloadOptions,
     DownloadRowState, FallbackToast, FallbackToastData, IconCheck, IconChevronLeft, IconDisc3,
     IconDownload, IconLoader, IconMusic, IconPlay, IconRefreshCw, IconSearch,
-    IconSlidersHorizontal, IconSparkles, IconWifiOff, IconX, PickMessage, PickNoticeCard,
-    PlayerTrack, SearchPrefill, SearchReset, StudioMenuButton, StudioMenuItem, SystemStatus,
-    TrackIndex, TrackRow, TrackRowState,
+    IconSlidersHorizontal, IconSparkles, IconWifiOff, IconX, PickMessage, PlayerTrack,
+    SearchPrefill, SearchReset, StudioMenuButton, StudioMenuItem, SystemStatus, TrackIndex,
+    TrackRow, TrackRowState,
 };
 
 use crate::auth::use_auth;
 use crate::navidrome_web::{
     fetch_album_tracks, search_navidrome, NavidromeSearchHits, SubsonicAlbumSummary,
 };
-use crate::source_picks::{SourcePicks, NOTICES};
+use crate::source_picks::SourcePicks;
 use crate::web_player::{acquire_key, use_studio, AcquireTrackState, ManualChoiceModalState};
 use crate::Route;
 
@@ -583,6 +583,9 @@ async fn sleep_ms(ms: u32) {
         let _ = ms;
     }
 }
+
+/// 16 px above the player, the bar of the page and the messages of the app, where there are any.
+const TOASTS: &str = "fixed [--player:123.5px] sm:[--player:156px] md:[--player:143px] lg:[--player:85px] bottom-[calc(16px+var(--player)+var(--beet-page-bar-h,0px)+var(--beet-notices-h,0px)+env(safe-area-inset-bottom,0px))] inset-x-[14px] sm:inset-x-auto sm:right-[calc(1.25rem+env(safe-area-inset-right,0px))] flex flex-col-reverse gap-2 z-40 w-auto sm:w-80 md:w-96 max-w-[calc(100vw-1.5rem)]";
 
 #[component]
 pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
@@ -3446,14 +3449,8 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                 }
             }
 
-            // Queued confirmation, auto-download failure, & fallback toasts lifted cleanly above mobile bottom chrome & Studio player bar
-            if queued_notice.is_shown()
-                || auto_download_error.read().is_some()
-                || !fallback_toasts.read().is_empty()
-            {
-                div {
-                    style: "--page-bar: {sources.bar_height() + direct_sources.bar_height()}px",
-                    class: NOTICES,
+            if auto_download_error.read().is_some() || !fallback_toasts.read().is_empty() {
+                div { class: TOASTS,
                     if let Some(err_notice) = auto_download_error.read().clone() {
                         div {
                             role: "alert",
@@ -3485,10 +3482,6 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                 }
                             }
                         }
-                    }
-                    PickNoticeCard {
-                        notice: queued_notice,
-                        on_view_transfers: move |_| studio.open_downloads_drawer(),
                     }
                     for toast_data in fallback_toasts.read().iter() {
                         FallbackToast {

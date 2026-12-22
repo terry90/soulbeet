@@ -17,9 +17,6 @@ use crate::auth::use_auth;
 use crate::views::SearchRouteQuery;
 use crate::web_player::use_studio;
 
-/// The messages, 16 px above the player and above the bar of the page, where it has one.
-pub const NOTICES: &str = "fixed [--player:123.5px] sm:[--player:156px] md:[--player:143px] lg:[--player:85px] bottom-[calc(16px+var(--player)+var(--page-bar,0px)+env(safe-area-inset-bottom,0px))] inset-x-[14px] sm:inset-x-auto sm:right-[calc(1.25rem+env(safe-area-inset-right,0px))] flex flex-col-reverse gap-2 z-40 w-auto sm:w-80 md:w-96 max-w-[calc(100vw-1.5rem)]";
-
 #[derive(Clone, Copy, PartialEq)]
 pub struct SourcePicks {
     /// The page for an album or a song of the catalog.

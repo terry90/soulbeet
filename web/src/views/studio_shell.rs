@@ -21,7 +21,7 @@ use ui::{
 
 use crate::auth::use_auth;
 use crate::shortcuts::use_studio_shortcuts;
-use crate::source_picks::{request_refusal, use_source_picks, NOTICES};
+use crate::source_picks::{request_refusal, use_source_picks};
 use crate::views::settings::{focus_settings_group, SettingsFocus};
 use crate::views::{
     LiveNotificationToast, NotificationsDrawer, SearchRouteQuery, SettingsTab, SharedBatchModal,
@@ -663,7 +663,12 @@ fn StudioShellContent() -> Element {
                 }
             }
 
-            ui::UndoNotices { place: ui::UndoPlace::Page, class: "beet-undo-page" }
+            ui::PageNotices {
+                ui::PickNoticeCard {
+                    notice: picks.notice,
+                    on_view_transfers: move |_| studio.open_downloads_drawer(),
+                }
+            }
 
             // Persistent 84px Bottom Player Bar
             StudioPlayerBar {
@@ -728,16 +733,6 @@ fn StudioShellContent() -> Element {
             }
 
             ui::FloatingNotice { notices: studio.notices }
-
-            // Search shows it among its own messages.
-            if picks.notice.is_shown() && !matches!(route, Route::SearchPage { .. }) {
-                div { class: NOTICES,
-                    ui::PickNoticeCard {
-                        notice: picks.notice,
-                        on_view_transfers: move |_| studio.open_downloads_drawer(),
-                    }
-                }
-            }
 
             // Opens at once and keeps its buttons in place when the check answers
             if let Some(modal_state) = current_guard_modal {

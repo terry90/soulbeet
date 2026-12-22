@@ -56,7 +56,7 @@ pub(super) fn Bar(
     on_view_transfers: EventHandler,
 ) -> Element {
     let t = use_i18n();
-    use_drop(move || pick.set_bar_height(0.0));
+    let mut height = use_signal(|| 0.0);
     let is_other = view.other_source.is_some();
     let why_held = held.map(|held| words::held(t, held).to_string());
     let (said, actions) = match &view.bar {
@@ -118,11 +118,16 @@ pub(super) fn Bar(
         false => "px-(--page-side) py-[12px] border-t",
     };
     rsx! {
+        // The messages of the app stand above it.
+        style { ":root {{ --beet-page-bar-h: {height}px; }}" }
         div {
             class: "sticky bottom-[calc(-1*var(--page-end,0px))] z-30 mt-auto",
             class: if wide { "pb-[16px] bg-beet-canvas" } else { "-mx-(--page-side)" },
             onresize: move |e: Event<ResizeData>| {
-                pick.set_bar_height(e.get_border_box_size().map_or(0.0, |size| size.height));
+                let now = e.get_border_box_size().map_or(0.0, |size| size.height);
+                if *height.peek() != now {
+                    height.set(now);
+                }
             },
             div { "data-testid": "download-bar", class: "bg-beet-surface-high border-beet-border-default {frame}",
                 match said {

@@ -46,10 +46,6 @@ impl PickNotice {
         self.slot.read().1.clone()
     }
 
-    pub fn is_shown(self) -> bool {
-        self.slot.read().1.is_some()
-    }
-
     pub fn clear(self) {
         let mut slot = self.slot;
         slot.write().1 = None;
@@ -74,7 +70,7 @@ pub fn PickNoticeCard(notice: PickNotice, on_view_transfers: EventHandler) -> El
         div {
             role: "status",
             "data-testid": "download-notice",
-            class: "grid grid-cols-[20px_minmax(0,1fr)_44px] gap-x-[10px] pl-[13px] bg-beet-surface-high border rounded-[12px] shadow-xl",
+            class: "beet-undo-in pointer-events-auto grid grid-cols-[20px_minmax(0,1fr)_44px] gap-x-[10px] pl-[13px] bg-beet-surface-high border rounded-[12px] shadow-xl",
             class: if message.all_queued { "border-beet-leaf-solid/40" } else { "border-beet-border-default" },
             if message.all_queued {
                 span { class: "mt-[12px] w-[20px] h-[20px] rounded-full inline-flex items-center justify-center bg-beet-leaf-surface text-beet-leaf-text",
