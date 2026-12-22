@@ -2,7 +2,7 @@
 
 use super::retry::keeps_retry;
 use super::{ImportJob, JobOutcome};
-use shared::download::{DownloadProgress, DownloadState, IndexState, SkipKind};
+use shared::download::{DownloadProgress, DownloadState, IndexState, LibraryCheck, SkipKind};
 use shared::failure::{Failure, FailureCode, RetryAdvice, Service, Stage};
 use soulbeet::{FailKind, ImportMode, ImportOutcome, ImportResult, SkipReason, TimeoutKind};
 use std::path::PathBuf;
@@ -162,13 +162,16 @@ pub fn rows_for_done(
     rows.iter()
         .enumerate()
         .map(|(i, row)| {
+            let waits = waits && row.job.is_some();
             let built = DownloadProgress {
                 state: state.clone(),
                 error: error.clone(),
                 failure: after.clone(),
                 skip,
                 retryable,
-                index: (waits && row.job.is_some()).then_some(IndexState::Waiting),
+                index: waits.then_some(IndexState::Waiting),
+                library_check: (state == DownloadState::Imported && !waits)
+                    .then_some(LibraryCheck::NotNeeded),
                 ..row.clone()
             }
             .with_import_details(local_path.clone(), output.clone().filter(|_| i == 0));

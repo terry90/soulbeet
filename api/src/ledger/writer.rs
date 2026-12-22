@@ -3,9 +3,9 @@
 
 use super::{
     items_label, job_state, recording_keys, Admitted, BatchOrigin, ClaimedJob, ImportDone,
-    IndexWait, JobEvent, JobState, KeyReservation, LedgerError, LiveRows, NewJob, NewJobBatch,
-    NewSearch, OrderEntry, Pruned, RecordingKeys, RequestKey, SearchOutcome, SlotResult,
-    Transition, Transitioned, FILLABLE_SQL, JOB_KEPT_SECS, KEY_KEPT_SECS,
+    IndexWait, JobEvent, JobState, KeyReservation, LedgerError, LiveRows, LookedAgain, NewJob,
+    NewJobBatch, NewSearch, OrderEntry, Pruned, RecordingKeys, RequestKey, SearchOutcome,
+    SlotResult, Transition, Transitioned, FILLABLE_SQL, JOB_KEPT_SECS, KEY_KEPT_SECS,
     MCP_UNFINISHED_JOBS_PER_USER, SEARCH_KEPT_SECS, TERMINAL_SQL,
 };
 use crate::auth::UserId;
@@ -14,7 +14,7 @@ use crate::transfer_registry::TransferRegistry;
 use serde_json::{Map, Value};
 use shared::download::{
     DownloadProgress, DownloadQuery, DownloadState, DownloadableGroup, DownloadableItem,
-    IndexState, JobSlot, SearchStats,
+    IndexState, JobSlot, LibraryCheck, LibraryLook, SearchStats,
 };
 use shared::failure::{Failure, FailureCode, Stage};
 use soulbeet::ImportMode;
@@ -61,6 +61,12 @@ pub(super) enum Write {
         job: String,
         change: Box<Transition>,
         reply: Reply<Transitioned>,
+    },
+    LookAgain {
+        user: UserId,
+        looks: Vec<LibraryLook>,
+        now: i64,
+        reply: Reply<LookedAgain>,
     },
     RecordSearch {
         search: Box<NewSearch>,
@@ -388,6 +394,15 @@ impl Writer {
             } => {
                 let changed = self.transition(&user, &job, *change).await;
                 self.finish(reply, "change a job's state", changed)
+            }
+            Write::LookAgain {
+                user,
+                looks,
+                now,
+                reply,
+            } => {
+                let looked = self.look_again(&user, &looks, now).await;
+                self.finish(reply, "wait for Navidrome again", looked)
             }
             Write::RecordSearch { search, reply } => {
                 let recorded = insert_search(&self.db, *search).await;
@@ -1637,6 +1652,101 @@ impl Writer {
             self.forget(job);
         }
         Ok(moved)
+    }
+
+    /// Moves the songs of `looks` that failed waiting for Navidrome back to indexing, each noted as
+    /// looked for again, and says how every song asked for stands. A song of another user's job, of
+    /// one that is no longer there or picked another file since, or whose wait cannot be read, is
+    /// gone.
+    async fn look_again(
+        &mut self,
+        user: &UserId,
+        looks: &[LibraryLook],
+        now: i64,
+    ) -> Result<LookedAgain, LedgerError> {
+        let mut tx = begin(&self.db).await?;
+        let mut looked = LookedAgain::default();
+        let mut jobs: Vec<&str> = Vec::new();
+        for look in looks {
+            type Found = (u32, String, String, Option<String>, Option<String>);
+            let found: Option<Found> = sqlx::query_as(
+                "SELECT t.slot, t.state, t.last_row, t.index_wait, t.result \
+                 FROM job_tracks t JOIN jobs j ON j.id = t.job_id \
+                 WHERE j.id = ? AND j.user_id = ? \
+                   AND 'dismissed' NOT IN (j.state, t.state) \
+                   AND CASE WHEN json_valid(t.last_row) \
+                            THEN json_extract(t.last_row, '$.item') END = ? \
+                 ORDER BY t.slot LIMIT 1",
+            )
+            .bind(&look.job_id)
+            .bind(user.to_string())
+            .bind(&look.item)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let song = found.and_then(|(slot, state, row, wait, result)| {
+                let row: DownloadProgress = serde_json::from_str(&row).ok()?;
+                let slot = JobSlot {
+                    job: look.job_id.clone(),
+                    slot,
+                };
+                Some((state, row.with_job(slot.clone()), slot, wait, result))
+            });
+            let Some((state, row, slot, wait, result)) = song else {
+                looked.answer.gone.push(look.item.clone());
+                continue;
+            };
+            if state != JobState::Failed.as_str() || !row.is_missed() {
+                looked.answer.rows.push(row);
+                continue;
+            }
+            let wait = wait.and_then(|wait| serde_json::from_str::<IndexWait>(&wait).ok());
+            let result = result.and_then(|it| serde_json::from_str::<SlotResult>(&it).ok());
+            let (Some(wait), Some(_)) = (wait, result) else {
+                looked.answer.gone.push(look.item.clone());
+                continue;
+            };
+            let last = match row.library_check {
+                Some(LibraryCheck::Missed { at }) => at,
+                _ => None,
+            };
+            let row = DownloadProgress {
+                library_check: Some(LibraryCheck::Again { last }),
+                ..row
+            };
+            let wait = IndexWait {
+                // The runner tells this wait from the one before by its time.
+                since: now.max(wait.since + 1),
+                baseline: None,
+                checked: None,
+                ..wait
+            };
+            sqlx::query(
+                "UPDATE job_tracks SET state = ?, last_row = ?, index_wait = ? \
+                 WHERE job_id = ? AND slot = ?",
+            )
+            .bind(JobState::Indexing.as_str())
+            .bind(serde_json::to_string(&row)?)
+            .bind(serde_json::to_string(&wait)?)
+            .bind(&slot.job)
+            .bind(slot.slot)
+            .execute(&mut *tx)
+            .await?;
+            self.stored.remove(&slot);
+            (self.pending.live).push(LiveChange::Set(slot, Box::new(row.clone())));
+            if !jobs.contains(&look.job_id.as_str()) {
+                jobs.push(&look.job_id);
+            }
+            looked.answer.rows.push(row.clone());
+            looked.moved.push(row);
+        }
+        for job in jobs {
+            let to = (self.followed_state(&mut tx, job).await?).unwrap_or(JobState::Indexing);
+            self.set_job(&mut tx, job, to).await?;
+            let again = Entry::at(JobState::Indexing, "waiting_for_navidrome_again");
+            append(&mut tx, job, again).await?;
+        }
+        tx.commit().await?;
+        Ok(looked)
     }
 
     async fn claim_source_choice(

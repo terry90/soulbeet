@@ -1224,6 +1224,10 @@ pub(crate) async fn record_indexed_import_in(
         .copied()
         .unwrap_or(DEFAULT_DOWNLOAD_BACKEND);
 
+    // A look at the library starts no download, not even the upgrade of a lossy song.
+    let upgrades = !rows
+        .iter()
+        .any(shared::download::DownloadProgress::is_checking);
     for ((song, item), &untagged) in songs.iter().zip(items).zip(untagged_per_item) {
         if song.song_id.trim().is_empty() {
             continue;
@@ -1296,27 +1300,26 @@ pub(crate) async fn record_indexed_import_in(
                 })
         };
 
-        if let Err(f) = record_and_maybe_auto_upgrade_in(
-            db,
-            &ctx,
-            NewFastAcquisition {
-                user_id: user.as_str(),
-                folder_id: &folder_id,
-                navidrome_song_id: Some(song.song_id.as_str()),
-                discovery_track_id: None,
-                artist,
-                title,
-                album,
-                recording_mbid,
-                backend_id: row_backend,
-                codec,
-                is_lossy,
-                duration_s: song.duration_s,
-                imported_as_is: untagged,
-            },
-        )
-        .await
-        {
+        let acquired = NewFastAcquisition {
+            user_id: user.as_str(),
+            folder_id: &folder_id,
+            navidrome_song_id: Some(song.song_id.as_str()),
+            discovery_track_id: None,
+            artist,
+            title,
+            album,
+            recording_mbid,
+            backend_id: row_backend,
+            codec,
+            is_lossy,
+            duration_s: song.duration_s,
+            imported_as_is: untagged,
+        };
+        let recorded = match upgrades {
+            true => (record_and_maybe_auto_upgrade_in(db, &ctx, acquired).await).map(|_| ()),
+            false => (record_fast_acquisition_in(db, acquired).await).map(|_| ()),
+        };
+        if let Err(f) = recorded {
             warn!(
                 "Failed to record indexed import for archival upgrade ('{} - {}'): {}",
                 artist,
@@ -5431,6 +5434,15 @@ mod tests {
         record_indexed_import_in(&db, &ctx.id(), &items, &songs, &rows, &[true], &[]).await;
         assert!(list_for_user_in(&db, &ctx).await.unwrap().is_empty());
         record_indexed_import_in(&db, &ctx.id(), &items, &songs, &rows, &[], &[]).await;
+        assert!(list_for_user_in(&db, &ctx).await.unwrap().is_empty());
+        // Found by a look at the library, which starts no download.
+        let mut asked_for = rows.clone();
+        asked_for[0].state = shared::download::DownloadState::Imported;
+        asked_for[0].index = Some(IndexState::Failed(
+            crate::core::index::not_found_after_scan(),
+        ));
+        asked_for[0].library_check = Some(shared::download::LibraryCheck::Again { last: None });
+        record_indexed_import_in(&db, &ctx.id(), &items, &songs, &asked_for, &[false], &[]).await;
         assert!(list_for_user_in(&db, &ctx).await.unwrap().is_empty());
         // A later matched acquisition at the same song ID is eligible.
         record_indexed_import_in(&db, &ctx.id(), &items, &songs, &rows, &[false], &[]).await;

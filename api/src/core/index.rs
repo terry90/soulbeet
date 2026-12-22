@@ -6,10 +6,13 @@ use super::scan::{self, ScanStart};
 use crate::auth::UserId;
 use crate::globals::send_user_event;
 use crate::ledger::store::{self, IndexingSlot};
-use crate::ledger::{IndexWait, JobEvent, JobState, Ledger, ScanBaseline, SlotResult};
+use crate::ledger::{IndexWait, JobEvent, JobState, Ledger, LedgerError, ScanBaseline, SlotResult};
 use crate::services::NavidromeLookupError;
 use async_trait::async_trait;
-use shared::download::{DownloadEvent, DownloadProgress, IndexState, JobSlot};
+use shared::download::{
+    DownloadEvent, DownloadProgress, IndexState, JobSlot, LibraryCheck, LibraryLook,
+    LibraryLookAnswer,
+};
 use shared::failure::{
     Failure, FailureCode, RetryAdvice, Service, Stage, UserAction, UserActionCode,
 };
@@ -25,6 +28,8 @@ use tracing::{debug, warn};
 
 const INDEX_POLL: Duration = Duration::from_secs(5);
 const INDEX_GIVE_UP_SECS: i64 = 10 * 60;
+/// The same for songs their listener asked to look for again, who waits for the answer.
+const LOOK_GIVE_UP_SECS: i64 = 60;
 /// Number of automatic retry scans after a transient Navidrome scan failure (e.g. busy/locked/timeout).
 const MAX_TRANSIENT_SCAN_RETRIES: u8 = 2;
 /// Number of automatic retry scans when the first scan completes without listing the new file
@@ -41,9 +46,23 @@ pub(crate) enum Step {
     Fail(Failure),
 }
 
-/// Whether a wait held since `since` gave up at `now`.
-fn given_up(since: i64, now: i64) -> bool {
-    now - since >= INDEX_GIVE_UP_SECS
+/// Wakes the loop before its next poll.
+static LOOK: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Looks in Navidrome again for the songs of `looks` it did not list after their import. It only
+/// asks Navidrome to scan: nothing is searched, downloaded or imported, and no file changes.
+pub(crate) async fn look_again(
+    ledger: &Ledger,
+    user: &UserId,
+    looks: Vec<LibraryLook>,
+    now: i64,
+) -> Result<LibraryLookAnswer, LedgerError> {
+    let looked = ledger.look_again(user, looks, now).await?;
+    if !looked.moved.is_empty() {
+        send_user_event(user, DownloadEvent::Progress(looked.moved)).await;
+        LOOK.notify_one();
+    }
+    Ok(looked.answer)
 }
 
 /// What to do with an import, given the scan status just read, whether its items were found and
@@ -324,6 +343,14 @@ pub(crate) fn no_scan_possible() -> Failure {
     ))
 }
 
+/// As `no_scan_possible`, for a look that waits for nobody.
+fn nobody_may_scan() -> Failure {
+    Failure {
+        message: "Navidrome does not list the file, and no Navidrome account linked to Soulbeet may start a scan".into(),
+        ..no_scan_possible()
+    }
+}
+
 /// Navidrome's last scan failed with `error`, empty when Navidrome stored none.
 pub(crate) fn scan_failed(error: &str) -> Failure {
     if error.is_empty() {
@@ -426,6 +453,33 @@ impl Import {
     fn slots(&self) -> Vec<JobSlot> {
         self.rows.iter().filter_map(|row| row.job.clone()).collect()
     }
+
+    /// Whether its listener asked to look for it again.
+    fn asked_for(&self) -> bool {
+        self.rows.iter().any(DownloadProgress::is_checking)
+    }
+
+    /// When Navidrome was last asked for it, now that the wait ended and `at` was the last time in
+    /// it. Always later than the look before, which tells a client that there was another.
+    fn looked(&self, at: Option<i64>) -> Option<i64> {
+        let last = (self.rows.iter()).find_map(|row| match row.library_check {
+            Some(LibraryCheck::Again { last }) => last,
+            _ => None,
+        });
+        match (at, last) {
+            (Some(at), Some(last)) => Some(at.max(last + 1)),
+            (at, last) => at.or(last),
+        }
+    }
+
+    /// Whether the wait gave up at `now`.
+    fn given_up(&self, now: i64) -> bool {
+        let limit = match self.asked_for() {
+            true => LOOK_GIVE_UP_SECS,
+            false => INDEX_GIVE_UP_SECS,
+        };
+        now - self.since >= limit
+    }
 }
 
 /// One round at `now`: reads indexing_slots, groups them by user and import, and for each user
@@ -494,9 +548,13 @@ pub(crate) async fn index_round(
         if !new.is_empty() {
             let rows = new
                 .into_iter()
-                .map(|row| DownloadProgress {
-                    index: Some(IndexState::Waiting),
-                    ..row
+                .map(|row| match row.is_checking() {
+                    true => row,
+                    false => DownloadProgress {
+                        index: Some(IndexState::Waiting),
+                        library_check: None,
+                        ..row
+                    },
                 })
                 .collect::<Vec<_>>();
             ledger.record(JobEvent::Slots {
@@ -641,7 +699,7 @@ async fn advance(
             }
         }
     }
-    match next_step(&wait, status, songs.is_some(), given_up(import.since, now)) {
+    match next_step(&wait, status, songs.is_some(), import.given_up(now)) {
         Step::Listed => {
             let listed = songs.iter().flatten().map(SongFacts::from).collect();
             end(db, ledger, runner, user, import, Ending::Listed(listed)).await;
@@ -654,7 +712,7 @@ async fn advance(
                 .filter_map(|s| runner.scan_retries.get(s).copied())
                 .max()
                 .unwrap_or(0);
-            if limit > 0 && used < limit && !given_up(import.since, now) {
+            if limit > 0 && used < limit && !import.given_up(now) {
                 if let Some(started) = status.last_start() {
                     let next_attempt = used + 1;
                     for slot in import.slots() {
@@ -684,7 +742,16 @@ async fn advance(
                     });
                 }
             }
-            end(db, ledger, runner, user, import, Ending::Failed(f)).await;
+            let looked_at = Some(now);
+            end(
+                db,
+                ledger,
+                runner,
+                user,
+                import,
+                Ending::Failed(f, looked_at),
+            )
+            .await;
         }
         Step::StartScan(started) => {
             return Some(ScanAsk {
@@ -718,7 +785,12 @@ async fn start_scan(
                 debug!("No Navidrome account linked to Soulbeet may start a scan for {user}");
             }
             for ask in asks {
-                keep(ledger, runner, ask.import, ask.started);
+                if started == ScanStart::NoAccount && ask.import.asked_for() {
+                    let failed = Ending::Failed(nobody_may_scan(), Some(now));
+                    end(db, ledger, runner, user, ask.import, failed).await;
+                } else {
+                    keep(ledger, runner, ask.import, ask.started);
+                }
             }
         }
         // Without the baseline the next idle round asks again.
@@ -751,8 +823,10 @@ async fn give_up_after(
     failure: &Failure,
     now: i64,
 ) {
-    if given_up(import.since, now) {
-        let failed = Ending::Failed(failure.clone());
+    if import.given_up(now) {
+        // It may have looked before Navidrome stopped answering.
+        let looked_at = wait.checked.map(|_| now);
+        let failed = Ending::Failed(failure.clone(), looked_at);
         end(db, ledger, runner, user, import, failed).await;
     } else {
         keep(ledger, runner, import, wait);
@@ -781,8 +855,8 @@ enum Ending {
     /// Navidrome lists the songs, one per applied item in order: Done, rows with index Listed,
     /// each slot's result listing them.
     Listed(Vec<SongFacts>),
-    /// Failed, rows with index Failed.
-    Failed(Failure),
+    /// Failed, rows with index Failed, and when Navidrome was last asked for the songs, if it was.
+    Failed(Failure, Option<i64>),
     /// A user without Navidrome: Done, rows with no index (D9).
     Unlinked,
 }
@@ -804,27 +878,29 @@ async fn end(
             },
         );
     }
-    let indexed = |index: Option<IndexState>| -> Vec<DownloadProgress> {
-        import
-            .rows
-            .iter()
+    let indexed = |index: Option<IndexState>, check: Option<LibraryCheck>| {
+        (import.rows.iter())
             .map(|row| DownloadProgress {
                 index: index.clone(),
+                library_check: check,
                 ..row.clone()
             })
-            .collect()
+            .collect::<Vec<_>>()
     };
     let rows = match ending {
         Ending::Unlinked => {
-            let rows = indexed(None);
+            let rows = indexed(None, Some(LibraryCheck::NotNeeded));
             ledger.record(JobEvent::Slots {
                 state: JobState::Done,
                 rows: rows.clone(),
             });
             rows
         }
-        Ending::Failed(failure) => {
-            let rows = indexed(Some(IndexState::Failed(failure)));
+        Ending::Failed(failure, at) => {
+            let missed = LibraryCheck::Missed {
+                at: import.looked(at),
+            };
+            let rows = indexed(Some(IndexState::Failed(failure)), Some(missed));
             ledger.record(JobEvent::Slots {
                 state: JobState::Failed,
                 rows: rows.clone(),
@@ -853,7 +929,7 @@ async fn end(
                 .map(|it| untagged_paths.contains(it.path.as_path()))
                 .collect();
             let job_ids: Vec<String> = import.slots().into_iter().map(|s| s.job).collect();
-            let rows = indexed(Some(IndexState::Listed));
+            let rows = indexed(Some(IndexState::Listed), None);
             // Record fast_acquisitions and any AllLossy auto-upgrade BEFORE marking the ledger
             // job Settled/Done so acquire_play::finalize_ready never races against this write.
             crate::core::archival::record_indexed_import_in(
@@ -861,7 +937,7 @@ async fn end(
                 user,
                 &import.wait.items,
                 &songs,
-                &rows,
+                &import.rows,
                 &untagged_per_item,
                 &job_ids,
             )
@@ -924,7 +1000,10 @@ pub fn start() {
         let mut every = tokio::time::interval(INDEX_POLL);
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            every.tick().await;
+            tokio::select! {
+                _ = every.tick() => {}
+                () = LOOK.notified() => {}
+            }
             let res = std::panic::AssertUnwindSafe(index_round(
                 &crate::db::DB,
                 &crate::ledger::LEDGER,
@@ -1018,6 +1097,17 @@ mod tests {
             baseline: None,
             checked: None,
         }
+    }
+
+    /// Whether an import that waits since `since` gives up at `now`.
+    fn given_up(since: i64, now: i64) -> bool {
+        let import = Import {
+            wait: waiting(since),
+            rows: vec![],
+            results: vec![],
+            since,
+        };
+        import.given_up(now)
     }
 
     #[test]
@@ -1671,6 +1761,125 @@ mod tests {
         assert_eq!(store::job_state(&db, "j1").await, Some(JobState::Indexing));
         assert!(navi.asked().is_empty(), "{:?}", navi.asked());
         assert!(indexes(&mut rx).is_empty());
+    }
+
+    /// `indexing`, whose song the library did not list, asked for again by its listener at 2_000.
+    async fn asked_for_again(
+        library: &Path,
+    ) -> (
+        Ledger,
+        SqlitePool,
+        broadcast::Receiver<DownloadEvent>,
+        UserId,
+    ) {
+        let (ledger, db, mut rx, user) = indexing(imported_in(library)).await;
+        let row = store::indexing_slots(&db)
+            .await
+            .unwrap()
+            .slots
+            .remove(0)
+            .row;
+        ledger.record(JobEvent::Slots {
+            state: JobState::Failed,
+            rows: vec![DownloadProgress {
+                index: Some(IndexState::Failed(not_found_after_scan())),
+                library_check: Some(LibraryCheck::Missed { at: Some(1_700) }),
+                ..row
+            }],
+        });
+        ledger.settled().await;
+        let looks = vec![LibraryLook {
+            job_id: "j1".into(),
+            item: "01.mp3".into(),
+        }];
+        let answer = look_again(&ledger, &user, looks, 2_000).await.unwrap();
+        assert_eq!(answer.rows.len(), 1);
+        let again = LibraryCheck::Again { last: Some(1_700) };
+        assert_eq!(checks(&mut rx), [(true, Some(again))]);
+        (ledger, db, rx, user)
+    }
+
+    /// Whether each row sent was missed, and what it says of the look at the library.
+    fn checks(rx: &mut broadcast::Receiver<DownloadEvent>) -> Vec<(bool, Option<LibraryCheck>)> {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(|e| match e {
+                DownloadEvent::Progress(rows) => rows,
+                _ => vec![],
+            })
+            .map(|row| (row.is_missed(), row.library_check))
+            .collect()
+    }
+
+    const AGAIN: (bool, Option<LibraryCheck>) =
+        (true, Some(LibraryCheck::Again { last: Some(1_700) }));
+
+    #[tokio::test]
+    async fn a_song_looked_for_again_is_found_without_another_scan() {
+        let library = tempfile::tempdir().unwrap();
+        let (ledger, db, mut rx, _) = asked_for_again(library.path()).await;
+        let files = || {
+            let mut files: Vec<_> = walkdir(library.path());
+            files.sort();
+            files
+        };
+        let before = files();
+        let navi = NavidromeStub::start();
+        navi.answer("/rest/getScanStatus", &[IDLE]);
+        let found = song_json("alice/Zzqx Artist/Qzz Album/01 Song Number 1.mp3", 4);
+        navi.answer("/api/song", &[&found]);
+        let navidrome = NavidromeFor(Ok(navi.client()));
+        index_round(&db, &ledger, &navidrome, &mut IndexRunner::default(), 2_001).await;
+        ledger.settled().await;
+        assert_eq!(store::job_state(&db, "j1").await, Some(JobState::Done));
+        // It is not said to be on its way in between.
+        assert_eq!(checks(&mut rx), [AGAIN, (false, None)]);
+        assert_eq!(scans_asked(&navi), 0);
+        assert_eq!(files(), before);
+    }
+
+    fn walkdir(dir: &Path) -> Vec<(std::path::PathBuf, std::time::SystemTime)> {
+        (std::fs::read_dir(dir).unwrap())
+            .flat_map(|entry| {
+                let path = entry.unwrap().path();
+                match path.is_dir() {
+                    true => walkdir(&path),
+                    false => vec![(path.clone(), path.metadata().unwrap().modified().unwrap())],
+                }
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_song_nobody_can_scan_for_is_missed_again_at_once() {
+        let library = tempfile::tempdir().unwrap();
+        let (ledger, db, mut rx, _) = asked_for_again(library.path()).await;
+        let navi = NavidromeStub::start();
+        navi.answer("/rest/getScanStatus", &[IDLE]);
+        navi.answer("/api/song", &["[]"]);
+        navi.answer("/rest/getUser", &[&user_body(false)]);
+        let navidrome = NavidromeFor(Ok(navi.client()));
+        index_round(&db, &ledger, &navidrome, &mut IndexRunner::default(), 2_001).await;
+        ledger.settled().await;
+        assert_eq!(store::job_state(&db, "j1").await, Some(JobState::Failed));
+        let missed = LibraryCheck::Missed { at: Some(2_001) };
+        assert_eq!(checks(&mut rx), [AGAIN, (true, Some(missed))]);
+    }
+
+    #[tokio::test]
+    async fn a_look_navidrome_does_not_answer_gives_up_soon_and_keeps_the_time_of_the_last_one() {
+        let library = tempfile::tempdir().unwrap();
+        let (ledger, db, mut rx, _) = asked_for_again(library.path()).await;
+        let navidrome = NavidromeFor(Err(|| NavidromeLookupError::Database("down".into())));
+        let mut runner = IndexRunner::default();
+        index_round(&db, &ledger, &navidrome, &mut runner, 2_001).await;
+        ledger.settled().await;
+        assert_eq!(checks(&mut rx), [AGAIN]);
+        let late = 2_001 + LOOK_GIVE_UP_SECS;
+        index_round(&db, &ledger, &navidrome, &mut runner, late).await;
+        ledger.settled().await;
+        assert_eq!(store::job_state(&db, "j1").await, Some(JobState::Failed));
+        let missed = LibraryCheck::Missed { at: Some(1_700) };
+        assert_eq!(checks(&mut rx), [(true, Some(missed))]);
     }
 
     fn indexes(rx: &mut broadcast::Receiver<DownloadEvent>) -> Vec<Option<IndexState>> {
