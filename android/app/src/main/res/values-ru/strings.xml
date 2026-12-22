@@ -237,7 +237,6 @@
     <string name="android_library_cat_playlists">Плейлисты</string>
     <string name="android_library_cat_starred">Избранное</string>
     <string name="android_library_cat_tracks">Треки</string>
-    <string name="android_library_clear_filter_cd">Сбросить фильтр</string>
     <string name="android_library_delete_album">Удалить альбом</string>
     <string name="android_library_delete_playlist">Удалить плейлист</string>
     <string name="android_library_delete_playlist_body">Удалить «%1$s»? Аудиофайлы останутся в вашей медиатеке.</string>
@@ -260,9 +259,9 @@
     <string name="android_library_loading_cached">Загрузка кэша...</string>
     <string name="android_library_loading_playlists">Загрузка плейлистов...</string>
     <string name="android_library_loading_starred">Загрузка избранного...</string>
-    <string name="android_library_no_downloads_offline">Загрузок пока нет. В сети скачайте альбом или плейлист, чтобы слушать здесь.</string>
-    <string name="android_library_no_tracks_match">По запросу «%1$s» треки не найдены.</string>
-    <string name="android_library_no_tracks_synced">Треки ещё не синхронизированы.</string>
+    <string name="android_library_no_downloads_offline">Загрузок пока нет</string>
+    <string name="android_library_no_downloads_offline_hint">В сети скачайте альбом или плейлист, чтобы слушать здесь.</string>
+    <string name="android_library_no_tracks_synced">Треки ещё не синхронизированы</string>
     <string name="android_library_offline_cache_header">ОФЛАЙН-КЭШ · %1$s</string>
     <string name="android_library_open_failed">Не удалось открыть медиатеку на этом телефоне.</string>
     <string name="android_library_playing_cached_only">Только локально сохранённые треки</string>

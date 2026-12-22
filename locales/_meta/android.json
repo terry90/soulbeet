@@ -1775,12 +1775,6 @@
     "context": "Tracks tab filter placeholder",
     "android": "app"
   },
-  "android_library_clear_filter_cd": {
-    "slot": "android_a11y",
-    "max_chars": 28,
-    "context": "Accessibility label to clear tracks filter",
-    "android": "app"
-  },
   "android_library_sort_asc_cd": {
     "slot": "android_a11y",
     "max_chars": 28,
@@ -1811,16 +1805,16 @@
     "context": "Syncing tracks loading state",
     "android": "app"
   },
-  "android_library_no_tracks_match": {
-    "slot": "android_empty_state",
-    "max_chars": 64,
-    "context": "Empty filtered tracks state",
-    "android": "app"
-  },
   "android_library_no_downloads_offline": {
     "slot": "android_empty_state",
-    "max_chars": 116,
-    "context": "Empty tracks state in Offline Only mode",
+    "max_chars": 48,
+    "context": "Title in place of the downloaded tracks while there are none",
+    "android": "app"
+  },
+  "android_library_no_downloads_offline_hint": {
+    "slot": "android_empty_state",
+    "max_chars": 96,
+    "context": "Line below the title android_library_no_downloads_offline",
     "android": "app"
   },
   "android_library_refresh_done": {

@@ -102,6 +102,7 @@ import kotlinx.coroutines.flow.StateFlow
 import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ContainerKind
+import org.soulbeet.app.LibraryTracksQueue
 import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.PlaybackOrigin
 import org.soulbeet.app.R
@@ -588,13 +589,15 @@ private fun MainStudioShell(
                         val songId = disc.songId ?: return@LibraryScreen
                         viewModel.dropDiscoveryTrackWithUndo(songId, disc.title, disc.artist, disc.id)
                     },
-                    onLibraryTrackQueryChange = viewModel::setLibraryTrackQuery,
-                    onSelectLibraryTrackSort = viewModel::setLibraryTrackSort,
-                    onToggleLibraryTrackSortOrder = viewModel::toggleLibraryTrackSortOrder,
-                    onLoadMoreLibraryTracks = viewModel::loadMoreLibraryTracks,
-                    onRetryLibraryTracks = viewModel::retryLibraryTracks,
-                    onPlayAllLibraryTracks = viewModel::playAllLibraryTracks,
-                    onPlayShuffledLibraryTracks = viewModel::playShuffledLibraryTracks,
+                    onLibraryTrackQueryChange = viewModel.libraryTracks::type,
+                    onSelectLibraryTrackSort = viewModel.libraryTracks::sortBy,
+                    onToggleLibraryTrackSortOrder = viewModel.libraryTracks::reverse,
+                    onLoadMoreLibraryTracks = viewModel.libraryTracks::loadMore,
+                    onRetryLibraryTracks = viewModel.libraryTracks::retry,
+                    onPlayAllLibraryTracks = { viewModel.libraryTracks.play(LibraryTracksQueue.PLAY_ALL) },
+                    onPlayShuffledLibraryTracks = { viewModel.libraryTracks.play(LibraryTracksQueue.SHUFFLE) },
+                    onSubmitLibraryTrackQuery = viewModel.libraryTracks::submit,
+                    onPlayLibraryTrack = viewModel::playLibraryTrack,
                     onPlayAllStarredTracks = viewModel::playAllStarredTracks,
                     onPlayShuffledStarredTracks = viewModel::playShuffledStarredTracks,
                     onOpenMix = viewModel::openMixDetail,

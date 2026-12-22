@@ -675,6 +675,8 @@ fun TrackRow(
     isPlaying: Boolean = false,
     isOfflineCached: Boolean = false,
     isUnavailableOffline: Boolean = false,
+    /** Left from an earlier question: dimmed, and it plays nothing. Its other buttons still work. */
+    isHeld: Boolean = false,
     isPendingDiscovery: Boolean = false,
     discoveryExpiryLabel: String? = null,
     isStarred: Boolean = false,
@@ -736,6 +738,7 @@ fun TrackRow(
         isUnownedCatalog && !isAcquiring -> 0.78f
         else -> 1f
     }
+    val heldAlpha = if (isHeld) 0.7f else 1f
 
     Column(modifier = modifier.fillMaxWidth()) {
         Box(modifier = Modifier.fillMaxWidth()) {
@@ -769,7 +772,7 @@ fun TrackRow(
                     .heightIn(min = 60.dp)
                     .clip(SoulbeetShapes.sm)
                     .background(if (isPlaying) colors.surfaceLow else Color.Transparent)
-                    .clickable(enabled = !isUnavailableOffline && !isAcquiring, onClick = onClick)
+                    .clickable(enabled = !isUnavailableOffline && !isAcquiring && !isHeld, onClick = onClick)
                     .alpha(rowAlpha)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -780,12 +783,15 @@ fun TrackRow(
                     fallbackTitle = title,
                     size = 44.dp,
                     shape = SoulbeetShapes.xs,
+                    modifier = Modifier.alpha(heldAlpha),
                 )
 
                 Spacer(modifier = Modifier.width(12.dp))
 
                 Column(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .alpha(heldAlpha),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Row(

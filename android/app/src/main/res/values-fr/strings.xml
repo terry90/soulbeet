@@ -237,7 +237,6 @@
     <string name="android_library_cat_playlists">Playlists</string>
     <string name="android_library_cat_starred">Favoris</string>
     <string name="android_library_cat_tracks">Titres</string>
-    <string name="android_library_clear_filter_cd">Effacer le filtre</string>
     <string name="android_library_delete_album">Supprimer l\'album</string>
     <string name="android_library_delete_playlist">Supprimer la Playlist</string>
     <string name="android_library_delete_playlist_body">Supprimer « %1$s » ? Vos fichiers audio restent intacts dans votre bibliothèque.</string>
@@ -260,9 +259,9 @@
     <string name="android_library_loading_cached">Chargement du cache...</string>
     <string name="android_library_loading_playlists">Chargement des playlists...</string>
     <string name="android_library_loading_starred">Chargement des favoris...</string>
-    <string name="android_library_no_downloads_offline">Aucun téléchargement. Une fois en ligne, téléchargez un album ou une playlist pour l\'écouter ici.</string>
-    <string name="android_library_no_tracks_match">Aucun titre ne correspond à « %1$s ».</string>
-    <string name="android_library_no_tracks_synced">Aucun titre synchronisé pour l\'instant.</string>
+    <string name="android_library_no_downloads_offline">Aucun téléchargement pour l\'instant</string>
+    <string name="android_library_no_downloads_offline_hint">Une fois en ligne, téléchargez un album ou une playlist pour l\'écouter ici.</string>
+    <string name="android_library_no_tracks_synced">Aucun titre synchronisé pour l\'instant</string>
     <string name="android_library_offline_cache_header">CACHE HORS LIGNE · %1$s</string>
     <string name="android_library_open_failed">Impossible d’ouvrir votre bibliothèque sur ce téléphone.</string>
     <string name="android_library_playing_cached_only">Lecture des fichiers en cache uniquement</string>

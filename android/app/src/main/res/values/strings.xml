@@ -237,7 +237,6 @@
     <string name="android_library_cat_playlists">Playlists</string>
     <string name="android_library_cat_starred">Starred</string>
     <string name="android_library_cat_tracks">Tracks</string>
-    <string name="android_library_clear_filter_cd">Clear filter</string>
     <string name="android_library_delete_album">Delete Album</string>
     <string name="android_library_delete_playlist">Delete Playlist</string>
     <string name="android_library_delete_playlist_body">Delete \"%1$s\"? Your audio files stay safe in your library.</string>
@@ -260,9 +259,9 @@
     <string name="android_library_loading_cached">Loading cached tracks...</string>
     <string name="android_library_loading_playlists">Loading playlists...</string>
     <string name="android_library_loading_starred">Loading starred tracks...</string>
-    <string name="android_library_no_downloads_offline">No downloads yet. When you\'re online, download an album or playlist to listen here.</string>
-    <string name="android_library_no_tracks_match">No tracks match \"%1$s\".</string>
-    <string name="android_library_no_tracks_synced">No tracks synced yet.</string>
+    <string name="android_library_no_downloads_offline">No downloads yet</string>
+    <string name="android_library_no_downloads_offline_hint">When you\'re online, download an album or playlist to listen here.</string>
+    <string name="android_library_no_tracks_synced">No tracks synced yet</string>
     <string name="android_library_offline_cache_header">OFFLINE CACHE · %1$s</string>
     <string name="android_library_open_failed">Couldn’t open your library on this phone.</string>
     <string name="android_library_playing_cached_only">Playing locally cached audio only</string>
