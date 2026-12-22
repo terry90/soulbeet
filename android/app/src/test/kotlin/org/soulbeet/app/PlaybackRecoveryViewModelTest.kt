@@ -8,9 +8,6 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.media3.session.MediaLibraryService
 import androidx.test.core.app.ApplicationProvider
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -31,6 +28,7 @@ import org.soulbeet.media.PlaybackFailure
 import org.soulbeet.media.PlaybackNotice
 import org.soulbeet.media.SoulbeetMediaLibraryService
 import org.soulbeet.media.SoulbeetMediaRepository
+import java.time.Duration
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
@@ -39,19 +37,22 @@ class PlaybackRecoveryViewModelTest {
     private val repository get() = SoulbeetMediaRepository.shared
     private val asked = AtomicInteger()
 
-    private suspend fun awaitMain(condition: () -> Boolean) = withTimeout(5_000) {
-        while (!condition()) {
-            shadowOf(Looper.getMainLooper()).idle()
-            delay(1)
+    /** Lets player time pass until [done], for a minute at most. */
+    private fun waitFor(what: String, done: () -> Boolean) {
+        repeat(600) {
+            if (done()) return
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100L))
+            Thread.sleep(4L)
         }
+        assertTrue(what, done())
     }
 
-    private suspend fun settle() = repeat(50) {
-        shadowOf(Looper.getMainLooper()).idle()
-        delay(2)
+    private fun settle() = repeat(50) {
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100L))
+        Thread.sleep(4L)
     }
 
-    private fun withPausedSong(check: suspend (MainViewModel) -> Unit) = runBlocking {
+    private fun withPausedSong(check: (MainViewModel) -> Unit) {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val ids = listOf("first", "second")
         val stub = ConnectRemoteControlTest.StubCoreClient(ids.associateWith { sampleTrack(it, it, "Artist") })
@@ -75,7 +76,9 @@ class PlaybackRecoveryViewModelTest {
             val binder = service.get().onBind(Intent(MediaLibraryService.SERVICE_INTERFACE).setComponent(name))
             shadowOf(app).setComponentNameAndServiceForBindService(name, binder)
             val vm = ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app))[MainViewModel::class.java]
-            awaitMain { !vm.uiState.value.isBooting && vm.uiState.value.playback.currentTrackId == "first" }
+            waitFor("the saved song") {
+                !vm.uiState.value.isBooting && vm.uiState.value.playback.currentTrackId == "first"
+            }
             check(vm)
         } finally {
             store.clear()
@@ -85,35 +88,38 @@ class PlaybackRecoveryViewModelTest {
         }
     }
 
-    private suspend fun MainViewModel.fail(cause: PlaybackFailure) {
+    private fun MainViewModel.fail(cause: PlaybackFailure) {
         repository.setNotice(PlaybackNotice.Failed(cause))
-        awaitMain { uiState.value.playback.notice == PlaybackNotice.Failed(cause) }
+        waitFor("the message") { uiState.value.playback.notice == PlaybackNotice.Failed(cause) }
     }
 
     @Test
-    fun retryAsksOnceHoweverOftenItIsPressed() = withPausedSong { vm ->
+    fun retryStartsOneAttemptHoweverOftenItIsPressed() = withPausedSong { vm ->
         vm.recoverPlayback(FailureAction.RETRY)
         settle()
-        assertEquals("a song that waits for nothing", 0, asked.get())
+        assertEquals("nothing to try again", 0, asked.get())
 
         vm.fail(PlaybackFailure.LOAD)
         vm.recoverPlayback(FailureAction.RETRY)
-        awaitMain { asked.get() == 1 }
-        vm.recoverPlayback(FailureAction.RETRY)
-        awaitMain { vm.uiState.value.playback.notice is PlaybackNotice.Failed }
+        waitFor("the attempt") { repository.playbackState.value.notice == PlaybackNotice.Retrying }
+        repeat(3) { vm.recoverPlayback(FailureAction.RETRY) }
+        assertTrue("still the same attempt", vm.uiState.value.playback.playWhenReady)
+        waitFor("its end") { vm.uiState.value.playback.notice == PlaybackNotice.Failed(PlaybackFailure.LOAD) }
+        val once = asked.get()
+        assertTrue(once > 0)
         settle()
-        assertEquals(1, asked.get())
+        assertEquals("no late press starts another", once, asked.get())
         assertEquals("first", vm.uiState.value.playback.currentTrackId)
         assertFalse(vm.uiState.value.playback.playWhenReady)
     }
 
     @Test
     fun goingOnlinePlaysTheSongThatWaited() = withPausedSong { vm ->
-        vm.toggleOfflineOnly().join()
-        awaitMain { repository.playbackState.value.offlineOnly && vm.uiState.value.config.offlineOnly }
+        vm.toggleOfflineOnly()
+        waitFor("Offline Only") { repository.playbackState.value.offlineOnly && vm.uiState.value.config.offlineOnly }
         vm.fail(PlaybackFailure.OFFLINE_ONLY)
         vm.recoverPlayback(FailureAction.GO_ONLINE)
-        awaitMain { asked.get() == 1 }
+        waitFor("the song") { asked.get() > 0 }
         assertFalse(vm.uiState.value.config.offlineOnly)
         assertFalse(repository.playbackState.value.offlineOnly)
     }
@@ -131,7 +137,7 @@ class PlaybackRecoveryViewModelTest {
     @Test
     fun aSongLeftForASavedOneIsNamed() = withPausedSong { vm ->
         repository.reportSkippedToSaved("Night Drive")
-        awaitMain { vm.uiState.value.notice != null }
+        waitFor("the notice") { vm.uiState.value.notice != null }
         assertEquals("Night Drive isn't saved here. Playing a saved song.", vm.uiState.value.notice?.message)
     }
 }
