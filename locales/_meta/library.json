@@ -727,6 +727,26 @@
       "Soulbeet"
     ]
   },
+  "library.offline_keep": {
+    "context": "Round button beside Shuffle. Saves an album, playlist or mix on this device",
+    "android": "app"
+  },
+  "library.offline_waiting": {
+    "context": "The same button while the songs wait for another download",
+    "android": "app"
+  },
+  "library.offline_loading": {
+    "context": "The same button while songs are being saved. The numbers count songs",
+    "android": "app"
+  },
+  "library.offline_incomplete": {
+    "context": "The same button when some songs could not be saved. It tries them again",
+    "android": "app"
+  },
+  "library.offline_remove": {
+    "context": "The same button when every song is saved on this device. The library keeps the music",
+    "android": "app"
+  },
   "library.desktop_connect_share_alb": {
     "protected_terms": [
       "Soulbeet"
@@ -803,6 +823,10 @@
   "guard.album_protected_body": {
     "slot": "body",
     "context": "Explain that hiding an album affects every song on it",
+    "android": "app"
+  },
+  "guard.check_failed": {
+    "context": "Short message when an album could not be checked for other listeners before deleting it",
     "android": "app"
   },
   "modal.applying": {

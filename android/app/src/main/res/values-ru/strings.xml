@@ -1096,10 +1096,16 @@
         <item quantity="many">Альбом останется в медиатеке. Вы уберёте из избранного %1$d треков и поставите каждому 1 звезду.</item>
         <item quantity="other">Альбом останется в медиатеке. Вы уберёте из избранного %1$d трека и поставите каждому 1 звезду.</item>
     </plurals>
+    <string name="guard_check_failed">Не удалось проверить альбом. Ничего не удалено.</string>
     <string name="guard_hide_from_mixes">Скрыть из миксов</string>
     <string name="guard_protected_body">Трек останется в медиатеке. Вы уберёте его из избранного и поставите ему 1 звезду.</string>
     <string name="library_added_to_playlist_toast">Добавлено в «%1$s»</string>
     <string name="library_created_playlist_toast">Плейлист «%1$s» создан</string>
+    <string name="library_offline_incomplete">Загрузить остальное (%1$s из %2$s)</string>
+    <string name="library_offline_keep">Сохранить офлайн</string>
+    <string name="library_offline_loading">Остановить загрузку (%1$s из %2$s)</string>
+    <string name="library_offline_remove">Удалить офлайн-копию</string>
+    <string name="library_offline_waiting">Остановить загрузку (в очереди)</string>
     <string name="modal_applying">Применение...</string>
     <string name="settings_advanced_changed">Показать изменённые настройки</string>
     <string name="settings_advanced_mixes">Миксы Обзора</string>

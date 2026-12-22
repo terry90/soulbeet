@@ -2,6 +2,7 @@
 //!
 //! Designed to be shared identically between `web` (`dioxus-web`) and `desktop` (`dioxus-desktop`).
 
+pub mod collection_actions;
 pub mod command_palette;
 pub mod cover_image;
 pub mod i18n;
@@ -14,6 +15,7 @@ pub mod shell;
 pub mod shortcuts_modal;
 pub mod undo_queue;
 
+pub use collection_actions::{CollectionActions, CollectionCircle};
 pub use command_palette::{
     filter_palette_commands, should_ignore_shortcut_target, CommandPalette, PaletteCategory,
     PaletteCommand,

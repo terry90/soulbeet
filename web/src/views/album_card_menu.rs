@@ -36,7 +36,7 @@ pub fn AlbumCardMenu(
                 label: t.guard_delete_album_btn(),
                 tone: MenuTone::Danger,
                 disabled: offline,
-                on_pick: move |()| studio.drop_album(auth, id.clone(), name.clone(), artist.clone()),
+                on_pick: move |()| studio.drop_album(t, auth, id.clone(), name.clone(), artist.clone()),
             }
         }
     }

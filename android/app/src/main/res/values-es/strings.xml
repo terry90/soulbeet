@@ -1046,10 +1046,16 @@
         <item quantity="one">El álbum seguirá en la biblioteca. Quitarás %1$d canción de tus favoritos y le darás 1 estrella.</item>
         <item quantity="other">El álbum seguirá en la biblioteca. Quitarás las %1$d canciones de tus favoritos y darás 1 estrella a cada una.</item>
     </plurals>
+    <string name="guard_check_failed">No se pudo comprobar el álbum. No se ha eliminado nada.</string>
     <string name="guard_hide_from_mixes">Ocultar de mis mixes</string>
     <string name="guard_protected_body">La canción seguirá en la biblioteca. La quitarás de tus favoritos y le darás 1 estrella.</string>
     <string name="library_added_to_playlist_toast">Añadido a \"%1$s\"</string>
     <string name="library_created_playlist_toast">Playlist \"%1$s\" creada</string>
+    <string name="library_offline_incomplete">Descargar el resto (%1$s de %2$s)</string>
+    <string name="library_offline_keep">Guardar sin conexión</string>
+    <string name="library_offline_loading">Detener la descarga (%1$s de %2$s)</string>
+    <string name="library_offline_remove">Quitar la copia sin conexión</string>
+    <string name="library_offline_waiting">Detener la descarga (en espera)</string>
     <string name="modal_applying">Aplicando...</string>
     <string name="settings_advanced_changed">Mostrar ajustes modificados</string>
     <string name="settings_advanced_mixes">Mixes de Descubrimiento</string>

@@ -1,20 +1,20 @@
 //! Track and album curation mutations (`keep_track`, `star_track`, `rate_track`,
 //! `drop_track`, delete guard modals, and pending-drop queue operations) on `WebStudioContext`.
 
+use dioxus::logger::tracing::warn;
 use dioxus::prelude::*;
 use shared::client::{
     CurationAction, DropAlbumRequest, DropTrackRequest, KeepTrackRequest, RateTrackRequest,
     StarTrackRequest,
 };
+use soulbeet_i18n::Translator;
 use ui::{
-    classify_album_guard_mode, classify_guard_mode, friendly_error, AlbumGuardModalMode, Auth,
-    GuardModalMode, PendingDropItem, PlayerContext, PlayerTrack,
+    classify_album_guard_mode, classify_guard_mode, friendly_error, AlbumDeletion,
+    AlbumGuardModalMode, Auth, GuardModalMode, PendingDropItem, PlayerContext, PlayerTrack,
 };
 
 use super::studio_context::WebStudioContext;
-use super::types::{
-    triage_guard_keys, AlbumGuardLoading, AlbumGuardModalState, GuardModalState,
-};
+use super::types::{triage_guard_keys, GuardModalState};
 
 impl WebStudioContext {
     pub fn keep_track(&mut self, auth: Auth, player: PlayerContext, track: PlayerTrack) {
@@ -938,6 +938,7 @@ impl WebStudioContext {
     /// the global `AlbumDeleteGuardModal` for confirmation.
     pub fn drop_album(
         &mut self,
+        t: Translator,
         auth: Auth,
         album_id: String,
         album_name: String,
@@ -947,39 +948,36 @@ impl WebStudioContext {
             return;
         }
         let mut studio = *self;
-        let loading_id = album_id.clone();
-        studio.album_guard_modal.set(None);
-        studio.album_guard_modal_loading.set(Some(AlbumGuardLoading {
+        studio.album_guard_modal.set(Some(AlbumDeletion {
             album_id: album_id.clone(),
             album_name,
             artist,
+            preview: None,
+            busy: false,
         }));
         spawn(async move {
-            match auth.call(api::curation_album_guard_preview(album_id)).await {
+            let checked = auth
+                .call(api::curation_album_guard_preview(album_id.clone()))
+                .await;
+            // Cancelled, or another album is asked for by now.
+            if !studio
+                .album_guard_modal
+                .peek()
+                .as_ref()
+                .is_some_and(|asked| asked.album_id == album_id && asked.preview.is_none())
+            {
+                return;
+            }
+            match checked {
                 Ok(preview) => {
-                    if studio
-                        .album_guard_modal_loading
-                        .peek()
-                        .as_ref()
-                        .is_some_and(|l| l.album_id == loading_id)
-                    {
-                        studio.album_guard_modal_loading.set(None);
-                        studio.album_guard_modal.set(Some(AlbumGuardModalState {
-                            preview,
-                            busy: false,
-                        }));
+                    if let Some(asked) = studio.album_guard_modal.write().as_mut() {
+                        asked.preview = Some(preview);
                     }
                 }
                 Err(e) => {
-                    if studio
-                        .album_guard_modal_loading
-                        .peek()
-                        .as_ref()
-                        .is_some_and(|l| l.album_id == loading_id)
-                    {
-                        studio.album_guard_modal_loading.set(None);
-                        studio.show_toast(format!("Guard check failed: {}", friendly_error(&e)));
-                    }
+                    warn!("album check failed: {e}");
+                    studio.album_guard_modal.set(None);
+                    studio.show_toast(t.guard_check_failed());
                 }
             }
         });
@@ -990,10 +988,10 @@ impl WebStudioContext {
         let Some(current_modal) = self.album_guard_modal.peek().clone() else {
             return;
         };
-        if current_modal.busy {
+        let Some(preview) = current_modal.preview.filter(|_| !current_modal.busy) else {
             return;
-        }
-        let mode = classify_album_guard_mode(&current_modal.preview);
+        };
+        let mode = classify_album_guard_mode(&preview);
         if mode == AlbumGuardModalMode::HardBlocked {
             self.album_guard_modal.set(None);
             return;
@@ -1004,7 +1002,7 @@ impl WebStudioContext {
         }
 
         let mut studio = *self;
-        let album_id = current_modal.preview.album_id.clone();
+        let album_id = preview.album_id;
         let protect_only = mode == AlbumGuardModalMode::ProtectAll;
         spawn(async move {
             let req = DropAlbumRequest {

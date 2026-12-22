@@ -1046,10 +1046,16 @@
         <item quantity="one">The album stays in the library. You’ll remove %1$d song from your favorites and rate it 1 star.</item>
         <item quantity="other">The album stays in the library. You’ll remove all %1$d songs from your favorites and rate each one 1 star.</item>
     </plurals>
+    <string name="guard_check_failed">Couldn’t check the album. Nothing was deleted.</string>
     <string name="guard_hide_from_mixes">Hide from my mixes</string>
     <string name="guard_protected_body">The song stays in the library. You’ll remove it from your favorites and set your rating to 1 star.</string>
     <string name="library_added_to_playlist_toast">Added to \"%1$s\"</string>
     <string name="library_created_playlist_toast">Created playlist \"%1$s\"</string>
+    <string name="library_offline_incomplete">Download the rest (%1$s of %2$s)</string>
+    <string name="library_offline_keep">Keep offline</string>
+    <string name="library_offline_loading">Stop download (%1$s of %2$s)</string>
+    <string name="library_offline_remove">Remove offline copy</string>
+    <string name="library_offline_waiting">Stop download (waiting)</string>
     <string name="modal_applying">Applying...</string>
     <string name="settings_advanced_changed">Show changed settings</string>
     <string name="settings_advanced_mixes">Discovery mixes</string>

@@ -23,7 +23,7 @@ use shared::recommendation::{
 use shared::replaygain::ReplayGainInfo;
 use shared::vibe::{SimilarLibraryTrack, TrackSoundProfile, VibeFilter};
 use ui::{
-    format_candidate_reason, friendly_error, web_cover_art_url, Auth,
+    format_candidate_reason, friendly_error, web_cover_art_url, AlbumDeletion, Auth,
     ConnectHubStatus, DrawerTab, PendingDropQueue, PlayerContext, PlayerState, PlayerTrack,
     ShareModalTarget,
 };
@@ -37,9 +37,9 @@ use super::mix_context::{local_browser_hour, local_browser_weekday};
 use super::sync_ws::{apply_acquire_response, AcquireEffect};
 use super::types::{
     acquire_key, count_acquire_needs_attention, discovery_track_days_remaining,
-    is_player_track_hidden_by_pending_drop, AcquireTrackState, AlbumGuardLoading,
-    AlbumGuardModalState, ConnectUiAction, GuardModalState, LiveNotificationToastState,
-    ManualChoiceModalState, PlaylistModalState, SharedBatchModalRequest, TrackCurationOverride,
+    is_player_track_hidden_by_pending_drop, AcquireTrackState, ConnectUiAction,
+    GuardModalState, LiveNotificationToastState, ManualChoiceModalState, PlaylistModalState,
+    SharedBatchModalRequest, TrackCurationOverride,
 };
 
 /// Shared reactive Studio state & actions provided to every view inside the authenticated shell.
@@ -79,8 +79,7 @@ pub struct WebStudioContext {
     pub optimistic_kept: Signal<HashSet<String>>,
     pub guard_modal: Signal<Option<GuardModalState>>,
     pub guard_modal_loading: Signal<Option<PlayerTrack>>,
-    pub album_guard_modal: Signal<Option<AlbumGuardModalState>>,
-    pub album_guard_modal_loading: Signal<Option<AlbumGuardLoading>>,
+    pub album_guard_modal: Signal<Option<AlbumDeletion>>,
     pub deleted_song_ids: Signal<Vec<String>>,
     pub deleted_album_ids: Signal<Vec<String>>,
     pub playlist_modal: Signal<Option<PlaylistModalState>>,

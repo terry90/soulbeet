@@ -1,0 +1,194 @@
+//! The buttons under the title of an album, a playlist or a mix.
+
+use dioxus::prelude::*;
+use soulbeet_i18n::use_i18n;
+
+use super::StudioMenuButton;
+use crate::{IconPlay, IconShuffle};
+
+const PILL: &str = "shrink-0 inline-flex items-center justify-center gap-[8px] h-[44px] md:h-[40px] rounded-full border text-[14px] leading-[20px] whitespace-nowrap transition-[color,background-color,border-color,filter]";
+const PLAY: &str = "px-[15px] font-semibold border-transparent bg-beet-leaf-solid text-beet-leaf-ink";
+/// The look of every button after Play.
+const QUIET: &str = "border-beet-border-default bg-beet-surface-high hover:bg-beet-surface-highest hover:border-beet-border-strong";
+const CIRCLE: &str = "w-[44px] h-[44px] md:w-[40px] md:h-[40px]";
+
+/// A round button of the row. Its size never changes with what it shows.
+#[component]
+pub fn CollectionCircle(
+    label: String,
+    class: &'static str,
+    #[props(default)] disabled: bool,
+    on_click: EventHandler<()>,
+    children: Element,
+) -> Element {
+    rsx! {
+        button {
+            r#type: "button",
+            title: "{label}",
+            aria_label: "{label}",
+            disabled,
+            class: "{CIRCLE} shrink-0 inline-flex items-center justify-center rounded-full border {QUIET} {class} transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+            onclick: move |_| on_click.call(()),
+            {children}
+        }
+    }
+}
+
+/// Play, Shuffle, `extra` and the dots with the entries in `children`, always on one line: Shuffle
+/// becomes a circle where the words have no room.
+#[component]
+pub fn CollectionActions(
+    /// Nothing can be played yet, or nothing is there to play.
+    disabled: bool,
+    on_play: EventHandler<()>,
+    on_shuffle: EventHandler<()>,
+    #[props(default)] extra: Option<Element>,
+    /// Where `extra` is shown.
+    #[props(default = "flex")]
+    extra_class: &'static str,
+    menu_label: String,
+    /// The page is not there yet, so nothing in the menu can act.
+    #[props(default)]
+    menu_disabled: bool,
+    /// Something chosen in the menu is under way.
+    #[props(default)]
+    busy: bool,
+    #[props(default)] title: Option<String>,
+    #[props(default)] subtitle: Option<String>,
+    children: Element,
+) -> Element {
+    let t = use_i18n();
+    let mut room = use_signal(|| f64::INFINITY);
+    let mut words = use_signal(|| 0.0);
+    let mut extra_width = use_signal(|| 0.0);
+    let width = |e: &Event<ResizeData>| e.get_border_box_size().map(|size| size.width);
+    // Sizes are rounded to fractions of a pixel.
+    let fits = use_memo(move || words() + extra_width() <= room() + 0.5);
+    let button = "cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
+
+    rsx! {
+        div {
+            class: "relative w-full min-w-0",
+            onresize: move |e: Event<ResizeData>| {
+                if let Ok(width) = width(&e) {
+                    room.set(width);
+                }
+            },
+            // What the row takes with every word, measured and never shown.
+            div { class: "absolute inset-x-0 h-0 overflow-hidden invisible", aria_hidden: "true",
+                div {
+                    class: "w-max flex gap-[8px]",
+                    onresize: move |e: Event<ResizeData>| {
+                        if let Ok(width) = width(&e) {
+                            words.set(width);
+                        }
+                    },
+                    span { class: "{PILL} {PLAY}",
+                        IconPlay { size: 16, filled: true }
+                        "{t.vibe_studio_play()}"
+                    }
+                    span { class: "{PILL} px-[15px] font-medium",
+                        IconShuffle { size: 16 }
+                        "{t.player_shuffle()}"
+                    }
+                    span { class: "{CIRCLE} shrink-0" }
+                }
+            }
+            div { class: "flex items-center gap-[8px]",
+                button {
+                    r#type: "button",
+                    disabled,
+                    class: "{PILL} {PLAY} {button} hover:brightness-105",
+                    onclick: move |_| on_play.call(()),
+                    IconPlay { size: 16, filled: true }
+                    "{t.vibe_studio_play()}"
+                }
+                button {
+                    r#type: "button",
+                    disabled,
+                    title: (!fits()).then(|| t.player_shuffle()),
+                    class: "{PILL} {QUIET} {button} font-medium text-beet-text-primary",
+                    class: if fits() { "px-[15px]" } else { "{CIRCLE}" },
+                    onclick: move |_| on_shuffle.call(()),
+                    IconShuffle { size: 16 }
+                    span { class: if !fits() { "sr-only" }, "{t.player_shuffle()}" }
+                }
+                if let Some(extra) = extra {
+                    div {
+                        class: "shrink-0 {extra_class}",
+                        onresize: move |e: Event<ResizeData>| {
+                            if let Ok(width) = width(&e) {
+                                extra_width.set(if width > 0.0 { width + 8.0 } else { 0.0 });
+                            }
+                        },
+                        {extra}
+                    }
+                }
+                StudioMenuButton {
+                    label: menu_label,
+                    circle: true,
+                    class: "{CIRCLE} rounded-full border {QUIET} text-beet-text-secondary hover:text-beet-text-primary",
+                    disabled: menu_disabled,
+                    busy,
+                    title,
+                    subtitle,
+                    {children}
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::components::simple::{listeners, resize};
+
+    fn row() -> Element {
+        rsx! {
+            CollectionActions {
+                disabled: false,
+                on_play: |()| {},
+                on_shuffle: |()| {},
+                extra: rsx! { button { "Editions" } },
+                menu_label: "Album actions",
+                p { "Add to Queue" }
+            }
+        }
+    }
+
+    /// From the last button before `name` to that name. The copy that is only measured has no buttons.
+    fn button<'a>(html: &'a str, name: &str) -> &'a str {
+        let end = html.rfind(name).unwrap();
+        &html[html[..end].rfind("<button").unwrap()..end]
+    }
+
+    #[test]
+    fn shuffle_becomes_a_circle_where_the_words_have_no_room_and_play_keeps_its_word() {
+        let mut dom = VirtualDom::new(row);
+        let sizes = listeners(&mut dom, "resize");
+        let [room, words, extra] = sizes[..] else {
+            panic!("the row, its copy and what stands between")
+        };
+        resize(&mut dom, words, 252.0);
+        resize(&mut dom, extra, 100.0);
+        for (width, fits) in [(360.0, true), (359.0, false), (400.0, true)] {
+            resize(&mut dom, room, width);
+            let html = dioxus_ssr::render(&dom);
+            let shuffle = button(&html, "Shuffle</span>");
+            assert_eq!(!shuffle.contains("sr-only"), fits, "{width}: {shuffle}");
+            assert_eq!(shuffle.contains(r#"title="Shuffle""#), !fits, "{width}: {shuffle}");
+            assert!(!button(&html, "Play").contains("sr-only"), "{html}");
+        }
+    }
+
+    #[test]
+    fn what_is_hidden_between_shuffle_and_the_dots_takes_no_room() {
+        let mut dom = VirtualDom::new(row);
+        let sizes = listeners(&mut dom, "resize");
+        resize(&mut dom, sizes[1], 252.0);
+        resize(&mut dom, sizes[2], 0.0);
+        resize(&mut dom, sizes[0], 252.0);
+        assert!(!button(&dioxus_ssr::render(&dom), "Shuffle</span>").contains("sr-only"));
+    }
+}

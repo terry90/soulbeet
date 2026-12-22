@@ -2,7 +2,7 @@ use dioxus::prelude::*;
 use shared::client::{AlbumDeleteGuardPreview, DeleteGuardPreview, ListenerProtectionKind};
 use soulbeet_i18n::{format as i18n_format, use_i18n, Locale, Translator};
 
-use crate::{IconShieldAlert, IconTrash2, Modal};
+use crate::{IconLoader, IconShieldAlert, IconTrash2, Modal};
 
 /// Explicit modal decision mode derived from [`DeleteGuardPreview`] aligned with
 /// `api/src/core/curation.rs`.
@@ -301,48 +301,58 @@ pub fn classify_album_guard_mode(preview: &AlbumDeleteGuardPreview) -> AlbumGuar
     }
 }
 
-/// Accessible multi-listener deletion guard dialog for deleting an entire album from disk
-/// and Beets, powered by [`AlbumDeleteGuardPreview`].
+/// An album someone asked to delete.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlbumDeletion {
+    pub album_id: String,
+    pub album_name: String,
+    pub artist: String,
+    /// What the check found, `None` while it runs.
+    pub preview: Option<AlbumDeleteGuardPreview>,
+    pub busy: bool,
+}
+
+/// Deletes an album from disk and Beets: the check of who else listens to it, then what it found,
+/// in one dialog.
 #[component]
 pub fn AlbumDeleteGuardModal(
-    preview: AlbumDeleteGuardPreview,
-    #[props(default)] busy: bool,
+    deletion: AlbumDeletion,
     on_confirm: EventHandler<()>,
     on_cancel: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
-    let mode = classify_album_guard_mode(&preview);
-    let removable = preview.deletable_tracks + preview.pending_discovery_tracks;
+    let AlbumDeletion { album_name, artist, preview, busy, .. } = deletion;
+    let mode = preview.as_ref().map(classify_album_guard_mode);
 
-    let album_label = if preview.artist.trim().is_empty() {
-        preview.album_name.clone()
+    let album_label = if artist.trim().is_empty() {
+        album_name
     } else {
-        format!("{} · {}", preview.album_name, preview.artist)
+        format!("{album_name} · {artist}")
     };
 
     let heading = match mode {
-        AlbumGuardModalMode::DeleteAll => t.guard_album_delete_all_title(),
-        AlbumGuardModalMode::PartialDelete => t.guard_album_delete_partial_title(),
-        AlbumGuardModalMode::ProtectAll => t.guard_album_protected_title(),
-        AlbumGuardModalMode::HardBlocked => t.guard_unavailable_title(),
+        None => t.guard_checking_album(),
+        Some(AlbumGuardModalMode::DeleteAll) => t.guard_album_delete_all_title(),
+        Some(AlbumGuardModalMode::PartialDelete) => t.guard_album_delete_partial_title(),
+        Some(AlbumGuardModalMode::ProtectAll) => t.guard_album_protected_title(),
+        Some(AlbumGuardModalMode::HardBlocked) => t.guard_unavailable_title(),
     };
 
     let is_destructive = matches!(
         mode,
-        AlbumGuardModalMode::DeleteAll | AlbumGuardModalMode::PartialDelete
+        Some(AlbumGuardModalMode::DeleteAll | AlbumGuardModalMode::PartialDelete)
     );
 
+    let removable = preview
+        .as_ref()
+        .map_or(0, |found| found.deletable_tracks + found.pending_discovery_tracks);
     let confirm_label = match mode {
-        AlbumGuardModalMode::DeleteAll => Some(t.guard_delete_album_btn().to_string()),
-        AlbumGuardModalMode::PartialDelete => Some(t.guard_delete_n_tracks_btn(removable as u64)),
-        AlbumGuardModalMode::ProtectAll => Some(t.guard_hide_from_mixes().to_string()),
-        AlbumGuardModalMode::HardBlocked => None,
-    };
-
-    let size_suffix = if preview.deletable_bytes > 0 {
-        format!(" ({})", i18n_format::format_bytes(t.0, preview.deletable_bytes))
-    } else {
-        String::new()
+        Some(AlbumGuardModalMode::DeleteAll) => Some(t.guard_delete_album_btn().to_string()),
+        Some(AlbumGuardModalMode::PartialDelete) => {
+            Some(t.guard_delete_n_tracks_btn(removable as u64))
+        }
+        Some(AlbumGuardModalMode::ProtectAll) => Some(t.guard_hide_from_mixes().to_string()),
+        Some(AlbumGuardModalMode::HardBlocked) | None => None,
     };
 
     rsx! {
@@ -355,12 +365,17 @@ pub fn AlbumDeleteGuardModal(
             header: rsx! {
                 div { class: "flex items-center gap-3",
                     div {
-                        class: if is_destructive {
-                            "w-9 h-9 rounded-[8px] bg-beet-crimson-surface text-beet-crimson-text flex items-center justify-center shrink-0"
+                        class: "w-9 h-9 rounded-[8px] flex items-center justify-center shrink-0",
+                        class: if mode.is_none() {
+                            "bg-beet-surface-high text-beet-text-secondary"
+                        } else if is_destructive {
+                            "bg-beet-crimson-surface text-beet-crimson-text"
                         } else {
-                            "w-9 h-9 rounded-[8px] bg-beet-gold-surface text-beet-gold flex items-center justify-center shrink-0"
+                            "bg-beet-gold-surface text-beet-gold"
                         },
-                        if is_destructive {
+                        if mode.is_none() {
+                            IconLoader { size: 18 }
+                        } else if is_destructive {
                             IconTrash2 { size: 18 }
                         } else {
                             IconShieldAlert { size: 18 }
@@ -377,117 +392,153 @@ pub fn AlbumDeleteGuardModal(
                 }
             },
             footer: rsx! {
-                RemovalActions {
-                    label: confirm_label,
-                    destructive: is_destructive,
-                    busy,
-                    on_confirm,
-                    on_cancel,
+                if mode.is_none() {
+                    div { class: "flex justify-end",
+                        button {
+                            r#type: "button",
+                            class: "grow sm:grow-0 min-h-11 sm:min-h-9 px-4 py-2 rounded-[8px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
+                            onclick: move |_| on_cancel.call(()),
+                            "{t.modal_cancel()}"
+                        }
+                    }
+                } else {
+                    RemovalActions {
+                        label: confirm_label,
+                        destructive: is_destructive,
+                        busy,
+                        on_confirm,
+                        on_cancel,
+                    }
                 }
             },
 
-            div { class: "space-y-4 text-[14px] leading-[1.5]",
-                match mode {
-                    AlbumGuardModalMode::DeleteAll => rsx! {
-                        p { class: "text-beet-text-secondary",
-                            "{t.guard_album_delete_all_body(preview.total_tracks as u64, removable, &size_suffix)}"
-                        }
-                    },
-                    AlbumGuardModalMode::PartialDelete => rsx! {
-                        p { class: "text-beet-text-secondary",
-                            "{t.guard_album_delete_partial_body(preview.total_tracks as u64, removable, &size_suffix)}"
-                        }
-                    },
-                    AlbumGuardModalMode::ProtectAll => rsx! {
-                        p { class: "text-beet-text-secondary",
-                            "{t.guard_album_protected_body(preview.total_tracks as u64)}"
-                        }
-                    },
-                    AlbumGuardModalMode::HardBlocked => rsx! {
-                        p { class: "text-beet-text-secondary",
-                            "{t.guard_album_unavailable_body()}"
-                        }
-                    },
+            if let Some(preview) = preview {
+                AlbumGuardFindings { preview }
+            } else {
+                // As high as the usual answer, so the buttons stay where they are.
+                p {
+                    role: "status",
+                    class: "min-h-[104px] text-[14px] leading-[1.5] text-beet-text-secondary",
+                    "{t.guard_checking_album_body()}"
                 }
+            }
+        }
+    }
+}
 
-                // Hiding affects the whole album, including tracks blocked from deletion.
-                if mode != AlbumGuardModalMode::ProtectAll {
-                    div { class: "p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle space-y-1.5 text-[13px]",
-                        if preview.deletable_tracks > 0 {
-                            div { class: "flex items-center justify-between gap-2 text-beet-crimson-text",
-                                span { "{t.guard_album_row_permanent()}" }
-                                span { class: "tabular-nums-mono font-semibold",
-                                    "{preview.deletable_tracks}{size_suffix}"
-                                }
+#[component]
+fn AlbumGuardFindings(preview: AlbumDeleteGuardPreview) -> Element {
+    let t = use_i18n();
+    let mode = classify_album_guard_mode(&preview);
+    let removable = preview.deletable_tracks + preview.pending_discovery_tracks;
+    let size_suffix = if preview.deletable_bytes > 0 {
+        format!(" ({})", i18n_format::format_bytes(t.0, preview.deletable_bytes))
+    } else {
+        String::new()
+    };
+
+    rsx! {
+        div { class: "space-y-4 text-[14px] leading-[1.5]",
+            match mode {
+                AlbumGuardModalMode::DeleteAll => rsx! {
+                    p { class: "text-beet-text-secondary",
+                        "{t.guard_album_delete_all_body(preview.total_tracks as u64, removable, &size_suffix)}"
+                    }
+                },
+                AlbumGuardModalMode::PartialDelete => rsx! {
+                    p { class: "text-beet-text-secondary",
+                        "{t.guard_album_delete_partial_body(preview.total_tracks as u64, removable, &size_suffix)}"
+                    }
+                },
+                AlbumGuardModalMode::ProtectAll => rsx! {
+                    p { class: "text-beet-text-secondary",
+                        "{t.guard_album_protected_body(preview.total_tracks as u64)}"
+                    }
+                },
+                AlbumGuardModalMode::HardBlocked => rsx! {
+                    p { class: "text-beet-text-secondary",
+                        "{t.guard_album_unavailable_body()}"
+                    }
+                },
+            }
+
+            // Hiding affects the whole album, including tracks blocked from deletion.
+            if mode != AlbumGuardModalMode::ProtectAll {
+                div { class: "p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle space-y-1.5 text-[13px]",
+                    if preview.deletable_tracks > 0 {
+                        div { class: "flex items-center justify-between gap-2 text-beet-crimson-text",
+                            span { "{t.guard_album_row_permanent()}" }
+                            span { class: "tabular-nums-mono font-semibold",
+                                "{preview.deletable_tracks}{size_suffix}"
                             }
                         }
-                        if preview.pending_discovery_tracks > 0 {
-                            div { class: "flex items-center justify-between gap-2 text-beet-text-primary",
-                                span { "{t.guard_album_row_discovery()}" }
-                                span { class: "tabular-nums-mono font-semibold",
-                                    "{preview.pending_discovery_tracks}"
-                                }
+                    }
+                    if preview.pending_discovery_tracks > 0 {
+                        div { class: "flex items-center justify-between gap-2 text-beet-text-primary",
+                            span { "{t.guard_album_row_discovery()}" }
+                            span { class: "tabular-nums-mono font-semibold",
+                                "{preview.pending_discovery_tracks}"
                             }
                         }
-                        if preview.protected_tracks > 0 {
-                            div { class: "flex items-center justify-between gap-2 text-beet-gold",
-                                span { "{t.guard_album_row_protected()}" }
-                                span { class: "tabular-nums-mono font-semibold",
-                                    "{preview.protected_tracks}"
-                                }
+                    }
+                    if preview.protected_tracks > 0 {
+                        div { class: "flex items-center justify-between gap-2 text-beet-gold",
+                            span { "{t.guard_album_row_protected()}" }
+                            span { class: "tabular-nums-mono font-semibold",
+                                "{preview.protected_tracks}"
                             }
                         }
-                        if preview.hard_blocked_tracks > 0 {
-                            div { class: "flex items-center justify-between gap-2 text-beet-text-secondary",
-                                span { "{t.guard_album_row_unavailable()}" }
-                                span { class: "tabular-nums-mono font-semibold",
-                                    "{preview.hard_blocked_tracks}"
-                                }
+                    }
+                    if preview.hard_blocked_tracks > 0 {
+                        div { class: "flex items-center justify-between gap-2 text-beet-text-secondary",
+                            span { "{t.guard_album_row_unavailable()}" }
+                            span { class: "tabular-nums-mono font-semibold",
+                                "{preview.hard_blocked_tracks}"
                             }
                         }
                     }
                 }
+            }
 
-                if !preview.own_playlists.is_empty() {
-                    div { class: "p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle space-y-1.5",
-                        p { class: "text-[11px] tabular-nums-mono font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                            "{t.guard_also_in_playlists()}"
+            if !preview.own_playlists.is_empty() {
+                div { class: "p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle space-y-1.5",
+                    p { class: "text-[11px] tabular-nums-mono font-semibold uppercase tracking-wider text-beet-text-tertiary",
+                        "{t.guard_also_in_playlists()}"
+                    }
+                    ul { class: "space-y-1 text-[13px] text-beet-text-primary",
+                        for playlist in preview.own_playlists.iter() {
+                            li { key: "{playlist}", "• {playlist}" }
                         }
-                        ul { class: "space-y-1 text-[13px] text-beet-text-primary",
-                            for playlist in preview.own_playlists.iter() {
-                                li { key: "{playlist}", "• {playlist}" }
+                    }
+                }
+            }
+
+            if !preview.other_listeners.is_empty() {
+                ul {
+                    class: "space-y-2",
+                    aria_label: t.guard_album_listeners_aria(),
+                    for (idx, item) in preview.other_listeners.iter().enumerate() {
+                        li {
+                            key: "{idx}-{item.summary}",
+                            class: "flex items-start justify-between gap-3 p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle",
+                            span { class: "text-[13px] text-beet-text-primary",
+                                "{item.summary}"
+                            }
+                            span { class: "shrink-0 px-2 py-0.5 rounded-full bg-beet-surface-highest text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider",
+                                "{protection_kind_label_localized(item.kind, t)}"
                             }
                         }
                     }
                 }
+            }
 
-                if !preview.other_listeners.is_empty() {
-                    ul {
-                        class: "space-y-2",
-                        aria_label: t.guard_album_listeners_aria(),
-                        for (idx, item) in preview.other_listeners.iter().enumerate() {
-                            li {
-                                key: "{idx}-{item.summary}",
-                                class: "flex items-start justify-between gap-3 p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle",
-                                span { class: "text-[13px] text-beet-text-primary",
-                                    "{item.summary}"
-                                }
-                                span { class: "shrink-0 px-2 py-0.5 rounded-full bg-beet-surface-highest text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider",
-                                    "{protection_kind_label_localized(item.kind, t)}"
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if !preview.block_reasons.is_empty() {
-                    div { class: "space-y-1.5",
-                        for (idx, reason) in preview.block_reasons.iter().enumerate() {
-                            div {
-                                key: "blk-{idx}",
-                                class: "p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle text-[13px] text-beet-text-primary",
-                                "{reason}"
-                            }
+            if !preview.block_reasons.is_empty() {
+                div { class: "space-y-1.5",
+                    for (idx, reason) in preview.block_reasons.iter().enumerate() {
+                        div {
+                            key: "blk-{idx}",
+                            class: "p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle text-[13px] text-beet-text-primary",
+                            "{reason}"
                         }
                     }
                 }
@@ -677,19 +728,46 @@ mod tests {
 
     fn render_album_modal(preview: AlbumDeleteGuardPreview) -> String {
         let mut dom = VirtualDom::new_with_props(
-            |preview: AlbumDeleteGuardPreview| {
+            |deletion: AlbumDeletion| {
                 rsx! {
-                    AlbumDeleteGuardModal {
-                        preview,
-                        on_confirm: |_| {},
-                        on_cancel: |_| {},
-                    }
+                    AlbumDeleteGuardModal { deletion, on_confirm: |_| {}, on_cancel: |_| {} }
                 }
             },
-            preview,
+            AlbumDeletion {
+                album_id: preview.album_id.clone(),
+                album_name: preview.album_name.clone(),
+                artist: preview.artist.clone(),
+                preview: Some(preview),
+                busy: false,
+            },
         );
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn an_album_is_named_while_it_is_checked_and_offers_no_deletion_yet() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                AlbumDeleteGuardModal {
+                    deletion: AlbumDeletion {
+                        album_id: "al1".into(),
+                        album_name: "Night Garden".into(),
+                        artist: "Hollow Pines".into(),
+                        preview: None,
+                        busy: false,
+                    },
+                    on_confirm: |_| {},
+                    on_cancel: |_| {},
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("Checking album files"), "{html}");
+        assert!(html.contains("Night Garden · Hollow Pines"), "{html}");
+        assert!(html.contains(">Cancel</button>"), "{html}");
+        assert!(!html.contains("Delete"), "{html}");
     }
 
     #[test]
