@@ -106,7 +106,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -1473,6 +1475,7 @@ fun MultiListenerGuardSheet(
                         text = sheetTitle,
                         style = type.titleMd,
                         color = colors.textPrimary,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     )
                     Text(
                         text = "${removal.title} · ${removal.artist}",
@@ -1709,9 +1712,9 @@ private fun RemovalActions(
 @Composable
 private fun RemovalCount(label: Int, count: String, color: Color) {
     val type = LocalSoulbeetTypography.current
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(stringResource(label), style = type.bodySm, color = color)
-        Text(count, style = type.monoSm, color = color)
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(stringResource(label), modifier = Modifier.weight(1f), style = type.bodySm, color = color)
+        Text(count, style = type.monoSm, color = color, maxLines = 1, softWrap = false)
     }
 }
 
@@ -1824,6 +1827,7 @@ fun AlbumDeleteGuardSheet(
                         text = sheetTitle,
                         style = type.titleMd,
                         color = colors.textPrimary,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     )
                     val album = preview?.albumName ?: deletion.albumName
                     val artist = preview?.artist ?: deletion.artist
