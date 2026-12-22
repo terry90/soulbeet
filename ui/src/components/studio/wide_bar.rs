@@ -5,8 +5,8 @@ use soulbeet_i18n::use_i18n;
 
 use super::{DrawerTab, MenuTone, StudioMenuButton, StudioMenuDivider, StudioMenuItem};
 use crate::{
-    IconHeart, IconInfo, IconListMusic, IconListPlus, IconMic2, IconRadio, IconShare2, IconTrash2,
-    PlayerTrack, SongDecision,
+    FailureAction, IconHeart, IconInfo, IconListMusic, IconListPlus, IconMic2, IconRadio,
+    IconShare2, IconTrash2, PlaybackFailure, PlaybackNotice, PlayerTrack, SongDecision,
 };
 
 /// The song, the middle and the right end. The right end is as wide as the song where it can be,
@@ -58,11 +58,22 @@ impl GivenUp {
 
     /// The width of the song, at least.
     pub(super) fn song_class(self) -> &'static str {
-        if self >= Self::ThirdChoice {
-            "md:[--song:346px] md:pointer-coarse:[--song:362px]"
-        } else {
-            "md:[--song:386px] md:pointer-coarse:[--song:410px]"
+        match self {
+            Self::Nothing | Self::Words => "md:[--song:386px] md:pointer-coarse:[--song:410px]",
+            Self::ThirdChoice | Self::Inspector => "md:[--song:346px] md:pointer-coarse:[--song:362px]",
+            // A touch screen of 768 px: the title gives the larger buttons what they need.
+            Self::Slider => "md:[--song:346px] md:pointer-coarse:[--song:352px]",
         }
+    }
+}
+
+/// The button beside a song that does not play: a circle, and with its word where that never
+/// reaches further than the tools it stands for. A wide one would lie where Drop was.
+pub(super) fn action_width(notice: PlaybackNotice, is_discovery: bool) -> &'static str {
+    match notice.failure().and_then(PlaybackFailure::action) {
+        _ if is_discovery => "w-[44px]",
+        Some(FailureAction::OpenSettings) => "w-[44px] min-[1360px]:w-auto",
+        _ => "w-[44px] xl:w-auto",
     }
 }
 
@@ -255,9 +266,10 @@ mod tests {
     const BUTTONS: [f64; 2] = [CHOICES, 136.0];
 
     fn width_of(step: GivenUp, words: f64, choices: f64, has_mini_player: bool) -> f64 {
+        let title = if step == GivenUp::Slider && choices > CHOICES { 112.0 } else { 122.0 };
         let one = (choices - 16.0) / 3.0;
         let choices = if step >= GivenUp::ThirdChoice { 2.0 * one + 8.0 } else { choices };
-        let song = 52.0 + 12.0 + 122.0 + 12.0 + choices + 8.0 + 28.0 + 8.0 + 32.0;
+        let song = 52.0 + 12.0 + title + 12.0 + choices + 8.0 + 28.0 + 8.0 + 32.0;
         let tabs = if step == GivenUp::Nothing { words } else { 68.0 };
         let inspector = if step >= GivenUp::Inspector { 0.0 } else { 36.0 };
         let volume = 4.0 + 5.0 + 32.0 + if step == GivenUp::Slider { 0.0 } else { 84.0 };
@@ -374,17 +386,18 @@ mod tests {
         // The third button has no room in the bar any more.
         let html = menu(new, GivenUp::ThirdChoice);
         assert_eq!(entries(&html), 2, "{html}");
-        assert!(html.contains("Favorite &amp; keep"), "{html}");
+        assert!(html.contains("Favorite &#38;\u{a0}keep"), "{html}");
         let html = menu(own, GivenUp::Inspector);
         assert!(html.contains("Track Inspector"), "{html}");
     }
 
     #[component]
     fn Bar(song: PlayerTrack, status: PlaybackStatus) -> Element {
-        let mut state = use_signal(|| crate::PlayerState {
-            current_track: Some(song),
-            status,
-            ..Default::default()
+        let mut state = use_signal(|| {
+            let mut state = crate::PlayerState::default();
+            state.current_track = Some(song);
+            state.status = status;
+            state
         });
         let offline = crate::use_offline_only_memo(state);
         crate::use_undo_host();
@@ -411,6 +424,25 @@ mod tests {
 
     fn wisteria() -> PlayerTrack {
         PlayerTrack { id: "wisteria".into(), title: "Wisteria".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn the_width_of_the_bar_decides_where_retry_stands_and_how_it_looks() {
+        let failed = |song: PlayerTrack, failure| {
+            let props = BarProps { song, status: PlaybackStatus::Error(failure) };
+            let mut dom = VirtualDom::new_with_props(Bar, props);
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+        const BESIDE: &str = "hidden lg:flex justify-end w-[44px]";
+        let html = failed(wisteria(), PlaybackFailure::Load);
+        assert!(html.contains(&format!("{BESIDE} xl:w-auto\"")), "{html}");
+        assert!(html.contains("lg:invisible"), "{html}");
+        let html = failed(wisteria(), PlaybackFailure::NoServer);
+        assert!(html.contains(&format!("{BESIDE} min-[1360px]:w-auto\"")), "{html}");
+        let discovery = PlayerTrack { is_discovery: true, ..wisteria() };
+        let html = failed(discovery, PlaybackFailure::Load);
+        assert!(html.contains(&format!("{BESIDE}\"")), "{html}");
     }
 
     #[test]

@@ -140,6 +140,16 @@ test('guests, other formats and a missing year stand where they belong', async (
 test('starting, pausing, the drawers and the heart ask for one stream, no seek and no new queue', async ({ context, page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const calls = await openAlbum(context, page, nightGarden);
+  const hearts: unknown[] = [];
+  await page.route('**/api/curation/star', (route) => {
+    hearts.push(route.request().postDataJSON());
+    return route.fulfill({
+      json: {
+        song_id: 'moth', action: 'unstarred', promoted_discovery: false, starred: false, deleted_from_disk: false,
+        archival_upgrade_queued: false, message: '',
+      },
+    });
+  });
   const streams = () => calls.filter((call) => call.startsWith('stream moth')).length;
   const others = () => calls.filter((call) => call.startsWith('stream') && !call.startsWith('stream moth')).length;
   const seeks = () => page.evaluate(() => (window as unknown as { seeks: number }).seeks);
@@ -167,7 +177,8 @@ test('starting, pausing, the drawers and the heart ask for one stream, no seek a
   await bar(page).getByRole('button', { name: 'Toggle Track Inspector' }).click();
   expect(await place()).toEqual(playing);
   await rows(page).nth(2).getByRole('button', { name: /favorite/i }).click();
-  await expect.poll(() => calls.filter((call) => /^(un)?star/.test(call)).length).toBe(1);
+  await expect(rows(page).nth(2).getByRole('button', { name: /favorite/i })).toHaveAttribute('aria-pressed', 'false');
+  expect(hearts).toEqual([{ req: { song_id: 'moth', starred: false, discovery_track_id: null } }]);
   expect(await place()).toEqual(playing);
 
   await bar(page).getByRole('button', { name: 'Toggle Queue' }).click();
@@ -215,7 +226,7 @@ test('keeping a song moves nothing in its row and in the player', async ({ conte
   await page.setViewportSize({ width: 1440, height: 900 });
   await openAlbum(context, page, [coldFrame, song('moth', 'Moth Lantern', { path: 'Discovery/Balanced/moth.wav' })]);
   await page.route('**/api/curation/keep', (route) => route.fulfill({
-    json: { song_id: 'moth', action: 'kept', promoted_discovery: true, deleted_from_disk: false, archival_upgrade_queued: false },
+    json: { song_id: 'moth', action: 'kept', promoted_discovery: true, deleted_from_disk: false, archival_upgrade_queued: false, message: '' },
   }));
   const row = rows(page).nth(1);
   await row.getByRole('button', { name: /^Play track 2/ }).click();
@@ -239,7 +250,7 @@ test('keeping a song moves nothing in its row and in the player', async ({ conte
   expect(await places()).toEqual(before);
   // Nothing takes the place of Drop.
   await page.mouse.click(drop.x + 16, drop.y + 16);
-  await expect(bar(page).getByRole('button', { name: 'Kept', exact: true })).toHaveCount(0);
+  await expect(bar(page).getByRole('button', { name: /^(Drop|Remove)$/ })).toHaveCount(0);
   await expect(bar(page).getByRole('button', { name: 'Favorite', exact: true })).toBeVisible();
   expect(await places()).toEqual(before);
   await expect(page.getByRole('dialog')).toHaveCount(0);

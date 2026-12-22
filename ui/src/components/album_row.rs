@@ -428,7 +428,7 @@ mod tests {
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
         let (discovery, own) = html.split_at(html.rfind("role=\"listitem\"").unwrap());
-        for name in ["Drop", "Favorite &amp; keep", "Keep"] {
+        for name in ["Drop", "Favorite &#38;\u{a0}keep", "Keep"] {
             assert!(discovery.contains(&format!("aria-label=\"{name}\"")), "{name}: {discovery}");
         }
         assert!(discovery.contains("2d left") && !discovery.contains("Favorite Aurora"), "{discovery}");

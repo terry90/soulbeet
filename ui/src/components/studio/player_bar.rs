@@ -22,7 +22,7 @@ use super::palette_key::{use_palette_key, PaletteKey};
 use super::playback_failure::{
     PlayButton, PlaybackActionPill, PlaybackFailureAnnouncer, PlaybackNoticeLine,
 };
-use super::wide_bar::{BarRuler, DrawerButtons, GivenUp, SongMenu, CHOICES, COLUMNS};
+use super::wide_bar::{action_width, BarRuler, DrawerButtons, GivenUp, SongMenu, CHOICES, COLUMNS};
 use super::{DecisionSize, DiscoveryDecision, DrawerTab};
 
 pub(super) fn repeat_aria_label(mode: RepeatMode, t: Translator) -> &'static str {
@@ -1420,7 +1420,14 @@ pub fn StudioPlayerBar(
                                     title: "{track.title}",
                                     "{track.title}"
                                 }
-                                PlaybackNoticeLine { notice, class: "text-[13px] leading-[18px]",
+                                PlaybackNoticeLine {
+                                    notice,
+                                    // Without the tools the whole line is there for the message.
+                                    class: if song_tools {
+                                        "text-[13px] leading-[18px]"
+                                    } else {
+                                        "text-[13px] leading-[18px] max-lg:overflow-visible"
+                                    },
                                     div { class: "flex items-center gap-1.5 min-w-0 mt-0.5 text-[12px] text-beet-text-secondary",
                                         if let Some(artist_cb) = on_artist_click {
                                             button {
@@ -1476,7 +1483,8 @@ pub fn StudioPlayerBar(
 
                             div { class: "grid shrink-0 items-center justify-items-end",
                                 if let Some(notice) = notice.filter(|_| action_beside_song) {
-                                    div { class: "col-start-1 row-start-1 z-10",
+                                    div {
+                                        class: "col-start-1 row-start-1 z-10 hidden lg:flex justify-end {action_width(notice, track.is_discovery)}",
                                         PlaybackActionPill {
                                             notice,
                                             song: track.title.clone(),
@@ -1613,16 +1621,17 @@ pub fn StudioPlayerBar(
                         IconSkipBack { size: 16 }
                     }
 
-                    // While the action stands beside the song this place stays, empty.
+                    // Below 1024 px this is the action. Above it stands beside the song, and this
+                    // place stays, empty.
                     PlayButton {
                         status: state.status.clone(),
-                        notice: notice.filter(|_| !action_beside_song),
+                        notice,
                         song: song_title.clone(),
                         icon: 17,
                         tooltip: t.player_play_pause_shortcut(),
                         disabled: !has_track && state.queue.is_empty(),
                         class: if action_beside_song {
-                            "min-w-[40px] min-h-[40px] w-10 h-10 invisible"
+                            "min-w-[40px] min-h-[40px] w-10 h-10 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 cursor-pointer transition-[filter,transform] lg:invisible"
                         } else {
                             "min-w-[40px] min-h-[40px] w-10 h-10 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]"
                         },

@@ -858,6 +858,12 @@
   .-ml-\[14px\] {
     margin-left: calc(14px * -1);
   }
+  .-ml-\[16px\] {
+    margin-left: calc(16px * -1);
+  }
+  .-ml-\[23px\] {
+    margin-left: calc(23px * -1);
+  }
   .ml-0 {
     margin-left: 0px;
   }
@@ -1520,6 +1526,9 @@
   }
   .w-\[22px\] {
     width: 22px;
+  }
+  .w-\[23px\] {
+    width: 23px;
   }
   .w-\[24px\] {
     width: 24px;
@@ -3669,9 +3678,6 @@
   .pr-\[5px\] {
     padding-right: 5px;
   }
-  .pr-\[7px\] {
-    padding-right: 7px;
-  }
   .pr-\[8px\] {
     padding-right: 8px;
   }
@@ -3857,6 +3863,9 @@
   }
   .pl-\[5px\] {
     padding-left: 5px;
+  }
+  .pl-\[10px\] {
+    padding-left: 10px;
   }
   .pl-\[12px\] {
     padding-left: 12px;
@@ -4754,6 +4763,12 @@
   }
   .\[ar\:Artist\] {
     ar: Artist;
+  }
+  .\[clip-path\:inset\(-4px_-4px_-4px_11px\)\] {
+    clip-path: inset(-4px -4px -4px 11px);
+  }
+  .\[clip-path\:inset\(-4px_-4px_-4px_18px\)\] {
+    clip-path: inset(-4px -4px -4px 18px);
   }
   .\[grid-area\:1\/1\] {
     grid-area: 1/1;
@@ -5860,6 +5875,14 @@
     .max-lg\:w-full {
       width: 100%;
     }
+    .max-lg\:overflow-visible {
+      overflow: visible;
+    }
+  }
+  @media (width < 48rem) {
+    .max-md\:flex-wrap {
+      flex-wrap: wrap;
+    }
   }
   @media (width < 40rem) {
     .max-sm\:w-full {
@@ -5877,6 +5900,11 @@
   @media (width >= 380px) {
     .min-\[380px\]\:inline-flex {
       display: inline-flex;
+    }
+  }
+  @media (width >= 1360px) {
+    .min-\[1360px\]\:w-auto {
+      width: auto;
     }
   }
   @media (width >= 40rem) {
@@ -6510,9 +6538,6 @@
     .md\:flex-row {
       flex-direction: row;
     }
-    .md\:flex-wrap {
-      flex-wrap: wrap;
-    }
     .md\:items-baseline {
       align-items: baseline;
     }
@@ -6538,6 +6563,9 @@
       --tw-space-y-reverse: 0;
       margin-block-start: calc(calc(var(--spacing) * 8) * var(--tw-space-y-reverse));
       margin-block-end: calc(calc(var(--spacing) * 8) * calc(1 - var(--tw-space-y-reverse)));
+    }
+    .md\:gap-x-\[8px\] {
+      column-gap: 8px;
     }
     .md\:justify-self-center {
       justify-self: center;
@@ -6572,8 +6600,14 @@
     .md\:py-\[20px\] {
       padding-block: 20px;
     }
+    .md\:pr-\[7px\] {
+      padding-right: 7px;
+    }
     .md\:pb-0 {
       padding-bottom: 0px;
+    }
+    .md\:pl-\[12px\] {
+      padding-left: 12px;
     }
     .md\:text-\[24px\] {
       font-size: 24px;
@@ -6603,6 +6637,9 @@
     }
   }
   @media (width >= 64rem) {
+    .lg\:invisible {
+      visibility: hidden;
+    }
     .lg\:sr-only {
       position: absolute;
       width: 1px;
@@ -6872,11 +6909,11 @@
     .\@min-\[480px\]\:mr-\[24px\] {
       margin-right: 24px;
     }
-    .\@min-\[480px\]\:line-clamp-2 {
+    .\@min-\[480px\]\:line-clamp-1 {
       overflow: hidden;
       display: -webkit-box;
       -webkit-box-orient: vertical;
-      -webkit-line-clamp: 2;
+      -webkit-line-clamp: 1;
     }
     .\@min-\[480px\]\:block {
       display: block;
@@ -6909,9 +6946,6 @@
     }
     .\@min-\[480px\]\:px-0 {
       padding-inline: 0px;
-    }
-    .\@min-\[480px\]\:whitespace-normal {
-      white-space: normal;
     }
   }
   @container (width >= 560px) {
@@ -7039,6 +7073,9 @@
   }
   @media (width >= 48rem) {
     @media (pointer: coarse) {
+      .md\:pointer-coarse\:\[--song\:352px\] {
+        --song: 352px;
+      }
       .md\:pointer-coarse\:\[--song\:362px\] {
         --song: 362px;
       }
