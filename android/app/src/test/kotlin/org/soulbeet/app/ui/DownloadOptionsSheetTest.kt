@@ -1,5 +1,7 @@
 package org.soulbeet.app.ui
 
+import android.view.WindowManager.LayoutParams
+import android.view.inspector.WindowInspector
 import androidx.activity.ComponentDialog
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,9 +22,11 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
@@ -41,6 +45,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -73,6 +79,7 @@ import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.PickNoticeCard
 import org.soulbeet.app.ui.screens.DownloadOptionsSheet
 import org.soulbeet.core.FfiManualReason
+import org.soulbeet.core.FfiPickAction
 import org.soulbeet.core.FfiPickAll
 import org.soulbeet.core.FfiPickBar
 import org.soulbeet.core.FfiPickHeading
@@ -186,6 +193,10 @@ class DownloadOptionsSheetTest {
         button("Choose another source").assertIsDisplayed().performClick()
         assertEquals(listOf("transfers", "other"), pick.asked)
     }
+
+    private val noAnswer = pickResult(
+        FfiPickHeading.NOT_CONFIRMED, pickReason(FfiPickWhy.MayBeOnItsWay, title = null, songs = 3), queued = 0,
+    )
 
     private fun turnedAway(vararg states: FfiPickSongState) =
         listOf(pickCard(songs = pickSongs(*states), best = true), archiveCard)
@@ -482,9 +493,39 @@ class DownloadOptionsSheetTest {
         val (one, cancel) = wide("Download (1)") to wide("Cancel")
         turnTo(otherSource.copy(sending = true))
         assertEquals(one to cancel, wide("Starting…") to wide("Cancel"))
-        // The way back is open all the time.
-        button("Cancel").performClick()
+        // Cancel would not call back what is on its way. The arrow leaves.
+        button("Cancel").assertIsNotEnabled().performTouchInput { click() }
+        assertEquals(emptyList<String>(), pick.asked)
+        compose.onNodeWithContentDescription("Back").performClick()
         assertEquals(listOf("leave"), pick.asked)
+    }
+
+    @Test
+    fun everyPressOnTheBarIsCountedAndTheSecondOfADoubleTapDoesNothing() {
+        show(oneNotShared)
+        button("Choose another source").performClick()
+        turnTo(otherSource)
+        pick.takesPresses = false
+        button("Download (1)").performClick()
+        assertEquals(listOf("other"), pick.asked)
+        turnTo(otherSource.copy(sending = true))
+        button("Starting…").performClick()
+        button("Cancel").performTouchInput { click() }
+        turnTo(pickView(turnedAway(FfiPickSongState.NOT_CONFIRMED), bar = noAnswer))
+        button("View transfers").performClick()
+        turnTo(oneNotShared)
+        button("View transfers").performClick()
+        assertEquals(listOf("other"), pick.asked)
+        assertEquals(
+            listOf(
+                FfiPickAction.OTHER_SOURCE, FfiPickAction.DOWNLOAD, FfiPickAction.DOWNLOAD, FfiPickAction.CANCEL,
+                FfiPickAction.VIEW_TRANSFERS, FfiPickAction.VIEW_TRANSFERS,
+            ),
+            pick.presses,
+        )
+        pick.takesPresses = true
+        button("View transfers").performClick()
+        assertEquals(listOf("other", "transfers"), pick.asked)
     }
 
     @Test
@@ -518,6 +559,27 @@ class DownloadOptionsSheetTest {
         button("Choose another source").assertIsFocused()
         turnTo(otherSource)
         compose.onNodeWithText("Choose another source").assertIsFocused()
+        // The other source turns the song away as well.
+        turnTo(otherSource.copy(sending = true))
+        turnTo(oneNotShared)
+        compose.onNodeWithText("2 queued, 1 needs a source").assertIsFocused()
+    }
+
+    /** With large text on a small phone, where the head scrolls with the sources. */
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w320dp-h480dp-xhdpi")
+    fun anAnswerDoesNotScrollTheSources() {
+        RuntimeEnvironment.setFontScale(2f)
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        show(oneNotShared)
+        fun place() = compose.onNodeWithText("Rust and Salt").getUnclippedBoundsInRoot().top
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Rust and Salt"))
+        val before = place()
+        turnTo(otherSource)
+        turnTo(otherSource.copy(sending = true))
+        turnTo(oneNotShared)
+        assertEquals(before, place())
+        compose.onNodeWithText("2 queued, 1 needs a source").assertIsFocused()
     }
 
     @Test
@@ -546,14 +608,74 @@ class DownloadOptionsSheetTest {
     fun theMenuHangsBelowItsButtonAndEndsOnItsMargin() {
         show(pickView())
         val filters = compose.onNodeWithContentDescription("Filters")
+        val button = filters.fetchSemanticsNode().boundsInWindow
         val below = filters.getUnclippedBoundsInRoot().run { bottom - top }
         filters.performClick()
+        compose.runOnIdle {
+            val menu = WindowInspector.getGlobalWindowViews().last()
+            val place = menu.layoutParams as LayoutParams
+            assertEquals(button.bottom + 4f * compose.density.density, place.y.toFloat(), 1f)
+            assertEquals(button.right, (place.x + menu.width).toFloat(), 1f)
+        }
         val sort = compose.onNodeWithText("Sort").getUnclippedBoundsInRoot()
         val counts = compose.onAllNodesWithText("1", useUnmergedTree = true)
         val count = counts.onLast().getUnclippedBoundsInRoot()
         assertClose(16f, sort.left)
         assertClose(280f - 16f, count.right)
         assertTrue(below >= 48.dp)
+    }
+
+    @Test
+    fun searchAgainStaysWhileSongsAreSent() {
+        show(chosen)
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Search again"))
+        button("Search again").assertIsEnabled()
+        turnTo(starting)
+        button("Search again").assertIsDisplayed().assertIsNotEnabled()
+    }
+
+    @Test
+    fun theHeadStandsStillWhereTwoSongsFitBelowIt() {
+        RuntimeEnvironment.setFontScale(2f)
+        show(twoProblems)
+        val back = compose.onNodeWithContentDescription("Back")
+        val place = back.getUnclippedBoundsInRoot()
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performScrollToNode(hasText("Internet Archive", substring = true))
+        compose.saveScreen("options-large-text-scrolled")
+        assertEquals(place, back.assertIsDisplayed().getUnclippedBoundsInRoot())
+        compose.onNodeWithText("Download options").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Filters").assertIsDisplayed()
+        val song = compose.onNodeWithText("Rust and Salt").getUnclippedBoundsInRoot().run { bottom - top }
+        assertTrue(list.getUnclippedBoundsInRoot().run { bottom - top } >= song * 2)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w640dp-h360dp-land-xhdpi")
+    fun theHeadScrollsAwayAndComesBackWhereItWouldTakeTheRoom() {
+        RuntimeEnvironment.setFontScale(2f)
+        show(chosen)
+        val back = compose.onNodeWithContentDescription("Back").assertIsDisplayed()
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performScrollToNode(hasText("Lighthouse Arithmetic"))
+        compose.saveScreen("options-large-text-low")
+        back.assertIsNotDisplayed()
+        list.performScrollToIndex(0)
+        back.assertIsDisplayed().performClick()
+        assertEquals(listOf("close"), pick.asked)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "ru-w320dp-h640dp-xhdpi")
+    fun aCountStaysInOnePieceBesideTheWayToTheDetails() {
+        fun height() = compose.onNodeWithText("1 трек").getUnclippedBoundsInRoot().run { bottom - top }
+        RuntimeEnvironment.setFontScale(2f)
+        show(otherSource)
+        compose.saveScreen("options-other-source-ru-320-200")
+        compose.onNodeWithText("1 трек").performScrollTo().assertIsDisplayed()
+        assertTrue("${height()}", height() < 48.dp)
+        val details = compose.onNodeWithText("Подробности", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue("$details", details.top >= compose.onNodeWithText("1 трек").getUnclippedBoundsInRoot().bottom)
     }
 
     @Test
@@ -594,9 +716,6 @@ class DownloadOptionsSheetTest {
 
     @Test
     fun songsWithoutAnAnswerLeadToTransfersOnly() {
-        val noAnswer = pickResult(
-            FfiPickHeading.NOT_CONFIRMED, pickReason(FfiPickWhy.MayBeOnItsWay, title = null, songs = 3), queued = 0,
-        )
         show(pickView(turnedAway(FfiPickSongState.NOT_CONFIRMED), bar = noAnswer))
         compose.saveScreen("options-no-answer")
         compose.onNodeWithText("3 not confirmed").assertIsDisplayed()

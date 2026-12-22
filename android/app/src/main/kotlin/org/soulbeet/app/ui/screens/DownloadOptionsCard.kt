@@ -46,6 +46,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
@@ -64,6 +65,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -73,6 +75,7 @@ import org.soulbeet.app.R
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.core.FfiPickAll
 import org.soulbeet.core.FfiPickCard
 import org.soulbeet.core.FfiPickSong
@@ -257,7 +260,7 @@ private fun SourceWords(card: FfiPickCard, isBest: Boolean, modifier: Modifier =
     }
 }
 
-/** The row above the songs. */
+/** The row above the songs. The way to the details goes below when enlarged words would break beside it. */
 @Composable
 private fun SelectAll(card: FfiPickCard, sending: Boolean, onToggle: () -> Unit, onDetails: () -> Unit) {
     val colors = LocalSoulbeetColors.current
@@ -267,13 +270,9 @@ private fun SelectAll(card: FfiPickCard, sending: Boolean, onToggle: () -> Unit,
         FfiPickAll.SOME -> ToggleableState.Indeterminate
         FfiPickAll.ALL -> ToggleableState.On
     }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(ColumnGap),
-    ) {
+    val content = @Composable {
         SongColumns(
             modifier = Modifier
-                .weight(1f)
                 .heightIn(min = 48.dp)
                 .then(
                     if (all == null) Modifier else Modifier.triStateToggleable(
@@ -298,6 +297,18 @@ private fun SelectAll(card: FfiPickCard, sending: Boolean, onToggle: () -> Unit,
             onClick = onDetails,
         )
     }
+    Layout(content) { (songs, details), constraints ->
+        val width = constraints.maxWidth
+        val detailsRoom = details.maxIntrinsicWidth(Constraints.Infinity) + ColumnGap.roundToPx()
+        val isBeside = songs.maxIntrinsicWidth(Constraints.Infinity) + detailsRoom <= width
+        val row = songs.measure(Constraints.fixedWidth(if (isBeside) width - detailsRoom else width))
+        val word = details.measure(Constraints(maxWidth = width))
+        val height = if (isBeside) maxOf(row.height, word.height) else row.height + word.height
+        layout(width, height) {
+            row.placeRelative(0, if (isBeside) (height - row.height) / 2 else 0)
+            word.placeRelative(width - word.width, if (isBeside) (height - word.height) / 2 else row.height)
+        }
+    }
 }
 
 @Composable
@@ -317,7 +328,7 @@ private fun Song(
     val focus = remember { FocusRequester() }
     if (isReturn) {
         LaunchedEffect(Unit) {
-            focus.requestFocus()
+            focus.requestFocusIfPresent()
             onReturned()
         }
     }
