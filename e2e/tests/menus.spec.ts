@@ -549,3 +549,119 @@ test('a song is deleted once, and only after the check, the question and five se
   expect(sent).toEqual([{ req: expect.objectContaining({ song_id: 's0', confirm_delete: true }) }]);
   await expect(dots).toHaveCount(0);
 });
+
+type Sent = { id: string; sure: boolean; at: number };
+
+/** Answers what removes songs, and notes what the server hears and when. */
+async function noteRemovals(page: Page): Promise<Sent[]> {
+  const sent: Sent[] = [];
+  await page.route('**/api/curation/guard-preview/*', (route) => route.fulfill({
+    json: { ...nobody, song_id: route.request().url().split('/').pop(), can_delete: true, sole_owner: true },
+  }));
+  await page.route('**/api/discovery/pending*', (route) => route.fulfill({
+    json: ['Silver', 'Amber', 'Coral'].filter((title) => !sent.some(({ id }) => id === title)).map((title) => ({
+      id: title, song_id: `song-${title}`, title, artist: 'Hollow Pines', album: 'Night Garden', path: `${title}.flac`,
+      folder_id: 'f', profile: 'Balanced', rating: null, status: 'Pending', created_at: new Date().toISOString(),
+    })),
+  }));
+  await page.route('**/api/curation/drop', (route) => {
+    const { req } = route.request().postDataJSON() as { req: { song_id: string; discovery_track_id?: string; confirm_delete: boolean } };
+    sent.push({ id: req.discovery_track_id ?? req.song_id, sure: req.confirm_delete, at: Date.now() });
+    return route.fulfill({ json: {
+      song_id: req.song_id, action: req.confirm_delete ? 'deleted_from_library' : 'dropped_discovery', promoted_discovery: false,
+      deleted_from_disk: true, archival_upgrade_queued: false, message: 'Done',
+    } });
+  });
+  return sent;
+}
+
+const undo = (page: Page) => page.getByRole('button', { name: 'Undo', exact: true });
+
+/** Presses Drop on the New pick on screen, which has to be `title`. */
+async function drop(page: Page, title: string): Promise<number> {
+  await expect(page.getByRole('main').getByTitle(title, { exact: true })).toBeVisible();
+  await page.getByRole('main').getByRole('button', { name: 'Drop', exact: true }).click();
+  await expect(page.getByText(`Dropped “${title}”`)).toBeVisible();
+  return Date.now();
+}
+
+async function deleteSong(page: Page, title: string): Promise<number> {
+  await page.getByRole('main').getByRole('button', { name: `More actions for ${title}`, exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Delete from Library' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete Permanently' }).click();
+  await expect(page.getByText(`Deleting “${title}” from Library`)).toBeVisible();
+  return Date.now();
+}
+
+test('Undo brings a Drop back, and the next Drop sends the one before', async ({ context, page }) => {
+  const sent = await noteRemovals(page);
+  await openLibrary(context, page);
+  await page.goto('/discover');
+  await drop(page, 'Silver');
+  await undo(page).click();
+  await expect(page.getByRole('main').getByTitle('Silver', { exact: true })).toBeVisible();
+  await page.waitForTimeout(6_000);
+  expect(sent).toEqual([]);
+
+  await drop(page, 'Silver');
+  const pressed = await drop(page, 'Amber');
+  await expect.poll(() => sent.map(({ id }) => id), { timeout: 2_000 }).toEqual(['Silver']);
+  await expect.poll(() => sent.length, { intervals: [50] }).toBe(2);
+  expect(sent[1]!.at - pressed).toBeGreaterThan(4_500);
+  await page.waitForTimeout(6_000);
+  expect(sent.map(({ id, sure }) => [id, sure])).toEqual([['Silver', false], ['Amber', false]]);
+  await expect(page.getByRole('main').getByTitle('Coral', { exact: true })).toBeVisible();
+});
+
+test('nothing shortens the five seconds of a deletion', async ({ context, page }) => {
+  const sent = await noteRemovals(page);
+  await openAlbum(context, page);
+  const pressed = [await deleteSong(page, 'Song 1'), await deleteSong(page, 'Song 2')];
+  await page.getByRole('link', { name: 'Discover', exact: true }).first().click();
+  await drop(page, 'Silver');
+  await undo(page).click();
+  await expect(page.getByRole('main').getByTitle('Silver', { exact: true })).toBeVisible();
+  await expect(page.getByText('Deleting “Song 2” from Library')).toBeVisible();
+  expect(sent).toEqual([]);
+
+  await expect.poll(() => sent.length, { intervals: [50] }).toBe(2);
+  expect(sent.map(({ id, sure }) => [id, sure])).toEqual([['s0', true], ['s1', true]]);
+  sent.forEach(({ at }, i) => expect(at - pressed[i]!).toBeGreaterThan(4_500));
+  await page.waitForTimeout(6_000);
+  expect(sent).toHaveLength(2);
+});
+
+test('what still waits for Undo is sent when the page goes', async ({ context, page }) => {
+  // Playwright does not hear what a page sends while it goes, so the page writes it down.
+  await page.addInitScript(() => {
+    window.Blob = class extends Blob {
+      said: string;
+      constructor(parts: BlobPart[] = [], options?: BlobPropertyBag) {
+        super(parts, options);
+        this.said = parts.join('');
+      }
+    };
+    navigator.sendBeacon = (url, body) => {
+      const before = localStorage.getItem('beacons') ?? '';
+      localStorage.setItem('beacons', `${before}${url} ${(body as Blob & { said: string }).said}\n`);
+      return true;
+    };
+  });
+  const beacons = async () => (await page.evaluate(() => localStorage.getItem('beacons') ?? ''))
+    .split('\n').filter(Boolean).map((line) => {
+      const [url, said] = [line.slice(0, line.indexOf(' ')), JSON.parse(line.slice(line.indexOf(' ')))];
+      return [url, said.req.discovery_track_id ?? said.req.song_id, said.req.confirm_delete];
+    });
+  const sent = await noteRemovals(page);
+  await openAlbum(context, page);
+  await deleteSong(page, 'Song 1');
+  await page.goto('/discover');
+  await drop(page, 'Silver');
+  await page.reload();
+  await expect(page.getByRole('main').getByTitle('Amber', { exact: true })).toBeVisible();
+  await page.waitForTimeout(9_000);
+  expect(await beacons()).toEqual([['/api/curation/drop', 's0', true], ['/api/curation/drop', 'Silver', false]]);
+  // The next page says a Drop again, which the server takes as done. A deletion it never repeats.
+  expect(sent.map(({ id }) => id)).toEqual(['Silver']);
+  await expect(page.getByRole('main').getByTitle('Amber', { exact: true })).toBeVisible();
+});
