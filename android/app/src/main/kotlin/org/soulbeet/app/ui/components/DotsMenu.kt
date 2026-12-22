@@ -84,7 +84,7 @@ private val MenuWidth = 280.dp
 private val MenuPadding = 6.dp
 
 /** From the last of the dots to the end of their 48 dp button. */
-private val DotsToEnd = 22.dp
+internal val DotsToEnd = 22.dp
 
 private val LocalCloseMenu = compositionLocalOf<() -> Unit> { {} }
 

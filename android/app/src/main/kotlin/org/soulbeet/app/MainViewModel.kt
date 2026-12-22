@@ -284,6 +284,7 @@ data class ContainerDetailUi(
     val subtitle: String,
     /** Of an album, without the year [subtitle] adds. */
     val artist: String = "",
+    val year: Long? = null,
     val comment: String? = null,
     val coverArtId: String?,
     val pinTarget: FfiPinTarget?,
@@ -8771,6 +8772,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     title = album.name,
                     subtitle = subtitle,
                     artist = album.artistName,
+                    year = album.year,
                     coverArtId = album.coverArtId,
                     pinTarget = target,
                     isPinned = state.pinnedTargets.any { it.target == target },
@@ -8806,6 +8808,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         title = album.name,
                         subtitle = subtitle,
                         artist = album.artistName,
+                        year = album.year,
                         coverArtId = album.coverArtId,
                         pinTarget = target,
                         isPinned = state.pinnedTargets.any { it.target == target },
@@ -10252,6 +10255,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             openContainer.copy(
                                 title = al.name,
                                 subtitle = subtitle,
+                                artist = al.artistName,
+                                year = al.year,
                                 coverArtId = al.coverArtId,
                                 tracks = alTracks,
                             )

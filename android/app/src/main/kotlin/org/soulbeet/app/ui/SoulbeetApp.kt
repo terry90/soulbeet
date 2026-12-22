@@ -1020,6 +1020,8 @@ private fun MainStudioShell(
             onRemoveFromLibrary = { track ->
                 viewModel.requestLibraryTrackRemoval(track.id, track.title, track.artistName)
             },
+            onKeepTrack = { track -> viewModel.keepDiscoveryTrack(track.id, title = track.title) },
+            onDropTrack = { track -> viewModel.dropDiscoveryTrackWithUndo(track.id, track.title) },
             onRenamePlaylist = { name, comment ->
                 viewModel.updatePlaylist(detail.id, name, comment)
             },

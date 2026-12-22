@@ -290,7 +290,7 @@ private fun LengthOrRemove(row: QueueRow, canRemove: Boolean, onRemove: () -> Un
 }
 
 @Composable
-private fun PlayingBars() {
+internal fun PlayingBars() {
     val color = LocalSoulbeetColors.current.leafGlow
     val beat = rememberInfiniteTransition(label = "playingBars")
     val heights = listOf(0, 180, 360).map { delay ->

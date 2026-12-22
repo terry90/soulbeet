@@ -1430,6 +1430,11 @@
     <string name="share_playing_next_single">A continuación</string>
     <string name="share_target_label">Importar a Soulbeet</string>
     <string name="share_title_album">Compartir álbum</string>
+    <string name="track_row_not_cached_number_aria">La pista %1$s, %2$s de %3$s, no está en caché sin conexión</string>
+    <string name="track_row_not_cached_offline">No guardado sin conexión</string>
+    <string name="track_row_now_playing_number_aria">Reproduciendo la pista %1$s, %2$s de %3$s</string>
+    <string name="track_row_paused_number_aria">En pausa: pista %1$s, %2$s de %3$s</string>
+    <string name="track_row_play_number_aria">Reproducir la pista %1$s, %2$s de %3$s</string>
     <string name="undo_deleting">Eliminando «%1$s» de la biblioteca</string>
     <string name="undo_dropped">Se descartó «%1$s»</string>
     <string name="undo_hiding">Ocultando «%1$s» de tus mix</string>

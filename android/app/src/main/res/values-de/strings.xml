@@ -1430,6 +1430,11 @@
     <string name="share_playing_next_single">Läuft als Nächstes</string>
     <string name="share_target_label">In Soulbeet importieren</string>
     <string name="share_title_album">Album teilen</string>
+    <string name="track_row_not_cached_number_aria">Titel %1$s, %2$s von %3$s, ist nicht offline zwischengespeichert</string>
+    <string name="track_row_not_cached_offline">Nicht offline gespeichert</string>
+    <string name="track_row_now_playing_number_aria">Läuft gerade: Titel %1$s, %2$s von %3$s</string>
+    <string name="track_row_paused_number_aria">Pausiert: Titel %1$s, %2$s von %3$s</string>
+    <string name="track_row_play_number_aria">Titel %1$s abspielen: %2$s von %3$s</string>
     <string name="undo_deleting">„%1$s“ wird aus der Mediathek gelöscht</string>
     <string name="undo_dropped">„%1$s“ verworfen</string>
     <string name="undo_hiding">„%1$s“ wird aus deinen Mixen ausgeblendet</string>

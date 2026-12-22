@@ -9,10 +9,13 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -97,6 +100,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -638,6 +642,7 @@ fun CompactStarBadge(
 fun TrackIndexCell(
     number: Int,
     modifier: Modifier = Modifier,
+    textAlign: TextAlign = TextAlign.Center,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -645,7 +650,7 @@ fun TrackIndexCell(
         text = "$number",
         style = type.monoSm,
         color = colors.textMuted,
-        textAlign = TextAlign.Center,
+        textAlign = textAlign,
         maxLines = 1,
         softWrap = false,
         modifier = modifier.widthIn(min = 24.dp),
@@ -691,6 +696,8 @@ fun TrackRow(
     onSoundProfileClick: (() -> Unit)? = null,
     onGoToAlbumClick: (() -> Unit)? = null,
     onGoToArtistClick: (() -> Unit)? = null,
+    /** On the page of its album: a number instead of the cover, and only what the album does not say. */
+    inAlbum: AlbumSong? = null,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -727,7 +734,7 @@ fun TrackRow(
     }
 
     val rowAlpha = when {
-        isUnavailableOffline -> 0.42f
+        isUnavailableOffline -> if (inAlbum != null) 0.5f else 0.42f
         isUnownedCatalog && !isAcquiring -> 0.78f
         else -> 1f
     }
@@ -757,27 +764,53 @@ fun TrackRow(
                 }
             }
 
+            // The surface is a layer of its own, so it does not cut off the dots that reach past it.
+            val touches = remember { MutableInteractionSource() }
+            val label = inAlbum?.let { albumSongLabel(it, isCurrent = isPlaying, isUnavailable = isUnavailableOffline) }
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .offset { IntOffset(dragOffsetX.roundToInt(), 0) }
+                    .clip(SoulbeetShapes.sm)
+                    .background(
+                        when {
+                            !isPlaying -> Color.Transparent
+                            // The page of an album is a sheet, which has the low surface itself.
+                            inAlbum != null -> colors.surface
+                            else -> colors.surfaceLow
+                        },
+                    )
+                    .indication(touches, LocalIndication.current),
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .offset { IntOffset(dragOffsetX.roundToInt(), 0) }
                     .then(swipeModifier)
                     .heightIn(min = 60.dp)
-                    .clip(SoulbeetShapes.sm)
-                    .background(if (isPlaying) colors.surfaceLow else Color.Transparent)
-                    .clickable(enabled = !isUnavailableOffline && !isAcquiring && !isHeld, onClick = onClick)
-                    .alpha(rowAlpha)
+                    .clickable(
+                        interactionSource = touches,
+                        indication = null,
+                        enabled = !isUnavailableOffline && !isAcquiring && !isHeld,
+                        onClick = onClick,
+                    )
+                    .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier)
+                    .graphicsLayer { alpha = rowAlpha }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TrackArtwork(
-                    coverArtId = coverArtId,
-                    artAuthority = artAuthority,
-                    fallbackTitle = title,
-                    size = 44.dp,
-                    shape = SoulbeetShapes.xs,
-                    modifier = Modifier.alpha(heldAlpha),
-                )
+                if (inAlbum != null) {
+                    AlbumSongMark(inAlbum, isCurrent = isPlaying)
+                } else {
+                    TrackArtwork(
+                        coverArtId = coverArtId,
+                        artAuthority = artAuthority,
+                        fallbackTitle = title,
+                        size = 44.dp,
+                        shape = SoulbeetShapes.xs,
+                        modifier = Modifier.alpha(heldAlpha),
+                    )
+                }
 
                 Spacer(modifier = Modifier.width(12.dp))
 
@@ -804,7 +837,7 @@ fun TrackRow(
                         }
                     }
 
-                    Row(
+                    if (inAlbum != null) AlbumSongFacts(inAlbum, isUnavailableOffline) else Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -880,7 +913,7 @@ fun TrackRow(
                         }
                     }
 
-                    isPendingDiscovery && onKeepClick != null && onDropClick != null -> {
+                    isPendingDiscovery && inAlbum == null && onKeepClick != null && onDropClick != null -> {
                         IconButton(
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -913,30 +946,12 @@ fun TrackRow(
                     }
 
                     else -> {
-                        if (durationSecs != null && durationSecs > 0L) {
+                        if (inAlbum == null && durationSecs != null && durationSecs > 0L) {
                             Text(
                                 text = FormattingUtils.formatDurationSecs(durationSecs),
                                 style = type.monoSm,
                                 color = colors.textMuted,
                             )
-                        }
-                        if (onStarClick != null) {
-                            IconButton(
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onStarClick()
-                                },
-                                modifier = Modifier.size(48.dp),
-                            ) {
-                                Icon(
-                                    imageVector = if (isStarred) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                    contentDescription = stringResource(
-                                        if (isStarred) R.string.android_player_unstar_cd else R.string.android_player_star_cd,
-                                    ),
-                                    tint = if (isStarred) colors.accentText else colors.textMuted,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
                         }
                         val canShare = onShareClick != null && !isPendingDiscovery && !isUnownedCatalog
                         val hasPrimaryMenuItems = onPlayNextClick != null ||
@@ -947,40 +962,74 @@ fun TrackRow(
                             onGoToAlbumClick != null ||
                             onGoToArtistClick != null ||
                             canShare
-                        if (hasPrimaryMenuItems || onRemoveClick != null) {
-                            DotsMenu(
-                                label = stringResource(R.string.android_comp_track_options_cd),
-                                title = title,
-                                subtitle = artist,
-                                tint = colors.textMuted,
-                            ) {
-                                onPlayNextClick?.let {
-                                    MenuEntry(Icons.Rounded.QueuePlayNext, stringResource(R.string.android_common_play_next), it)
+                        val hasMenu = hasPrimaryMenuItems || onRemoveClick != null
+                        val isWaiting = isPendingDiscovery && onKeepClick != null && onDropClick != null
+                        // On the page of an album the dots end on the page margin, their button at the edge of the page.
+                        val reach = when {
+                            inAlbum == null -> 0.dp
+                            hasMenu -> 16.dp
+                            else -> 8.dp
+                        }
+                        Row(
+                            Modifier.reachesOver(end = reach, vertical = if (inAlbum != null) 2.dp else 0.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (isWaiting) {
+                                WaitingChoice(onDropClick, onKeepClick)
+                            } else if (onStarClick != null) {
+                                IconButton(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onStarClick()
+                                    },
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (isStarred) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                        contentDescription = stringResource(
+                                            if (isStarred) R.string.android_player_unstar_cd else R.string.android_player_star_cd,
+                                        ),
+                                        tint = if (isStarred) colors.accentText else colors.textMuted,
+                                        modifier = Modifier.offset(x = if (inAlbum != null) 6.dp else 0.dp).size(20.dp),
+                                    )
                                 }
-                                onAddToQueueClick?.let {
-                                    MenuEntry(Icons.AutoMirrored.Rounded.PlaylistPlay, stringResource(R.string.android_common_add_to_queue), it)
-                                }
-                                onStartRadioClick?.let {
-                                    MenuEntry(Icons.Rounded.Radio, stringResource(R.string.android_comp_start_radio), it)
-                                }
-                                onSoundProfileClick?.let {
-                                    MenuEntry(Icons.Rounded.GraphicEq, stringResource(R.string.android_track_sound_title), it)
-                                }
-                                onAddToPlaylistClick?.let {
-                                    MenuEntry(Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.android_common_add_to_playlist), it)
-                                }
-                                onGoToAlbumClick?.let {
-                                    MenuEntry(Icons.Rounded.Album, stringResource(R.string.android_comp_go_to_album), it)
-                                }
-                                onGoToArtistClick?.let {
-                                    MenuEntry(Icons.Rounded.Person, stringResource(R.string.android_comp_go_to_artist), it)
-                                }
-                                onShareClick?.takeIf { canShare }?.let {
-                                    MenuEntry(Icons.Rounded.Share, stringResource(R.string.android_comp_share_household), it)
-                                }
-                                onRemoveClick?.let {
-                                    if (hasPrimaryMenuItems) MenuDivider()
-                                    MenuEntry(removeIcon, resolvedRemoveLabel, it, tone = MenuTone.DANGER)
+                            }
+                            if (hasMenu) {
+                                DotsMenu(
+                                    label = stringResource(R.string.android_comp_track_options_cd),
+                                    title = title,
+                                    subtitle = artist,
+                                    tint = colors.textMuted,
+                                    dotsToEnd = if (inAlbum != null) 16.dp else DotsToEnd,
+                                ) {
+                                    onPlayNextClick?.let {
+                                        MenuEntry(Icons.Rounded.QueuePlayNext, stringResource(R.string.android_common_play_next), it)
+                                    }
+                                    onAddToQueueClick?.let {
+                                        MenuEntry(Icons.AutoMirrored.Rounded.PlaylistPlay, stringResource(R.string.android_common_add_to_queue), it)
+                                    }
+                                    onStartRadioClick?.let {
+                                        MenuEntry(Icons.Rounded.Radio, stringResource(R.string.android_comp_start_radio), it)
+                                    }
+                                    onSoundProfileClick?.let {
+                                        MenuEntry(Icons.Rounded.GraphicEq, stringResource(R.string.android_track_sound_title), it)
+                                    }
+                                    onAddToPlaylistClick?.let {
+                                        MenuEntry(Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.android_common_add_to_playlist), it)
+                                    }
+                                    onGoToAlbumClick?.let {
+                                        MenuEntry(Icons.Rounded.Album, stringResource(R.string.android_comp_go_to_album), it)
+                                    }
+                                    onGoToArtistClick?.let {
+                                        MenuEntry(Icons.Rounded.Person, stringResource(R.string.android_comp_go_to_artist), it)
+                                    }
+                                    onShareClick?.takeIf { canShare }?.let {
+                                        MenuEntry(Icons.Rounded.Share, stringResource(R.string.android_comp_share_household), it)
+                                    }
+                                    onRemoveClick?.let {
+                                        if (hasPrimaryMenuItems) MenuDivider()
+                                        MenuEntry(removeIcon, resolvedRemoveLabel, it, tone = MenuTone.DANGER)
+                                    }
                                 }
                             }
                         }
@@ -992,6 +1041,33 @@ fun TrackRow(
             SeamLightBar(active = true)
         }
     }
+}
+
+/** Drop and Keep of a Discovery song on the page of its album. They end where the hearts end. */
+@Composable
+private fun WaitingChoice(onDrop: () -> Unit, onKeep: () -> Unit) {
+    val colors = LocalSoulbeetColors.current
+    val haptics = LocalHapticFeedback.current
+    @Composable
+    fun Choice(icon: ImageVector, label: Int, tint: Color, surface: Color, onClick: () -> Unit) {
+        IconButton(
+            onClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                onClick()
+            },
+            modifier = Modifier.size(48.dp),
+        ) {
+            Box(
+                Modifier.size(40.dp).background(surface, CircleShape).border(1.dp, tint.copy(alpha = 0.35f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, contentDescription = stringResource(label), tint = tint, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+    Choice(Icons.Filled.ThumbDown, R.string.android_comp_drop_discovery_cd, colors.crimsonText, colors.crimsonSurface, onDrop)
+    Choice(Icons.Filled.Check, R.string.android_comp_keep_discovery_cd, colors.leafText, colors.leafSurface, onKeep)
+    Spacer(Modifier.width(4.dp))
 }
 
 /**

@@ -97,14 +97,19 @@ import org.soulbeet.app.libraryTracksSettled
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.AlbumFactLines
+import org.soulbeet.app.ui.components.AlbumFacts
+import org.soulbeet.app.ui.components.AlbumSong
 import org.soulbeet.app.ui.components.CollectionActions
 import org.soulbeet.app.ui.components.DotsMenu
 import org.soulbeet.app.ui.components.FloatingNotice
+import org.soulbeet.app.ui.components.LoadingAlbumRow
 import org.soulbeet.app.ui.components.MenuDivider
 import org.soulbeet.app.ui.components.MenuEntry
 import org.soulbeet.app.ui.components.MenuTone
 import org.soulbeet.app.ui.components.OfflineCircle
 import org.soulbeet.app.ui.components.SheetList
+import org.soulbeet.app.ui.components.reachesOver
 import org.soulbeet.app.ui.components.sheetSection
 import org.soulbeet.app.ui.localizedLabel
 import org.soulbeet.app.ui.localizedMixTitle
@@ -1164,6 +1169,9 @@ private fun EmptyLibraryNotice(message: String) {
     }
 }
 
+/** With the room between two songs this makes 16. */
+private val AlbumCardToSongs = 12.dp
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ContainerDetailSheet(
@@ -1189,6 +1197,9 @@ internal fun ContainerDetailSheet(
     onShareAlbum: (ContainerDetailUi) -> Unit,
     onRemoveFromPlaylist: (FfiTrack) -> Unit,
     onRemoveFromLibrary: (FfiTrack) -> Unit,
+    /** For the Discovery songs of an album, which are never removed from the library. */
+    onKeepTrack: (FfiTrack) -> Unit = {},
+    onDropTrack: (FfiTrack) -> Unit = {},
     onRenamePlaylist: (name: String, comment: String?) -> Unit,
     onDeletePlaylist: () -> Boolean,
     onDeleteAlbum: () -> Unit = {},
@@ -1213,6 +1224,8 @@ internal fun ContainerDetailSheet(
     var sawDeleteInFlight by remember(detail.id) { mutableStateOf(false) }
     val isDeletingThis = deletingPlaylistId == detail.id
     val downloadProgress = detail.pinTarget?.let { state.pinningTargets[it] }
+    val isAlbum = detail.kind == ContainerKind.ALBUM
+    val albumFacts = remember(detail.artist, detail.tracks) { AlbumFacts.of(detail.artist, detail.tracks) }
 
     LaunchedEffect(isDeletingThis, showDeleteConfirm) {
         if (isDeletingThis) {
@@ -1232,11 +1245,11 @@ internal fun ContainerDetailSheet(
         scrimColor = colors.scrim,
     ) {
         FloatingNotice(notice, onDismissNotice)
-        SheetList(rowSpacing = 6.dp, contentKey = detail.kind to detail.id) {
+        SheetList(rowSpacing = if (isAlbum) 4.dp else 6.dp, contentKey = detail.kind to detail.id) {
             sheetSection(spacing = 16.dp) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isAlbum) 12.dp else 14.dp),
                 ) {
                     if (detail.kind == ContainerKind.USER_PLAYLIST || detail.kind == ContainerKind.SMART_PLAYLIST) {
                         PlaylistArtwork(
@@ -1268,14 +1281,18 @@ internal fun ContainerDetailSheet(
                             text = detail.title,
                             style = type.titleMd,
                             color = colors.textPrimary,
-                            maxLines = 2,
+                            maxLines = if (isAlbum) Int.MAX_VALUE else 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
-                            text = detail.subtitle,
-                            style = type.bodySm,
-                            color = colors.textSecondary,
-                        )
+                        if (isAlbum) {
+                            AlbumFactLines(detail.year, detail.tracks.size, albumFacts, isLoading = detail.isLoading)
+                        } else {
+                            Text(
+                                text = detail.subtitle,
+                                style = type.bodySm,
+                                color = colors.textSecondary,
+                            )
+                        }
                         if (!detail.comment.isNullOrBlank()) {
                             Text(
                                 text = detail.comment,
@@ -1326,7 +1343,11 @@ internal fun ContainerDetailSheet(
                 )
             }
 
-            if (detail.isLoading && detail.tracks.isEmpty()) {
+            if (detail.isLoading && isAlbum) {
+                items(detail.songCount.coerceAtLeast(1)) { at ->
+                    LoadingAlbumRow(Modifier.padding(top = if (at == 0) AlbumCardToSongs else 0.dp))
+                }
+            } else if (detail.isLoading && detail.tracks.isEmpty()) {
                 item {
                     Column(
                         modifier = Modifier
@@ -1452,6 +1473,7 @@ internal fun ContainerDetailSheet(
                             if (playlistMutationInFlight) null else ({ onRemoveFromPlaylist(track) })
                         }
                         detail.isSmartOrSystemPlaylist -> null
+                        isAlbum && track.isDiscovery -> null
                         else -> ({ onRemoveFromLibrary(track) })
                     }
                     val removeLabel = stringResource(
@@ -1504,6 +1526,20 @@ internal fun ContainerDetailSheet(
                             { onGoToTrackArtist(track) }
                         } else {
                             null
+                        },
+                        onKeepClick = if (isAlbum) ({ onKeepTrack(track) }) else null,
+                        onDropClick = if (isAlbum) ({ onDropTrack(track) }) else null,
+                        inAlbum = if (isAlbum) {
+                            AlbumSong(track, idx + 1, albumFacts, isPlaying = state.playback.isPlaying)
+                        } else {
+                            null
+                        },
+                        modifier = if (isAlbum) {
+                            Modifier
+                                .padding(top = if (idx == 0) AlbumCardToSongs else 0.dp)
+                                .reachesOver(start = 12.dp, end = 12.dp)
+                        } else {
+                            Modifier
                         },
                     )
                 }

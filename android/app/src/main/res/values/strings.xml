@@ -1430,6 +1430,11 @@
     <string name="share_playing_next_single">Playing next</string>
     <string name="share_target_label">Import to Soulbeet</string>
     <string name="share_title_album">Share Album</string>
+    <string name="track_row_not_cached_number_aria">Track %1$s, %2$s by %3$s is not cached offline</string>
+    <string name="track_row_not_cached_offline">Not cached offline</string>
+    <string name="track_row_now_playing_number_aria">Now playing track %1$s, %2$s by %3$s</string>
+    <string name="track_row_paused_number_aria">Paused, track %1$s, %2$s by %3$s</string>
+    <string name="track_row_play_number_aria">Play track %1$s, %2$s by %3$s</string>
     <string name="undo_deleting">Deleting “%1$s” from Library</string>
     <string name="undo_dropped">Dropped “%1$s”</string>
     <string name="undo_hiding">Hiding “%1$s” from your mixes</string>
