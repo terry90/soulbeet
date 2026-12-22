@@ -565,6 +565,10 @@
     "slot": "body",
     "context": "Line under the title No shared tracks yet, on the website and in the desktop app"
   },
+  "dashboard.deletion_offline_hint": {
+    "slot": "body",
+    "context": "Line under the title Offline Only in place of the deletion history"
+  },
   "activity.shares_offline_hint": {
     "slot": "body",
     "context": "Line under the title Offline Only in place of the shares list",

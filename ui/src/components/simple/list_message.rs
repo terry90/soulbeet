@@ -1,13 +1,24 @@
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dioxus::prelude::*;
 
 use crate::{IconLoader, FOCUS_RING};
 
+static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+
 const TITLE: &str = "text-[14px] font-medium leading-[20px] text-balance break-words";
+const LINE: &str = "mt-[4px] text-[13px] leading-[20px] text-balance break-words";
+const BUTTON: &str = "mt-[20px] inline-flex min-h-[44px] items-center justify-center rounded-full border px-[20px] text-[14px] font-semibold";
+
+/// Something a [`ListMessage`] can say besides a failure.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListHint {
+    pub title: String,
+    pub line: String,
+    pub has_button: bool,
+}
 
 /// Stands where a list would: nothing in it yet, still loading, failed, or not to be had now. Icon
 /// and title keep their place in all of these. Render one and change what it says, so that a screen
@@ -32,6 +43,15 @@ pub fn ListMessage(
     /// reason of two lines and the button, so that nothing below it moves. Longer reasons are cut.
     #[props(default, into)]
     room_for: Option<String>,
+    /// The longest things it says besides a failure. There is room for these too.
+    #[props(default)]
+    room_for_hints: Vec<ListHint>,
+    /// The space around it, as classes.
+    #[props(default = "px-[24px] py-[48px]")]
+    space: &'static str,
+    /// The id of what takes the keyboard focus when a list comes in place of the focused message.
+    #[props(default)]
+    then_focus: Option<&'static str>,
 ) -> Element {
     let tone = if failed {
         "text-beet-gold"
@@ -44,29 +64,44 @@ pub fn ListMessage(
     attempt += u32::from(was_busy && !busy);
     attempts.set((busy, attempt));
 
-    // Focus on a button that goes would fall back to the top of the page.
-    let words = use_hook(|| Rc::new(RefCell::new(None::<Rc<MountedData>>)));
+    // Focus on a button that goes would fall back to the top of the page. The words get an id once
+    // they need it: before that the server and the browser would count differently.
+    let words = use_hook(|| Rc::new(Cell::new(None::<usize>)));
     let on_button = use_hook(|| Rc::new(Cell::new(false)));
-    let lost_focus = action.is_none() && on_button.take();
-    use_effect({
-        let words = words.clone();
-        use_reactive!(|(lost_focus,)| {
-            if let Some(words) = words.borrow().clone().filter(|_| lost_focus) {
-                spawn(async move {
-                    let _ = words.set_focus(true).await;
-                });
+    let on_words = use_hook(|| Rc::new(Cell::new(false)));
+    if action.is_none() && on_button.take() {
+        let id = words.get();
+        words.set(id.or_else(|| Some(NEXT_ID.fetch_add(1, Ordering::Relaxed))));
+        if let Some(id) = words.get() {
+            document::eval(&focus_script(&words_id(id)));
+        }
+    }
+    use_drop({
+        let (on_button, on_words) = (on_button.clone(), on_words.clone());
+        move || {
+            if let (true, Some(id)) = (on_button.get() || on_words.get(), then_focus) {
+                document::eval(&focus_script(id));
             }
-        })
+        }
     });
     let cut = failed && room_for.is_some();
+    let failure = room_for.map(|title| ListHint {
+        title,
+        line: "\u{a0}\n\u{a0}".to_string(),
+        has_button: true,
+    });
     rsx! {
-        div { class: "grid grid-cols-1 justify-items-center px-[24px] py-[48px] text-center",
-            // 56 is the icon above the title, 108 the reason and the button below it.
-            if let Some(failure) = room_for {
-                p {
-                    class: "invisible col-start-1 row-start-1 w-full max-w-[384px] pt-[56px] pb-[108px] {TITLE}",
+        div { class: "grid grid-cols-1 justify-items-center text-center {space}",
+            for hint in failure.into_iter().chain(room_for_hints) {
+                // 56 is the icon above the title.
+                div {
+                    class: "invisible col-start-1 row-start-1 flex w-full max-w-[384px] flex-col items-center pt-[56px]",
                     aria_hidden: "true",
-                    "{failure}"
+                    p { class: TITLE, "{hint.title}" }
+                    p { class: "whitespace-pre-line {LINE}", "{hint.line}" }
+                    if hint.has_button {
+                        span { class: BUTTON, "\u{a0}" }
+                    }
                 }
             }
             div { class: "col-start-1 row-start-1 flex w-full flex-col items-center",
@@ -82,14 +117,19 @@ pub fn ListMessage(
                     class: "mt-[12px] w-full max-w-[384px] outline-none",
                     role: if failed { "alert" } else { "status" },
                     aria_live: "polite",
+                    id: words.get().map(words_id),
                     tabindex: "-1",
-                    onmounted: move |event| *words.borrow_mut() = Some(event.data()),
+                    onfocus: {
+                        let on_words = on_words.clone();
+                        move |_| on_words.set(true)
+                    },
+                    onblur: move |_| on_words.set(false),
                     for attempt in [attempt] {
                         div { key: "{attempt}",
                             p { class: "text-beet-text-primary {TITLE}", "{title}" }
                             if let Some(line) = &line {
                                 p {
-                                    class: "mt-[4px] text-[13px] leading-[20px] text-beet-text-secondary text-balance break-words",
+                                    class: "text-beet-text-secondary {LINE}",
                                     class: if cut { "line-clamp-2" },
                                     title: cut.then(|| line.clone()),
                                     "{line}"
@@ -101,7 +141,7 @@ pub fn ListMessage(
                 if let Some(action) = action {
                     button {
                         r#type: "button",
-                        class: "mt-[20px] inline-flex min-h-[44px] items-center justify-center rounded-full border border-beet-border-default bg-beet-surface-high px-[20px] text-[14px] font-semibold text-beet-text-primary cursor-pointer transition-colors not-aria-disabled:hover:border-beet-border-strong not-aria-disabled:hover:bg-beet-surface-highest aria-disabled:cursor-wait aria-disabled:opacity-50 {FOCUS_RING}",
+                        class: "{BUTTON} border-beet-border-default bg-beet-surface-high text-beet-text-primary cursor-pointer transition-colors not-aria-disabled:hover:border-beet-border-strong not-aria-disabled:hover:bg-beet-surface-highest aria-disabled:cursor-wait aria-disabled:opacity-50 {FOCUS_RING}",
                         aria_busy: busy.then_some("true"),
                         aria_disabled: busy.then_some("true"),
                         onfocus: {
@@ -122,13 +162,27 @@ pub fn ListMessage(
     }
 }
 
+fn words_id(id: usize) -> String {
+    format!("list-message-{id}")
+}
+
+/// Once this change is through, and again for a heading that comes a moment later.
+fn focus_script(id: &str) -> String {
+    format!(
+        r#"const next = () => document.getElementById("{id}")?.focus();
+        queueMicrotask(next);
+        setTimeout(() => {{ if (document.activeElement === document.body) next(); }}, 50);"#
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{click, listeners, IconCloudOff};
+    use crate::{click, focus, listeners, opening_tag, settle, IconCloudOff};
     use dioxus::core::Mutation;
+    use dioxus::document::{Document, Eval, NoOpDocument};
     use soulbeet_i18n::{Locale, Translator};
-    use std::collections::BTreeSet;
+    use std::{cell::RefCell, collections::BTreeSet};
 
     /// A list that failed to load, and how often its button was heard.
     fn failed(locale: Locale, busy: bool) -> (VirtualDom, Rc<Cell<u32>>) {
@@ -215,10 +269,16 @@ mod tests {
         );
     }
 
-    /// Its height is that of the hidden title, 156 px around it: icon, two lines, button.
+    /// Hidden under what it says lie the failure with two lines and the longest hints, in the type
+    /// of the shown ones.
     #[test]
-    fn a_place_with_room_for_its_failure_is_as_high_in_every_state() {
+    fn a_place_with_room_is_as_high_in_every_state() {
         let failure = "Could not load shared music history";
+        let hint = |line: &str, has_button| ListHint {
+            title: "Hint".to_string(),
+            line: line.to_string(),
+            has_button,
+        };
         let reason = "The server took too long";
         let html = |failed: bool| {
             let (title, line) = if failed {
@@ -231,31 +291,123 @@ mod tests {
                     icon: rsx! { IconCloudOff { size: 28 } },
                     title,
                     line,
+                    action: failed.then(|| "Retry".to_string()),
                     busy: !failed,
                     failed,
                     room_for: failure,
+                    room_for_hints: vec![hint("Turn this mode off", true), hint("Click Share", false)],
                 }
             })
         };
-        let room = |html: &str| {
-            let tag = crate::opening_tag(html, "class=\"invisible").to_string();
-            assert!(html.contains(&format!("{tag}>{failure}</p>")), "{html}");
-            tag
-        };
         let (loading, failed) = (html(false), html(true));
-        assert_eq!(room(&loading), room(&failed));
-        for part in [
-            "pt-[56px] pb-[108px]",
-            "aria-hidden=\"true\"",
-            "leading-[20px]",
-        ] {
-            assert!(room(&failed).contains(part), "{part} in {failed}");
+        let room = |html: &str| {
+            let rest = &html[html.find("<div class=\"invisible").unwrap()..];
+            rest[..rest.find("size-[44px]").unwrap()].to_string()
+        };
+        let hidden = room(&loading);
+        assert_eq!(hidden, room(&failed));
+        assert_eq!(hidden.matches("aria-hidden=\"true\"").count(), 3);
+        assert_eq!(
+            hidden.matches(&format!("<span class=\"{BUTTON}\"")).count(),
+            2
+        );
+        assert!(hidden.contains(&format!(
+            "<p class=\"{TITLE}\">{failure}</p><p class=\"whitespace-pre-line {LINE}\">\u{a0}\n\u{a0}</p>"
+        )));
+        for line in ["Turn this mode off</p><span", "Click Share</p></div>"] {
+            assert!(hidden.contains(line), "{line} in {hidden}");
+        }
+        for (same, times) in [(TITLE, 4), (LINE, 4), (BUTTON, 3)] {
+            assert_eq!(failed.matches(same).count(), times, "{same} in {failed}");
         }
         assert!(
             failed.contains("line-clamp-2") && failed.contains(&format!("title=\"{reason}\"")),
             "{failed}"
         );
         assert!(!loading.contains("line-clamp-2"), "{loading}");
+    }
+
+    /// What was asked of the page.
+    #[derive(Default)]
+    struct Scripts(RefCell<Vec<String>>);
+
+    impl Document for Scripts {
+        fn eval(&self, js: String) -> Eval {
+            self.0.borrow_mut().push(js.clone());
+            NoOpDocument.eval(js)
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Shown {
+        Failed,
+        Loading,
+        Empty,
+        Songs,
+    }
+
+    /// What the page is asked when the message changes from a failure to `next`, one after the
+    /// other, and how it looks in the end.
+    fn after_retry(on_button: bool, next: &[Shown]) -> (Vec<String>, String) {
+        type Handle = Rc<RefCell<Option<Signal<Shown>>>>;
+        let (handle, scripts) = (Handle::default(), Rc::new(Scripts::default()));
+        let mut dom = VirtualDom::new_with_props(
+            |handle: Handle| {
+                let shown = use_signal(|| Shown::Failed);
+                *handle.borrow_mut() = Some(shown);
+                rsx! {
+                    h2 { id: "songs", tabindex: "-1", "Songs" }
+                    if shown() != Shown::Songs {
+                        ListMessage {
+                            icon: rsx! { IconCloudOff { size: 28 } },
+                            title: "Could not load",
+                            action: (shown() == Shown::Failed).then(|| "Retry".to_string()),
+                            busy: shown() == Shown::Loading,
+                            failed: shown() == Shown::Failed,
+                            then_focus: "songs",
+                        }
+                    }
+                }
+            },
+            handle.clone(),
+        )
+        .with_root_context(scripts.clone() as Rc<dyn Document>);
+        let places = listeners(&mut dom, "focus");
+        assert_eq!(places.len(), 2, "the words and the button");
+        if on_button {
+            focus(&mut dom, places[1]);
+        }
+        let mut shown = handle.borrow().unwrap();
+        for next in next {
+            dom.in_scope(ScopeId::APP, || shown.set(*next));
+            settle(&mut dom);
+        }
+        (scripts.0.take(), dioxus_ssr::render(&dom))
+    }
+
+    #[test]
+    fn the_focus_of_the_button_goes_on_to_the_heading_of_the_list() {
+        let list = [Shown::Songs];
+        assert_eq!(after_retry(true, &list).0, [focus_script("songs")]);
+        assert!(focus_script("songs").contains("getElementById(\"songs\")?.focus()"));
+        assert!(after_retry(false, &list).0.is_empty());
+    }
+
+    #[test]
+    fn the_focus_of_the_button_goes_on_to_the_words_without_it() {
+        let changes = [Shown::Loading, Shown::Empty];
+        let (scripts, html) = after_retry(true, &changes);
+        let words = opening_tag(&html, "role=\"status\"");
+        let id = words
+            .split("id=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next());
+        assert_eq!(scripts, [focus_script(id.expect("the words have an id"))]);
+        let (scripts, html) = after_retry(false, &changes);
+        assert!(
+            scripts.is_empty() && !html.contains("list-message-"),
+            "{html}"
+        );
     }
 
     #[test]

@@ -124,6 +124,7 @@
   "player.preview_mini_tooltip": "Waiting for Keep or Drop",
   "player.autoplay_resume_label": "Resume playback",
   "player.autoplay_resume_tooltip": "Browser paused autoplay after reload. Click to resume from your saved position.",
+  "player.go_online": "Go online",
   "player.discovery_badge": "Discovery",
   "player.discovery_badge_urgent": "Discovery · {expiry}",
   "player.expires_today": "Expires today",

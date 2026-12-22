@@ -800,6 +800,7 @@
   "dashboard.deletion_loading": "Loading deletion history...",
   "dashboard.deletion_error": "Could not load deletion history",
   "dashboard.deletion_empty": "No deletion history yet",
+  "dashboard.deletion_offline_hint": "Turn this mode off to load deletion history from your server.",
   "downloads.pick_source": "Pick source",
   "downloads.none_active": "No active transfers",
   "downloads.active_transfers": "Active Transfers",

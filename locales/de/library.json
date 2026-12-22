@@ -800,6 +800,7 @@
   "dashboard.deletion_loading": "Löschverlauf wird geladen...",
   "dashboard.deletion_error": "Löschverlauf konnte nicht geladen werden",
   "dashboard.deletion_empty": "Noch kein Löschverlauf",
+  "dashboard.deletion_offline_hint": "Schalte diesen Modus aus, um den Löschverlauf von deinem Server zu laden.",
   "downloads.pick_source": "Quelle wählen",
   "downloads.none_active": "Keine aktiven Transfers",
   "downloads.active_transfers": "Aktive Transfers",

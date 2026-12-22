@@ -206,5 +206,11 @@
     "slot": "tooltip",
     "max_chars": 64,
     "context": "Playback history notice for a Discovery pick"
+  },
+  "player.go_online": {
+    "slot": "button",
+    "max_chars": 20,
+    "context": "Turns Offline Only off",
+    "android": "media"
   }
 }

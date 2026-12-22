@@ -800,6 +800,7 @@
   "dashboard.deletion_loading": "Cargando historial de eliminaciones...",
   "dashboard.deletion_error": "No se pudo cargar el historial de eliminaciones",
   "dashboard.deletion_empty": "Aún no hay historial de eliminaciones",
+  "dashboard.deletion_offline_hint": "Desactiva este modo para cargar el historial de eliminaciones desde tu servidor.",
   "downloads.pick_source": "Elegir fuente",
   "downloads.none_active": "Sin transferencias activas",
   "downloads.active_transfers": "Transferencias activas",

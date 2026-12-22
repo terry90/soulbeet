@@ -12,4 +12,5 @@
     <string name="auto_browse_starred_favorites">Favoriten</string>
     <string name="auto_continue_listening">Weiterhören</string>
     <string name="auto_radio_no_similar">Keine ähnlichen Titel gefunden. Probier einen anderen.</string>
+    <string name="player_go_online">Online gehen</string>
 </resources>

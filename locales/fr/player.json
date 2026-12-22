@@ -124,6 +124,7 @@
   "player.preview_mini_tooltip": "À vous de choisir entre Garder et Ignorer",
   "player.autoplay_resume_label": "Reprendre la lecture",
   "player.autoplay_resume_tooltip": "Le navigateur a bloqué la lecture automatique. Cliquez pour reprendre là où vous en étiez.",
+  "player.go_online": "Repasser en ligne",
   "player.discovery_badge": "Découverte",
   "player.discovery_badge_urgent": "Découverte · {expiry}",
   "player.expires_today": "Expire aujourd'hui",

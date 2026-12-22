@@ -76,6 +76,8 @@ pub(crate) fn is_outgoing_share(
     }
 }
 
+const SHARED_MUSIC_HEADING: &str = "shared-music";
+
 #[component]
 pub fn ActivityView() -> Element {
     let t = ui::use_i18n();
@@ -120,12 +122,13 @@ pub fn ActivityView() -> Element {
         if !has_srv || core_opt.is_none() {
             share_entries.set(Vec::new());
             share_loaded_direction.set(None);
-            share_loading.set(false);
+            share_loading.set(true);
             share_error.set(None);
             return;
         }
         if offline {
-            share_loading.set(false);
+            // Back online it is loading from the first moment.
+            share_loading.set(true);
             share_error.set(None);
             return;
         }
@@ -278,7 +281,10 @@ pub fn ActivityView() -> Element {
                 div { class: "flex flex-wrap items-center justify-between gap-2",
                     div { class: "flex items-center gap-2",
                         IconShare2 { size: 16, class: "text-beet-leaf-text".to_string() }
-                        h2 { class: "text-[18px] font-semibold text-beet-text-primary",
+                        h2 {
+                            id: SHARED_MUSIC_HEADING,
+                            tabindex: "-1",
+                            class: "text-[18px] font-semibold text-beet-text-primary outline-none",
                             "{t.share_shared_music()}"
                         }
                         if has_server && !offline_only && !share_entries.read().is_empty() {
@@ -325,10 +331,10 @@ pub fn ActivityView() -> Element {
                         }
                         button {
                             r#type: "button",
-                            disabled: share_loading() || offline_only || !has_server,
+                            disabled: share_loading(),
                             class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] text-beet-text-secondary hover:text-beet-text-primary whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
-                            // What stands in the place of the list has Retry then.
-                            class: if has_server && !offline_only && share_error.read().is_some() { "invisible" },
+                            // What stands in the place of the list has the button then, if any helps.
+                            class: if !has_server || offline_only || share_error.read().is_some() { "invisible" },
                             onclick: move |_| {
                                 let next = share_reload_nonce.peek().wrapping_add(1);
                                 share_reload_nonce.set(next);
@@ -351,6 +357,8 @@ pub fn ActivityView() -> Element {
                         loading: share_loading(),
                         failure: share_error(),
                         on_retry: move |_| share_reload_nonce += 1,
+                        on_go_online: move |_| player.set_offline_only(false),
+                        then_focus: SHARED_MUSIC_HEADING,
                     }
                 } else {
                     {

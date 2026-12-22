@@ -437,6 +437,8 @@ data class ShareHistoryUiState(
     val entries: List<FfiShareHistoryEntry> = emptyList(),
     val isLoading: Boolean = false,
     val error: String? = null,
+    /** Offline Only is on: nothing is loaded, until it is loading again. */
+    val offline: Boolean = false,
 )
 
 data class MatchPickerUiState(

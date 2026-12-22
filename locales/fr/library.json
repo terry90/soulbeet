@@ -800,6 +800,7 @@
   "dashboard.deletion_loading": "Chargement de l'historique des suppressions...",
   "dashboard.deletion_error": "Impossible de charger l'historique des suppressions",
   "dashboard.deletion_empty": "Aucun historique de suppression",
+  "dashboard.deletion_offline_hint": "Désactivez ce mode pour charger l'historique des suppressions depuis votre serveur.",
   "downloads.pick_source": "Choisir source",
   "downloads.none_active": "Aucun transfert actif",
   "downloads.active_transfers": "Transferts actifs",

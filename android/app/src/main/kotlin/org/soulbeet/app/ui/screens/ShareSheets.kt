@@ -97,6 +97,7 @@ import org.soulbeet.app.ui.components.ArtworkFallbackKind
 import org.soulbeet.app.ui.components.ChangingWords
 import org.soulbeet.app.ui.components.EqualWidthActions
 import org.soulbeet.app.ui.components.FloatingNotice
+import org.soulbeet.app.ui.components.ListHint
 import org.soulbeet.app.ui.components.ListMessage
 import org.soulbeet.app.ui.components.SheetContent
 import org.soulbeet.app.ui.components.SheetList
@@ -110,6 +111,7 @@ import org.soulbeet.core.FfiShareHistoryEntry
 import org.soulbeet.core.FfiShareTrackEntry
 import org.soulbeet.core.FfiShareTracksResponse
 import org.soulbeet.core.FfiUserNotification
+import org.soulbeet.media.R as MediaR
 import java.util.Locale
 
 private data class RecipientResultSummary(
@@ -907,13 +909,13 @@ internal fun ShareHistorySheet(
     onSelectDirection: (FfiShareDirection) -> Unit,
     onRefresh: () -> Unit,
     onOpenEntry: (FfiShareHistoryEntry) -> Unit = {},
-    offlineOnly: Boolean = false,
+    onGoOnline: () -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    // What stands in the place of the list then has Retry, or nothing to load.
-    val noRefresh = offlineOnly || historyState.error != null
+    // What stands in the place of the list has the button then.
+    val noRefresh = historyState.offline || historyState.error != null
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1003,7 +1005,7 @@ internal fun ShareHistorySheet(
 
             when {
                 noRefresh || historyState.entries.isEmpty() -> sheetSection {
-                    ShareHistoryMessage(historyState, offlineOnly, onRetry = onRefresh)
+                    ShareHistoryMessage(historyState, onRetry = onRefresh, onGoOnline = onGoOnline)
                 }
 
                 else -> {
@@ -1023,17 +1025,20 @@ internal fun ShareHistorySheet(
 
 /** Why the list has nothing to show. */
 @Composable
-private fun ShareHistoryMessage(state: ShareHistoryUiState, offlineOnly: Boolean, onRetry: () -> Unit) {
+private fun ShareHistoryMessage(state: ShareHistoryUiState, onRetry: () -> Unit, onGoOnline: () -> Unit) {
+    val offline = state.offline
+    val failed = !offline && state.error != null
     val failure = stringResource(R.string.activity_err_load_shares)
-    val failed = !offlineOnly && state.error != null
+    val offlineTitle = stringResource(R.string.android_common_offline_only_mode)
+    val offlineHint = stringResource(R.string.activity_shares_offline_hint)
     ListMessage(
         icon = when {
-            offlineOnly -> Icons.Outlined.CloudOff
+            offline -> Icons.Outlined.CloudOff
             failed -> Icons.Outlined.WarningAmber
             else -> Icons.Outlined.Share
         },
         title = when {
-            offlineOnly -> stringResource(R.string.android_common_offline_only_mode)
+            offline -> offlineTitle
             failed -> failure
             state.isLoading -> stringResource(R.string.android_share_loading_history)
             else -> stringResource(
@@ -1045,17 +1050,25 @@ private fun ShareHistoryMessage(state: ShareHistoryUiState, offlineOnly: Boolean
             )
         },
         line = when {
-            offlineOnly -> stringResource(R.string.activity_shares_offline_hint)
+            offline -> offlineHint
             failed -> state.error
             state.isLoading || state.direction != FfiShareDirection.ALL -> null
             else -> stringResource(R.string.android_share_empty_all_hint)
         },
-        action = if (failed) stringResource(R.string.android_common_retry) else null,
-        onAction = onRetry,
-        busy = state.isLoading && !offlineOnly,
+        action = when {
+            offline -> stringResource(MediaR.string.player_go_online)
+            failed -> stringResource(R.string.android_common_retry)
+            else -> null
+        },
+        onAction = if (offline) onGoOnline else onRetry,
+        busy = state.isLoading && !offline,
         failed = failed,
         // The sheet stands on its lower edge: its heading moves with every change of this height.
         roomFor = failure,
+        roomForHints = listOf(
+            ListHint(offlineTitle, offlineHint, hasButton = true),
+            ListHint(stringResource(R.string.android_share_empty_all), stringResource(R.string.android_share_empty_all_hint)),
+        ),
     )
 }
 

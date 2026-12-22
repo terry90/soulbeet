@@ -124,6 +124,7 @@
   "player.preview_mini_tooltip": "Noch offen, ob du den Titel behältst oder verwirfst",
   "player.autoplay_resume_label": "Wiedergabe fortsetzen",
   "player.autoplay_resume_tooltip": "Der Browser hat die automatische Wiedergabe pausiert. Klicke zum Fortsetzen.",
+  "player.go_online": "Online gehen",
   "player.discovery_badge": "Entdeckung",
   "player.discovery_badge_urgent": "Entdeckung · {expiry}",
   "player.expires_today": "Läuft heute ab",

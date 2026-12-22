@@ -24,7 +24,11 @@ test('the shared music list says what happened in one place and tries again', as
   await page.goto('/activity?tab=history');
   const heading = page.getByRole('heading', { name: 'Shared Music' });
   const next = page.getByRole('heading', { name: 'Deletion History' });
-  const distance = async () => (await next.boundingBox())!.y - (await heading.boundingBox())!.y;
+  // Both at once: a notice above the page may arrive at any moment.
+  const distance = async () => next.evaluate(
+    (below, above) => below.getBoundingClientRect().top - above!.getBoundingClientRect().top,
+    await heading.elementHandle(),
+  );
   const retry = page.getByRole('main').getByRole('button', { name: 'Retry', exact: true });
   const said = (text: string) => page.getByRole('main').locator('[aria-live="polite"]').getByText(text);
 
@@ -57,4 +61,44 @@ test('the shared music list says what happened in one place and tries again', as
   await expect(retry).toBeHidden();
   await expect(page.locator(':focus')).toContainText('No shared tracks yet');
   expect(await distance()).toBe(loading);
+});
+
+test('a list that comes after Retry takes the keyboard to its heading', async ({ context, page }) => {
+  const shared = {
+    id: 'share-1', batch_id: 'batch-1', sender_user_id: 'u1', sender_username: 'Ana',
+    recipient_user_id: 'u2', recipient_username: 'Ben', source_song_id: 's1', target_song_id: null,
+    source_path: '', target_path: '', artist: 'Static Harbor', album: 'Glass Atlas', title: 'Paper Lanterns',
+    link_mode: 'hardlink', origin: 'ui', created_at: '2026-01-05 10:00:00',
+  };
+  const deleted = {
+    id: 'deleted-1', song_id: 's2', title: 'Oxide Glow', artist: 'Marrow Choir', album: 'Copper Season',
+    path: null, rating: 1, reason: 'disliked', created_at: '2026-01-05 10:00:00', origin: 'web', client: null,
+  };
+  const lists = [
+    { url: '**/api/shares/history*', heading: 'Shared Music', row: 'Paper Lanterns', json: { entries: [shared], next_cursor: null } },
+    { url: '**/api/navidrome/deletion-history*', heading: 'Deletion History', row: 'Oxide Glow', json: [deleted] },
+  ];
+  const working = new Set<string>();
+  const asked: Route[] = [];
+  for (const list of lists) {
+    await page.route(list.url, async (route) => {
+      if (working.has(list.url)) asked.push(route);
+      else await route.fulfill(timedOut);
+    });
+  }
+
+  await freshSession(context, page, 'shares');
+  await page.goto('/activity?tab=history');
+  for (const list of lists) {
+    const section = page.getByRole('main').locator('section').filter({ has: page.getByRole('heading', { name: list.heading }) }).last();
+    const retry = section.getByRole('button', { name: 'Retry', exact: true });
+    await expect(retry).toBeVisible();
+    working.add(list.url);
+    await retry.press('Enter');
+    await expect(retry).toHaveAttribute('aria-busy', 'true');
+    await expect.poll(() => asked.length).toBe(1);
+    await asked.pop()!.fulfill({ json: list.json });
+    await expect(section.getByText(list.row)).toBeVisible();
+    await expect(page.getByRole('heading', { name: list.heading })).toBeFocused();
+  }
 });

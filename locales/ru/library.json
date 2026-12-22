@@ -872,6 +872,7 @@
   "dashboard.deletion_loading": "Загрузка истории удалений...",
   "dashboard.deletion_error": "Не удалось загрузить историю удалений",
   "dashboard.deletion_empty": "История удалений пуста",
+  "dashboard.deletion_offline_hint": "Отключите этот режим, чтобы загрузить историю удалений с вашего сервера.",
   "downloads.pick_source": "Выбрать источник",
   "downloads.none_active": "Нет активных передач",
   "downloads.active_transfers": "Активные передачи",
