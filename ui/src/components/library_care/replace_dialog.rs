@@ -158,7 +158,7 @@ pub(super) fn ReplaceDialog(
                 div { class: "flex flex-wrap justify-end gap-2.5 max-sm:[&>button]:grow",
                     button {
                         r#type: "button",
-                        class: "{button_classes(ButtonVariant::Secondary, ButtonSize::Lg, ButtonShape::Pill)} aria-disabled:opacity-50",
+                        class: button_classes(ButtonVariant::Secondary, ButtonSize::Lg, ButtonShape::Pill),
                         autofocus: true,
                         aria_disabled: starting,
                         onclick: move |_| close(()),
@@ -171,16 +171,15 @@ pub(super) fn ReplaceDialog(
                     if listed.is_some() {
                         button {
                             r#type: "button",
-                            class: "{button_classes(ButtonVariant::DangerSolid, ButtonSize::Lg, ButtonShape::Pill)} aria-disabled:opacity-50 aria-disabled:pointer-events-none",
+                            class: "{button_classes(ButtonVariant::DangerSolid, ButtonSize::Lg, ButtonShape::Pill)}",
+                            class: if ticked.is_empty() { "opacity-50 cursor-default" },
                             aria_disabled: starting || ticked.is_empty(),
                             aria_busy: starting,
                             onclick: move |_| replace.call(()),
-                            if starting {
-                                IconLoader { size: 16 }
-                            }
                             ChangingWords {
                                 words: vec![most.clone()],
-                                showing: confirm_label(&ticked, t),
+                                working: t.care_starting(),
+                                showing: if starting { t.care_starting().to_string() } else { confirm_label(&ticked, t) },
                             }
                         }
                     } else if let Step::Refused(_) = &now {

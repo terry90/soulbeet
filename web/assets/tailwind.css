@@ -4164,6 +4164,12 @@
   .\[offset\:500\] {
     offset: 500;
   }
+  :is(.\*\:col-start-1 > *) {
+    grid-column-start: 1;
+  }
+  :is(.\*\:row-start-1 > *) {
+    grid-row-start: 1;
+  }
   :is(:where(.group):is([open], :popover-open, :open) .group-open\:rotate-180) {
     rotate: 180deg;
   }
@@ -4991,9 +4997,6 @@
     content: var(--tw-content);
     --tw-shadow: var(--beet-focus-ring);
     box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
-  }
-  .aria-disabled\:pointer-events-none[aria-disabled="true"] {
-    pointer-events: none;
   }
   .aria-disabled\:cursor-default[aria-disabled="true"] {
     cursor: default;

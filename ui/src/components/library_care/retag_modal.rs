@@ -9,8 +9,8 @@ use soulbeet_i18n::{use_i18n, Translator};
 
 use super::CareApi;
 use crate::{
-    friendly_error, use_auth, IconCheck, IconLoader, IconPencil, IconRefreshCw, IconShieldAlert,
-    IconSparkles, Modal,
+    friendly_error, use_auth, ChangingWords, IconCheck, IconLoader, IconPencil, IconRefreshCw,
+    IconShieldAlert, IconSparkles, Modal,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,6 +196,9 @@ pub fn TrackRetagDialog(
     };
 
     let run_retag = use_callback(move |dry_run: bool| {
+        if *submitting.peek() {
+            return;
+        }
         let Some(view) = inspect.read().clone() else {
             return;
         };
@@ -310,17 +313,22 @@ pub fn TrackRetagDialog(
                 div { class: "flex flex-wrap items-center justify-between gap-2 w-full",
                     button {
                         r#type: "button",
-                        disabled: submitting(),
-                        class: "min-h-[44px] sm:min-h-0 sm:h-9 px-3.5 rounded-[8px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 cursor-pointer transition-colors",
-                        onclick: move |_| on_close.call(()),
+                        aria_disabled: submitting(),
+                        class: "min-h-[44px] sm:min-h-0 sm:h-9 px-3.5 rounded-[8px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high aria-disabled:opacity-50 cursor-pointer transition-colors",
+                        onclick: move |_| {
+                            if !submitting() {
+                                on_close.call(());
+                            }
+                        },
                         "{t.modal_close()}"
                     }
                     if editable {
                         div { class: "flex flex-wrap items-center gap-2 ml-auto",
                             button {
                                 r#type: "button",
-                                disabled: submitting(),
-                                class: "inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 sm:h-9 px-3.5 rounded-[8px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-[13px] font-medium text-beet-text-primary disabled:opacity-50 cursor-pointer transition-colors",
+                                aria_busy: submitting(),
+                                aria_disabled: submitting(),
+                                class: "inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 sm:h-9 px-3.5 rounded-[8px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-[13px] font-medium text-beet-text-primary cursor-pointer transition-colors",
                                 onclick: move |_| run_retag.call(true),
                                 if submitting() {
                                     IconLoader { size: 13 }
@@ -337,15 +345,19 @@ pub fn TrackRetagDialog(
                             }
                             button {
                                 r#type: "button",
-                                disabled: submitting(),
-                                class: "inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[13px] font-semibold disabled:opacity-50 cursor-pointer transition-[filter]",
+                                aria_busy: submitting(),
+                                aria_disabled: submitting(),
+                                class: "inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 sm:h-9 px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[13px] font-semibold cursor-pointer transition-[filter]",
                                 onclick: move |_| run_retag.call(false),
                                 if submitting() {
-                                    IconLoader { size: 13 }
-                                    span { "{t.modal_saving()}" }
+                                    IconLoader { size: 14 }
                                 } else {
                                     IconCheck { size: 14 }
-                                    span { "{t.care_retag_apply()}" }
+                                }
+                                ChangingWords {
+                                    words: vec![t.modal_saving().to_string(), t.care_retag_apply().to_string()],
+                                    showing: if submitting() { t.modal_saving() } else { t.care_retag_apply() },
+                                    align: "items-center justify-items-start",
                                 }
                             }
                         }

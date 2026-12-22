@@ -15,7 +15,7 @@ use shared::library_care::*;
 use shared::system::{ReadinessSeverity, SystemReadiness};
 
 use super::server::{CareAnswer, CareApi, CareServer};
-use super::studio::LibraryCarePage;
+use super::{studio::LibraryCarePage, TrackRetagDialog};
 
 pub(super) fn run(job_id: &str, state: BackfillJobState) -> BackfillJobStatus {
     BackfillJobStatus {
@@ -105,8 +105,12 @@ struct Fake {
     replaces: Line<BackfillJobStatus>,
     replaced: RefCell<Vec<ReplacementConfirmation>>,
     duplicates: Line<DuplicatesReport>,
+    delete_reviews: Cell<usize>,
     deletions: Cell<usize>,
     songs: Line<LowBitrateReport>,
+    upgrades: Cell<usize>,
+    inspects: Line<TrackInspectView>,
+    retags: Cell<usize>,
 }
 
 struct FakeServer(Rc<Fake>);
@@ -124,6 +128,7 @@ impl CareServer for FakeServer {
         self.0.duplicates.ask()
     }
     fn review_duplicates(&self, _: Vec<DuplicateSelection>) -> CareAnswer<BatchDeletePreview> {
+        self.0.delete_reviews.set(self.0.delete_reviews.get() + 1);
         never()
     }
     fn delete_duplicates(&self, _: BatchDeleteConfirmation) -> CareAnswer<BatchDeleteResult> {
@@ -134,6 +139,7 @@ impl CareServer for FakeServer {
         self.0.songs.ask()
     }
     fn upgrade(&self, _: TriggerArchivalUpgradeRequest) -> CareAnswer<ArchivalUpgradeOutcome> {
+        self.0.upgrades.set(self.0.upgrades.get() + 1);
         never()
     }
     fn run(&self) -> CareAnswer<Option<BackfillJobStatus>> {
@@ -156,9 +162,10 @@ impl CareServer for FakeServer {
         self.0.replaces.ask()
     }
     fn inspect(&self, _: String) -> CareAnswer<TrackInspectView> {
-        never()
+        self.0.inspects.ask()
     }
     fn retag(&self, _: TrackRetagRequest) -> CareAnswer<TrackRetagResponse> {
+        self.0.retags.set(self.0.retags.get() + 1);
         never()
     }
     fn readiness(&self) -> CareAnswer<SystemReadiness> {
@@ -208,7 +215,7 @@ fn gather(
             ..
         } => {
             let mut names = Vec::new();
-            let (mut listens, mut disabled) = (None, false);
+            let (mut listens, mut disabled, mut unheard) = (None, false, false);
             for attr in attrs.iter() {
                 match attr {
                     TemplateAttribute::Static { name, value, .. } => {
@@ -226,6 +233,8 @@ fn gather(
                                     names.push(text.clone());
                                 }
                                 (AttributeValue::Bool(on), "disabled") => disabled = *on,
+                                // Words that only keep their room.
+                                (AttributeValue::Text(on), "aria-hidden") => unheard = on == "true",
                                 _ => {}
                             }
                         }
@@ -244,7 +253,11 @@ fn gather(
                     disabled,
                 });
             }
-            text
+            if unheard {
+                String::new()
+            } else {
+                text
+            }
         }
     }
 }
@@ -281,12 +294,16 @@ impl Page {
                 let heard = use_signal(|| None);
                 use_hook(|| live.set(Some(heard)));
                 let server = use_hook(|| CareApi::new(FakeServer(server)));
+                let mut fixing = use_signal(|| None);
                 rsx! {
                     LibraryCarePage {
-                        server,
+                        server: server.clone(),
                         live_backfill: heard(),
-                        on_open_retag: |_| {},
+                        on_open_retag: move |song_id| fixing.set(Some(song_id)),
                         on_navigate_route: |_| {},
+                    }
+                    if let Some(song_id) = fixing() {
+                        TrackRetagDialog { server, song_id, on_close: move |_| fixing.set(None) }
                     }
                 }
             },
@@ -505,7 +522,7 @@ fn what_is_complete_is_not_asked_for() {
 fn a_second_press_starts_nothing() {
     let mut page = Page::ready(3, 12);
     page.press("Find & add");
-    page.press("Find & add");
+    page.press("Starting...");
     assert_eq!(page.server.added.borrow().len(), 1);
     page.told(|server| server.adds.give(Ok(run("job", BackfillJobState::Running))));
     assert!(page.can("Stop"), "{}", page.html());
@@ -697,7 +714,7 @@ fn only_ticked_files_are_replaced_and_only_once() {
 
     page.tick_row("Title b");
     page.press("Replace 1 cover");
-    page.press("Replace 1 cover");
+    page.press("Starting...");
     assert_eq!(
         *page.server.replaced.borrow(),
         [ReplacementConfirmation {
@@ -799,6 +816,108 @@ fn a_tool_opens_in_place_of_the_page_and_back_returns() {
     page.press("Back");
     assert!(page.says("Missing artwork"), "{}", page.html());
     assert_eq!(page.server.deletions.get(), 0);
+}
+
+fn json<T: dioxus::fullstack::serde::de::DeserializeOwned>(value: serde_json::Value) -> T {
+    serde_json::from_value(value).unwrap()
+}
+
+fn copy(id: &str, format: &str) -> serde_json::Value {
+    serde_json::json!({
+        "song_id": id, "title": "Moth Lantern", "artist": "Hollow Pines", "album": id,
+        "format": format, "bitrate_kbps": 320, "starred": false, "rating": 0, "play_count": 0,
+        "is_lossless": format == "flac", "is_own_folder": true,
+    })
+}
+
+#[test]
+fn duplicates_are_reviewed_once_and_the_choice_stays_while_they_are() {
+    let mut page = Page::ready(3, 12);
+    page.told(|server| {
+        server.duplicates.give(Ok(json(serde_json::json!({
+            "total_groups": 1, "total_extra_copies": 1,
+            "groups": [{
+                "group_key": "moth", "artist": "Hollow Pines", "title": "Moth Lantern",
+                "same_recording": true, "recommended_keep_song_id": "Best",
+                "copies": [copy("Best", "flac"), copy("Spare", "mp3")],
+            }],
+        }))))
+    });
+    page.press("Duplicate songs");
+    page.press("Review & Remove (0)");
+    assert_eq!(page.server.delete_reviews.get(), 0, "nothing was chosen");
+
+    page.tick_row("Best");
+    page.press("Review & Remove (1)");
+    page.press("Checking protection...");
+    page.press("Select Lower-Quality Copies");
+    assert_eq!(page.server.delete_reviews.get(), 1);
+    let html = page.html();
+    let best = html.find(">Best<").unwrap();
+    assert!(
+        html[..best].contains("border-beet-crimson-text/45"),
+        "{html}"
+    );
+    assert_eq!(page.server.deletions.get(), 0);
+}
+
+fn low_quality() -> LowBitrateReport {
+    json(serde_json::json!({
+        "total": 1, "offset": 0, "limit": 50,
+        "items": [{
+            "song_id": "relay", "title": "Substation Relay", "artist": "Vela Norte",
+            "album": "Senders", "format": "mp3", "bitrate_kbps": 192, "has_musicbrainz_match": true,
+            "is_own_folder": true, "archival_eligible": true,
+        }],
+    }))
+}
+
+#[test]
+fn a_failed_list_says_so_until_it_is_there_and_is_asked_for_once() {
+    let mut page = Page::ready(3, 12);
+    page.told(|server| server.songs.give(Ok(low_quality())));
+    page.press("Low audio quality");
+    page.told(|server| server.songs.give(Err(status_error(500))));
+    assert!(page.says("Couldn’t check your library."), "{}", page.html());
+    page.press("Try again");
+    page.press("Try again");
+    assert_eq!(page.server.songs.waiting(), 1);
+    assert!(page.says("Couldn’t check your library."), "{}", page.html());
+
+    page.told(|server| server.songs.give(Ok(low_quality())));
+    assert!(page.says("Substation Relay"), "{}", page.html());
+    page.press("Upgrade to FLAC");
+    page.press("Queueing...");
+    assert_eq!(page.server.upgrades.get(), 1);
+}
+
+#[test]
+fn a_song_is_matched_once_however_often_the_button_is_pressed() {
+    let mut page = Page::open();
+    page.told(|server| server.runs.give(Ok(None)));
+    let mut unmatched = report(0, 0);
+    unmatched.summary.missing_mbids = 1;
+    unmatched.missing_mbids = json(serde_json::json!([{
+        "song_id": "oxide", "title": "Oxide Glow", "artist": "Marrow Choir",
+        "album": "Copper Season", "folder_id": "a",
+    }]));
+    page.told(|server| server.audits.give(Ok(unmatched)));
+    page.press("Unmatched songs");
+    page.press("Fix Match");
+    page.told(|server| {
+        server.inspects.give(Ok(json(serde_json::json!({
+            "song_id": "oxide", "title": "Oxide Glow", "artist": "Marrow Choir",
+            "album": "Copper Season", "duration_secs": 198, "has_cover_art": false,
+            "has_synced_lyrics": false, "has_musicbrainz_match": false, "is_own_folder": true,
+            "is_pending_discovery": false, "can_relocate": false, "visible_to_other_users": false,
+        }))))
+    });
+    page.press("Find Matches");
+    page.press("Find Matches");
+    page.press("Saving...");
+    page.press("Close");
+    assert_eq!(page.server.retags.get(), 1);
+    assert!(page.says("Find Matches"), "the dialog stays while it works");
 }
 
 impl Page {

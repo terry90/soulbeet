@@ -15,8 +15,9 @@ use soulbeet_i18n::{use_i18n, Translator};
 use super::loaded::{reason, use_loaded, Loaded};
 use super::server::CareApi;
 use crate::{
-    button_classes, BatchDeleteGuardModal, ButtonShape, ButtonSize, ButtonVariant, IconArrowRight,
-    IconDownload, IconLoader, IconPencil, IconTrash2,
+    button_classes, BatchDeleteGuardModal, ButtonShape, ButtonSize, ButtonVariant, ChangingWords,
+    Checkbox, IconAlertTriangle, IconArrowRight, IconAudioBars, IconCopy, IconDownload, IconFolder,
+    IconLoader, IconMusic, IconPencil, IconTrash2, ListMessage,
 };
 
 /// What counts as low quality before the listener picks a filter.
@@ -91,30 +92,33 @@ fn Intro(text: String, #[props(default)] children: Element) -> Element {
     }
 }
 
+/// Stands where a list would: on its way, failed, or with nothing in it.
 #[component]
-fn Line(text: String, #[props(default)] busy: bool) -> Element {
-    rsx! {
-        p { class: "flex items-center gap-[8px] min-h-[56px] text-[14px] leading-[20px] text-beet-text-secondary",
-            if busy {
-                IconLoader { size: 16 }
-            }
-            "{text}"
-        }
-    }
-}
-
-#[component]
-fn Failed(reason: String, on_retry: EventHandler) -> Element {
+fn NoList(
+    icon: Element,
+    waiting: &'static str,
+    /// Known, and nothing in it.
+    empty: Option<&'static str>,
+    failed: Option<String>,
+    loading: bool,
+    on_retry: EventHandler,
+) -> Element {
     let t = use_i18n();
+    let broken = failed.is_some();
+    let icon = if broken {
+        rsx! { IconAlertTriangle { size: 28 } }
+    } else {
+        icon
+    };
     rsx! {
-        div { class: "flex flex-wrap items-center gap-[12px] min-h-[56px]", role: "alert",
-            p { class: "flex-1 min-w-[180px] text-[14px] leading-[20px] text-beet-gold", "{reason}" }
-            button {
-                r#type: "button",
-                class: button_classes(ButtonVariant::Secondary, ButtonSize::Lg, ButtonShape::Pill),
-                onclick: move |_| on_retry.call(()),
-                "{t.downloads_try_again()}"
-            }
+        ListMessage {
+            icon,
+            title: if broken { t.care_check_failed() } else { empty.unwrap_or(waiting) },
+            line: failed,
+            action: broken.then(|| t.downloads_try_again().to_string()),
+            on_action: move |_| on_retry.call(()),
+            busy: loading,
+            failed: broken,
         }
     }
 }
@@ -248,33 +252,50 @@ pub(super) fn DuplicatesTool(
         .take(MAX_DUPLICATE_DELETE_BATCH)
         .map(|(copy, group)| (copy.song_id.clone(), group.recommended_keep_song_id.clone()))
         .collect();
-    let has_groups =
-        known.as_ref().is_some_and(|r| !r.groups.is_empty()) && report.failed().is_none();
+    let failed = report.failed();
+    let groups = (known.filter(|_| failed.is_none()).map(|r| r.groups)).unwrap_or_default();
+    let nothing = report.known().map(|_| t.care_no_duplicates_body());
 
     rsx! {
         div { class: "space-y-[16px]",
             Intro { text: t.care_duplicates_desc(MAX_DUPLICATE_DELETE_BATCH),
-                if has_groups {
+                if !groups.is_empty() {
                     if !lower_quality.is_empty() {
                         button {
                             r#type: "button",
                             class: button_classes(ButtonVariant::Secondary, ButtonSize::Lg, ButtonShape::Pill),
-                            disabled: busy,
-                            onclick: move |_| chosen.set(lower_quality.clone()),
+                            aria_disabled: busy,
+                            onclick: move |_| {
+                                if !busy {
+                                    chosen.set(lower_quality.clone());
+                                }
+                            },
                             "{t.care_select_lower_quality()}"
                         }
                     }
                     button {
                         r#type: "button",
-                        class: button_classes(ButtonVariant::DangerSolid, ButtonSize::Lg, ButtonShape::Pill),
-                        disabled: count == 0 || busy,
+                        class: "{button_classes(ButtonVariant::DangerSolid, ButtonSize::Lg, ButtonShape::Pill)}",
+                        class: if count == 0 { "opacity-50 cursor-default" },
+                        aria_busy: reviewing(),
+                        aria_disabled: count == 0 || busy,
                         onclick: open_review,
                         if reviewing() {
                             IconLoader { size: 16 }
-                            "{t.care_checking_protection()}"
                         } else {
                             IconTrash2 { size: 16 }
-                            "{t.care_review_remove_n(count)}"
+                        }
+                        ChangingWords {
+                            words: vec![
+                                t.care_checking_protection().to_string(),
+                                t.care_review_remove_n(MAX_DUPLICATE_DELETE_BATCH),
+                            ],
+                            showing: if reviewing() {
+                                t.care_checking_protection().to_string()
+                            } else {
+                                t.care_review_remove_n(count)
+                            },
+                            align: "items-center justify-items-start",
                         }
                     }
                 }
@@ -282,13 +303,17 @@ pub(super) fn DuplicatesTool(
             if let Some(reason) = refused().filter(|_| review.read().is_none()) {
                 p { class: "text-[14px] leading-[20px] text-beet-gold", role: "alert", "{reason}" }
             }
-            if let Some(reason) = report.failed() {
-                Failed { reason, on_retry: on_rescan }
-            } else if let Some(known) = known {
-                if known.groups.is_empty() {
-                    Line { text: t.care_no_duplicates_body() }
+            if groups.is_empty() {
+                NoList {
+                    icon: rsx! { IconCopy { size: 28 } },
+                    waiting: t.care_scanning_duplicates(),
+                    empty: nothing,
+                    failed,
+                    loading: report.loading(),
+                    on_retry: on_rescan,
                 }
-                for group in known.groups.iter() {
+            } else {
+                for group in groups.iter() {
                     div {
                         key: "{group.group_key}",
                         class: "rounded-[14px] bg-beet-surface-low border border-beet-border-subtle p-[14px] md:p-[16px] space-y-[12px]",
@@ -316,6 +341,7 @@ pub(super) fn DuplicatesTool(
                                         && group.recommended_keep_song_id.as_deref() == Some(copy.song_id.as_str());
                                     let elsewhere = !copy.is_own_folder || (scope.is_some() && copy.folder_id != scope);
                                     let on = chosen.read().contains_key(&copy.song_id);
+                                    let held = elsewhere || (!on && count >= MAX_DUPLICATE_DELETE_BATCH);
                                     let id = copy.song_id.clone();
                                     let mut facts = vec![match (copy.format.as_deref(), copy.bitrate_kbps) {
                                         (Some(f), Some(rate)) if rate > 0 => format!("{} {rate} kbps", f.to_ascii_uppercase()),
@@ -344,23 +370,23 @@ pub(super) fn DuplicatesTool(
                                     rsx! {
                                         label {
                                             key: "{copy.song_id}",
-                                            class: "flex items-start gap-[12px] min-h-[56px] p-[12px] rounded-[10px] border cursor-pointer {border}",
+                                            class: "flex items-start gap-[12px] min-h-[56px] p-[12px] rounded-[10px] border has-[:focus-visible]:shadow-[var(--beet-focus-ring)] {border}",
+                                            class: if !held { "cursor-pointer" },
                                             input {
                                                 r#type: "checkbox",
-                                                class: "mt-[4px] shrink-0",
-                                                disabled: elsewhere || busy || (!on && count >= MAX_DUPLICATE_DELETE_BATCH),
+                                                class: "sr-only",
+                                                disabled: held || busy,
                                                 checked: on,
-                                                onchange: move |e| {
+                                                onchange: move |_| {
                                                     let mut chosen = chosen.write();
-                                                    if !e.checked() {
-                                                        chosen.remove(&id);
-                                                    } else if chosen.len() < MAX_DUPLICATE_DELETE_BATCH {
+                                                    if chosen.remove(&id).is_none() && chosen.len() < MAX_DUPLICATE_DELETE_BATCH {
                                                         // Choosing the copy to keep cancels suggestions that relied on it.
                                                         chosen.retain(|_, keep| keep.as_ref() != Some(&id));
                                                         chosen.insert(id.clone(), None);
                                                     }
                                                 },
                                             }
+                                            span { class: if held { "opacity-50" }, Checkbox { is_selected: on } }
                                             span { class: "flex-1 min-w-0 text-[13px] leading-[18px]",
                                                 span { class: "flex items-baseline gap-[8px]",
                                                     span { class: "flex-1 min-w-0 truncate text-[14px] leading-[20px] font-medium text-beet-text-primary", "{copy.album}" }
@@ -382,8 +408,6 @@ pub(super) fn DuplicatesTool(
                         }
                     }
                 }
-            } else {
-                Line { busy: true, text: t.care_scanning_duplicates() }
             }
 
             if let Some(preview) = review() {
@@ -489,6 +513,7 @@ pub(super) fn QualityTool(
         });
     });
 
+    let listed = (songs.known()).filter(|r| songs.failed().is_none() && !r.items.is_empty());
     rsx! {
         div { class: "space-y-[16px]",
             Intro { text: t.care_low_bitrate_desc(),
@@ -520,12 +545,7 @@ pub(super) fn QualityTool(
                     }
                 }
             }
-            if let Some(reason) = songs.failed() {
-                Failed { reason, on_retry: move |_| retry += 1 }
-            } else if let Some(known) = songs.known() {
-                if known.items.is_empty() {
-                    Line { text: t.care_no_low_bitrate_title() }
-                }
+            if let Some(known) = listed {
                 Cut { shown: known.items.len(), total: known.total }
                 ul { class: if songs.loading() { "opacity-70" },
                     for item in known.items {
@@ -544,15 +564,19 @@ pub(super) fn QualityTool(
                                     } else if item.archival_eligible {
                                         button {
                                             r#type: "button",
-                                            disabled: busy,
+                                            aria_busy: busy,
+                                            aria_disabled: busy,
                                             class: "{button_classes(ButtonVariant::Primary, ButtonSize::Sm, ButtonShape::Pill)} {SMALL}",
                                             onclick: move |_| upgrade.call(item.clone()),
                                             if busy {
                                                 IconLoader { size: 16 }
-                                                "{t.care_queueing()}"
                                             } else {
                                                 IconDownload { size: 16 }
-                                                "{t.care_upgrade_to_flac()}"
+                                            }
+                                            ChangingWords {
+                                                words: vec![t.care_queueing().to_string(), t.care_upgrade_to_flac().to_string()],
+                                                showing: if busy { t.care_queueing() } else { t.care_upgrade_to_flac() },
+                                                align: "items-center justify-items-start",
                                             }
                                         }
                                     } else if !item.has_musicbrainz_match && item.is_own_folder {
@@ -564,7 +588,14 @@ pub(super) fn QualityTool(
                     }
                 }
             } else {
-                Line { busy: true, text: t.care_checking_formats() }
+                NoList {
+                    icon: rsx! { IconAudioBars { size: 28 } },
+                    waiting: t.care_checking_formats(),
+                    empty: songs.known().map(|_| t.care_no_low_bitrate_title()),
+                    failed: songs.failed(),
+                    loading: songs.loading(),
+                    on_retry: move |_| retry += 1,
+                }
             }
         }
     }
@@ -573,17 +604,33 @@ pub(super) fn QualityTool(
 /// A list of the last scan, or why there is none.
 #[component]
 fn FromScan(
+    icon: Element,
     scan: Loaded<LibraryAuditReport>,
+    /// What to say if the scan has nothing for this list.
+    #[props(default)]
+    empty: Option<&'static str>,
     on_rescan: EventHandler,
     list: Callback<LibraryAuditReport, Element>,
 ) -> Element {
     let t = use_i18n();
-    match (scan.known(), scan.failed()) {
-        (Some(report), _) => list.call(report),
-        (None, Some(reason)) => rsx! { Failed { reason, on_retry: on_rescan } },
-        _ => rsx! { Line { busy: true, text: t.care_scanning() } },
+    match scan.known() {
+        Some(report) if empty.is_none() => list.call(report),
+        known => rsx! {
+            NoList {
+                icon,
+                waiting: t.care_scanning(),
+                empty,
+                failed: scan.failed().filter(|_| known.is_none()),
+                loading: scan.loading(),
+                on_retry: on_rescan,
+            }
+        },
     }
 }
+
+/// Below the heading of a part that has nothing.
+const NOTHING: &str =
+    "flex items-center min-h-[56px] text-[14px] leading-[20px] text-beet-text-secondary";
 
 #[component]
 fn Part(title: &'static str, about: &'static str, children: Element) -> Element {
@@ -609,7 +656,7 @@ pub(super) fn FilesTool(
             div { class: "space-y-[24px]",
                 Part { title: t.care_split_title(), about: t.care_split_desc(),
                     if report.split_albums.is_empty() {
-                        Line { text: t.care_no_split() }
+                        p { class: NOTHING, "{t.care_no_split()}" }
                     }
                     Cut { shown: report.split_albums.len(), total: report.summary.split_albums }
                     ul {
@@ -625,7 +672,7 @@ pub(super) fn FilesTool(
                 }
                 Part { title: t.care_unindexed_title(), about: t.care_unindexed_desc(),
                     if loose {
-                        Line { text: t.care_all_indexed() }
+                        p { class: NOTHING, "{t.care_all_indexed()}" }
                     } else if let Some(on_go) = on_go {
                         div { class: "mt-[12px]",
                             PageLink { label: t.care_open_imports(), to: "/activity?tab=imports", on_go }
@@ -657,7 +704,9 @@ pub(super) fn FilesTool(
             }
         }
     });
-    rsx! { FromScan { scan, on_rescan, list } }
+    rsx! {
+        FromScan { icon: rsx! { IconFolder { size: 28 } }, scan, on_rescan, list }
+    }
 }
 
 #[component]
@@ -669,9 +718,6 @@ pub(super) fn UnmatchedTool(
     let t = use_i18n();
     let list = use_callback(move |report: LibraryAuditReport| {
         rsx! {
-            if report.missing_mbids.is_empty() {
-                Line { text: t.care_all_verified() }
-            }
             Cut { shown: report.missing_mbids.len(), total: report.summary.missing_mbids }
             ul {
                 for song in report.missing_mbids {
@@ -685,10 +731,13 @@ pub(super) fn UnmatchedTool(
             }
         }
     });
+    let empty = (scan.known())
+        .filter(|report| report.missing_mbids.is_empty())
+        .map(|_| t.care_all_verified());
     rsx! {
         div { class: "space-y-[16px]",
             Intro { text: t.care_unmatched_desc() }
-            FromScan { scan, on_rescan, list }
+            FromScan { icon: rsx! { IconMusic { size: 28 } }, scan, empty, on_rescan, list }
         }
     }
 }

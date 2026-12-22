@@ -128,6 +128,8 @@ pub(super) struct Shown {
     /// The button, and whether it can be pressed.
     act: Option<(Act, bool)>,
     act_words: &'static str,
+    /// The button was pressed and its run has not answered.
+    starting: bool,
     /// The songs a run found nothing for can be read.
     songs_in_menu: bool,
     menu: bool,
@@ -170,6 +172,7 @@ impl Facts {
         if let (Some(reason), None) = (&self.refused, running) {
             (shown.note, shown.gold) = (reason.clone(), true);
         }
+        shown.starting = self.starting && shown.act() == Some(Act::Find);
         shown
     }
 
@@ -191,6 +194,7 @@ impl Facts {
                 t.care_find_add_covers(),
                 t.care_find_add_lyrics(),
             ),
+            starting: false,
             songs_in_menu: false,
             menu: true,
             title_only: false,
@@ -245,6 +249,7 @@ impl Facts {
                 t.care_review_covers(),
                 t.care_review_lyrics(),
             ),
+            starting: false,
             songs_in_menu: false,
             menu: false,
             title_only: false,
@@ -279,7 +284,7 @@ impl Facts {
         Shown {
             title: title.to_string(),
             choices: if run.replacing { None } else { Some(false) },
-            counts: self.gaps,
+            counts: self.gaps.filter(|_| !run.replacing),
             ticked: what,
             note,
             progress: Some((run.processed, run.total)),
@@ -349,6 +354,7 @@ impl Facts {
                 Some((Act::SeeSongs, _)) => t.care_see_songs(),
                 _ => choose.act_words,
             },
+            starting: false,
             songs_in_menu: has_songs && !matches!(act, Some((Act::SeeSongs, _))),
             act,
             menu: true,
@@ -592,28 +598,41 @@ pub(super) fn GapBox(
                     if let Some((act, free)) = shown.act {
                         button {
                             r#type: "button",
-                            class: "{button_classes(act.look(), ButtonSize::Lg, ButtonShape::Pill)} max-md:flex-1 aria-disabled:opacity-50 aria-disabled:cursor-default",
+                            class: "{button_classes(act.look(), ButtonSize::Lg, ButtonShape::Pill)} max-md:flex-1 aria-disabled:cursor-default",
+                            class: if !free && !shown.starting { "opacity-50" },
                             // Not `disabled`, which would drop the keyboard focus.
                             aria_disabled: !free,
+                            aria_busy: shown.starting,
                             onclick: move |_| {
                                 if free {
                                     on_act.call(act);
                                 }
                             },
-                            ChangingWords {
-                                words: if reviewing {
-                                    vec![
-                                        t.care_review_files().to_string(),
-                                        t.care_review_covers().to_string(),
-                                        t.care_review_lyrics().to_string(),
-                                    ]
-                                } else {
-                                    button_words(t)
-                                },
-                                showing: shown.act_words,
-                            }
-                            if act == Act::SeeSongs {
-                                IconChevronRight { size: 16, class: "-mr-[5px]" }
+                            // The arrow stands beside its word, not after the room for the longest one.
+                            span { class: "grid min-w-0 place-items-center *:col-start-1 *:row-start-1",
+                                ChangingWords {
+                                    words: if reviewing {
+                                        vec![
+                                            t.care_review_files().to_string(),
+                                            t.care_review_covers().to_string(),
+                                            t.care_review_lyrics().to_string(),
+                                        ]
+                                    } else {
+                                        button_words(t)
+                                    },
+                                    working: t.care_starting(),
+                                    showing: match act {
+                                        Act::SeeSongs => "",
+                                        _ if shown.starting => t.care_starting(),
+                                        _ => shown.act_words,
+                                    },
+                                }
+                                if act == Act::SeeSongs {
+                                    span { class: "inline-flex items-center gap-[4px]",
+                                        "{shown.act_words}"
+                                        IconChevronRight { size: 16 }
+                                    }
+                                }
                             }
                         }
                     }
