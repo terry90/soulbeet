@@ -74,6 +74,12 @@ test('a song its source does not take is fetched from another one', async ({ con
     importedTrackPath(folder.name, glassAtlas.artist, glassAtlas.title, refused!.title, 'mp3'),
     150_000,
   );
+  // The rest of the album waits for a match. Until then its songs are reserved for this listener.
+  await openDownloadsPanel(page);
+  await expect(downloadsPanel(page).getByTestId('transfers-needs-match')).toBeVisible({
+    timeout: 60_000,
+  });
+  await expect(downloadsPanel(page).getByTestId('transfers-in-progress')).toHaveCount(0);
 });
 
 test('fails tracks whose transfer never shows up in slskd', async ({ context, page }) => {
