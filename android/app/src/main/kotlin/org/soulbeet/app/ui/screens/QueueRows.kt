@@ -12,6 +12,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -60,6 +63,8 @@ import androidx.compose.ui.semantics.collapse
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -93,9 +98,11 @@ internal fun PlayingCard(
 ) {
     val colors = LocalSoulbeetColors.current
     val track = row.entry.track
+    val nowPlaying = stringResource(R.string.player_now_playing)
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .semantics { stateDescription = nowPlaying }
             .clip(SoulbeetShapes.md)
             .background(colors.surfaceLow)
             .clickable(onClick = onPlay)
@@ -185,6 +192,7 @@ private fun Lead(row: QueueRow, showHandle: Boolean, onHandle: () -> Unit, handl
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SongName(row: QueueRow, isPlaying: Boolean, isOffline: Boolean, modifier: Modifier) {
     val colors = LocalSoulbeetColors.current
@@ -223,16 +231,16 @@ private fun SongName(row: QueueRow, isPlaying: Boolean, isOffline: Boolean, modi
             }
         }
         if (track.isDiscovery || reason != null) {
-            Row(
+            FlowRow(
                 modifier = Modifier.padding(top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (track.isDiscovery) {
-                    Cue(stringResource(R.string.player_disc_badge), colors.accentSurface, colors.accentText)
+                    Cue(stringResource(R.string.player_disc_badge), type.monoXs, colors.accentSurface, colors.accentText)
                 }
                 if (reason != null) {
-                    Cue(reason, colors.surfaceHighest, colors.textSecondary, Modifier.weight(1f, fill = false))
+                    Cue(reason, type.bodySm.copy(fontSize = 11.sp, lineHeight = 14.sp), colors.surfaceHighest, colors.textSecondary)
                 }
             }
         }
@@ -240,17 +248,17 @@ private fun SongName(row: QueueRow, isPlaying: Boolean, isOffline: Boolean, modi
 }
 
 @Composable
-private fun Cue(text: String, background: Color, color: Color, modifier: Modifier = Modifier) {
+private fun Cue(text: String, style: TextStyle, background: Color, color: Color) {
     Text(
         text = text,
-        style = LocalSoulbeetTypography.current.monoXs,
+        style = style,
         color = color,
-        maxLines = 1,
-        softWrap = false,
-        overflow = TextOverflow.Ellipsis,
-        modifier = modifier
+        modifier = Modifier
             .background(background, SoulbeetShapes.xs)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+            // The font of DISC is lower than that of the reason.
+            .heightIn(min = with(LocalDensity.current) { 14.sp.toDp() })
+            .wrapContentHeight(),
     )
 }
 

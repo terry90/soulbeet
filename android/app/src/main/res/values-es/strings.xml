@@ -1022,6 +1022,13 @@
     <string name="downloads_state_waiting">Esperando</string>
     <string name="downloads_state_waiting_ahead">Esperando a la biblioteca (%1$s delante)</string>
     <string name="downloads_still_downloading">%1$d aún en descarga</string>
+    <string name="errors_code_navidrome_auth_failed">Navidrome rechazó las credenciales guardadas.</string>
+    <string name="errors_code_navidrome_circuit_open">Navidrome está en pausa temporal tras varios fallos de conexión.</string>
+    <string name="errors_code_navidrome_not_linked">Conecta primero tu cuenta de Navidrome.</string>
+    <string name="errors_code_navidrome_refused">Navidrome rechazó la solicitud.</string>
+    <string name="errors_code_navidrome_unreachable">No se pudo conectar con Navidrome.</string>
+    <string name="errors_code_rate_limited">Demasiadas solicitudes. Espera un momento e inténtalo de nuevo.</string>
+    <string name="errors_permission_denied">No tienes permiso para esta acción.</string>
     <string name="errors_server_unreachable">No se pudo conectar con el servidor. Comprueba tu conexión.</string>
     <string name="errors_session_expired">La sesión ha caducado. Inicia sesión de nuevo.</string>
     <string name="errors_try_again">Algo salió mal. Inténtalo de nuevo.</string>
@@ -1058,11 +1065,13 @@
     <string name="player_move_down">Bajar</string>
     <string name="player_move_song">Mover %1$s</string>
     <string name="player_move_up">Subir</string>
+    <string name="player_now_playing">Reproduciendo</string>
     <string name="player_on_device_badge">En %1$s</string>
     <string name="player_queue_empty_hint">Reproduce una canción para empezar una cola nueva.</string>
     <string name="player_queue_empty_remote_hint">Reproduce una canción, álbum o mix para escuchar en %1$s.</string>
     <string name="player_queue_empty_remote_title">La cola en %1$s está vacía</string>
     <string name="player_queue_empty_title">La cola está vacía</string>
+    <string name="player_queue_place">%1$s de %2$d</string>
     <string name="player_refresh_songs">Buscar otras canciones</string>
     <string name="player_remove_from_queue">Quitar de la cola</string>
     <string name="player_remove_track_from_queue_aria">Quitar %1$s de la cola</string>
@@ -1138,6 +1147,13 @@
     <string name="undo_deleting">Eliminando «%1$s» de la biblioteca</string>
     <string name="undo_dropped">Se descartó «%1$s»</string>
     <string name="undo_hiding">Ocultando «%1$s» de tus mix</string>
+    <string name="undo_not_deleted">No se eliminó «%1$s»</string>
+    <string name="undo_not_dropped">No se descartó «%1$s»</string>
+    <string name="undo_not_hidden">No se ocultó «%1$s»</string>
+    <plurals name="undo_not_removed">
+        <item quantity="one">No se quitó %1$d canción</item>
+        <item quantity="other">No se quitaron %1$d canciones</item>
+    </plurals>
     <string name="undo_restored">Se restauró «%1$s»</string>
     <plurals name="vibe_modal_song_count">
         <item quantity="one">%1$d canción</item>

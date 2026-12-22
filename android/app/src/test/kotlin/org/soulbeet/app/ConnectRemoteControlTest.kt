@@ -1604,6 +1604,7 @@ class ConnectRemoteControlTest {
         override suspend fun coverArtLocalPath(coverArtId: String): String? = null
         override fun coverArtLocalPathSync(coverArtId: String): String? = null
         override suspend fun deadLetterOutbox(): List<FfiOutboxRow> = emptyList()
+        override suspend fun takeRefusedRemoval(songId: String): Boolean = false
         override suspend fun deleteAlbumLocal(albumId: String): Boolean = false
         override suspend fun deletePlaylistLocal(playlistId: String): Boolean = false
         override suspend fun deleteTracksLocal(songIds: List<String>): ULong {

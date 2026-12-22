@@ -1022,6 +1022,13 @@
     <string name="downloads_state_waiting">En attente</string>
     <string name="downloads_state_waiting_ahead">En attente de la bibliothèque (%1$s avant)</string>
     <string name="downloads_still_downloading">%1$d encore en téléchargement</string>
+    <string name="errors_code_navidrome_auth_failed">Navidrome a refusé les identifiants enregistrés.</string>
+    <string name="errors_code_navidrome_circuit_open">Navidrome est temporairement en pause après plusieurs échecs de connexion.</string>
+    <string name="errors_code_navidrome_not_linked">Connectez d\'abord votre compte Navidrome.</string>
+    <string name="errors_code_navidrome_refused">Navidrome a refusé la requête.</string>
+    <string name="errors_code_navidrome_unreachable">Impossible de joindre Navidrome.</string>
+    <string name="errors_code_rate_limited">Trop de requêtes. Patientez un instant puis réessayez.</string>
+    <string name="errors_permission_denied">Vous n\'avez pas l\'autorisation pour cette action.</string>
     <string name="errors_server_unreachable">Impossible de joindre le serveur. Vérifiez votre connexion.</string>
     <string name="errors_session_expired">Session expirée. Veuillez vous reconnecter.</string>
     <string name="errors_try_again">Une erreur est survenue. Réessayez.</string>
@@ -1044,8 +1051,8 @@
     <string name="player_available_offline">Disponible hors ligne</string>
     <string name="player_clear_up_next">Vider la suite</string>
     <plurals name="player_cleared_songs">
-        <item quantity="one">%1$d titre retiré</item>
-        <item quantity="other">%1$d titres retirés</item>
+        <item quantity="one">%1$d titre retiré de la suite</item>
+        <item quantity="other">%1$d titres retirés de la suite</item>
     </plurals>
     <string name="player_disc_badge">DÉC</string>
     <string name="player_earlier">Précédents</string>
@@ -1058,11 +1065,13 @@
     <string name="player_move_down">Descendre</string>
     <string name="player_move_song">Déplacer %1$s</string>
     <string name="player_move_up">Monter</string>
+    <string name="player_now_playing">En cours</string>
     <string name="player_on_device_badge">Sur %1$s</string>
     <string name="player_queue_empty_hint">Lancez un titre pour démarrer une nouvelle file.</string>
     <string name="player_queue_empty_remote_hint">Lancez un titre, un album ou un mix pour écouter sur %1$s.</string>
     <string name="player_queue_empty_remote_title">La file d\'attente sur %1$s est vide</string>
     <string name="player_queue_empty_title">La file d\'attente est vide</string>
+    <string name="player_queue_place">%1$s sur %2$d</string>
     <string name="player_refresh_songs">Changer les titres</string>
     <string name="player_remove_from_queue">Retirer de la file</string>
     <string name="player_remove_track_from_queue_aria">Retirer %1$s de la file</string>
@@ -1138,6 +1147,13 @@
     <string name="undo_deleting">Suppression de « %1$s » de la bibliothèque</string>
     <string name="undo_dropped">« %1$s » ignoré</string>
     <string name="undo_hiding">Masquage de « %1$s » de vos mix</string>
+    <string name="undo_not_deleted">« %1$s » n’a pas été supprimé</string>
+    <string name="undo_not_dropped">« %1$s » n’a pas été ignoré</string>
+    <string name="undo_not_hidden">« %1$s » n’a pas été masqué</string>
+    <plurals name="undo_not_removed">
+        <item quantity="one">%1$d titre n’a pas été retiré</item>
+        <item quantity="other">%1$d titres n’ont pas été retirés</item>
+    </plurals>
     <string name="undo_restored">« %1$s » rétabli</string>
     <plurals name="vibe_modal_song_count">
         <item quantity="one">%1$d titre</item>

@@ -135,7 +135,9 @@ import org.soulbeet.app.ui.components.SoulbeetSliderTrack
 import org.soulbeet.app.ui.components.StarStrip
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.UndoNoticeBar
+import org.soulbeet.app.ui.components.UndoPlace
 import org.soulbeet.app.ui.components.overContent
+import org.soulbeet.app.ui.components.undoNoticeAt
 import org.soulbeet.app.ui.previewHintResource
 import org.soulbeet.core.FfiDevicePlatform
 import kotlin.math.roundToInt
@@ -628,7 +630,7 @@ fun NowPlayingSheet(
                 if (!landscape) header()
                 if (!scrollRemoteControls) remoteDeviceRow()
                 UndoNoticeBar(
-                    notice = state.undoNotice.takeUnless { state.showQueueSheet },
+                    notice = state.undoNoticeAt(UndoPlace.NowPlaying),
                     onUndo = queueActions.onUndo,
                     modifier = Modifier.overContent(top = 4.dp),
                 )

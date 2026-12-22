@@ -1,6 +1,8 @@
 package org.soulbeet.app
 
 import android.app.Application
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -33,6 +35,7 @@ import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiPlaybackSnapshot
+import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.media.SoulbeetMediaRepository
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -41,6 +44,7 @@ import org.soulbeet.media.SoulbeetMediaRepository
 class DropCleanupViewModelTest {
 
     private val testDispatcher = StandardTestDispatcher()
+    private val store = ViewModelStore()
 
     @Before
     fun setUp() {
@@ -49,12 +53,13 @@ class DropCleanupViewModelTest {
 
     @After
     fun tearDown() {
+        store.clear()
         Dispatchers.resetMain()
     }
 
     private fun newViewModel(): Pair<MainViewModel, ConnectRemoteControlTest.StubCoreClient> {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val vm = MainViewModel(app)
+        val vm = ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app))[MainViewModel::class.java]
         val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
@@ -348,12 +353,43 @@ class DropCleanupViewModelTest {
         vm.dropDiscoveryTrackWithUndo("third", "Third", "d3")
         advanceTimeBy(1_000)
         vm.dropDiscoveryTrackWithUndo("fourth", "Fourth", "d4")
+        settle(::runCurrent) { core.enqueuedMutations.isNotEmpty() }
         advanceTimeBy(1_000)
         assertEquals("only the older Drop is sent early", listOf("third"), core.enqueuedMutations.map(::songOf))
 
         vm.undo("removal:first")
-        advanceUntilIdle()
-        assertEquals(listOf("third", "second", "fourth"), core.enqueuedMutations.map(::songOf))
+        settle(::advanceUntilIdle) { vm.uiState.value.removals.isEmpty() }
+        assertEquals(setOf("third", "second", "fourth"), core.enqueuedMutations.map(::songOf).toSet())
+    }
+
+    @Test
+    fun aRefusedRemovalPutsTheSongBackIntoTheQueue() = runTest(testDispatcher) {
+        for (mode in listOf(PendingDropMode.DeleteFromLibrary, PendingDropMode.DropDiscovery)) {
+            val (vm, core) = newViewModel()
+            val cuts = FakeQueueCuts()
+            vm.queueCuts = cuts
+            vm.coreClientProvider = {
+                object : CoreClient by core {
+                    override suspend fun takeRefusedRemoval(songId: String) = songId == "kept"
+                }
+            }
+            vm.confirmGuardedRemoval(asked("gone", mode))
+            vm.confirmGuardedRemoval(asked("kept", mode))
+            settle(::advanceUntilIdle) { vm.uiState.value.removals.isEmpty() }
+            assertTrue(vm.uiState.value.removals.isEmpty())
+            assertEquals(setOf("gone", "kept"), core.enqueuedMutations.map(::songOf).toSet())
+            assertEquals(listOf("removal:kept"), cuts.restored)
+            assertEquals(emptySet<String>(), cuts.openCuts.value)
+        }
+    }
+
+    /** The end of a removal runs partly on a thread of the app, which the clock of the test does not wait for. */
+    private fun settle(run: () -> Unit, done: () -> Boolean) {
+        val end = System.nanoTime() + 5_000_000_000
+        while (!done() && System.nanoTime() < end) {
+            run()
+            Thread.sleep(5)
+        }
     }
 
     private fun songOf(mutation: FfiOutboxMutation) = (mutation as FfiOutboxMutation.Drop).songId

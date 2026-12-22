@@ -2,6 +2,7 @@ package org.soulbeet.app.data
 
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -621,6 +622,48 @@ class SoulbeetApiClient(
         }
     }
 
+    /** Sends a removal past the outbox. True once the server has taken it. */
+    suspend fun sendRemoval(config: PersistedAppConfig, action: PendingDropAction): Boolean {
+        val song = JSONObject().put("song_id", action.trackId)
+        if (action.mode == PendingDropMode.UnstarAndHide) {
+            val rated = JSONObject().put("song_id", action.trackId).put("rating", 1)
+            return postCuration(config, "star", song.put("starred", false)) && postCuration(config, "rate", rated)
+        }
+        song.put("discovery_track_id", action.discoveryTrackId ?: JSONObject.NULL)
+        song.put("confirm_delete", action.mode == PendingDropMode.DeleteFromLibrary)
+        return postCuration(config, "drop", song)
+    }
+
+    // Interruptible, because closing the app and signing out only wait for a moment.
+    private suspend fun postCuration(config: PersistedAppConfig, action: String, body: JSONObject): Boolean =
+        runInterruptible(Dispatchers.IO) {
+            runCatching {
+                val request = Request.Builder()
+                    .url("${normalizeBaseUrl(config.serverUrl)}/api/curation/$action")
+                    .post(JSONObject().put("req", body).toString().toRequestBody(jsonMediaType))
+                    .applyAuth(config)
+                    .build()
+                httpClient.newCall(request).execute().use { it.isSuccessful }
+            }.getOrDefault(false)
+        }
+
+    /** Whether the server still has a song that was to be deleted. Null if it cannot tell now. */
+    suspend fun hasSong(config: PersistedAppConfig, songId: String): Boolean? = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = "${normalizeBaseUrl(config.serverUrl)}/api/curation/guard-preview".toHttpUrlOrNull()!!
+                .newBuilder().addPathSegment(songId).build()
+            httpClient.newCall(Request.Builder().url(url).get().applyAuth(config).build()).execute().use { response ->
+                val answer = JSONObject(response.body?.string().orEmpty())
+                if (response.isSuccessful) {
+                    val listeners = answer.optJSONArray("other_listeners")?.length() ?: 0
+                    true.takeIf { answer.optBoolean("can_delete") || listeners > 0 }
+                } else {
+                    false.takeIf { answer.optJSONObject("details")?.optString("code") == "unknown_handle" }
+                }
+            }
+        }.getOrNull()
+    }
+
     suspend fun dropAlbum(
         config: PersistedAppConfig,
         albumId: String,
@@ -1120,7 +1163,7 @@ class SoulbeetApiClient(
             httpClient.newCall(request).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw IOException(extractErrorMessage(raw) ?: "Create playlist HTTP ${response.code}")
+                    throw RefusedException.of(response.code, raw)
                 }
                 parsePlaylistMutationResult(JSONObject(raw))
             }

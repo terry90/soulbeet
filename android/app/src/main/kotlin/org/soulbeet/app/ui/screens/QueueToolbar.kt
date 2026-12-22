@@ -30,6 +30,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
@@ -86,6 +88,7 @@ internal fun QueueToolbar(
     onClear: () -> Unit,
     onEdit: () -> Unit,
     modifier: Modifier = Modifier,
+    editFocus: FocusRequester = remember { FocusRequester() },
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -146,7 +149,7 @@ internal fun QueueToolbar(
                 SaveIconButton(save, onSave)
             }
             Spacer(Modifier.width(if (editing) fit.gapToDone else ToolGap))
-            EditButton(edit, done, editing, editStyle, onEdit)
+            EditButton(edit, done, editing, editStyle, editFocus, onEdit)
         }
 
         when {
@@ -223,13 +226,21 @@ private fun SaveIconButton(label: String, onClick: () -> Unit) {
 
 /** Edit or Done, in a box as wide as the longer of the two. */
 @Composable
-private fun EditButton(edit: String, done: String, editing: Boolean, style: TextStyle, onClick: () -> Unit) {
+private fun EditButton(
+    edit: String,
+    done: String,
+    editing: Boolean,
+    style: TextStyle,
+    focus: FocusRequester,
+    onClick: () -> Unit,
+) {
     val colors = LocalSoulbeetColors.current
     val unseen = Modifier.alpha(0f).clearAndSetSemantics {}
     Box(
         modifier = Modifier
             .heightIn(min = 48.dp)
             .clip(SoulbeetShapes.sm)
+            .focusRequester(focus)
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -116,10 +117,14 @@ import org.soulbeet.app.ui.components.PlaylistArtwork
 import org.soulbeet.app.ui.components.PreparingPulseDot
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackRow
+import org.soulbeet.app.ui.components.UndoNoticeBar
+import org.soulbeet.app.ui.components.UndoPlace
 import org.soulbeet.app.ui.components.isActiveMixSlug
+import org.soulbeet.app.ui.components.overEnd
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.components.tabIcon
 import org.soulbeet.app.ui.components.tabListPadding
+import org.soulbeet.app.ui.components.undoNoticeAt
 import org.soulbeet.core.FfiAlbum
 import org.soulbeet.core.FfiArtist
 import org.soulbeet.core.FfiDiscoveryTrack
@@ -1510,6 +1515,7 @@ internal fun ContainerDetailSheet(
     onDismissNotice: () -> Unit = {},
     playlistMutationInFlight: Boolean = state.playlistMutationInFlight,
     deletingPlaylistId: String? = state.deletingPlaylistId,
+    onUndo: (key: String) -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -2011,6 +2017,11 @@ internal fun ContainerDetailSheet(
                 }
             }
         }
+        UndoNoticeBar(
+            notice = state.undoNoticeAt(UndoPlace.Container),
+            onUndo = onUndo,
+            modifier = Modifier.overEnd().navigationBarsPadding().padding(16.dp),
+        )
     }
 
     if (showRenameDialog && detail.isStaticUserPlaylist) {

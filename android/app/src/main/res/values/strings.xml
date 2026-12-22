@@ -1022,6 +1022,13 @@
     <string name="downloads_state_waiting">Waiting</string>
     <string name="downloads_state_waiting_ahead">Waiting for library (%1$s ahead)</string>
     <string name="downloads_still_downloading">%1$d still downloading</string>
+    <string name="errors_code_navidrome_auth_failed">Navidrome rejected the saved credentials.</string>
+    <string name="errors_code_navidrome_circuit_open">Navidrome is temporarily paused after repeated connection failures.</string>
+    <string name="errors_code_navidrome_not_linked">Connect your Navidrome account first.</string>
+    <string name="errors_code_navidrome_refused">Navidrome refused the request.</string>
+    <string name="errors_code_navidrome_unreachable">Could not reach Navidrome.</string>
+    <string name="errors_code_rate_limited">Too many requests. Please wait a moment and try again.</string>
+    <string name="errors_permission_denied">You don\'t have permission for this action.</string>
     <string name="errors_server_unreachable">Could not reach the server. Check your connection.</string>
     <string name="errors_session_expired">Session expired. Please log in again.</string>
     <string name="errors_try_again">Something went wrong. Try again.</string>
@@ -1044,8 +1051,8 @@
     <string name="player_available_offline">Available offline</string>
     <string name="player_clear_up_next">Clear up next</string>
     <plurals name="player_cleared_songs">
-        <item quantity="one">Removed %1$d song</item>
-        <item quantity="other">Removed %1$d songs</item>
+        <item quantity="one">Cleared %1$d song</item>
+        <item quantity="other">Cleared %1$d songs</item>
     </plurals>
     <string name="player_disc_badge">DISC</string>
     <string name="player_earlier">Earlier</string>
@@ -1058,11 +1065,13 @@
     <string name="player_move_down">Move down</string>
     <string name="player_move_song">Move %1$s</string>
     <string name="player_move_up">Move up</string>
+    <string name="player_now_playing">Now playing</string>
     <string name="player_on_device_badge">On %1$s</string>
     <string name="player_queue_empty_hint">Play a song to start a new queue.</string>
     <string name="player_queue_empty_remote_hint">Play any track, album, or mix to start listening on %1$s.</string>
     <string name="player_queue_empty_remote_title">Queue on %1$s is empty</string>
     <string name="player_queue_empty_title">Queue is empty</string>
+    <string name="player_queue_place">%1$s of %2$d</string>
     <string name="player_refresh_songs">Refresh songs</string>
     <string name="player_remove_from_queue">Remove from queue</string>
     <string name="player_remove_track_from_queue_aria">Remove %1$s from queue</string>
@@ -1138,6 +1147,13 @@
     <string name="undo_deleting">Deleting “%1$s” from Library</string>
     <string name="undo_dropped">Dropped “%1$s”</string>
     <string name="undo_hiding">Hiding “%1$s” from your mixes</string>
+    <string name="undo_not_deleted">“%1$s” wasn’t deleted</string>
+    <string name="undo_not_dropped">“%1$s” wasn’t dropped</string>
+    <string name="undo_not_hidden">“%1$s” wasn’t hidden</string>
+    <plurals name="undo_not_removed">
+        <item quantity="one">%1$d song wasn’t removed</item>
+        <item quantity="other">%1$d songs weren’t removed</item>
+    </plurals>
     <string name="undo_restored">Restored “%1$s”</string>
     <plurals name="vibe_modal_song_count">
         <item quantity="one">%1$d song</item>

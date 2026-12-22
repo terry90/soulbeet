@@ -43,6 +43,34 @@ class QueueOrderTest {
         assertEquals(1..3, shuffled.range("A"))
     }
 
+    @Test
+    fun aDialogFollowsTheRowItWasOpenedFor() {
+        val twice = sections(listOf("Lantern", "Frame", "Wisteria", "Frame"), playing = 0)
+        val second = AskedSong("frame", at = 3, fromEndless = false)
+        assertEquals("frame#2", second.rowIn(twice)?.key)
+        // Until the player has moved it, the row is still at its old place.
+        val moving = second.movedTo(3, 2)
+        assertEquals(3, moving.rowIn(twice)?.at)
+        val moved = sections(listOf("Lantern", "Frame", "Frame", "Wisteria"), playing = 0)
+        assertEquals(2, moving.rowIn(moved)?.at)
+        assertNull(moving.rowIn(sections(listOf("Lantern", "Frame", "Wisteria"), playing = 0)))
+    }
+
+    @Test
+    fun aMinusRestsOnlyWhenAnotherSongPlaysAndNoneHasLeft() {
+        var now = 1_000L
+        val change = SongChange { now }
+        change.follow(playingAt = 1, count = 6)
+        assertFalse("the queue has only just opened", change.rests)
+        change.follow(playingAt = 1, count = 5)
+        change.follow(playingAt = 0, count = 4)
+        assertFalse("removing songs one after the other is no reason to wait", change.rests)
+        change.follow(playingAt = 1, count = 4)
+        assertTrue(change.rests)
+        now += 500
+        assertFalse(change.rests)
+    }
+
     private val rows = (3..6).map { RowBounds(at = it, top = (it - 3) * 64, height = 64) }
 
     @Test

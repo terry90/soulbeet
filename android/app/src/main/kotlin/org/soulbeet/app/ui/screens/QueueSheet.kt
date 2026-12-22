@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui.screens
 
+import android.os.SystemClock
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -160,7 +161,9 @@ internal fun QueueContent(
 
     val byKeyboard = LocalInputModeManager.current.inputMode == InputMode.Keyboard
     val focus = remember { QueueFocus() }
-    LaunchedEffect(sections.order) { focus.follow(sections.order) }
+    LaunchedEffect(sections.order) { focus.follow(sections) }
+    val change = remember { SongChange(SystemClock::elapsedRealtime) }
+    SideEffect { change.follow(playingAt, entries.size) }
 
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
         if (entries.isEmpty()) {
@@ -173,8 +176,12 @@ internal fun QueueContent(
                     editing = editing,
                     canClear = sections.upNext.isNotEmpty() || sections.endless.isNotEmpty(),
                     onSave = actions.onOpenSave,
-                    onClear = actions.onClearUpNext,
+                    onClear = {
+                        if (byKeyboard) focus.afterClear(sections)
+                        actions.onClearUpNext()
+                    },
                     onEdit = { editing = !editing },
+                    editFocus = focus.edit,
                     modifier = Modifier.padding(start = Margin, end = Margin, bottom = 8.dp),
                 )
                 QueueList(
@@ -185,16 +192,17 @@ internal fun QueueContent(
                     actions = actions,
                     focus = focus,
                     onRemove = { row ->
-                        if (byKeyboard) focus.afterRemoval(sections.order, row)
+                        if (byKeyboard) focus.afterRemoval(sections, row)
                         actions.onRemove(row.entry.index)
                     },
+                    canTakeMinus = { !change.rests },
                 )
             }
         }
         UndoNoticeBar(
             notice = state.undoNotice,
             onUndo = { key ->
-                if (byKeyboard) focus.afterUndo(sections.order)
+                if (byKeyboard) focus.afterUndo(sections)
                 actions.onUndo(key)
             },
             modifier = Modifier.align(Alignment.BottomCenter).padding(Margin),
@@ -206,28 +214,40 @@ private fun canLoad(state: AppUiState) = !state.isRemoteControlling && state.isL
 
 /** Where the keyboard goes when a row it was on is gone, or when Undo brings rows back. */
 private class QueueFocus {
-    private class Waiting(val order: List<String>, val at: Int?)
+    /** [find] gets the queue as it is afterwards. Without a row Edit or Done takes the focus. */
+    private class Waiting(val order: List<String>, val onRemove: Boolean, val find: (QueueSections) -> String?)
 
     private var waiting: Waiting? = null
     private var key by mutableStateOf<String?>(null)
     private var onRemove = false
     private val requester = FocusRequester()
+    val edit = FocusRequester()
 
-    fun afterRemoval(order: List<String>, row: QueueRow) {
-        waiting = Waiting(order, row.at)
+    /** To the next row of the same part, and never to the minus of the playing song by itself. */
+    fun afterRemoval(sections: QueueSections, row: QueueRow) {
+        val part = sections.parts.indexOfFirst { row in it }
+        val at = sections.parts.getOrNull(part)?.indexOf(row) ?: 0
+        waiting = Waiting(sections.order, onRemove = true) { now ->
+            now.parts.getOrNull(part)?.let { it.getOrNull(at) ?: it.lastOrNull() }?.key
+        }
     }
 
-    fun afterUndo(order: List<String>) {
-        waiting = Waiting(order, null)
+    fun afterClear(sections: QueueSections) {
+        waiting = Waiting(sections.order, onRemove = false) { null }
     }
 
-    suspend fun follow(order: List<String>) {
-        val before = waiting?.takeIf { it.order != order } ?: return
+    fun afterUndo(sections: QueueSections) {
+        val before = sections.order.toSet()
+        waiting = Waiting(sections.order, onRemove = false) { now -> now.order.firstOrNull { it !in before } }
+    }
+
+    suspend fun follow(sections: QueueSections) {
+        val before = waiting?.takeIf { it.order != sections.order } ?: return
         waiting = null
-        onRemove = before.at != null
-        key = if (before.at == null) order.firstOrNull { it !in before.order } else order.getOrNull(before.at) ?: order.lastOrNull()
+        onRemove = before.onRemove
+        key = before.find(sections)
         withFrameNanos {}
-        runCatching { requester.requestFocus() }
+        runCatching { (if (key == null) edit else requester).requestFocus() }
     }
 
     fun onRow(row: QueueRow) = if (key == row.key && !onRemove) Modifier.focusRequester(requester) else Modifier
@@ -278,6 +298,7 @@ private fun QueueList(
     actions: QueueActions,
     focus: QueueFocus,
     onRemove: (QueueRow) -> Unit,
+    canTakeMinus: () -> Boolean,
 ) {
     val colors = LocalSoulbeetColors.current
     val haptics = LocalHapticFeedback.current
@@ -293,7 +314,7 @@ private fun QueueList(
     val edge = with(LocalDensity.current) { 32.dp.toPx() }
     LaunchedEffect(drag.row) { drag.scrollAtEdges(edge) }
 
-    var asked by remember { mutableStateOf<String?>(null) }
+    var asked by rememberSaveable(stateSaver = AskedSong.Saver) { mutableStateOf<AskedSong?>(null) }
     var spoken by remember { mutableStateOf("") }
     val placeWords = stringResource(R.string.player_song_place)
 
@@ -308,7 +329,6 @@ private fun QueueList(
     val move = { row: QueueRow, to: Int ->
         movedFrom = order
         actions.onMove(row.at, to)
-        spoken = placeWords.format(row.entry.track.title, to + 1, order.size)
     }
 
     @Composable
@@ -333,15 +353,22 @@ private fun QueueList(
                 .alpha(if (drag.row?.key == row.key) 0f else 1f)
                 .padding(bottom = RowGap),
             onPlay = { actions.onPlay(row.entry.index) },
-            onHandle = { asked = row.key },
-            onRemove = { onRemove(row) },
+            onHandle = { asked = AskedSong(row.entry.track.id, row.at, fromEndless = row in sections.endless) },
+            onRemove = { if (canTakeMinus()) onRemove(row) },
             body = focus.onRow(row),
             handle = Modifier.dragHandle(
                 onTake = {
                     drag.take(row).also { if (it) haptics.performHapticFeedback(HapticFeedbackType.LongPress) }
                 },
                 onDrag = drag::dragBy,
-                onDrop = { scope.launch { drag.drop(move) } },
+                onDrop = {
+                    scope.launch {
+                        drag.drop { dropped, to ->
+                            move(dropped, to)
+                            spoken = placeWords.format(dropped.entry.track.title, to + 1, order.size)
+                        }
+                    }
+                },
                 onCancel = drag::cancel,
             ),
             remove = focus.onRemoveOf(row),
@@ -358,7 +385,7 @@ private fun QueueList(
                         isPlaying = state.effectivePlayback.isPlaying,
                         canRemove = canRemove,
                         onPlay = { actions.onPlay(row.entry.index) },
-                        onRemove = { onRemove(row) },
+                        onRemove = { if (canTakeMinus()) onRemove(row) },
                         modifier = Modifier.padding(horizontal = Margin),
                     )
                 }
@@ -419,15 +446,19 @@ private fun QueueList(
         Spoken(spoken)
     }
 
-    val movingRow = asked?.let { key -> sections.movable.firstOrNull { it.key == key } }
+    val movingRow = asked?.rowIn(sections)
     LaunchedEffect(movingRow == null) { if (movingRow == null) asked = null }
     if (movingRow != null) {
         MoveSongDialog(
             row = movingRow,
             range = sections.moveRange(movingRow),
             isEndless = movingRow in sections.endless,
-            spoken = spoken,
-            onMove = { to -> move(movingRow, to) },
+            wasEndless = asked?.fromEndless == true,
+            count = order.size,
+            onMove = { to ->
+                asked = asked?.movedTo(movingRow.at, to)
+                move(movingRow, to)
+            },
             onPromote = {
                 asked = null
                 actions.onPromote(movingRow.entry.index)

@@ -1022,6 +1022,13 @@
     <string name="downloads_state_waiting">Wartend</string>
     <string name="downloads_state_waiting_ahead">Wartet auf Mediathek (%1$s davor)</string>
     <string name="downloads_still_downloading">Noch %1$d im Download</string>
+    <string name="errors_code_navidrome_auth_failed">Navidrome hat die gespeicherten Zugangsdaten abgelehnt.</string>
+    <string name="errors_code_navidrome_circuit_open">Navidrome ist nach wiederholten Verbindungsfehlern kurzzeitig pausiert.</string>
+    <string name="errors_code_navidrome_not_linked">Verbinde zuerst dein Navidrome-Konto.</string>
+    <string name="errors_code_navidrome_refused">Navidrome hat die Anfrage abgelehnt.</string>
+    <string name="errors_code_navidrome_unreachable">Navidrome ist nicht erreichbar.</string>
+    <string name="errors_code_rate_limited">Zu viele Anfragen. Bitte warte kurz und versuch es erneut.</string>
+    <string name="errors_permission_denied">Du hast keine Berechtigung für diese Aktion.</string>
     <string name="errors_server_unreachable">Der Server ist nicht erreichbar. Prüfe deine Verbindung.</string>
     <string name="errors_session_expired">Sitzung abgelaufen. Bitte melde dich erneut an.</string>
     <string name="errors_try_again">Etwas ist schiefgelaufen. Versuch es erneut.</string>
@@ -1058,11 +1065,13 @@
     <string name="player_move_down">Nach unten</string>
     <string name="player_move_song">%1$s verschieben</string>
     <string name="player_move_up">Nach oben</string>
+    <string name="player_now_playing">Aktuelle Wiedergabe</string>
     <string name="player_on_device_badge">Auf %1$s</string>
     <string name="player_queue_empty_hint">Spiele einen Titel, um eine neue Warteschlange zu starten.</string>
     <string name="player_queue_empty_remote_hint">Spiele einen Titel, ein Album oder einen Mix für die Wiedergabe auf %1$s.</string>
     <string name="player_queue_empty_remote_title">Warteschlange auf %1$s ist leer</string>
     <string name="player_queue_empty_title">Warteschlange ist leer</string>
+    <string name="player_queue_place">%1$s von %2$d</string>
     <string name="player_refresh_songs">Neue Titel suchen</string>
     <string name="player_remove_from_queue">Aus Warteschlange entfernen</string>
     <string name="player_remove_track_from_queue_aria">%1$s aus Warteschlange entfernen</string>
@@ -1138,6 +1147,13 @@
     <string name="undo_deleting">„%1$s“ wird aus der Mediathek gelöscht</string>
     <string name="undo_dropped">„%1$s“ verworfen</string>
     <string name="undo_hiding">„%1$s“ wird aus deinen Mixen ausgeblendet</string>
+    <string name="undo_not_deleted">„%1$s“ wurde nicht gelöscht</string>
+    <string name="undo_not_dropped">„%1$s“ wurde nicht verworfen</string>
+    <string name="undo_not_hidden">„%1$s“ wurde nicht ausgeblendet</string>
+    <plurals name="undo_not_removed">
+        <item quantity="one">%1$d Titel wurde nicht entfernt</item>
+        <item quantity="other">%1$d Titel wurden nicht entfernt</item>
+    </plurals>
     <string name="undo_restored">„%1$s“ wiederhergestellt</string>
     <plurals name="vibe_modal_song_count">
         <item quantity="one">%1$d Titel</item>

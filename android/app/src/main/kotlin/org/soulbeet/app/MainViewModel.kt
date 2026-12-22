@@ -91,8 +91,11 @@ import org.soulbeet.app.data.VibeFilterUi
 import org.soulbeet.app.data.VibePresetUi
 import org.soulbeet.app.data.VibeStudioController
 import org.soulbeet.app.data.VibeStudioUiState
+import org.soulbeet.app.data.WaitingRemovalStore
 import org.soulbeet.app.data.WeatherConditionUi
+import org.soulbeet.app.data.failureReason
 import org.soulbeet.app.data.formatShareError
+import org.soulbeet.app.data.notRemovedNotice
 import org.soulbeet.app.data.parseAudioQualityProfile
 import org.soulbeet.app.data.parseNotificationEpochSec
 import org.soulbeet.app.data.sameDisplayMixes
@@ -608,7 +611,7 @@ data class SaveQueueUi(
     val songIds: List<String>,
     @StringRes val blocked: Int? = null,
     val saving: Boolean = false,
-    val error: String? = null,
+    @StringRes val error: Int? = null,
 )
 
 data class NotificationsInboxUiState(
@@ -1095,7 +1098,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     internal var shareNotificationStateStore: ShareNotificationStateStore =
         soulbeetApp?.shareNotificationStateStore ?: ShareNotificationStateStore(appContext)
     private val discoveryCache = DiscoveryCacheStore(application)
-    private val apiClient = SoulbeetApiClient()
+    internal var apiClient = SoulbeetApiClient()
     private val ownsMediaAndConnect: Boolean = soulbeetApp == null
     private val mediaBridge: MediaControllerBridge =
         soulbeetApp?.mediaBridge ?: MediaControllerBridge(appContext)
@@ -1360,6 +1363,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val vibeStudioState: StateFlow<VibeStudioUiState> = vibeStudioController.state
 
     private val undoHost = UndoHost(timerScope = viewModelScope, commitScope = appScope)
+    private val waitingRemovals = WaitingRemovalStore(application)
     private var nextQueueUndo = 0L
 
     init {
@@ -1747,6 +1751,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (bootCompleted) {
                 var shareNotifsEnabled = true
                 if (snapshotCfg.isConfigured) {
+                    viewModelScope.launch { settleWaitingRemovals(snapshotCfg) }
                     val switched = withContext(ioDispatcher) {
                         runCatching {
                             shareNotificationStateStore.ensureAccountScope(
@@ -1805,7 +1810,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pinOperationJobs.clear()
         remotePositionTickerJob?.cancel()
         remotePositionTickerJob = null
-        undoHost.flush()
+        noteOpenRemovals(_uiState.value.config)
+        undoHost.leave()
         SoulbeetMediaRepository.shared.setRemoteControlling(false)
         // Keep SoulbeetApplication's Connect listener & MediaControllerBridge alive in the background!
         // Only tear down when MainViewModel created standalone instances (e.g. unit tests).
@@ -2193,7 +2199,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     unpinningTargets = emptySet(),
                 )
             }
-            undoHost.withdrawAll()
+            val unsent = endRemovals(currentConfig)
             mediaRepository.setPendingDropTrackIds(emptySet())
             mediaBridge.cancelSleepTimer()
             mediaBridge.stopAndClear()
@@ -2295,6 +2301,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     shareNotificationPreferenceLoaded = it.shareNotificationPreferenceLoaded,
                 )
             }
+            unsent?.let(::showNotice)
         }
     }
 
@@ -5715,21 +5722,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         val title = state.queueTracks.getOrNull(safeIdx)?.title ?: return
         val trackId = state.playback.queueTrackIds.getOrNull(safeIdx) ?: return
-        offerQueueUndo(UndoMessage.Text(R.string.player_removed_song, title)) { queueCuts.cutEntry(it, safeIdx, trackId) }
+        offerQueueUndo(UndoMessage.Text(R.string.player_removed_song, title)) { key, onTaken ->
+            queueCuts.cutEntry(key, safeIdx, trackId, onTaken)
+        }
     }
 
-    private fun offerQueueUndo(message: UndoMessage, cut: (key: String) -> Unit) {
+    private fun offerQueueUndo(message: UndoMessage, cut: (key: String, onTaken: () -> Unit) -> Unit) {
         val key = "$UNDO_QUEUE:${nextQueueUndo++}"
-        cut(key)
-        undoHost.offer(
-            UndoOffer(
-                key = key,
-                message = message,
-                group = UNDO_QUEUE,
-                onUndo = { queueCuts.restore(key) },
-                onCommit = { queueCuts.forget(key) },
-            ),
-        )
+        cut(key) {
+            undoHost.offer(
+                UndoOffer(
+                    key = key,
+                    message = message,
+                    group = UNDO_QUEUE,
+                    onUndo = { queueCuts.restore(key) },
+                    onCommit = { queueCuts.forget(key) },
+                ),
+            )
+        }
     }
 
     fun moveQueueItem(fromIndex: Int, toIndex: Int) {
@@ -6315,6 +6325,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun removeWithUndo(action: PendingDropAction) {
         if (waitsForUndo(action.ids)) return
         val key = action.undoKey
+        val cfg = _uiState.value.config
         _uiState.update { it.copy(removals = it.removals + action) }
         if (action.trackId.isNotBlank()) {
             // Registered first, so that Endless cannot pick the song again.
@@ -6338,15 +6349,63 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 group = if (action.mode == PendingDropMode.DropDiscovery) UNDO_DROPS else UNDO_DELETIONS,
                 alone = action.mode == PendingDropMode.DropDiscovery,
                 onUndo = { undoRemoval(action) },
-                onCommit = {
-                    queueCuts.forget(key)
-                    commitDropMutation(action)
-                },
+                onCommit = { commitDropMutation(action) },
+                onLeave = { sendLastRemoval(cfg, action) },
             ),
         )
+        if (action.mode == PendingDropMode.DropDiscovery) waitingRemovals.remember(accountOf(cfg), action)
+    }
+
+    private fun accountOf(cfg: PersistedAppConfig) =
+        ShareNotificationStateStore.scopeKey(cfg.serverUrl, cfg.username)
+
+    /** The app closes or the session ends, so the outbox is too late for what is still open. */
+    private suspend fun sendLastRemoval(cfg: PersistedAppConfig, action: PendingDropAction) {
+        if (cfg.offlineOnly || !apiClient.sendRemoval(cfg, action)) return
+        waitingRemovals.forget(accountOf(cfg), action)
+        if (action.leavesLists && action.trackId.isNotBlank()) {
+            runCatching { coreClientProvider()?.deleteTracksLocal(listOf(action.trackId)) }
+        }
+    }
+
+    /**
+     * Gives the server what is left while the sign-in still counts. What does not get through is
+     * given up, so that nothing reaches the next account. Returns what the listener has to hear.
+     */
+    private suspend fun endRemovals(cfg: PersistedAppConfig): String? {
+        noteOpenRemovals(cfg)
+        val leaving = undoHost.leave()
+        val core = coreClientProvider()
+        withTimeoutOrNull(UndoHost.LEAVE_LIMIT_MS) { runCatching { core?.drainOutbox() } }
+        leaving.join()
+        val queued = runCatching { core?.pendingOutbox() }.getOrNull().orEmpty().count { it.kind == "drop" }
+        val unsent = waitingRemovals.take(accountOf(cfg))
+        _uiState.update { it.copy(removals = emptyList()) }
+        return notRemovedNotice(LocalizedContext.wrapSaved(appContext), unsent, queued)
+    }
+
+    /** Before the app closes, so that the next start can say which deletions did not happen. */
+    private fun noteOpenRemovals(cfg: PersistedAppConfig) {
+        _uiState.value.removals.forEach { waitingRemovals.remember(accountOf(cfg), it) }
+    }
+
+    /** Takes up what the last run left. Drops go on their way, deletions never do. */
+    internal suspend fun settleWaitingRemovals(cfg: PersistedAppConfig) {
+        val (drops, others) = withContext(ioDispatcher) { waitingRemovals.ofAccount(accountOf(cfg)) }
+            .filterNot { waitsForUndo(it.ids) }
+            .partition { it.mode == PendingDropMode.DropDiscovery }
+        drops.forEach { commitDropMutation(it) }
+        if (cfg.offlineOnly) return
+        val lost = others.filter { action ->
+            val there = if (action.mode == PendingDropMode.UnstarAndHide) true else apiClient.hasSong(cfg, action.trackId)
+            if (there != null) waitingRemovals.forget(accountOf(cfg), action)
+            there == true
+        }
+        notRemovedNotice(LocalizedContext.wrapSaved(appContext), lost)?.let(::showNotice)
     }
 
     private fun undoRemoval(action: PendingDropAction) {
+        waitingRemovals.forget(accountOf(_uiState.value.config), action)
         _uiState.update { it.copy(removals = it.removals - action) }
         if (action.trackId.isNotBlank()) {
             mediaRepository.removePendingDropTrackId(action.trackId)
@@ -6773,6 +6832,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     internal suspend fun commitDropMutation(action: PendingDropAction) {
+        val account = accountOf(_uiState.value.config)
         try {
             val core = coreClientProvider() ?: return
             val keysToRelease = listOfNotNull(action.trackId, action.discoveryTrackId)
@@ -6789,7 +6849,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }.isSuccess
             }
-            if (!enqueued && keysToRelease.isNotEmpty()) {
+            // From here the outbox keeps it, or it failed for good.
+            waitingRemovals.forget(account, action)
+            if (!enqueued) {
+                bringBack(action)
                 hiddenTriageIds.update { it - keysToRelease }
             }
             if (enqueued &&
@@ -6833,14 +6896,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
+            if (enqueued && isRefused(core, action)) {
+                bringBack(action)
+                // Its row left the library here and comes back with the next sync.
+                scheduleCoreDomainSync(delayMs = 0L)
+            }
             refreshLibrarySnapshot()
             if (enqueued && keysToRelease.isNotEmpty()) {
                 hiddenTriageIds.update { it - keysToRelease }
             }
         } finally {
+            queueCuts.forget(action.undoKey)
             _uiState.update { it.copy(removals = it.removals - action) }
             if (action.trackId.isNotBlank()) mediaRepository.removePendingDropTrackId(action.trackId)
         }
+    }
+
+    /** Whether the server answered at once and did not remove the song. */
+    private suspend fun isRefused(core: CoreClient, action: PendingDropAction): Boolean {
+        if (action.mode == PendingDropMode.UnstarAndHide || _uiState.value.config.offlineOnly) return false
+        return withContext(ioDispatcher) {
+            runCatching { core.drainOutbox() }
+            runCatching { core.takeRefusedRemoval(action.trackId) }.getOrDefault(false)
+        }
+    }
+
+    /** Nothing was removed, so the song returns to the queue it left. */
+    private fun bringBack(action: PendingDropAction) {
+        if (action.trackId.isNotBlank()) mediaRepository.removePendingDropTrackId(action.trackId)
+        queueCuts.restore(action.undoKey)
+        notRemovedNotice(LocalizedContext.wrapSaved(appContext), listOf(action))
+            ?.let { showNotice(it, isError = true) }
     }
 
     // =========================================================================
@@ -9289,8 +9375,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         syncAndRefreshPlaylists()
                     },
                     onFailure = { err ->
-                        val error = err.localizedMessage.orEmpty()
-                        _uiState.update { it.copy(saveQueue = dialog.copy(saving = false, error = error)) }
+                        android.util.Log.w("SoulbeetPlaylists", "Saving the queue failed (${err.javaClass.simpleName})")
+                        _uiState.update { it.copy(saveQueue = dialog.copy(saving = false, error = failureReason(err))) }
                     },
                 )
             } finally {

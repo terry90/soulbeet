@@ -4,6 +4,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -19,8 +22,8 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -63,13 +66,41 @@ import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ChangingWords
 
+/** Both dialogs start and end their words here. */
+private val DialogMargin = 20.dp
+
+/** What a text button keeps free beside its words. */
+private val ButtonInset = 12.dp
+
+/** The room that is empty on the left of an icon. */
+private val IconInset = 3.dp
+
+@Composable
+private fun QueueDialog(onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    Dialog(
+        onDismissRequest = onClose,
+        // With the platform's width Android measures a dialog twice, and a text field then asks for
+        // another layout in every frame.
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            color = LocalSoulbeetColors.current.surfaceHigh,
+            shape = SoulbeetShapes.lg,
+            modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 400.dp).fillMaxWidth(),
+        ) {
+            Column(content = content)
+        }
+    }
+}
+
 /** Moves a song one place at a time, for the keyboard, a screen reader and an unsteady hand. */
 @Composable
 internal fun MoveSongDialog(
     row: QueueRow,
     range: IntRange?,
     isEndless: Boolean,
-    spoken: String,
+    wasEndless: Boolean,
+    count: Int,
     onMove: (to: Int) -> Unit,
     onPromote: () -> Unit,
     onRemove: () -> Unit,
@@ -77,32 +108,41 @@ internal fun MoveSongDialog(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    Dialog(onDismissRequest = onClose) {
-        Surface(
-            color = colors.surfaceHigh,
-            shape = SoulbeetShapes.lg,
-            modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth(),
-        ) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    Text(
-                        text = row.entry.track.title,
-                        style = type.body.copy(lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
-                        color = colors.textPrimary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.semantics { heading() },
+    QueueDialog(onClose) {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.padding(horizontal = DialogMargin, vertical = 16.dp)) {
+                Text(
+                    text = row.entry.track.title,
+                    style = type.body.copy(lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
+                    color = colors.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
+                    text = row.entry.track.artistName,
+                    style = type.bodySm,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = stringResource(R.string.player_queue_place, row.at + 1, count),
+                    style = type.bodySm.copy(fontFeatureSettings = "tnum"),
+                    color = colors.textSecondary,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+            HorizontalDivider(color = colors.borderSubtle)
+            Column(Modifier.padding(vertical = 8.dp)) {
+                if (wasEndless) {
+                    DialogRow(
+                        icon = Icons.AutoMirrored.Filled.PlaylistAdd,
+                        label = R.string.player_add_to_up_next,
+                        // Moving it up among the queued songs has already added it to them.
+                        enabled = isEndless,
+                        onClick = onPromote,
                     )
-                    Text(
-                        text = row.entry.track.artistName,
-                        style = type.bodySm,
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (isEndless) {
-                    DialogRow(Icons.AutoMirrored.Filled.PlaylistAdd, R.string.player_add_to_up_next, onClick = onPromote)
                 }
                 DialogRow(
                     icon = Icons.Filled.ArrowUpward,
@@ -117,7 +157,6 @@ internal fun MoveSongDialog(
                     onClick = { onMove(row.at + 1) },
                 )
                 DialogRow(Icons.Filled.Remove, R.string.player_remove_from_queue, color = colors.crimsonText, onClick = onRemove)
-                Spoken(spoken)
             }
         }
     }
@@ -148,20 +187,25 @@ private fun DialogRow(
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .alpha(if (enabled) 1f else 0.4f)
             .heightIn(min = 48.dp)
-            .padding(horizontal = 16.dp),
+            .padding(start = DialogMargin - IconInset, end = DialogMargin),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, Modifier.size(20.dp), tint = color)
         Text(
             text = stringResource(label),
-            style = LocalSoulbeetTypography.current.body.copy(fontWeight = FontWeight.Medium),
+            style = LocalSoulbeetTypography.current.body.copy(
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Medium,
+            ),
             color = color,
         )
     }
 }
 
 /** Asks for the name. It stays when saving fails, so that it can be tried again. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SaveQueueDialog(dialog: SaveQueueUi, onSave: (name: String) -> Unit, onClose: () -> Unit) {
     val colors = LocalSoulbeetColors.current
@@ -173,53 +217,61 @@ internal fun SaveQueueDialog(dialog: SaveQueueUi, onSave: (name: String) -> Unit
     val save = { if (ready && !dialog.saving) onSave(name) }
     val close = { if (!dialog.saving) onClose() }
 
-    AlertDialog(
-        onDismissRequest = close,
-        // With the platform's width Android measures a dialog twice, and a text field then asks for
-        // another layout in every frame.
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 400.dp),
-        containerColor = colors.surfaceHigh,
-        title = {
-            Text(stringResource(R.string.playlists_save_playlist_btn), style = type.titleMd, color = colors.textPrimary)
-        },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = pluralStringResource(R.plurals.playlists_songs_in_order, dialog.songIds.size, dialog.songIds.size),
-                    style = type.bodySm,
-                    color = colors.textSecondary,
-                )
-                val label = stringResource(R.string.playlists_name_label)
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it.take(MAX_NAME) },
-                    readOnly = dialog.saving,
-                    singleLine = true,
-                    textStyle = type.body,
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.Sentences,
-                        imeAction = ImeAction.Done,
-                    ),
-                    keyboardActions = KeyboardActions(onDone = { save() }),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(field)
-                        .semantics { contentDescription = label },
-                )
-                LaunchedEffect(Unit) { field.requestFocus() }
-                val problem = dialog.error ?: dialog.blocked?.let { stringResource(it) }
-                if (problem != null) {
-                    Text(
-                        text = problem,
-                        style = type.bodySm,
-                        color = colors.crimsonText,
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    )
-                }
+    QueueDialog(close) {
+        Column(
+            Modifier
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+                .padding(start = DialogMargin, top = DialogMargin, end = DialogMargin),
+        ) {
+            Text(
+                text = stringResource(R.string.playlists_save_playlist_btn),
+                style = type.titleMd,
+                color = colors.textPrimary,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(
+                text = pluralStringResource(R.plurals.playlists_songs_in_order, dialog.songIds.size, dialog.songIds.size),
+                style = type.bodySm,
+                color = colors.textSecondary,
+            )
+            val label = stringResource(R.string.playlists_name_label)
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it.take(MAX_NAME) },
+                readOnly = dialog.saving,
+                singleLine = true,
+                textStyle = type.body,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Sentences,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { save() }),
+                modifier = Modifier
+                    .padding(top = 16.dp)
+                    .fillMaxWidth()
+                    .focusRequester(field)
+                    .semantics { contentDescription = label },
+            )
+            LaunchedEffect(Unit) { field.requestFocus() }
+            Text(
+                text = (dialog.error ?: dialog.blocked)?.let { stringResource(it) }.orEmpty(),
+                style = type.bodySm,
+                color = colors.crimsonText,
+                // Always as high as two lines, so that the buttons stay where they are.
+                minLines = 2,
+                modifier = Modifier
+                    .padding(top = 8.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = DialogMargin - ButtonInset, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            TextButton(onClick = close) {
+                Text(stringResource(R.string.modal_cancel), color = colors.textSecondary)
             }
-        },
-        confirmButton = {
             TextButton(
                 onClick = save,
                 enabled = ready || dialog.saving,
@@ -234,15 +286,11 @@ internal fun SaveQueueDialog(dialog: SaveQueueUi, onSave: (name: String) -> Unit
                     words = words,
                     showing = if (dialog.saving) saving else words[if (dialog.error == null) 0 else 1],
                     working = saving,
+                    contentAlignment = Alignment.CenterEnd,
                 )
             }
-        },
-        dismissButton = {
-            TextButton(onClick = close) {
-                Text(stringResource(R.string.modal_cancel), color = colors.textSecondary)
-            }
-        },
-    )
+        }
+    }
 }
 
 private const val MAX_NAME = 255

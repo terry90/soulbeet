@@ -7,11 +7,13 @@ interface QueueCuts {
     /** Keys of what can still return. The player forgets them when another queue takes over. */
     val openCuts: StateFlow<Set<String>>
 
-    fun cutEntry(key: String, index: Int, trackId: String)
+    /** [onTaken] runs once the song is out, and never if it was not at [index] any more. */
+    fun cutEntry(key: String, index: Int, trackId: String, onTaken: () -> Unit)
 
     fun cutCopies(key: String, trackId: String)
 
-    fun cutUpNext(key: String)
+    /** [onTaken] runs once the queue is cleared, and never if nothing followed. */
+    fun cutUpNext(key: String, onTaken: () -> Unit)
 
     fun restore(key: String)
 
