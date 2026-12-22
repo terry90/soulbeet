@@ -107,10 +107,10 @@ pub fn Login(props: Props) -> Element {
     let known = props.other_ways == OtherWays::Known;
     let failed = props.other_ways == OtherWays::Failed;
     let has_other_way = props.proxy_login.is_some() || props.sso_provider.is_some();
-    // Without the provider's button its failure is told above the password's.
-    let provider_place = props
-        .sso_failure
-        .filter(|_| !known || props.sso_provider.is_some());
+    // A failed single sign-on is told before the options are here. It keeps that
+    // place and its button comes first, whatever the server then names.
+    let provider_first = props.sso_failure.is_some();
+    let proxy_shares_place = provider_first && props.sso_provider.is_none();
 
     // An attempt here replaces what an earlier one left behind.
     let led_here = props
@@ -132,19 +132,25 @@ pub fn Login(props: Props) -> Element {
     };
 
     let to_continue = SignInMessage::Notice(t.auth_sign_in_to_continue().to_string());
-    let shown = told_at(Way::Password)
-        .or(told_at(Way::Provider).filter(|_| provider_place.is_none()))
-        .or(
-            (props.to_continue && !attempted() && shown_failure.is_none())
-                .then(|| to_continue.clone()),
-        );
-    let mut password_room = room(
-        SignInFailure::ON_THE_WEB
-            .into_iter()
-            .chain(props.sso_failure.filter(|_| provider_place.is_none()))
-            .collect(),
-    );
+    let shown = told_at(Way::Password).or((props.to_continue
+        && !attempted()
+        && shown_failure.is_none())
+    .then(|| to_continue.clone()));
+    let mut password_room = room(SignInFailure::ON_THE_WEB.to_vec());
     password_room.push(to_continue);
+
+    let provider_told = told_at(Way::Provider);
+    let or_shown = !failed && (!known || has_other_way || provider_told.is_some());
+    let provider_place = props.sso_failure.map(|failure| {
+        let mut words = SignInFailure::BY_PROXY.to_vec();
+        words.push(failure);
+        rsx! {
+          SignInMessagePlace {
+            shown: provider_told.or(told_at(Way::Proxy).filter(|_| proxy_shares_place)),
+            room: room(words),
+          }
+        }
+    });
 
     let mut begin = move || {
         attempted.set(true);
@@ -202,6 +208,59 @@ pub fn Login(props: Props) -> Element {
             ));
         }
     };
+
+    let proxy_button = props.proxy_login.map(|_| {
+        rsx! {
+          button {
+            class: OTHER_WAY_CLASS,
+            "type": "button",
+            disabled: is_submitting(),
+            aria_busy: if proxy_busy { "true" } else { "false" },
+            aria_disabled: if proxy_busy { "true" } else { "false" },
+            onclick: handle_proxy_login,
+            onmounted: take_over_focus,
+            ChangingWords {
+              words: vec![t.auth_sso_proxy_button().to_string(), t.auth_try_again().to_string()],
+              showing: if proxy_busy {
+                t.auth_sso_proxy_signing_in()
+              } else if failure_at(Way::Proxy).is_some() {
+                t.auth_try_again()
+              } else {
+                t.auth_sso_proxy_button()
+              },
+              working: t.auth_sso_proxy_signing_in(),
+            }
+          }
+        }
+    });
+    let provider_button = props.sso_provider.clone().map(|provider| {
+        rsx! {
+          // A native form, not a link: the router would handle a link
+          // inside the app, and this must be a full page load so the
+          // server can redirect to the provider. A post, so the browser
+          // sends its Origin: on plain http at a name, the server then
+          // knows to come back on http, as a password login does.
+          form { method: "post", action: api::auth::OIDC_LOGIN_PATH,
+            if let Some(back) = props.return_to {
+              input { "type": "hidden", name: "return_to", value: "{back}" }
+            }
+            button {
+              class: OTHER_WAY_CLASS,
+              "type": "submit",
+              disabled: is_submitting() || proxy_busy,
+              onmounted: take_over_focus,
+              ChangingWords {
+                words: vec![t.auth_sso_provider_button(&provider), t.auth_try_again().to_string()],
+                showing: if failure_at(Way::Provider).is_some() {
+                  t.auth_try_again().to_string()
+                } else {
+                  t.auth_sso_provider_button(&provider)
+                },
+              }
+            }
+          }
+        }
+    });
 
     rsx! {
       SignInCard {
@@ -274,8 +333,8 @@ pub fn Login(props: Props) -> Element {
 
         // Two rows that are there as soon as the form is. They go only when
         // the first answer names no other way.
-        if !known || has_other_way || retried() {
-          if props.proxy_login.is_some() {
+        if !known || has_other_way || retried() || props.sso_failure.is_some() {
+          if props.proxy_login.is_some() && !provider_first {
             SignInMessagePlace {
               shown: told_at(Way::Proxy),
               room: room(SignInFailure::BY_PROXY.to_vec()),
@@ -283,7 +342,7 @@ pub fn Login(props: Props) -> Element {
             }
           } else {
             div { class: "min-h-[52px] flex items-center",
-              if !failed && (!known || has_other_way) {
+              if or_shown {
                 OrDivider {}
               }
               // Always there, so that a screen reader hears its words change.
@@ -299,11 +358,7 @@ pub fn Login(props: Props) -> Element {
             }
           }
           div { id: OTHER_WAYS_ID, class: "min-h-[44px] space-y-[8px]",
-            if !known {
-              if let Some(failure) = provider_place {
-                SignInMessagePlace { shown: told_at(Way::Provider), room: room(vec![failure]) }
-              }
-            }
+            {provider_place}
             if failed || (!known && retried()) {
               button {
                 class: OTHER_WAY_CLASS,
@@ -331,59 +386,25 @@ pub fn Login(props: Props) -> Element {
                 span { "{t.auth_loading_options()}" }
               }
             } else {
-              if props.proxy_login.is_some() {
-                button {
-                  class: OTHER_WAY_CLASS,
-                  "type": "button",
-                  disabled: is_submitting(),
-                  aria_busy: if proxy_busy { "true" } else { "false" },
-                  aria_disabled: if proxy_busy { "true" } else { "false" },
-                  onclick: handle_proxy_login,
-                  onmounted: take_over_focus,
-                  ChangingWords {
-                    words: vec![t.auth_sso_proxy_button().to_string(), t.auth_try_again().to_string()],
-                    showing: if proxy_busy {
-                      t.auth_sso_proxy_signing_in()
-                    } else if failure_at(Way::Proxy).is_some() {
-                      t.auth_try_again()
-                    } else {
-                      t.auth_sso_proxy_button()
-                    },
-                    working: t.auth_sso_proxy_signing_in(),
+              if provider_first {
+                {provider_button}
+                if props.sso_provider.is_some() && props.proxy_login.is_some() {
+                  SignInMessagePlace {
+                    shown: told_at(Way::Proxy),
+                    room: room(SignInFailure::BY_PROXY.to_vec()),
                   }
                 }
-              }
-              if let Some(failure) = provider_place {
-                SignInMessagePlace { shown: told_at(Way::Provider), room: room(vec![failure]) }
-              }
-              if let Some(provider) = props.sso_provider {
-                // A native form, not a link: the router would handle a link
-                // inside the app, and this must be a full page load so the
-                // server can redirect to the provider. A post, so the browser
-                // sends its Origin: on plain http at a name, the server then
-                // knows to come back on http, as a password login does.
-                form { method: "post", action: api::auth::OIDC_LOGIN_PATH,
-                  if let Some(back) = props.return_to {
-                    input { "type": "hidden", name: "return_to", value: "{back}" }
-                  }
-                  button {
-                    class: OTHER_WAY_CLASS,
-                    "type": "submit",
-                    disabled: is_submitting() || proxy_busy,
-                    onmounted: take_over_focus,
-                    ChangingWords {
-                      words: vec![t.auth_sso_provider_button(&provider), t.auth_try_again().to_string()],
-                      showing: if failure_at(Way::Provider).is_some() {
-                        t.auth_try_again().to_string()
-                      } else {
-                        t.auth_sso_provider_button(&provider)
-                      },
-                    }
-                  }
-                }
+                {proxy_button}
+              } else {
+                {proxy_button}
+                {provider_button}
               }
               if !has_other_way {
-                span { onmounted: take_over_focus }
+                // The row the options were loading in.
+                div {
+                  class: if props.sso_failure.is_some() { "min-h-[44px]" } else { "" },
+                  onmounted: take_over_focus,
+                }
               }
             }
           }
@@ -787,11 +808,52 @@ mod tests {
             );
         }
 
-        // No provider: the password's place is the only one.
-        let html = render(after(OtherWays::Known, None));
-        assert_eq!(alerts(&html), [DENIED], "{html}");
-        assert!(html.find("role=\"alert\"").unwrap() < html.find(SUBMIT_ID).unwrap());
-        assert!(!seen(&html).contains("Try again"), "{html}");
+        // Whatever the server then names, the message stays where it was told
+        // while the options loaded. No provider also leaves the room of its row.
+        for (proxy, provider) in [
+            (false, None),
+            (true, None),
+            (false, Some("Pocket ID")),
+            (true, Some("Pocket ID")),
+        ] {
+            let above = |html: &str| {
+                let end = html.find("role=\"alert\"").unwrap();
+                html[html.find("</form>").unwrap()..end].to_string()
+            };
+            let loading = render(after(OtherWays::Loading, None));
+            let mut dom = open(Page {
+                proxy,
+                ..after(OtherWays::Known, provider)
+            });
+            let submits = crate::listeners(&mut dom, "submit");
+            let known = dioxus_ssr::render(&dom);
+            assert_eq!(alerts(&known), [DENIED], "{known}");
+            assert_eq!(above(&known), above(&loading), "{known}");
+            let told = known.find("role=\"alert\"").unwrap();
+            let own = known.find("Sign in with Pocket ID");
+            let by_proxy = known.find("Sign in with Single Sign-On");
+            assert!(own.is_none_or(|button| told < button), "{known}");
+            assert!(by_proxy.is_none_or(|button| own.unwrap_or(told) < button));
+
+            let rows = |html: &str| {
+                let lower = &html[html.find("</form>").unwrap()..];
+                (
+                    lower.matches("min-h-[52px]").count(),
+                    lower.matches("min-h-[44px]").count(),
+                )
+            };
+            if provider.is_none() {
+                assert_eq!(rows(&known), rows(&loading), "{known}");
+                assert!(!seen(&known).contains("Try again"), "{known}");
+            }
+            // The room stays also when the message goes.
+            crate::submit_form(&mut dom, submits[0], &[(USERNAME, "ann"), (PASSWORD, "pw")]);
+            let tried = dioxus_ssr::render(&dom);
+            assert_eq!(alerts(&tried), ["Invalid username or password"], "{tried}");
+            assert_eq!(rows(&tried), rows(&known), "{tried}");
+            let other_way = proxy || provider.is_some();
+            assert_eq!(seen(&tried).contains("or</span>"), other_way, "{tried}");
+        }
 
         // The room at the provider stays when an attempt with a password follows.
         let mut dom = open(after(OtherWays::Known, Some("Pocket ID")));
