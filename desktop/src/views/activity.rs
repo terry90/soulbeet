@@ -168,8 +168,10 @@ pub fn ActivityView() -> Element {
                 id: "activity-panel-{tab.id()}",
                 role: "tabpanel",
                 aria_labelledby: "activity-tab-{tab.id()}",
+                // What is open in it stays open behind the other tabs.
+                ServerTransfers { shown: tab == ActivityTab::Transfers }
                 match tab {
-                    ActivityTab::Transfers => rsx! { ServerTransfers {} },
+                    ActivityTab::Transfers => rsx! {},
                     ActivityTab::Offline => rsx! { OfflineChanges {} },
                     ActivityTab::History => rsx! { SharedMusic {} },
                 }

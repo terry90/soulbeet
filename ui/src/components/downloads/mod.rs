@@ -270,9 +270,20 @@ fn use_discard_requests(mut downloads: Panel) -> DiscardRequests {
 /// The list, or `empty` while there is none, with its dialogs beside it: an update of a row does
 /// not take them away.
 #[component]
-pub fn HostedTransfers(hosted: HostedList, empty: Element) -> Element {
+pub fn HostedTransfers(
+    hosted: HostedList,
+    empty: Element,
+    /// Whether its tab is the chosen one. Behind another it stays as it is.
+    shown: bool,
+) -> Element {
+    let mut is_shown = use_signal(|| shown);
+    use_effect(use_reactive((&shown,), move |(shown,)| {
+        if *is_shown.peek() != shown {
+            is_shown.set(shown);
+        }
+    }));
     rsx! {
-        TransfersBody { hosted: hosted.clone(), empty }
+        TransfersBody { hosted: hosted.clone(), empty, is_shown }
         TransferDialogs { hosted }
     }
 }
@@ -281,7 +292,7 @@ pub fn HostedTransfers(hosted: HostedList, empty: Element) -> Element {
 fn TransfersBody(
     hosted: HostedList,
     empty: Element,
-    #[props(default)] is_shown: Option<Signal<bool>>,
+    is_shown: Signal<bool>,
 ) -> Element {
     let t = use_i18n();
     let cards = hosted.cards;
@@ -523,7 +534,7 @@ pub fn TransfersDrawer(
 
           // Content
           div { class: "flex-1 overflow-y-auto studio-scrollbar px-[16px] py-[20px]",
-            TransfersBody { hosted: hosted.clone(), empty, is_shown: Some(is_open) }
+            TransfersBody { hosted: hosted.clone(), empty, is_shown: is_open }
           }
 
           if let Some(open_activity) = on_open_activity {
@@ -559,6 +570,7 @@ pub fn InlineTransfers(
     #[props(default)] on_retry_acquire: Option<EventHandler<String>>,
     #[props(default)] on_dismiss_acquire: Option<EventHandler<String>>,
     #[props(default = true)] loaded: bool,
+    shown: bool,
 ) -> Element {
     let t = use_i18n();
     let hosted = use_page_list(
@@ -574,6 +586,7 @@ pub fn InlineTransfers(
         HostedTransfers {
             hosted,
             empty: rsx! { NoTransfers { hint: t.downloads_empty_inline_hint(), loaded } },
+            shown,
         }
     }
 }
@@ -1019,7 +1032,7 @@ mod tests {
             |rows: Vec<DownloadProgress>| {
                 let downloads = use_signal(|| panel(rows));
                 use_hook(|| LIST.with(|list| *list.borrow_mut() = Some(downloads)));
-                rsx! { InlineTransfers { downloads } }
+                rsx! { InlineTransfers { downloads, shown: true } }
             },
             rows,
         )
@@ -1259,7 +1272,7 @@ mod tests {
             let mut dom = VirtualDom::new_with_props(
                 |(loaded, rows): (bool, Vec<DownloadProgress>)| {
                     let downloads = use_signal(|| panel(rows));
-                    rsx! { InlineTransfers { downloads, loaded } }
+                    rsx! { InlineTransfers { downloads, loaded, shown: true } }
                 },
                 (loaded, rows),
             );

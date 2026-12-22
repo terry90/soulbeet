@@ -278,9 +278,10 @@ pub fn TransferList(
             "data-focus-list": "",
             onmounted: move |e| list.set(Some(e.data())),
             onresize: move |e: Event<ResizeData>| {
-                let is_wide = e.get_border_box_size().is_ok_and(|size| size.width >= WIDE_LIST_PX);
-                if *wide.peek() != Some(is_wide) {
-                    wide.set(Some(is_wide));
+                let width = e.get_border_box_size().map_or(0.0, |size| size.width);
+                // Behind another tab it has none, and keeps the look it comes back with.
+                if width > 0.0 && *wide.peek() != Some(width >= WIDE_LIST_PX) {
+                    wide.set(Some(width >= WIDE_LIST_PX));
                 }
             },
             if sections.is_empty() {

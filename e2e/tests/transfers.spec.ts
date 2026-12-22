@@ -332,7 +332,7 @@ test('a reason from before does not move the page', async ({ context, page }) =>
   await last.getByRole('menuitem', { name: 'Import with current tags' }).click();
   await expect(reason).toBeInViewport({ ratio: 1 });
   await page.getByRole('tab', { name: 'History' }).click();
-  await expect(reason).toHaveCount(0);
+  await expect(reason).toBeHidden();
   await page.getByRole('main').evaluate((main) => {
     for (let box: Element | null = main; box; box = box.parentElement) box.scrollTop = 0;
   });
@@ -340,6 +340,29 @@ test('a reason from before does not move the page', async ({ context, page }) =>
   await expect(reason).toBeAttached();
   await expect(reason).not.toBeInViewport();
   await expect(page.getByRole('heading', { name: 'Activity', exact: true }).first()).toBeInViewport();
+});
+
+test('what is open on Transfers is open after a look at another tab', async ({ context, page }) => {
+  await page.route('**/api/downloads/import-choices', (route) =>
+    route.fulfill({ json: { kind: 'Album', candidates: [], missing_tags: false } }));
+  const send = await openTransfers(context, page);
+  send([
+    ...album('Night Garden', [['Cold Frame', 'ImportSkipped', undecided], ['Moth Lantern', 'ImportSkipped', undecided]]),
+    ...album('Copper Season', [['Brass Orchard', 'InProgress'], ['Kiln Weather', 'Queued']]),
+  ]);
+  await section(page, 'in-progress').getByRole('button', { expanded: false }).first().click();
+  await section(page, 'needs-match').getByRole('button', { name: texts('en')['downloads.choose_match']! }).click();
+  const song = section(page, 'in-progress').getByText('Kiln Weather');
+  const picker = section(page, 'needs-match').getByRole('button', { name: texts('en')['downloads.hide_matches']! });
+  await expect(song).toBeVisible();
+  await expect(picker).toBeVisible();
+  for (const tab of ['History', 'Imports']) {
+    await page.getByRole('tab', { name: tab }).click();
+    await expect(song).toBeHidden();
+    await page.getByRole('tab', { name: 'Transfers' }).click();
+    await expect(song).toBeVisible();
+    await expect(picker).toBeVisible();
+  }
 });
 
 /** Holds the answers to the requests that stop a download, and notes what they name. */

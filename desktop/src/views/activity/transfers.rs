@@ -111,12 +111,12 @@ fn use_desktop_transfers() -> DesktopTransfers {
 }
 
 #[component]
-pub(super) fn ServerTransfers() -> Element {
+pub(super) fn ServerTransfers(shown: bool) -> Element {
     let t = use_i18n();
     let DesktopTransfers { list, empty } = use_desktop_transfers();
     rsx! {
-        section { aria_label: t.activity_tab_transfers(),
-            HostedTransfers { hosted: list, empty }
+        section { aria_label: t.activity_tab_transfers(), hidden: !shown,
+            HostedTransfers { hosted: list, empty, shown }
         }
     }
 }
@@ -314,7 +314,7 @@ mod tests {
                     Box::pin(std::future::pending()) as Pin<Box<dyn Future<Output = String>>>
                 });
                 let hosted = use_list(downloads, answer);
-                rsx! { HostedTransfers { hosted, empty: rsx! {} } }
+                rsx! { HostedTransfers { hosted, empty: rsx! {}, shown: true } }
             },
             rows,
         )
@@ -359,7 +359,7 @@ mod tests {
             });
             let hosted = use_list(downloads, answer);
             rsx! {
-                HostedTransfers { hosted, empty: rsx! {} }
+                HostedTransfers { hosted, empty: rsx! {}, shown: true }
                 ui::FloatingNotice { notices }
             }
         })

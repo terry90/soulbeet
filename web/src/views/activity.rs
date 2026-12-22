@@ -1299,26 +1299,28 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                 role: "tabpanel",
                 aria_labelledby: "activity-tab-{current_tab.id()}",
                 class: "space-y-6 md:space-y-8",
+                // What is open in it stays open behind the other tabs.
+                section {
+                    hidden: current_tab != ActivityTab::Transfers,
+                    h2 { class: "sr-only", "{t.activity_tab_transfers()}" }
+                    InlineTransfers {
+                        downloads: studio.downloads,
+                        acquire_items: acquire_transfer_rows(&studio.acquire_states.read(), t),
+                        on_pick_acquire_source: Some(EventHandler::new(move |key: String| {
+                            studio.open_acquire_picker(&key);
+                        })),
+                        on_retry_acquire: Some(EventHandler::new(move |key: String| {
+                            studio.retry_acquire(auth, player, &key);
+                        })),
+                        on_dismiss_acquire: Some(EventHandler::new(move |key: String| {
+                            studio.dismiss_acquire_state(&key);
+                        })),
+                        loaded: (studio.downloads_loaded)(),
+                        shown: current_tab == ActivityTab::Transfers,
+                    }
+                }
                 match current_tab {
-                    ActivityTab::Transfers => rsx! {
-                        section {
-                            h2 { class: "sr-only", "{t.activity_tab_transfers()}" }
-                            InlineTransfers {
-                                downloads: studio.downloads,
-                                acquire_items: acquire_transfer_rows(&studio.acquire_states.read(), t),
-                                on_pick_acquire_source: Some(EventHandler::new(move |key: String| {
-                                    studio.open_acquire_picker(&key);
-                                })),
-                                on_retry_acquire: Some(EventHandler::new(move |key: String| {
-                                    studio.retry_acquire(auth, player, &key);
-                                })),
-                                on_dismiss_acquire: Some(EventHandler::new(move |key: String| {
-                                    studio.dismiss_acquire_state(&key);
-                                })),
-                                loaded: (studio.downloads_loaded)(),
-                            }
-                        }
-                    },
+                    ActivityTab::Transfers => rsx! {},
 
                     ActivityTab::Imports => rsx! {
                         // 1. Existing Library Imports
