@@ -67,13 +67,18 @@ class SourcePicks internal constructor(
                 when {
                     queued != null -> {
                         drop(this@Page)
-                        currentNotice.value = PickNotice.Queued(queued)
+                        tell(PickNotice.Queued(queued))
                         onQueued(of, queued)
                     }
                     isShown() -> show()
-                    bar is FfiPickBar.Result -> currentNotice.value = PickNotice.Missing(bar.result)
+                    bar is FfiPickBar.Result -> tell(PickNotice.Missing(bar.result))
                 }
             }
+        }
+
+        private fun tell(news: PickNotice) {
+            noticeOf = of.key
+            currentNotice.value = news
         }
 
         private fun isShown() = pages[of.key] === this && current.value?.of == of
@@ -89,6 +94,7 @@ class SourcePicks internal constructor(
     private val pages = mutableMapOf<String, Page>()
     private val current = MutableStateFlow<SourcePickUi?>(null)
     private val currentNotice = MutableStateFlow<PickNotice?>(null)
+    private var noticeOf: String? = null
 
     /** The page in sight. */
     val shown: StateFlow<SourcePickUi?> = current.asStateFlow()
@@ -100,11 +106,15 @@ class SourcePicks internal constructor(
         pages.values
             .filter { page -> (byItself || page.of.key != of.key) && !page.isUnderWay() }
             .forEach(::drop)
-        val page = pages.getOrPut(of.key) {
+        val kept = pages[of.key]
+        kept?.pick?.openedAgain()
+        val page = kept ?: Page(of).also {
             val found = of.earlier.takeIf { it.isNotEmpty() }?.let { FfiPickFound(of.searchId, it) }
-            Page(of).also { it.pick = core.openSourcePick(of.target, found, it) }
+            it.pick = core.openSourcePick(of.target, found, it)
+            pages[of.key] = it
         }
-        currentNotice.value = null
+        // The page says it itself.
+        if (noticeOf == of.key) dismissNotice()
         page.show()
     }
 
