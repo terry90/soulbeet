@@ -163,6 +163,7 @@ import org.soulbeet.media.MAX_ENDLESS_TRIGGER_REMAINING
 import org.soulbeet.media.MIN_ENDLESS_BATCH_SIZE
 import org.soulbeet.media.MIN_ENDLESS_TRIGGER_REMAINING
 import org.soulbeet.app.data.MoodStart
+import org.soulbeet.app.data.moodTrouble
 import org.soulbeet.app.ui.titleRes
 import org.soulbeet.media.ReplayGainCalculator
 import org.soulbeet.media.ReplayGainMode
@@ -4946,8 +4947,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playMoodPreviewTrack(track: ContextualMixTrackUi) {
-        val online = _uiState.value.config.run { isConfigured && !offlineOnly }
-        if (!vibeStudioState.value.moodStage(online).playable) return
+        if (!vibeStudioState.value.moodStage(_uiState.value.config.moodTrouble()).playable) return
         viewModelScope.launch {
             val resolved = resolveMixTracksToFfi(listOf(track)).firstOrNull() ?: return@launch
             playTrack(resolved, sourceLabel = "Play a Mood")
@@ -5413,6 +5413,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             shuffle = shuffle,
             isAlbumContext = isAlbumContext,
         )
+    }
+
+    /** The song of a pick. Says so while it has none. */
+    fun songOf(card: TriageCardItem): String? {
+        if (card.discovery.songId == null) showNotice(savedLanguageString(R.string.discover_preview_pending))
+        return card.discovery.songId
     }
 
     /**

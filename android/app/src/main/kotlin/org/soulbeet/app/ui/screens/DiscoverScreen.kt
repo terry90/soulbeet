@@ -66,9 +66,11 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,6 +94,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.InlineMixPreviewUi
 import org.soulbeet.app.R
@@ -105,6 +108,7 @@ import org.soulbeet.app.data.FavoriteEraPortraitUi
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.HourWindowUi
 import org.soulbeet.app.data.LivingMixFilterTab
+import org.soulbeet.app.data.NotSaved
 import org.soulbeet.app.data.RisingArtistPortraitUi
 import org.soulbeet.app.data.SaveVibeMixRequestUi
 import org.soulbeet.app.data.UserCultureProfileUi
@@ -113,6 +117,7 @@ import org.soulbeet.app.data.VibePresetUi
 import org.soulbeet.app.data.VibeStudioUiState
 import org.soulbeet.app.data.WeatherConditionUi
 import org.soulbeet.app.data.decadeDisplayLabel
+import org.soulbeet.app.data.moodTrouble
 import org.soulbeet.app.data.partitionDiscoverMixes
 import org.soulbeet.app.data.rollingMixFor
 import org.soulbeet.app.theme.LocalSoulbeetColors
@@ -274,6 +279,7 @@ fun DiscoverScreen(
     }
 
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     LazyColumn(
         state = listState,
         modifier = modifier.fillMaxSize(),
@@ -417,7 +423,7 @@ fun DiscoverScreen(
             item(key = "discover_play_a_mood") {
                 PlayAMoodView(
                     vibeState = vibeState,
-                    online = state.config.isConfigured && !state.config.offlineOnly,
+                    stage = vibeState.moodStage(state.config.moodTrouble()),
                     artAuthority = artAuthority,
                     onApplyPreset = onApplyMoodPreset,
                     onPlayPreset = onQuickPlayMoodPreset,
@@ -441,7 +447,11 @@ fun DiscoverScreen(
                     onToggleEnabled = onToggleLivingMixEnabled,
                     onDuplicateMix = onDuplicateLivingMix,
                     onEditMix = onEditLivingMix,
-                    onTuneMix = onTuneLivingMix,
+                    onTuneMix = { mix ->
+                        onTuneLivingMix(mix)
+                        // The line that says which mix is changed stands at the top.
+                        scope.launch { listState.scrollToItem(0) }
+                    },
                     onDeleteMix = onDeleteLivingMix,
                     onRetryLoad = onRetryLivingMixDefinitions,
                     modifier = Modifier.animateItem(),
@@ -862,17 +872,24 @@ fun DiscoverScreen(
     }
 
     if (vibeState.showSaveMixSheet || vibeState.editingMix != null) {
-        SaveLivingMixSheet(
-            editingMix = vibeState.editingMix,
-            defaultTitle = vibeState.moodPreview.response?.generatedTitle?.takeIf { it.isNotBlank() }
-                ?: vibeState.filter.suggestedTitle(),
-            activeFilter = vibeState.filter,
-            isSaving = vibeState.saveMixInFlight,
-            errorMessage = if (vibeState.saveMixFailed) stringResource(R.string.vibe_mood_save_failed) else null,
-            onDismiss = onDismissLivingMixEditor,
-            onSaveNew = onSaveVibeAsLivingMix,
-            onUpdateExisting = onUpdateExistingLivingMix,
-        )
+        // What was typed for one mix never shows up in the sheet of another.
+        key(vibeState.editingMix?.slug) {
+            SaveLivingMixSheet(
+                editingMix = vibeState.editingMix,
+                defaultTitle = vibeState.moodPreview.response?.generatedTitle?.takeIf { it.isNotBlank() }
+                    ?: vibeState.filter.suggestedTitle(),
+                activeFilter = vibeState.filter,
+                isSaving = vibeState.saveMixInFlight,
+                errorMessage = when (vibeState.saveMixFailed) {
+                    NotSaved.REFUSED -> stringResource(R.string.vibe_mood_save_refused)
+                    NotSaved.FAILED -> stringResource(R.string.vibe_mood_save_failed)
+                    null -> null
+                },
+                onDismiss = onDismissLivingMixEditor,
+                onSaveNew = onSaveVibeAsLivingMix,
+                onUpdateExisting = onUpdateExistingLivingMix,
+            )
+        }
     }
 }
 

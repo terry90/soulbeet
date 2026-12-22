@@ -1098,10 +1098,6 @@
     <string name="vibe_mood_fill_library_short">Add or link your music</string>
     <string name="vibe_mood_in_this_mix">In this mix</string>
     <string name="vibe_mood_last_count">Before: %1$s</string>
-    <plurals name="vibe_mood_last_preview">
-        <item quantity="one">Last preview: %1$s song</item>
-        <item quantity="other">Last preview: %1$s songs</item>
-    </plurals>
     <string name="vibe_mood_library_only_fallback">Energy, Pace and Feel need a sound scan of your library.</string>
     <string name="vibe_mood_library_only_title">Style, Era and Rotation for now</string>
     <string name="vibe_mood_load_failed">Couldn\'t load your mix</string>

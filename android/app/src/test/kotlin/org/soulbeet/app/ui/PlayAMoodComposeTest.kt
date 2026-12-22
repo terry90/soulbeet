@@ -6,14 +6,18 @@ import android.graphics.Canvas
 import android.view.View
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -21,18 +25,25 @@ import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import coil.imageLoader
 import coil.memory.MemoryCache
@@ -48,6 +59,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowSystemClock
 import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.data.AudioAnalysisTierUi
@@ -55,10 +67,13 @@ import org.soulbeet.app.data.ContextualMixDefinitionUi
 import org.soulbeet.app.data.ContextualMixTrackUi
 import org.soulbeet.app.data.DecadeFacetUi
 import org.soulbeet.app.data.DiscoverStudioMode
+import org.soulbeet.app.data.MixSelectionRulesUi
 import org.soulbeet.app.data.MoodPreview
+import org.soulbeet.app.data.NoAnswer
 import org.soulbeet.app.data.PendingDropAction
 import org.soulbeet.app.data.PendingDropMode
 import org.soulbeet.app.data.PersistedAppConfig
+import org.soulbeet.app.data.StartingMood
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.app.data.StyleFacetUi
 import org.soulbeet.app.data.VibeCapabilitiesUi
@@ -68,10 +83,13 @@ import org.soulbeet.app.data.VibePreviewResponseUi
 import org.soulbeet.app.data.VibeRotationUi
 import org.soulbeet.app.data.VibeStudioUiState
 import org.soulbeet.app.data.defaultVibePresets
+import org.soulbeet.app.data.moodTrouble
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.UndoDropSnackbar
 import org.soulbeet.app.ui.screens.DiscoverScreen
 import org.soulbeet.app.ui.screens.MoodBar
+import org.soulbeet.app.ui.screens.MoodRow
+import org.soulbeet.app.ui.screens.SaveLivingMixSheet
 import org.soulbeet.app.ui.screens.choiceColumns
 import org.soulbeet.app.ui.screens.offeredStyles
 import org.soulbeet.app.ui.screens.openMoodRow
@@ -79,6 +97,7 @@ import org.soulbeet.media.AutoArtworkRenderer
 import org.soulbeet.media.CoverArtContentProvider
 import org.soulbeet.media.MediaPlaybackUiState
 import java.io.File
+import java.time.Duration
 import java.util.Locale
 import kotlin.math.abs
 
@@ -140,13 +159,13 @@ class PlayAMoodComposeTest {
     }
 
     private fun show(fontScale: Float = 1f) {
-        RuntimeEnvironment.setFontScale(fontScale)
         compose.setContent {
             view = LocalView.current
             val state = app.value
             val online = !state.config.offlineOnly
             val mood = vibe.value
-            SoulbeetTheme {
+            val density = Density(LocalDensity.current.density, fontScale)
+            CompositionLocalProvider(LocalDensity provides density) { SoulbeetTheme {
                 StudioScaffold(
                     topBar = {
                         SoulbeetTopAppBar(
@@ -162,9 +181,10 @@ class PlayAMoodComposeTest {
                                 UndoDropSnackbar(it, {}, Modifier.dropNoticePlace(overMoodBar = true))
                             }
                             MoodBar(
-                                stage = mood.moodStage(online), online = online, starting = mood.startingMood != null,
-                                editing = mood.tuningMix != null, onPlay = { actions += "play" },
-                                onRetry = { actions += "retry" }, onReset = { actions += "reset" },
+                                stage = mood.moodStage(state.config.moodTrouble()), tier = mood.capabilities?.tier,
+                                starting = mood.startingMood, editing = mood.tuningMix != null,
+                                onPlay = { actions += "play" }, onRetry = { actions += "retry" },
+                                onReset = { actions += "reset" }, onGoOnline = { actions += "go online" },
                                 onSave = { actions += "save" },
                             )
                             StudioBottomPanel(AppTab.DISCOVER, {}, "test.art", "song-5", true) { tint ->
@@ -192,11 +212,17 @@ class PlayAMoodComposeTest {
                         onResetMoodFilter = { actions += "reset" },
                         onPlayMoodPreviewTrack = { actions += "sample ${it.songId}" },
                         onClearTuningLivingMix = { actions += "save as new" },
+                        onTuneLivingMix = {
+                            vibe.value = found.copy(tuningMix = it, filter = checkNotNull(it.selectionRules?.vibe))
+                        },
                     )
                 }
-            }
+            } }
         }
     }
+
+    /** Long enough after the last press for the next one to be meant. */
+    private fun pause() = ShadowSystemClock.advanceBy(Duration.ofMillis(500))
 
     private fun capture(name: String) {
         val folder = System.getenv("SOULBEET_SCREENSHOT_DIR") ?: return
@@ -214,12 +240,23 @@ class PlayAMoodComposeTest {
         get() = mapOf(
             "selected" to found,
             "updating" to found.copy(moodPreview = found.moodPreview.asking()),
-            "starting" to found.copy(startingMood = filter),
-            "stale" to found.copy(moodPreview = found.moodPreview.asking().answered(filter, null)),
+            "starting" to found.copy(startingMood = StartingMood(filter)),
+            "stale" to found.copy(moodPreview = found.moodPreview.unanswered(filter, NoAnswer.FAILED)),
             "none" to found.copy(moodPreview = MoodPreview(filter, reply.copy(matchingCount = 0, tracks = emptyList()))),
+            "empty" to found.copy(
+                moodPreview = MoodPreview(filter, reply.copy(matchingCount = 0, eligibleTotal = 0, tracks = emptyList())),
+            ),
             "loading" to VibeStudioUiState(discoverMode = DiscoverStudioMode.PLAY_A_MOOD, capabilitiesLoading = true),
-            "failed" to VibeStudioUiState(discoverMode = DiscoverStudioMode.PLAY_A_MOOD, capabilitiesFailed = true),
+            "failed" to VibeStudioUiState(
+                discoverMode = DiscoverStudioMode.PLAY_A_MOOD, capabilitiesFailed = NoAnswer.FAILED,
+            ),
+            "signed-out" to VibeStudioUiState(
+                discoverMode = DiscoverStudioMode.PLAY_A_MOOD, capabilitiesFailed = NoAnswer.SIGNED_OUT,
+            ),
         )
+
+    private val connected = app.value.config
+    private val offlineOnly = connected.copy(offlineOnly = true)
 
     /** Scrolls a part into view and out from under the bar. */
     private fun SemanticsNodeInteraction.scrollClear(): SemanticsNodeInteraction {
@@ -251,6 +288,14 @@ class PlayAMoodComposeTest {
                 assertEquals(name, main, bounds("MoodMain"))
                 assertEquals(name, save, bounds("MoodSave"))
             }
+        }
+        for ((name, config) in listOf("offline" to offlineOnly, "no-server" to PersistedAppConfig())) {
+            compose.runOnIdle {
+                vibe.value = found
+                app.value = app.value.copy(config = config)
+            }
+            capture("$prefix-$name")
+            assertEquals(name, bar, bounds("MoodBar"))
         }
     }
 
@@ -297,28 +342,287 @@ class PlayAMoodComposeTest {
         compose.onNodeWithTag("MoodMain").assertIsEnabled().performClick()
         compose.onNodeWithTag("MoodSave").assertIsEnabled().performClick()
         compose.runOnIdle { vibe.value = states.getValue("updating") }
-        compose.onNodeWithText("Last preview: 142 songs").assertExists()
-        compose.onNodeWithTag("MoodMain").assertIsNotEnabled()
+        compose.onNodeWithText("Before: 142").assertExists()
+        pause()
+        compose.onNodeWithTag("MoodMain").assertIsNotEnabled().performClick()
         compose.onNodeWithTag("MoodSave").assertIsNotEnabled()
+        pause()
         compose.runOnIdle { vibe.value = states.getValue("starting") }
         compose.onNodeWithTag("MoodMain").assertIsEnabled().performClick()
         compose.onNodeWithTag("MoodSave").assertIsNotEnabled()
+        pause()
         compose.runOnIdle { vibe.value = states.getValue("stale") }
         compose.onNodeWithText("Your changes are still here").assertExists()
         compose.onNodeWithContentDescription("Retry").performClick()
+        pause()
         compose.runOnIdle { vibe.value = states.getValue("none") }
         compose.onNodeWithText("No songs match").assertExists()
         compose.onNodeWithContentDescription("Reset filters").performClick()
+        pause()
         compose.runOnIdle { vibe.value = states.getValue("failed") }
         compose.onNodeWithText("Couldn't load your mix").assertExists()
         compose.onNodeWithContentDescription("Retry").performClick()
+        compose.runOnIdle { assertEquals(listOf("play", "save", "retry", "reset", "retry"), actions) }
+        pause()
+        compose.runOnIdle { vibe.value = states.getValue("signed-out") }
+        compose.onNodeWithText("Session expired. Please log in again.").assertExists()
+        compose.onNodeWithContentDescription("Retry").assertIsEnabled()
+        // The button stays while it is asked again, held back.
+        compose.runOnIdle { vibe.value = states.getValue("loading") }
+        compose.onNodeWithContentDescription("Retry").assertIsNotEnabled()
+    }
+
+    @Test
+    fun offlineOnlyNoServerAndAnEmptyLibraryAreNoFailures() {
+        app.value = app.value.copy(config = offlineOnly)
+        show()
+        fun noMoodCanStart() = compose.onNodeWithContentDescription("Play Deep Cuts").assertIsNotEnabled().performClick()
+        compose.onNodeWithText("Offline Only Mode").assertExists()
+        compose.onNodeWithText("Moods need a connection").assertExists()
+        noMoodCanStart()
+        compose.onNodeWithContentDescription("Go online").performClick()
+
+        compose.runOnIdle { app.value = app.value.copy(config = PersistedAppConfig()) }
+        compose.onNodeWithText("No server connected").assertExists()
+        compose.onNodeWithText("Connect one in Settings").assertExists()
+        compose.onAllNodesWithTag("MoodMain").assertCountEquals(0)
+        noMoodCanStart()
+
+        pause()
+        compose.runOnIdle {
+            app.value = app.value.copy(config = connected)
+            vibe.value = states.getValue("empty")
+        }
+        compose.onNodeWithText("No songs to mix yet").assertExists()
+        compose.onNodeWithText("Add or link your music").assertExists()
+        noMoodCanStart()
+        compose.onNodeWithContentDescription("Retry").performClick()
+        compose.runOnIdle { assertEquals(listOf("go online", "retry"), actions) }
+    }
+
+    @Test
+    fun aPressMeantForTheButtonBeforeStartsNothing() {
+        vibe.value = states.getValue("none")
+        show()
+        val reset = bounds("MoodMain")
+        compose.onNodeWithContentDescription("Reset filters").performClick()
+        compose.runOnIdle { vibe.value = found }
+        val play = bounds("MoodMain")
+        assertTrue("both end at the same edge", play.right == reset.right && play.left < reset.right - 48.dp)
+        compose.onNodeWithTag("MoodMain").performClick()
+        compose.runOnIdle { assertEquals(listOf("reset"), actions) }
+        pause()
+        compose.onNodeWithTag("MoodMain").performClick()
+        compose.runOnIdle { assertEquals(listOf("reset", "play"), actions) }
+
+        compose.onNodeWithContentDescription("Play Deep Cuts").performClick().performClick()
+        compose.runOnIdle { assertEquals(listOf("reset", "play", "start deep_cuts"), actions) }
+    }
+
+    @Test
+    fun onlyThePressedButtonSaysThatTheMixIsStarting() {
+        vibe.value = found.copy(startingMood = StartingMood(filter, card = "late_night_calm"))
+        show()
+        val turning = hasAnyDescendant(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo))
+        compose.onNodeWithContentDescription("Play Late Night Calm").assert(turning)
+        compose.onNodeWithContentDescription("Play mix").assertExists()
+        compose.onNodeWithTag("MoodSave").assertIsNotEnabled()
+        compose.runOnIdle { vibe.value = states.getValue("starting") }
+        compose.onNodeWithContentDescription("Play Late Night Calm").assert(!turning)
+        compose.onNodeWithContentDescription("Starting…").assertExists()
+    }
+
+    /** Every text on screen is whole: nothing is cut off and no line ends inside a word. */
+    private fun everyWordIsWhole(within: String) {
+        val texts = compose.onAllNodes(
+            SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult) and
+                (hasAnyAncestor(hasTestTag(within)) or hasTestTag(within)),
+            useUnmergedTree = true,
+        ).fetchSemanticsNodes()
+        assertTrue(texts.isNotEmpty())
+        for (node in texts) {
+            val layout = mutableListOf<TextLayoutResult>()
+                .also { node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(it) }.single()
+            val text = layout.layoutInput.text.text
+            val widest = (0 until layout.lineCount).maxOf { layout.getLineRight(it) - layout.getLineLeft(it) }
+            val whole = !layout.didOverflowHeight && widest <= layout.size.width + 1f
+            assertTrue("\"$text\" is cut off", whole && (0 until layout.lineCount).none(layout::isLineEllipsized))
+            for (line in 0 until layout.lineCount - 1) {
+                val end = layout.getLineEnd(line)
+                assertTrue("\"$text\" breaks at $end", text[end - 1] in " \u00a0\u00ad-" || text.getOrNull(end) == ' ')
+            }
+        }
+    }
+
+    private fun largeTextLeavesEveryNameWhole(prefix: String) {
+        show(fontScale = 2f)
+        capture("$prefix-large")
+        val cards = compose.onAllNodesWithTag("MoodCard").fetchSemanticsNodes()
+        assertEquals("one card per line", 4, cards.map { it.positionInRoot.y }.distinct().size)
+        assertEquals("one height", 1, cards.map { it.size.height }.distinct().size)
+        everyWordIsWhole("MoodCard")
+        for (name in states.keys) {
+            compose.runOnIdle { vibe.value = states.getValue(name) }
+            everyWordIsWhole("MoodBar")
+        }
         compose.runOnIdle {
             vibe.value = found
-            app.value = app.value.copy(config = app.value.config.copy(offlineOnly = true))
+            app.value = app.value.copy(config = offlineOnly)
         }
-        compose.onNodeWithText("Your changes are still here").assertExists()
-        compose.onAllNodesWithTag("MoodMain").assertCountEquals(0)
-        compose.runOnIdle { assertEquals(listOf("play", "save", "retry", "reset", "retry"), actions) }
+        everyWordIsWhole("MoodBar")
+    }
+
+    @Test
+    @Config(qualifiers = "en-w390dp-h844dp-xhdpi")
+    fun largeTextInEnglish() = largeTextLeavesEveryNameWhole("android-en")
+
+    @Test
+    @Config(qualifiers = "de-w390dp-h844dp-xhdpi")
+    fun largeTextInGerman() = largeTextLeavesEveryNameWhole("android-de")
+
+    @Test
+    @Config(qualifiers = "ru-w390dp-h844dp-xhdpi")
+    fun largeTextInRussian() = largeTextLeavesEveryNameWhole("android-ru")
+
+    @Test
+    @Config(qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun largeTextInEnglishOnASmallPhone() = largeTextLeavesEveryNameWhole("android-320-en")
+
+    @Test
+    @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun largeTextInGermanOnASmallPhone() = largeTextLeavesEveryNameWhole("android-320-de")
+
+    @Test
+    @Config(qualifiers = "ru-w320dp-h640dp-xhdpi")
+    fun largeTextInRussianOnASmallPhone() = largeTextLeavesEveryNameWhole("android-320-ru")
+
+    private fun everyWordOfTheBarIsWhole(prefix: String) {
+        show()
+        for ((name, state) in states) {
+            compose.runOnIdle { vibe.value = state }
+            capture("$prefix-$name")
+            everyWordIsWhole("MoodBar")
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "fr-w390dp-h844dp-xhdpi")
+    fun theBarHasRoomForFrench() = everyWordOfTheBarIsWhole("android-fr")
+
+    @Test
+    @Config(qualifiers = "es-w390dp-h844dp-xhdpi")
+    fun theBarHasRoomForSpanish() = everyWordOfTheBarIsWhole("android-es")
+
+    @Test
+    @Config(qualifiers = "fr-w320dp-h640dp-xhdpi")
+    fun theBarHasRoomForFrenchOnASmallPhone() = everyWordOfTheBarIsWhole("android-320-fr")
+
+    @Test
+    @Config(qualifiers = "es-w320dp-h640dp-xhdpi")
+    fun theBarHasRoomForSpanishOnASmallPhone() = everyWordOfTheBarIsWhole("android-320-es")
+
+    private fun cellsOf(row: MoodRow, prefix: String): List<SemanticsNode> {
+        openMoodRow = row
+        show()
+        compose.onAllNodes(isSelectable() and hasAnyAncestor(hasTestTag("MoodFilters"))).onLast().scrollClear()
+        capture("$prefix-${row.name.lowercase()}")
+        return choices()
+    }
+
+    private fun rotationCellsAreEqualWithTheirWordsInTheMiddle(prefix: String) {
+        val cells = cellsOf(MoodRow.ROTATION, prefix)
+        assertEquals(4, cells.size)
+        assertEquals("one height", 1, cells.map { it.size.height }.distinct().size)
+        for (cell in cells) {
+            val words = compose.onAllNodes(
+                SemanticsMatcher.keyIsDefined(SemanticsProperties.Text) and
+                    SemanticsMatcher("in the cell") { it.boundsInRoot.center in cell.boundsInRoot },
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().map { it.boundsInRoot }
+            val above = words.minOf { it.top } - cell.boundsInRoot.top
+            val below = cell.boundsInRoot.bottom - words.maxOf { it.bottom }
+            assertEquals("above and below", above, below, 2f)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "de-w390dp-h844dp-xhdpi")
+    fun rotationCellsAreEqualInGerman() = rotationCellsAreEqualWithTheirWordsInTheMiddle("android-de")
+
+    @Test
+    @Config(qualifiers = "ru-w390dp-h844dp-xhdpi")
+    fun rotationCellsAreEqualInRussian() = rotationCellsAreEqualWithTheirWordsInTheMiddle("android-ru")
+
+    @Test
+    @Config(qualifiers = "fr-w390dp-h844dp-xhdpi")
+    fun rotationCellsAreEqualInFrench() = rotationCellsAreEqualWithTheirWordsInTheMiddle("android-fr")
+
+    @Test
+    @Config(qualifiers = "ru-w390dp-h844dp-xhdpi")
+    fun aLongAnyEraGetsAWiderCellInsteadOfASecondLine() {
+        val cells = cellsOf(MoodRow.ERA, "android-ru")
+        assertEquals("one height", 1, cells.map { it.size.height }.distinct().size)
+        assertEquals("two columns", 2, cells.map { it.positionInRoot.x }.distinct().size)
+    }
+
+    @Test
+    fun theLastCoverStandsAsFarFromTheEdgeAsTheFirst() {
+        show()
+        val last = compose.onNode(hasText(songs[5].title) and hasAnyAncestor(hasTestTag("MoodSamples")))
+            .scrollClear().getUnclippedBoundsInRoot()
+        val card = bounds("MoodSamples")
+        // 40 high in a row of 55, and the edge of the card is 1 wide.
+        assertEquals(14f + 1f, (card.bottom - (last.bottom - 7.5.dp)).value, 0.6f)
+        assertEquals(14f + 1f, (last.left - card.left).value, 0.6f)
+    }
+
+    @Test
+    fun aMixThatListsAllItsSongsSaysSo() {
+        vibe.value = found.copy(moodPreview = MoodPreview(filter, reply.copy(matchingCount = 3, tracks = songs.take(3))))
+        show()
+        compose.onNodeWithText("In this mix").assertExists()
+        compose.onNodeWithText("Some of them").assertDoesNotExist()
+        compose.onNodeWithText("Plays all of them").assertExists()
+        compose.runOnIdle {
+            vibe.value = found.copy(moodPreview = MoodPreview(filter, reply.copy(matchingCount = 1, tracks = songs.take(1))))
+        }
+        compose.onNodeWithText("1 song matches").assertExists()
+        compose.onNodeWithText("Plays all of them").assertDoesNotExist()
+    }
+
+    @Test
+    fun aHandleSaysWhatItSetsAndWhereItStands() {
+        vibe.value = found.copy(filter = filter.copy(bpmMin = 90))
+        show()
+        fun says(name: String, value: String) = compose.onNode(
+            SemanticsMatcher("$name, $value") {
+                it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { said -> said == name } &&
+                    it.config.getOrNull(SemanticsProperties.StateDescription) == value &&
+                    it.config.contains(SemanticsActions.SetProgress)
+            },
+        ).assertExists()
+        says("Minimum Pace BPM", "90 BPM")
+        says("Maximum Pace BPM", "105 BPM")
+        says("Maximum Energy", "Warm")
+    }
+
+    @Test
+    fun aTypedNameSurvivesARotation() {
+        val restored = StateRestorationTester(compose)
+        restored.setContent {
+            SoulbeetTheme {
+                SaveLivingMixSheet(
+                    editingMix = null, defaultTitle = "Late Night Calm", activeFilter = filter, isSaving = false,
+                    errorMessage = null, onDismiss = {}, onSaveNew = {}, onUpdateExisting = { _, _, _, _, _, _, _ -> },
+                )
+            }
+        }
+        compose.onNodeWithText("Late Night Calm").performTextReplacement("Sunday Slow")
+        compose.onNodeWithText("Schedule & Weather", substring = true).performClick()
+        compose.onNodeWithText("Morning", substring = true).performScrollTo().performClick()
+        restored.emulateSavedInstanceStateRestore()
+        compose.onNodeWithText("Sunday Slow").assertExists()
+        compose.onNodeWithText("Morning", substring = true).assertIsSelected()
     }
 
     @Test
@@ -347,7 +651,7 @@ class PlayAMoodComposeTest {
         compose.onNode(SemanticsMatcher("late night") { it.describedAs("Select Late Night Calm. $named") }).assertIsNotSelected()
     }
 
-    private fun androidx.compose.ui.semantics.SemanticsNode.describedAs(start: String) =
+    private fun SemanticsNode.describedAs(start: String) =
         config.getOrNull(SemanticsProperties.ContentDescription)?.firstOrNull()?.startsWith(start) == true
 
     private fun choices() = compose.onAllNodes(isSelectable() and hasAnyAncestor(hasTestTag("PlayAMood")))
@@ -372,7 +676,7 @@ class PlayAMoodComposeTest {
         val rotation = compose.onNodeWithTag("MoodRow_rotation").scrollClear()
         val held = rotation.fetchSemanticsNode().boundsInRoot.top
         rotation.performClick()
-        compose.onNodeWithText("Hearts and 4 stars up").assertExists()
+        compose.onNodeWithText("Hearts, 4 stars up").assertExists()
         assertEquals(4, choices().size)
         assertTrue(abs(rotation.fetchSemanticsNode().boundsInRoot.top - held) < 2f)
         compose.onNodeWithText("Not heard lately").scrollClear()
@@ -442,6 +746,33 @@ class PlayAMoodComposeTest {
     }
 
     @Test
+    @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun tuningAMixFarDownTheListOpensAtTheLineThatNamesIt() {
+        val mixes = List(8) {
+            ContextualMixDefinitionUi(
+                slug = "mix-$it", kind = "moment", customName = "Sunday Slow $it", ownerUserId = "me",
+                selectionRules = MixSelectionRulesUi(vibe = filter),
+            )
+        }
+        vibe.value = VibeStudioUiState(discoverMode = DiscoverStudioMode.LIVING_MIXES, mixDefinitions = mixes)
+        show()
+        compose.onAllNodesWithText("Anpassen").onLast().scrollClear().performClick()
+        val line = compose.onNodeWithText("Sunday Slow 7", substring = true).getUnclippedBoundsInRoot()
+        assertTrue("under the title of the page", line.top >= 56.dp)
+        assertTrue("above the bar", line.bottom <= bounds("MoodBar").top)
+        capture("android-320-de-editing")
+    }
+
+    @Test
+    fun theHeadingStandsAsNearToTheTabsAsTheBlocksBelowToEachOther() {
+        show()
+        val tab = compose.onNodeWithText("Play a Mood").getUnclippedBoundsInRoot()
+        val heading = compose.onNodeWithText("Quick moods").getUnclippedBoundsInRoot()
+        val gap = (heading.top - tab.bottom).value
+        assertTrue("$gap", gap in 16f..24f)
+    }
+
+    @Test
     fun aBasicScanKeepsFeelAndALibraryScanTheRangesAway() {
         vibe.value = found.copy(
             capabilities = capabilities.copy(tier = AudioAnalysisTierUi.LIBRARY_ONLY),
@@ -458,6 +789,7 @@ class PlayAMoodComposeTest {
         }
         compose.onNodeWithTag("MoodRange_ENERGY").assertExists()
         compose.onAllNodesWithTag("MoodRow_feel").assertCountEquals(0)
+        capture("android-basic")
     }
 
     @Test

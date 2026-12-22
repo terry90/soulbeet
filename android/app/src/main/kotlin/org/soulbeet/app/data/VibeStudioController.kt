@@ -45,15 +45,15 @@ data class VibeStudioUiState(
     val discoverMode: DiscoverStudioMode = DiscoverStudioMode.FOR_YOU,
     val capabilities: VibeCapabilitiesUi? = null,
     val capabilitiesLoading: Boolean = false,
-    val capabilitiesFailed: Boolean = false,
+    val capabilitiesFailed: NoAnswer? = null,
     val filter: VibeFilterUi = VibeFilterUi(),
     val tuningMix: ContextualMixDefinitionUi? = null,
     val moodPreview: MoodPreview = MoodPreview(),
-    val startingMood: VibeFilterUi? = null,
+    val startingMood: StartingMood? = null,
     val showSaveMixSheet: Boolean = false,
     val editingMix: ContextualMixDefinitionUi? = null,
     val saveMixInFlight: Boolean = false,
-    val saveMixFailed: Boolean = false,
+    val saveMixFailed: NotSaved? = null,
     val mixDefinitions: List<ContextualMixDefinitionUi> = emptyList(),
     val mixDefinitionsLoading: Boolean = false,
     val mixDefinitionsError: String? = null,
@@ -69,19 +69,17 @@ data class VibeStudioUiState(
     val portraitError: String? = null,
     val portraitOffline: Boolean = false,
 ) {
-    val effectiveTier: AudioAnalysisTierUi
-        get() = moodPreview.response?.tier ?: capabilities?.tier ?: AudioAnalysisTierUi.LIBRARY_ONLY
-
     /** The named mood whose settings are exactly the ones on screen. */
     val selectedPreset: VibePresetUi?
         get() = capabilities?.presets?.firstOrNull { it.filter.sameRulesAs(filter) }
 
     /** Without the lists of the library there is nothing to choose from, whatever the preview says. */
-    fun moodStage(online: Boolean): MoodStage = when {
-        capabilities != null -> moodPreview.stage(filter, online)
-        online && !capabilitiesFailed -> MoodStage.Checking
-        else -> MoodStage.FirstFailed
-    }
+    fun moodStage(trouble: NoAnswer?): MoodStage =
+        if (capabilities != null) {
+            moodPreview.stage(filter, trouble)
+        } else {
+            (trouble ?: capabilitiesFailed)?.let(MoodStage::FirstFailed) ?: MoodStage.Checking
+        }
 
     val isSoundSheetOpen: Boolean
         get() = soundSheetSeed != null
@@ -143,14 +141,15 @@ class VibeStudioController(
         if (!useLibrary(config)) return
         capabilitiesJob?.cancel()
         capabilitiesJob = scope.launch {
-            _state.update { it.copy(capabilitiesLoading = true, capabilitiesFailed = false) }
+            _state.update { it.copy(capabilitiesLoading = true, capabilitiesFailed = null) }
             val loaded = apiClient.fetchVibeCapabilities(config)
             if (loaded.exceptionOrNull() is CancellationException) throw CancellationException()
+            loaded.onFailure { android.util.Log.w("SoulbeetMood", "Could not load the filters", it) }
             _state.update {
                 it.copy(
                     capabilities = loaded.getOrNull() ?: it.capabilities,
                     capabilitiesLoading = false,
-                    capabilitiesFailed = loaded.isFailure,
+                    capabilitiesFailed = loaded.exceptionOrNull()?.let(NoAnswer::of),
                 )
             }
         }
@@ -175,7 +174,7 @@ class VibeStudioController(
      * them: without one the last answer is history, and another server is another library.
      */
     private fun useLibrary(config: PersistedAppConfig): Boolean {
-        val library = config.serverUrl.takeIf { config.isConfigured && !config.offlineOnly }
+        val library = config.serverUrl.takeIf { config.moodTrouble() == null }
         if (library != connectedTo) {
             connectedTo = library
             val isOther = library != null && moodLibrary != null && library != moodLibrary
@@ -188,7 +187,7 @@ class VibeStudioController(
                 it.copy(
                     capabilities = it.capabilities.takeUnless { isOther },
                     capabilitiesLoading = false,
-                    capabilitiesFailed = false,
+                    capabilitiesFailed = null,
                     moodPreview = if (isOther) MoodPreview() else it.moodPreview.interrupted(),
                     startingMood = null,
                 )
@@ -289,9 +288,15 @@ class VibeStudioController(
                 shuffleSeed = null,
             )
             if (reply.exceptionOrNull() is CancellationException) throw CancellationException()
+            reply.onFailure { android.util.Log.w("SoulbeetMood", "Could not load the preview", it) }
             _state.update {
-                if (reqId != previewReqSeq.get()) it
-                else it.copy(moodPreview = it.moodPreview.answered(filter, reply.getOrNull()))
+                if (reqId != previewReqSeq.get()) return@update it
+                it.copy(
+                    moodPreview = reply.fold(
+                        onSuccess = { songs -> MoodPreview(asked = filter, response = songs) },
+                        onFailure = { error -> it.moodPreview.unanswered(filter, NoAnswer.of(error)) },
+                    ),
+                )
             }
         }
     }
@@ -307,11 +312,11 @@ class VibeStudioController(
     ): MoodStart {
         val current = _state.value
         val filter = preset?.filter ?: current.filter
-        val busy = if (preset == null) current.startingMood != null else current.startingMood == filter
+        val busy = if (preset == null) current.startingMood != null else current.startingMood?.filter == filter
         if (busy || !useLibrary(config)) return MoodStart.Ignored
-        if (preset == null && !current.moodStage(online = true).playable) return MoodStart.Ignored
+        if (preset == null && !current.moodStage(trouble = null).playable) return MoodStart.Ignored
         val press = ++moodStarts
-        _state.update { it.copy(startingMood = filter) }
+        _state.update { it.copy(startingMood = StartingMood(filter, preset?.id)) }
         try {
             val reply = apiClient.previewVibeMix(
                 config = config,
@@ -321,7 +326,10 @@ class VibeStudioController(
             )
             if (reply.exceptionOrNull() is CancellationException) throw CancellationException()
             if (press != moodStarts || !stillWanted()) return MoodStart.Ignored
-            val songs = reply.getOrNull() ?: return MoodStart.Failed
+            val songs = reply.getOrElse { error ->
+                android.util.Log.w("SoulbeetMood", "Could not load the songs of a mix", error)
+                return MoodStart.Failed
+            }
             if (songs.tracks.isEmpty()) {
                 requestPreview(config, _state.value.filter, immediate = true)
                 return MoodStart.Empty
@@ -347,13 +355,13 @@ class VibeStudioController(
                 st.copy(
                     showSaveMixSheet = false,
                     editingMix = tuning.copy(selectionRules = updatedRules),
-                    saveMixFailed = false,
+                    saveMixFailed = null,
                 )
             } else {
                 st.copy(
                     showSaveMixSheet = true,
                     editingMix = null,
-                    saveMixFailed = false,
+                    saveMixFailed = null,
                 )
             }
         }
@@ -364,7 +372,7 @@ class VibeStudioController(
             it.copy(
                 showSaveMixSheet = false,
                 editingMix = mix,
-                saveMixFailed = false,
+                saveMixFailed = null,
             )
         }
     }
@@ -375,7 +383,7 @@ class VibeStudioController(
             it.copy(
                 showSaveMixSheet = false,
                 editingMix = null,
-                saveMixFailed = false,
+                saveMixFailed = null,
             )
         }
     }
@@ -430,10 +438,10 @@ class VibeStudioController(
         request: SaveVibeMixRequestUi,
     ): Result<ContextualMixDefinitionUi> {
         if (config.offlineOnly || !config.isConfigured) {
-            _state.update { it.copy(saveMixFailed = true) }
+            _state.update { it.copy(saveMixFailed = NotSaved.FAILED) }
             return Result.failure(IllegalStateException("Connect to your server to save a Living Mix."))
         }
-        _state.update { it.copy(saveMixInFlight = true, saveMixFailed = false) }
+        _state.update { it.copy(saveMixInFlight = true, saveMixFailed = null) }
         val result = apiClient.saveVibeAsLivingMix(config, request)
         result.fold(
             onSuccess = { saved ->
@@ -444,17 +452,18 @@ class VibeStudioController(
                         showSaveMixSheet = false,
                         editingMix = null,
                         saveMixInFlight = false,
-                        saveMixFailed = false,
+                        saveMixFailed = null,
                     )
                 }
                 onMixesMutated()
             },
             onFailure = { err ->
                 if (err is CancellationException) throw err
+                android.util.Log.w("SoulbeetMood", "Could not save a Living Mix", err)
                 _state.update {
                     it.copy(
                         saveMixInFlight = false,
-                        saveMixFailed = true,
+                        saveMixFailed = NotSaved.of(err),
                     )
                 }
             },
@@ -473,7 +482,7 @@ class VibeStudioController(
         accent: String?,
     ): Result<ContextualMixDefinitionUi> {
         if (config.offlineOnly || !config.isConfigured) {
-            _state.update { it.copy(saveMixFailed = true) }
+            _state.update { it.copy(saveMixFailed = NotSaved.FAILED) }
             return Result.failure(IllegalStateException("Connect to your server to update Living Mixes."))
         }
         val cleanTitle = title.trim()
@@ -514,7 +523,7 @@ class VibeStudioController(
             syncToNavidrome = if (isDraftCopy) false else existing.syncToNavidrome,
             selectionRules = updatedRules,
         )
-        _state.update { it.copy(saveMixInFlight = true, saveMixFailed = false) }
+        _state.update { it.copy(saveMixInFlight = true, saveMixFailed = null) }
         val result = apiClient.upsertContextualMixDefinition(config, upsertReq)
         result.fold(
             onSuccess = { saved ->
@@ -530,17 +539,18 @@ class VibeStudioController(
                         tuningMix = if (st.tuningMix?.slug == saved.slug) null else st.tuningMix,
                         showSaveMixSheet = false,
                         saveMixInFlight = false,
-                        saveMixFailed = false,
+                        saveMixFailed = null,
                     )
                 }
                 onMixesMutated()
             },
             onFailure = { err ->
                 if (err is CancellationException) throw err
+                android.util.Log.w("SoulbeetMood", "Could not save a Living Mix", err)
                 _state.update {
                     it.copy(
                         saveMixInFlight = false,
-                        saveMixFailed = true,
+                        saveMixFailed = NotSaved.of(err),
                     )
                 }
             },
@@ -582,7 +592,7 @@ class VibeStudioController(
             it.copy(
                 showSaveMixSheet = false,
                 editingMix = draft,
-                saveMixFailed = false,
+                saveMixFailed = null,
             )
         }
     }

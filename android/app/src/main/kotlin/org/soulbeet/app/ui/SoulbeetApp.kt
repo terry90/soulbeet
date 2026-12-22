@@ -107,6 +107,7 @@ import org.soulbeet.app.PlaybackOrigin
 import org.soulbeet.app.R
 import org.soulbeet.app.data.DiscoverStudioMode
 import org.soulbeet.app.data.friendlyDiscoveryProfileLabel
+import org.soulbeet.app.data.moodTrouble
 import org.soulbeet.app.data.rollingMixFor
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
@@ -390,7 +391,6 @@ private fun MainStudioShell(
             )
         },
         bottomBar = {
-            val online = state.config.isConfigured && !state.config.offlineOnly
             val shapingMood = state.selectedTab == AppTab.DISCOVER &&
                 vibeStudioState.discoverMode == DiscoverStudioMode.PLAY_A_MOOD
             Column(Modifier.fillMaxWidth()) {
@@ -404,13 +404,14 @@ private fun MainStudioShell(
                 }
                 if (shapingMood) {
                     MoodBar(
-                        stage = vibeStudioState.moodStage(online),
-                        online = online,
-                        starting = vibeStudioState.startingMood != null,
+                        stage = vibeStudioState.moodStage(state.config.moodTrouble()),
+                        tier = vibeStudioState.capabilities?.tier,
+                        starting = vibeStudioState.startingMood,
                         editing = vibeStudioState.tuningMix != null,
                         onPlay = { viewModel.playMood() },
                         onRetry = viewModel::retryMood,
                         onReset = viewModel::resetMoodFilter,
+                        onGoOnline = viewModel::toggleOfflineOnly,
                         onSave = viewModel::openSaveLivingMixSheet,
                         modifier = Modifier.windowInsetsPadding(safeEdges),
                     )
@@ -488,11 +489,11 @@ private fun MainStudioShell(
                     onRefreshDiscover = viewModel::refreshDiscoverNow,
                     onPreviewTriageCard = viewModel::playTriageFrom,
                     onKeepTriageCard = { card ->
-                        val songId = card.discovery.songId ?: return@DiscoverScreen
+                        val songId = viewModel.songOf(card) ?: return@DiscoverScreen
                         viewModel.keepDiscoveryTrack(songId, card.discovery.id, card.discovery.title)
                     },
                     onDropTriageCard = { card ->
-                        val songId = card.discovery.songId ?: return@DiscoverScreen
+                        val songId = viewModel.songOf(card) ?: return@DiscoverScreen
                         viewModel.dropDiscoveryTrackWithUndo(
                             trackId = songId,
                             title = card.discovery.title,

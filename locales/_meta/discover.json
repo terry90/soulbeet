@@ -934,10 +934,9 @@
     "android": "app"
   },
   "vibe.mood.last_preview": {
-    "slot": "android_status",
+    "slot": "status",
     "max_chars": 42,
-    "context": "Play a mood",
-    "android": "app"
+    "context": "Play a mood"
   },
   "vibe.mood.last_count": {
     "slot": "android_status",

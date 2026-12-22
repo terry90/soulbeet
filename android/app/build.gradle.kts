@@ -104,6 +104,8 @@ android {
         compose = true
     }
 
+    sourceSets["main"].resources.srcDir("../../lib/shared/resources")
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"

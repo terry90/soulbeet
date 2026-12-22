@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -28,6 +29,7 @@ import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.media.SoulbeetMediaRepository
@@ -80,6 +82,23 @@ class DropCleanupViewModelTest {
         assertEquals(listOf("song-remote-drop"), removedUpcoming)
         assertTrue("Cross-device drop must not abruptly remove active slot", removedAll.isEmpty())
         assertEquals(listOf("song-remote-drop"), core.deletedTrackIds)
+    }
+
+    @Test
+    fun aPickWithoutASongSaysSoInsteadOfIgnoringKeepAndDrop() = runTest(testDispatcher) {
+        val (vm, _) = newViewModel()
+        fun pick(songId: String?) = TriageCardItem(
+            FfiDiscoveryTrack(
+                id = "dt-1", songId = songId, artist = "Vela Norte", title = "Silver Hours", album = null, folderPath = null,
+                profileSlug = null, mixSlug = null, status = "pending", createdAt = "2026-12-01T12:00:00Z", expiresAt = null,
+                reasonJson = null, excludeFromCoreTaste = false, updatedAt = 1L,
+            ),
+            track = null, isOfflineCached = false,
+        )
+        assertEquals("song-1", vm.songOf(pick("song-1")))
+        assertNull(vm.uiState.value.notice)
+        assertNull(vm.songOf(pick(null)))
+        assertEquals("This pick isn't ready yet.", vm.uiState.value.notice?.message)
     }
 
     @Test

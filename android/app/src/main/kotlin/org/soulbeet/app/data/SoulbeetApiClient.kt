@@ -1665,7 +1665,7 @@ class SoulbeetApiClient(
             httpClient.newCall(request).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw IOException(extractErrorMessage(raw) ?: "Mood capabilities HTTP ${response.code}")
+                    throw HttpRefusal.from(response.code, raw)
                 }
                 parseVibeCapabilities(JSONObject(raw))
             }
@@ -1690,7 +1690,7 @@ class SoulbeetApiClient(
             httpClient.newCall(request).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw IOException(extractErrorMessage(raw) ?: "Mood preview HTTP ${response.code}")
+                    throw HttpRefusal.from(response.code, raw)
                 }
                 parseVibePreviewResponse(JSONObject(raw))
             }
@@ -1713,7 +1713,7 @@ class SoulbeetApiClient(
             httpClient.newCall(request).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw IOException(extractErrorMessage(raw) ?: "Save Living Mix HTTP ${response.code}")
+                    throw HttpRefusal.from(response.code, raw)
                 }
                 parseContextualMixDefinition(JSONObject(raw))
             }
@@ -1814,7 +1814,7 @@ class SoulbeetApiClient(
             httpClient.newCall(request).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw IOException(extractErrorMessage(raw) ?: "Save mix definition HTTP ${response.code}")
+                    throw HttpRefusal.from(response.code, raw)
                 }
                 parseContextualMixDefinition(JSONObject(raw))
             }
@@ -2064,6 +2064,22 @@ class SoulbeetApiClient(
             return JSONObject().put("req", inner)
         }
 
+        internal fun parseVibePresets(presets: JSONArray): List<VibePresetUi> = buildList {
+            for (i in 0 until presets.length()) {
+                val item = presets.optJSONObject(i) ?: continue
+                val id = item.optNonNullString("id") ?: continue
+                val title = item.optNonNullString("title") ?: continue
+                add(
+                    VibePresetUi(
+                        id = id,
+                        title = title,
+                        subtitle = item.optNonNullString("subtitle").orEmpty(),
+                        filter = parseVibeFilter(item.optJSONObject("filter")),
+                    ),
+                )
+            }
+        }
+
         internal fun parseVibeCapabilities(obj: JSONObject): VibeCapabilitiesUi {
             val stylesArr = obj.optJSONArray("available_styles") ?: JSONArray()
             val styles = buildList {
@@ -2089,22 +2105,8 @@ class SoulbeetApiClient(
                     )
                 }
             }
-            val presetsArr = obj.optJSONArray("presets") ?: JSONArray()
-            val presets = buildList {
-                for (i in 0 until presetsArr.length()) {
-                    val item = presetsArr.optJSONObject(i) ?: continue
-                    val id = item.optNonNullString("id") ?: continue
-                    val title = item.optNonNullString("title") ?: continue
-                    add(
-                        VibePresetUi(
-                            id = id,
-                            title = title,
-                            subtitle = item.optNonNullString("subtitle").orEmpty(),
-                            filter = parseVibeFilter(item.optJSONObject("filter")),
-                        ),
-                    )
-                }
-            }.ifEmpty { defaultVibePresets() }
+            val presets = parseVibePresets(obj.optJSONArray("presets") ?: JSONArray())
+                .ifEmpty { defaultVibePresets() }
 
             return VibeCapabilitiesUi(
                 tier = AudioAnalysisTierUi.fromWire(obj.optNonNullString("tier")),

@@ -1098,10 +1098,6 @@
     <string name="vibe_mood_fill_library_short">Añade tu música</string>
     <string name="vibe_mood_in_this_mix">En este mix</string>
     <string name="vibe_mood_last_count">Antes: %1$s</string>
-    <plurals name="vibe_mood_last_preview">
-        <item quantity="one">Última vista previa: %1$s canción</item>
-        <item quantity="other">Última vista previa: %1$s canciones</item>
-    </plurals>
     <string name="vibe_mood_library_only_fallback">Energía, ritmo y sensación necesitan un análisis de sonido de tu biblioteca.</string>
     <string name="vibe_mood_library_only_title">Por ahora, estilo, época y rotación</string>
     <string name="vibe_mood_load_failed">No se pudo cargar tu mix</string>

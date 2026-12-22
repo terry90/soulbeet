@@ -25,7 +25,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -73,37 +72,87 @@ import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetTypography
 import org.soulbeet.app.ui.components.MixSleeveBackdrop
 import org.soulbeet.app.ui.components.MixSleeveLayout
+import org.soulbeet.app.ui.components.PlayTriangle
+import org.soulbeet.app.ui.components.PressPlace
 import org.soulbeet.app.ui.components.mixSleeveSpecFor
 import kotlin.math.roundToInt
 
 private val CardShape = RoundedCornerShape(14.dp)
 private val ChoiceShape = RoundedCornerShape(10.dp)
 private val ChoiceGap = 8.dp
+private val ChoiceInset = 6.dp
+
+/** What a mood card says and does. */
+internal data class Mood(
+    val sleeve: String,
+    val title: String,
+    val hint: String,
+    val selected: Boolean = false,
+    val starting: Boolean = false,
+    val onSelect: () -> Unit = {},
+    val onPlay: () -> Unit = {},
+)
+
+private val CardGap = 12.dp
+private val CardInset = 12.dp
+
+/** The top of a card belongs to its play button. */
+private val CardTop = 54.dp
+
+/**
+ * Two cards beside each other, or one below the other where a word would break. All of them are as
+ * high as the longest title needs.
+ */
+@Composable
+internal fun MoodCards(moods: List<Mood>, card: @Composable (Mood, Modifier) -> Unit) {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val style = moodCardTitleStyle()
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val titles = moods.map { it.title }
+        val (columns, height) = remember(titles, maxWidth, density, style) {
+            with(density) {
+                val half = ((maxWidth - CardGap) / 2 - CardInset * 2).toPx()
+                val longest = titles.flatMap(::unbreakablePieces).maxOfOrNull { measurer.measure(it, style).size.width } ?: 0
+                val columns = if (longest <= half) 2 else 1
+                val inside = if (columns == 2) half else (maxWidth - CardInset * 2).toPx()
+                val room = Constraints(maxWidth = inside.toInt().coerceAtLeast(1))
+                val tallest = titles.maxOfOrNull { measurer.measure(it, style, constraints = room).size.height } ?: 0
+                columns to maxOf(104.dp, CardTop + tallest.toDp() + CardInset)
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(CardGap)) {
+            moods.chunked(columns).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(CardGap)) {
+                    row.forEach { card(it, Modifier.weight(1f).height(height)) }
+                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+    }
+}
 
 @Composable
-internal fun MoodCard(
-    sleeve: String,
-    title: String,
-    hint: String,
-    selected: Boolean,
-    starting: Boolean,
-    onSelect: () -> Unit,
-    onPlay: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
+private fun moodCardTitleStyle(): TextStyle = LocalSoulbeetTypography.current.body.copy(
+    fontWeight = FontWeight.Bold,
+    fontSize = if (LocalConfiguration.current.screenWidthDp < 360) 14.sp else 15.sp,
+    lineHeight = 18.sp,
+)
+
+@Composable
+internal fun MoodCard(mood: Mood, canStart: Boolean, modifier: Modifier = Modifier) {
     val colors = LocalSoulbeetColors.current
-    val spec = remember(sleeve) { mixSleeveSpecFor(sleeve) }
-    val selectName = stringResource(R.string.vibe_mood_select_preset, title)
-    val playName = stringResource(R.string.vibe_mood_play_title, title)
-    val narrow = LocalConfiguration.current.screenWidthDp < 360
+    val spec = remember(mood.sleeve) { mixSleeveSpecFor(mood.sleeve) }
+    val selectName = stringResource(R.string.vibe_mood_select_preset, mood.title)
+    val playName = stringResource(R.string.vibe_mood_play_title, mood.title)
+    val place = remember { PressPlace() }
     Box(
         modifier
-            .height(104.dp)
             .clip(CardShape)
             .border(1.dp, spec.borderColor, CardShape)
             .testTag("MoodCard"),
     ) {
-        MixSleeveBackdrop(slug = sleeve, layout = MixSleeveLayout.WIDE, modifier = Modifier.fillMaxSize())
+        MixSleeveBackdrop(slug = mood.sleeve, layout = MixSleeveLayout.WIDE, modifier = Modifier.fillMaxSize())
         Box(
             Modifier
                 .fillMaxSize()
@@ -112,13 +161,13 @@ internal fun MoodCard(
                         0f to Color(0x000B0414), 0.45f to Color(0x1F0B0414), 1f to Color(0xC70B0414),
                     ),
                 )
-                .clickable(role = Role.Button, onClick = onSelect)
+                .clickable(role = Role.Button, onClick = mood.onSelect)
                 .semantics {
-                    contentDescription = "$selectName. $hint"
-                    this.selected = selected
+                    contentDescription = "$selectName. ${mood.hint}"
+                    selected = mood.selected
                 },
         )
-        if (selected) {
+        if (mood.selected) {
             Box(Modifier.fillMaxSize().border(3.dp, colors.accentText, CardShape))
             Box(
                 Modifier.padding(12.dp).size(24.dp).background(colors.accentText, CircleShape),
@@ -127,33 +176,30 @@ internal fun MoodCard(
                 Icon(Icons.Filled.Check, contentDescription = null, tint = colors.canvas, modifier = Modifier.size(14.dp))
             }
         }
-        Text(
-            text = title,
-            style = LocalSoulbeetTypography.current.body.copy(
-                fontWeight = FontWeight.Bold,
-                fontSize = if (narrow) 14.sp else 15.sp,
-                lineHeight = 18.sp,
-            ),
-            color = colors.textPrimary,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.align(Alignment.BottomStart).padding(12.dp).clearAndSetSemantics {},
-        )
+        Box(Modifier.align(Alignment.BottomStart).padding(CardInset).clearAndSetSemantics {}) {
+            Text(mood.title, style = moodCardTitleStyle(), color = colors.textPrimary)
+        }
         Box(
             Modifier
                 .align(Alignment.TopEnd)
                 .padding(6.dp)
                 .size(48.dp)
                 .clip(CircleShape)
-                .clickable(role = Role.Button, onClick = onPlay)
+                .clickable(enabled = canStart, role = Role.Button) { if (place.press()) mood.onPlay() }
                 .semantics { contentDescription = playName },
             contentAlignment = Alignment.Center,
         ) {
             Box(Modifier.size(36.dp).background(Color(0x8C000000), CircleShape), contentAlignment = Alignment.Center) {
-                if (starting) {
+                if (mood.starting) {
                     CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                 } else {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                    Icon(
+                        PlayTriangle,
+                        contentDescription = null,
+                        tint = if (canStart) Color.White else Color.White.copy(alpha = 0.5f),
+                        // The weight of a triangle lies left of its middle.
+                        modifier = Modifier.offset(x = 1.5.dp).size(18.dp),
+                    )
                 }
             }
         }
@@ -184,6 +230,9 @@ private fun DrawScope.drawRangeArt(art: RangeArt, color: Color) {
     }
 }
 
+/** What the listener hears about one handle. */
+internal data class RangeEnd(val name: String, val value: String)
+
 /** A range with two handles over a drawing. The ends stay [leastApart] apart. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -196,6 +245,7 @@ internal fun MoodRange(
     low: Int,
     high: Int,
     leastApart: Int,
+    ends: Pair<RangeEnd, RangeEnd>,
     words: Pair<String, String>,
     onChange: (low: Int, high: Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -225,8 +275,8 @@ internal fun MoodRange(
                 }
             },
             valueRange = bounds.first.toFloat()..bounds.last.toFloat(),
-            startThumb = { RangeHandle(colors.textPrimary) },
-            endThumb = { RangeHandle(colors.textPrimary) },
+            startThumb = { RangeHandle(ends.first, colors.textPrimary) },
+            endThumb = { RangeHandle(ends.second, colors.textPrimary) },
             track = {
                 // The travel ends 3 before the lines of the card, the drawing runs from line to line.
                 Canvas(Modifier.fillMaxWidth().height(36.dp)) {
@@ -258,8 +308,13 @@ internal fun MoodRange(
 }
 
 @Composable
-private fun RangeHandle(color: Color) {
-    Canvas(Modifier.size(width = 6.dp, height = 46.dp)) {
+private fun RangeHandle(end: RangeEnd, color: Color) {
+    Canvas(
+        Modifier.size(width = 6.dp, height = 46.dp).semantics {
+            contentDescription = end.name
+            stateDescription = end.value
+        },
+    ) {
         drawRoundRect(color, cornerRadius = CornerRadius(3.dp.toPx()))
     }
 }
@@ -314,13 +369,13 @@ internal fun MoodRowSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(title, style = type.rowTitle(), color = colors.textPrimary)
-            RowValue(chosenOf?.takeIf { open } ?: value, isSet, Modifier.weight(1f).padding(start = 8.dp))
-            // The arrow is 10 of its 20 wide, so 5 of it reach over the line and into the gap.
+            RowValue(chosenOf?.takeIf { open } ?: value, isSet, Modifier.weight(1f).padding(start = 8.dp).offset(x = 2.dp))
+            // The arrow is 10 of its 20 wide. It ends on the line, 8 after the value.
             Icon(
                 imageVector = if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
                 contentDescription = null,
                 tint = colors.textMuted,
-                modifier = Modifier.offset(x = 5.dp).padding(start = 3.dp).size(20.dp),
+                modifier = Modifier.offset(x = 5.dp).size(20.dp),
             )
         }
         if (open) {
@@ -349,30 +404,34 @@ internal fun unbreakablePieces(word: String): List<String> =
 internal fun choiceColumns(width: Float, cell: Float, gap: Float, most: Int): Int =
     ((width + gap) / (cell + gap)).toInt().coerceIn(1, most)
 
-/** Equal cells, so every column has one line for its words. */
+/** Equal cells, so every column has one line for its words. With [whole] no label takes two lines. */
 @Composable
-internal fun MoodChoices(choices: List<MoodChoice>, most: Int = Int.MAX_VALUE) {
+internal fun MoodChoices(choices: List<MoodChoice>, most: Int = Int.MAX_VALUE, whole: Boolean = false) {
     val type = LocalSoulbeetTypography.current
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val bold = type.choice(true)
-    val cell = remember(choices.map { it.label to it.count }, density, bold) {
+    val cell = remember(choices.map { it.label to it.count }, density, bold, whole) {
         choices.maxOfOrNull { choice ->
-            val word = unbreakablePieces(choice.label).maxOfOrNull { measurer.measure(it, bold).size.width } ?: 0
+            val pieces = if (whole) listOf(choice.label) else unbreakablePieces(choice.label)
+            val word = pieces.maxOfOrNull { measurer.measure(it, bold).size.width } ?: 0
             val count = choice.count?.let { measurer.measure(it.toString(), type.count()).size.width }
             with(density) { word + 41.dp.toPx() + (count?.plus(8.dp.toPx()) ?: 0f) }
         } ?: 0f
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val columns = with(density) { choiceColumns(maxWidth.toPx(), cell, ChoiceGap.toPx(), most) }
-        val noteRoom = with(density) { ((maxWidth + ChoiceGap) / columns - ChoiceGap - 40.dp).roundToPx().coerceAtLeast(0) }
+        val textRoom = with(density) { ((maxWidth + ChoiceGap) / columns - ChoiceGap - 40.dp).roundToPx().coerceAtLeast(1) }
         val noteStyle = type.note()
-        // One note that needs a second line gives every cell that line.
-        val noteLines = remember(choices.map { it.note }, noteRoom, noteStyle) {
-            choices.mapNotNull { it.note }.maxOfOrNull {
-                measurer.measure(it, noteStyle, constraints = Constraints(maxWidth = noteRoom)).lineCount
-            } ?: 1
+        // One choice that needs another line gives every cell that height.
+        val tallest = remember(choices.map { it.label to it.note }, textRoom, bold, noteStyle) {
+            val room = Constraints(maxWidth = textRoom)
+            choices.filter { it.note != null }.maxOfOrNull { choice ->
+                measurer.measure(choice.label, bold, constraints = room).size.height +
+                    measurer.measure(choice.note.orEmpty(), noteStyle, constraints = room).size.height
+            }
         }
+        val cellHeight = tallest?.let { with(density) { it.toDp() } + ChoiceInset * 2 } ?: 0.dp
         Column(verticalArrangement = Arrangement.spacedBy(ChoiceGap)) {
             choices.chunked(columns).forEach { row ->
                 Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(ChoiceGap)) {
@@ -381,10 +440,9 @@ internal fun MoodChoices(choices: List<MoodChoice>, most: Int = Int.MAX_VALUE) {
                             label = choice.label,
                             selected = choice.chosen,
                             onClick = choice.onChoose,
-                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = cellHeight),
                             countText = choice.count?.toString(),
                             note = choice.note,
-                            noteLines = noteLines,
                             enabled = choice.enabled,
                         )
                     }
@@ -415,7 +473,6 @@ internal fun StudioFilterChip(
     modifier: Modifier = Modifier,
     countText: String? = null,
     note: String? = null,
-    noteLines: Int = 1,
     leadingDotColor: Color? = null,
     enabled: Boolean = true,
 ) {
@@ -433,7 +490,7 @@ internal fun StudioFilterChip(
         Row(
             Modifier
                 .heightIn(min = if (note != null) 56.dp else 48.dp)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = ChoiceInset),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -453,7 +510,6 @@ internal fun StudioFilterChip(
                         Text(
                             note,
                             style = type.note(),
-                            minLines = noteLines,
                             color = if (selected) Color.White.copy(alpha = 0.9f) else colors.textMuted,
                         )
                     }

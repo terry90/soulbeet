@@ -1154,12 +1154,6 @@
     <string name="vibe_mood_fill_library_short">Добавьте музыку</string>
     <string name="vibe_mood_in_this_mix">В этом миксе</string>
     <string name="vibe_mood_last_count">Было %1$s</string>
-    <plurals name="vibe_mood_last_preview">
-        <item quantity="one">Последний подсчёт: %1$s трек</item>
-        <item quantity="few">Последний подсчёт: %1$s трека</item>
-        <item quantity="many">Последний подсчёт: %1$s треков</item>
-        <item quantity="other">Последний подсчёт: %1$s трека</item>
-    </plurals>
     <string name="vibe_mood_library_only_fallback">Для энергии, темпа и характера нужен анализ звучания медиатеки.</string>
     <string name="vibe_mood_library_only_title">Пока только стиль, эпоха и ротация</string>
     <string name="vibe_mood_load_failed">Не удалось загрузить микс</string>
