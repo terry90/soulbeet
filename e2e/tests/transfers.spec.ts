@@ -22,6 +22,17 @@ const undecided = {
 };
 const listed = { index: 'listed', percent: 100 };
 
+/** Imported, but the library did not list it. */
+const missed = (check: unknown = { missed: { at: 1_790_000_000 } }) => ({
+  percent: 100, job_id: 'j1', library_check: check,
+  index: {
+    failed: {
+      code: 'index_not_found_after_scan', stage: 'index', retry: 'same_source_later', message: 'raw words',
+      cause: null, retry_after_seconds: null, user_action: null,
+    },
+  },
+});
+
 /** Opens Activity on a list the test sends and changes. */
 async function openTransfers(
   context: BrowserContext,
@@ -272,4 +283,73 @@ test.describe('in German', () => {
     await expect(card.getByText(texts('de')['downloads.refused_moved_on']!)).toBeVisible();
     await expect(page.getByText('Download not found')).toHaveCount(0);
   });
+});
+
+test('a song that the library does not show is looked for once and changes nothing else', async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const changes: string[] = [];
+  const looks: { body: unknown; answer: (rows: Row[]) => Promise<void> }[] = [];
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && /\/api\/(downloads|acquire|library)/.test(request.url())) {
+      changes.push(new URL(request.url()).pathname);
+    }
+  });
+  await page.route('**/api/downloads/check-library', (route) => {
+    looks.push({
+      body: route.request().postDataJSON(),
+      answer: (rows) => route.fulfill({ json: { rows, gone: [] } }),
+    });
+  });
+  const send = await openTransfers(context, page);
+  const song = (over: Record<string, unknown>) => row('Harbor Light.flac', 'Imported', over);
+  const other = row('Pale Signal.flac', 'Imported', { ...missed(), job_id: 'j2' });
+  send([song(missed()), other]);
+  changes.length = 0;
+
+  const needs = section(page, 'needs-attention');
+  await expect(needs.getByRole('button', { name: /Discard/ })).toHaveCount(0);
+  const button = needs.getByRole('button', { name: 'Check library again' }).first();
+  const rest = await button.boundingBox();
+  await button.focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  const busy = needs.getByRole('button', { name: 'Checking library…' });
+  await expect(busy).toHaveAttribute('aria-busy', 'true');
+  await expect(busy).toBeFocused();
+  const looking = await busy.boundingBox();
+  expect({ width: looking!.width, height: looking!.height }).toEqual({ width: rest!.width, height: rest!.height });
+
+  // The server looks for it, and the row stays where it is until it knows.
+  await looks[0]!.answer([song(missed({ again: { last: 1_790_000_000 } }))]);
+  await expect(busy).toBeFocused();
+  send([song(missed({ missed: { at: 1_790_000_600 } }))]);
+  await expect(needs.getByText('Checked again. Not there yet.')).toBeVisible();
+  await expect(needs.getByRole('button', { name: 'Check library again' }).first()).toBeFocused();
+
+  // Another look finds it. The focus stays with the song that still misses, then goes with the last one.
+  await page.keyboard.press('Enter');
+  await expect.poll(() => looks.length).toBe(2);
+  await looks[1]!.answer([song(listed)]);
+  await expect(section(page, 'completed').getByText('In library')).toBeVisible();
+  await expect(needs.getByRole('heading', { name: 'Needs attention' })).toBeFocused();
+  await needs.getByRole('button', { name: 'Check library again' }).focus();
+  send([row('Pale Signal.flac', 'Imported', listed)]);
+  await expect(section(page, 'completed').getByRole('heading', { name: 'Completed' })).toBeFocused();
+
+  const [path] = [{ looks: [{ job_id: 'j1', item: 'Harbor Light.flac' }] }];
+  expect(looks.map((look) => look.body)).toEqual([path, path]);
+  expect(changes).toEqual(['/api/downloads/check-library', '/api/downloads/check-library']);
+});
+
+test('a server that cannot look again is named, without a button that does nothing', async ({ context, page }) => {
+  const send = await openTransfers(context, page);
+  send([row('Harbor Light.flac', 'Imported', missed(null))]);
+  const needs = section(page, 'needs-attention');
+  await expect(needs.getByText(texts('en')['downloads.check_needs_update']!)).toBeVisible();
+  await expect(needs.getByRole('button', { name: 'Check library again' })).toHaveCount(0);
+});
+
+test('nobody looks through the library without signing in', async ({ request }) => {
+  const answer = await request.post('/api/downloads/check-library', { data: { looks: [{ job_id: 'j1', item: 'a.flac' }] } });
+  expect(answer.status()).toBe(401);
 });

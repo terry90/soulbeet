@@ -1000,6 +1000,7 @@
     <string name="downloads_adding_to_library">Añadiendo a la biblioteca</string>
     <string name="downloads_already_in">%1$d ya en tu biblioteca</string>
     <string name="downloads_batch_cancelled">%1$d canceladas</string>
+    <string name="downloads_batch_failed">%1$d fallidas</string>
     <string name="downloads_cancel_album">Cancelar descargas del álbum</string>
     <string name="downloads_cancel_download">Cancelar descarga</string>
     <string name="downloads_check_gone">Soulbeet ya no puede comprobar esta canción. Búscala en tu biblioteca.</string>
@@ -1062,6 +1063,7 @@
     <string name="downloads_label_size">Tamaño</string>
     <string name="downloads_label_source">Fuente</string>
     <string name="downloads_label_speed">Velocidad</string>
+    <string name="downloads_last_check_today">Hoy, %1$s</string>
     <string name="downloads_match_again">Volver a buscar coincidencia</string>
     <string name="downloads_match_again_hint">Busca otra vez el lanzamiento correcto.</string>
     <plurals name="downloads_need_attention">
@@ -1084,7 +1086,6 @@
     <string name="downloads_problem_download_failed">La descarga no terminó</string>
     <string name="downloads_problem_not_added">No se pudo añadir a tu biblioteca</string>
     <string name="downloads_problem_not_found">Ninguna fuente tiene esta canción</string>
-    <string name="downloads_problem_not_listed">Guardado, pero tu biblioteca aún no lo muestra</string>
     <string name="downloads_problem_source_offline">La fuente se desconectó</string>
     <string name="downloads_problem_source_refused">La fuente no envió el archivo</string>
     <string name="downloads_problem_too_long">La fuente tardó demasiado</string>
@@ -1106,6 +1107,7 @@
     <string name="downloads_state_in_library">En biblioteca</string>
     <string name="downloads_state_in_progress">En progreso</string>
     <string name="downloads_state_needs_match">Necesita coincidencia</string>
+    <string name="downloads_state_organizing">Organizando</string>
     <string name="downloads_state_queued">En cola</string>
     <string name="downloads_state_waiting">Esperando</string>
     <string name="downloads_state_waiting_ahead">Esperando a la biblioteca (%1$s delante)</string>
@@ -1121,9 +1123,12 @@
     <string name="errors_code_expired_handle">Esta referencia ha caducado. Vuelve a iniciar la acción.</string>
     <string name="errors_code_folder_required">Configura primero una carpeta de biblioteca musical.</string>
     <string name="errors_code_import_target_unwritable">No se puede escribir en la carpeta de biblioteca de destino.</string>
+    <string name="errors_code_index_no_scan_possible">El escaneo automático de la biblioteca de Navidrome no está disponible.</string>
+    <string name="errors_code_index_not_found_after_scan">Las canciones importadas no aparecieron en Navidrome tras el escaneo.</string>
     <string name="errors_code_invalid_input">Entrada no válida.</string>
     <string name="errors_code_permission_not_granted">No se ha concedido permiso para esta acción.</string>
     <string name="errors_code_rate_limited">Demasiadas solicitudes. Espera un momento e inténtalo de nuevo.</string>
+    <string name="errors_code_scan_failed">Falló el escaneo de la biblioteca de Navidrome.</string>
     <string name="errors_code_search_lost">Se perdió la búsqueda activa en el backend. Vuelve a buscar.</string>
     <string name="errors_code_settings_unreadable">Soulbeet no pudo leer su base de datos de ajustes.</string>
     <string name="errors_code_slskd_too_old">Tu versión de slskd es demasiado antigua. Actualiza slskd.</string>

@@ -17,8 +17,10 @@ import org.soulbeet.app.data.TransferRefusal
 import org.soulbeet.app.data.TransferRequest
 import org.soulbeet.app.data.withTransfers
 import org.soulbeet.app.ui.noTransferDetails
+import org.soulbeet.core.FfiCheckOffer
 import org.soulbeet.core.FfiDiscardReply
 import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiLibraryCheck
 import org.soulbeet.core.FfiTransferGroup
 import org.soulbeet.core.FfiTransferItem
 import org.soulbeet.core.FfiTransferRefusal
@@ -44,6 +46,15 @@ class TransferCleanupControllerTest {
             override suspend fun stopDownloads(items: List<String>) {
                 asked += "stop $items"
                 stops.removeFirst()()
+            }
+
+            override suspend fun checkLibrary(items: List<String>) {
+                asked += "look $items"
+                stops.removeFirst()()
+            }
+
+            override suspend fun forgetLooks() {
+                asked += "forget looks"
             }
 
             override suspend fun clearTransferHistory(items: List<String>): UInt {
@@ -73,7 +84,7 @@ class TransferCleanupControllerTest {
             coreProvider = { core },
             onDiscarded = { title, deleted -> discarded += title to deleted },
             text = { if (it == R.string.downloads_refused_moved_on) "moved on" else "again" },
-            onStopRefused = { notices += it },
+            onRefused = { notices += it },
             ioDispatcher = StandardTestDispatcher(scope.testScheduler),
         )
         val step get() = state.value.discardReview?.step
@@ -85,12 +96,17 @@ class TransferCleanupControllerTest {
         id = id, item = "$id.flac", source = "peer", backend = "slskd", batchId = null, batchLabel = null,
         title = id, artist = "", state = FfiTransferState.DOWNLOADING, progress = 1.0, speedBps = 0.0,
         sizeBytes = 1uL, transferredBytes = 0uL, error = null, skipReason = null, candidateCount = null,
-        canCancel = true, needsAttention = false, isActive = true, isWaiting = false,
+        canCancel = true, needsAttention = false, isActive = true, problem = null, menu = emptyList(), importSent = false,
+        isChecking = false, details = null,
     )
 
-    private fun transferGroup(item: FfiTransferItem, kept: String?) = FfiTransferGroup(
+    private fun transferGroup(
+        item: FfiTransferItem,
+        kept: String?,
+        check: FfiLibraryCheck? = null,
+    ) = FfiTransferGroup(
         groupId = item.id, batchId = null, isAlbum = false, title = item.title, artist = item.artist,
-        section = FfiTransferSection.IN_PROGRESS, note = null, stillDownloading = 0u, percent = 0u,
+        section = FfiTransferSection.IN_PROGRESS, notes = emptyList(), ending = null, check = check, percent = 0u,
         items = listOf(item), activeCount = 0u, needsAttentionCount = 0u, completedCount = 0u,
         keptItem = kept, importSent = false, lossyService = null, main = null, menu = emptyList(),
         opensDetails = true, details = noTransferDetails, removable = emptyList(),
@@ -140,6 +156,44 @@ class TransferCleanupControllerTest {
         h.controller.stop(listOf(song("a"), song("b")))
         advanceUntilIdle()
         assertEquals(listOf("again"), h.notices)
+    }
+
+    @Test
+    fun aLookAtTheLibrarySaysOnItsRowsWhyItWasRefusedAndAsksForNothingElse() = runTest {
+        val h = Harness(this)
+        h.state.update { it.copy(showTransfersSheet = true) }
+        h.stops += suspend { throw FfiException.ServerHttp(500u, "panic at main.rs") }
+        h.controller.checkLibrary(listOf("a.flac", "b.flac"))
+        advanceUntilIdle()
+        val refusal = TransferRefusal(TransferRequest.CHECK_LIBRARY, "again")
+        assertEquals(mapOf("a.flac" to refusal, "b.flac" to refusal), h.state.value.transferRefusals)
+        assertEquals(emptyList<String>(), h.notices)
+
+        h.stops += suspend { }
+        h.controller.checkLibrary(listOf("a.flac", "b.flac"))
+        assertEquals(emptyMap<String, TransferRefusal>(), h.state.value.transferRefusals)
+        advanceUntilIdle()
+        h.controller.forgetLooks()
+        advanceUntilIdle()
+        assertEquals(listOf("look [a.flac, b.flac]", "look [a.flac, b.flac]", "forget looks"), h.asked)
+    }
+
+    @Test
+    fun whyALookWasRefusedGoesWhenTheSongIsFoundOrLookedForAgain() {
+        val miss = song("a").copy(state = FfiTransferState.NEEDS_ATTENTION, canCancel = false, isActive = false)
+        val refusals = mapOf("a.flac" to TransferRefusal(TransferRequest.CHECK_LIBRARY, "again"))
+        fun left(item: FfiTransferItem, offer: FfiCheckOffer?): Map<String, TransferRefusal> {
+            val check = offer?.let { FfiLibraryCheck(missing = 1u, items = listOf(item.item), offer = it, ended = null) }
+            val snapshot = FfiTransferSnapshot(
+                connected = true, items = listOf(item), history = emptyList(),
+                groups = listOf(transferGroup(item, kept = null, check = check)),
+                activeCount = 0u, needsAttentionCount = 1u,
+            )
+            return AppUiState(transferRefusals = refusals).withTransfers(snapshot).transferRefusals
+        }
+        assertEquals(refusals, left(miss, FfiCheckOffer.READY))
+        assertEquals(emptyMap<String, TransferRefusal>(), left(miss, FfiCheckOffer.RUNNING))
+        assertEquals(emptyMap<String, TransferRefusal>(), left(miss.copy(state = FfiTransferState.IN_LIBRARY), null))
     }
 
     @Test

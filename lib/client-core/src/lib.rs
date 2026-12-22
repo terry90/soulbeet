@@ -1241,6 +1241,19 @@ impl SoulbeetCore {
         self.transfers.stop_downloads(items).await
     }
 
+    pub async fn check_library(&self, items: &[String]) -> CoreResult<()> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "library check disabled in offline_only mode".into(),
+            ));
+        }
+        self.transfers.check_library(items).await
+    }
+
+    pub async fn forget_looks(&self) {
+        self.transfers.forget_looks().await;
+    }
+
     pub async fn fetch_import_choices(
         &self,
         item: &str,

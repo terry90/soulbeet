@@ -57,6 +57,7 @@ import org.soulbeet.app.UiNotice
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiMatchCandidate
 import org.soulbeet.core.FfiMatchChoices
+import org.soulbeet.core.FfiTransferDetails
 import org.soulbeet.core.FfiTransferGroup
 import org.soulbeet.core.FfiTransferItem
 import org.soulbeet.core.FfiTransferSection
@@ -76,6 +77,7 @@ fun TransfersSheet(
     onFindMatches: (item: String) -> Unit,
     onCloseMatchPicker: () -> Unit,
     onResolveImportChoice: (item: String, choice: FfiImportChoice) -> Unit,
+    onCheckLibrary: (items: List<String>) -> Unit,
     onReconnect: () -> Unit = {},
     notice: UiNotice? = state.notice,
     onDismissNotice: () -> Unit = {},
@@ -98,8 +100,8 @@ fun TransfersSheet(
 
     // They stay, as they were last known, until they are closed.
     var detailedId by rememberSaveable { mutableStateOf<String?>(null) }
-    var lastDetailed by remember { mutableStateOf<FfiTransferGroup?>(null) }
-    val detailed = groups.find { it.groupId == detailedId } ?: lastDetailed?.takeIf { it.groupId == detailedId }
+    var lastDetailed by remember { mutableStateOf<Detailed?>(null) }
+    val detailed = detailedId?.let { id -> groups.detailsOf(id) ?: lastDetailed?.takeIf { it.id == id } }
     SideEffect { lastDetailed = detailed }
 
     // A discarded import leaves the list with the button that opened its review.
@@ -220,6 +222,7 @@ fun TransfersSheet(
                             findMatches = onFindMatches,
                             closeMatches = onCloseMatchPicker,
                             import = onResolveImportChoice,
+                            checkLibrary = onCheckLibrary,
                             showDetails = { detailedId = it },
                             showSongs = { id, show -> openAlbums = if (show) openAlbums + id else openAlbums - id },
                         ),
@@ -229,7 +232,7 @@ fun TransfersSheet(
         }
     }
 
-    detailed?.let { TransferDetailsDialog(it, onClose = { detailedId = null }) }
+    detailed?.let { TransferDetailsDialog(it.title, it.details, onClose = { detailedId = null }) }
 
     state.discardReview?.let { review ->
         DiscardReviewDialog(
@@ -240,6 +243,14 @@ fun TransfersSheet(
         )
     }
 }
+
+private data class Detailed(val id: String, val title: String, val details: FfiTransferDetails)
+
+/** Of a group, or of a song in one by its item. */
+private fun List<FfiTransferGroup>.detailsOf(id: String): Detailed? =
+    find { it.groupId == id }?.let { Detailed(id, it.title, it.details) }
+        ?: asSequence().flatMap { it.items }.find { it.item == id }
+            ?.let { song -> song.details?.let { Detailed(id, song.title, it) } }
 
 @Composable
 private fun ConnectingTransfersCard() {

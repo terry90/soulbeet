@@ -4,8 +4,8 @@
 use shared::backends::BackendMeta;
 use shared::download::DownloadProgress;
 use shared::transfers::{
-    is_active, SongStatus, TransferAction, TransferCard, TransferNote, TransferProblem,
-    TransferRefusal, TransferSection,
+    is_active, problem, song_key, song_status, CheckOffer, LookEnd, SongStatus, TransferAction,
+    TransferCard, TransferNote, TransferProblem, TransferRefusal, TransferSection,
 };
 use soulbeet_i18n::Translator;
 
@@ -20,6 +20,8 @@ pub enum RowEnd {
     Working,
     InLibrary,
     AlreadyInLibrary,
+    /// Nobody says whether the library shows it.
+    Imported,
     Over(&'static str),
 }
 
@@ -30,11 +32,33 @@ pub struct ImportTarget {
     pub batch_label: Option<String>,
 }
 
+/// The songs of a row the library does not show, and where another look for them stands.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RowCheck {
+    pub missing: usize,
+    /// What is asked for.
+    pub items: Vec<String>,
+    pub offer: CheckOffer,
+    pub last: Option<i64>,
+    /// How the last look ended, as far as the list saw it.
+    pub ended: Option<LookEnd>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SongRow {
+    /// Its own, as if it stood on the list by itself.
+    pub key: String,
     pub item: String,
     pub title: String,
     pub status: SongStatus,
+    /// Why it failed.
+    pub reason: Option<&'static str>,
+    /// What it offers besides its album.
+    pub menu: Vec<TransferAction>,
+    /// Whether its own import is on its way already.
+    pub busy: bool,
+    /// Whether the library is looked through for it once more.
+    pub checking: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -55,6 +79,7 @@ pub struct ListRow {
     pub import: Option<ImportTarget>,
     /// Whether what its button asks for is on its way already.
     pub busy: bool,
+    pub check: Option<RowCheck>,
     /// The items whose download can still be stopped.
     pub stoppable: Vec<String>,
     /// Whether pressing the row itself opens its details.
@@ -71,7 +96,7 @@ pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
         TransferSection::Completed => match card.ending() {
             Some(SongStatus::InLibrary) => RowEnd::InLibrary,
             Some(SongStatus::AlreadyInLibrary) => RowEnd::AlreadyInLibrary,
-            Some(SongStatus::Imported) => RowEnd::Over(t.downloads_state_imported()),
+            Some(SongStatus::Imported) => RowEnd::Imported,
             Some(SongStatus::Cancelled) => RowEnd::Over(t.downloads_state_cancelled()),
             _ => RowEnd::None,
         },
@@ -95,10 +120,18 @@ pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
         main: offer.main,
         menu: offer.menu,
         songs: (songs.iter())
-            .map(|row| SongRow {
-                item: row.item.clone(),
-                title: card.song_title(row),
-                status: shared::transfers::song_status(row),
+            .map(|row| {
+                let status = song_status(row);
+                SongRow {
+                    key: song_key(row),
+                    item: row.item.clone(),
+                    title: card.song_title(row),
+                    status,
+                    reason: (status == SongStatus::Failed).then(|| problem_text(t, problem(row))),
+                    menu: card.song_offer(row),
+                    busy: row.import_sent,
+                    checking: row.is_checking(),
+                }
             })
             .collect(),
         import: card.importable().map(|row| ImportTarget {
@@ -107,6 +140,13 @@ pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
                 .or_else(|| card.is_album.then(|| card.title.clone())),
         }),
         busy: card.import_sent(),
+        check: card.check().map(|offer| RowCheck {
+            missing: card.missing(),
+            items: card.checkable(),
+            offer,
+            last: card.last_check(),
+            ended: None,
+        }),
         stoppable,
         opens_details: card.opens_details(),
     }
@@ -151,7 +191,6 @@ pub fn problem_text(t: Translator, problem: TransferProblem) -> &'static str {
         TransferProblem::DiskFull => t.downloads_problem_disk_full(),
         TransferProblem::DownloadFailed => t.downloads_problem_download_failed(),
         TransferProblem::NotAdded => t.downloads_problem_not_added(),
-        TransferProblem::NotListed => t.downloads_problem_not_listed(),
         TransferProblem::AddedWithProblem => t.downloads_problem_added_with_problem(),
         TransferProblem::AlreadyOwned => t.downloads_problem_already_owned(),
         TransferProblem::NotFound => t.downloads_problem_not_found(),
@@ -282,6 +321,7 @@ pub(super) fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
         songs: vec![],
         import: None,
         busy: false,
+        check: None,
         stoppable: vec![],
         opens_details: section == TransferSection::InProgress,
     }
@@ -365,13 +405,53 @@ mod tests {
             ),
             (owned, RowEnd::AlreadyInLibrary),
             // A check is only for what the library shows.
-            (unneeded, RowEnd::Over("Imported")),
+            (unneeded, RowEnd::Imported),
             (ended(State::Imported), RowEnd::None),
             (ended(State::Cancelled), RowEnd::Over("Cancelled")),
             (ended(State::Failed("timed out".into())), RowEnd::None),
         ] {
             assert_eq!(end(&[row]), nothing_to_stop(ending));
         }
+    }
+
+    #[test]
+    fn a_missed_song_has_no_files_to_import_or_discard_and_one_way_to_look_again() {
+        let track = |item: &str, state| {
+            song(item, state).with_batch("b1".into(), "Hollow Pines - Night Garden".into())
+        };
+        let missed = |item: &str| DownloadProgress {
+            library_check: Some(LibraryCheck::Missed { at: Some(5) }),
+            job_id: Some("j1".into()),
+            ..imported(
+                track(item, State::Queued),
+                Some(IndexState::Failed(shared::failure::Failure::new(
+                    shared::failure::FailureCode::IndexNotFoundAfterScan,
+                    shared::failure::Stage::Index,
+                    shared::failure::RetryAdvice::SameSourceLater,
+                    "raw words",
+                ))),
+            )
+        };
+        let failed = DownloadProgress {
+            import_sent: true,
+            ..kept(track("03 C.flac", State::Failed("beets exited".into())))
+        };
+        let row = listed(&[missed("01 A.flac"), missed("02 B.flac"), failed]);
+        assert_eq!(row.section, Section::NeedsAttention);
+        assert_eq!((row.main, row.end), (Some(CheckLibrary), RowEnd::None));
+        assert_eq!(row.menu, [Details, RemoveFromList]);
+        assert_eq!((row.import, row.busy), (None, false));
+        assert_eq!(row.note, ["2 need attention", "1 failed"]);
+        let check = row.check.unwrap();
+        assert_eq!(check.items, ["01 A.flac", "02 B.flac"]);
+        assert_eq!((check.missing, check.last), (2, Some(5)));
+        let [missed, _, failed] = &row.songs[..] else {
+            panic!("{:?}", row.songs)
+        };
+        assert_eq!((missed.reason, &missed.menu[..]), (None, &[][..]));
+        assert_eq!(failed.reason, Some("Could not be added to your library"));
+        assert_eq!(failed.menu, [TryAgain, Details]);
+        assert!(failed.busy);
     }
 
     #[test]

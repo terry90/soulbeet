@@ -555,7 +555,8 @@ fn import_job_row(t: Translator, job: &ImportJobSummary, is_asked: bool) -> List
                 match state {
                     "searching" => t.activity_job_searching(),
                     "downloading" => t.downloads_state_downloading(),
-                    "importing" | "indexing" => t.downloads_adding_to_library(),
+                    "importing" => t.downloads_state_organizing(),
+                    "indexing" => t.downloads_adding_to_library(),
                     _ => t.downloads_state_queued(),
                 }
                 .to_string(),
@@ -581,6 +582,7 @@ fn import_job_row(t: Translator, job: &ImportJobSummary, is_asked: bool) -> List
             batch_label: None,
         }),
         busy: is_asked,
+        check: None,
         stoppable: vec![],
         opens_details: matches!(section, Section::InProgress | Section::Completed),
     }
@@ -1750,6 +1752,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                 handlers: ListHandlers {
                                     on_action: on_import_action,
                                     stop: None,
+                                    check: None,
                                     load_choices: load_matches,
                                     import: import_track,
                                     matches: None,
@@ -2453,7 +2456,7 @@ mod tests {
             ("queued", "Queued"),
             ("searching", "Searching"),
             ("downloading", "Downloading"),
-            ("importing", "Adding to library"),
+            ("importing", "Organizing"),
             ("indexing", "Adding to library"),
         ] {
             let row = row(state);

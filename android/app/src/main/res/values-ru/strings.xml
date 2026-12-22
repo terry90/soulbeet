@@ -1046,6 +1046,7 @@
     <string name="downloads_adding_to_library">Добавление в медиатеку</string>
     <string name="downloads_already_in">Уже в медиатеке: %1$d</string>
     <string name="downloads_batch_cancelled">Отменено: %1$d</string>
+    <string name="downloads_batch_failed">С ошибкой: %1$d</string>
     <string name="downloads_cancel_album">Отменить загрузки альбома</string>
     <string name="downloads_cancel_download">Отменить загрузку</string>
     <string name="downloads_check_gone">Soulbeet больше не может проверить этот трек. Поищите его в медиатеке.</string>
@@ -1118,6 +1119,7 @@
     <string name="downloads_label_size">Размер</string>
     <string name="downloads_label_source">Источник</string>
     <string name="downloads_label_speed">Скорость</string>
+    <string name="downloads_last_check_today">Сегодня, %1$s</string>
     <string name="downloads_match_again">Подобрать еще раз</string>
     <string name="downloads_match_again_hint">Снова ищет правильный релиз.</string>
     <plurals name="downloads_need_attention">
@@ -1144,7 +1146,6 @@
     <string name="downloads_problem_download_failed">Загрузка не завершилась</string>
     <string name="downloads_problem_not_added">Не удалось добавить в медиатеку</string>
     <string name="downloads_problem_not_found">Ни у одного источника нет этой песни</string>
-    <string name="downloads_problem_not_listed">Сохранено, но пока не видно в медиатеке</string>
     <string name="downloads_problem_source_offline">Источник отключился</string>
     <string name="downloads_problem_source_refused">Источник не отправил файл</string>
     <string name="downloads_problem_too_long">Источник отвечал слишком долго</string>
@@ -1166,6 +1167,7 @@
     <string name="downloads_state_in_library">В медиатеке</string>
     <string name="downloads_state_in_progress">В процессе</string>
     <string name="downloads_state_needs_match">Нужен выбор</string>
+    <string name="downloads_state_organizing">Сортировка</string>
     <string name="downloads_state_queued">В очереди</string>
     <string name="downloads_state_waiting">Ожидание</string>
     <string name="downloads_state_waiting_ahead">Ожидание медиатеки (%1$s впереди)</string>
@@ -1181,9 +1183,12 @@
     <string name="errors_code_expired_handle">Срок действия ссылки истёк. Повторите действие.</string>
     <string name="errors_code_folder_required">Сначала настройте папку медиатеки.</string>
     <string name="errors_code_import_target_unwritable">Целевая папка медиатеки недоступна для записи.</string>
+    <string name="errors_code_index_no_scan_possible">Автоматическое сканирование медиатеки Navidrome недоступно.</string>
+    <string name="errors_code_index_not_found_after_scan">Импортированные треки не появились в Navidrome после сканирования.</string>
     <string name="errors_code_invalid_input">Некорректные данные.</string>
     <string name="errors_code_permission_not_granted">Разрешение на это действие не предоставлено.</string>
     <string name="errors_code_rate_limited">Слишком много запросов. Подождите немного и повторите попытку.</string>
+    <string name="errors_code_scan_failed">Ошибка сканирования медиатеки Navidrome.</string>
     <string name="errors_code_search_lost">Активный поиск был потерян на стороне источника. Запустите поиск заново.</string>
     <string name="errors_code_settings_unreadable">Soulbeet не удалось прочитать базу данных настроек.</string>
     <string name="errors_code_slskd_too_old">Версия slskd устарела. Обновите slskd.</string>

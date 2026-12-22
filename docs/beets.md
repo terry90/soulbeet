@@ -87,6 +87,14 @@ Open the three dots of the download for other ways to finish it. Its kept folder
 
 For a playlist, choosing a download source comes earlier. **Skip** at that stage cancels the search before a file is downloaded.
 
+## After the import
+
+beets moves a finished download into your library folder, and Navidrome then has to notice it. Until it does, **Transfers** says **Adding to library**. A song is **In library** only once Navidrome lists that very file, by its path and its size, never by its title. **Already in library** means that the library had the song before the download, so beets left it out. A server that is not connected to Navidrome has nobody to ask, and says **Imported**.
+
+If Navidrome does not list a song after its scan, the download stands under **Needs attention**. Its files are in your library folder and may be the only copy, so nothing there offers to discard them. **Check library again** asks Navidrome once more, with a new scan where one is needed. It never searches, downloads, imports or changes a file, and pressing it again while it runs starts nothing. If the song still does not show, look at the library path that Navidrome reads and at the permissions of the file. **Details** says why the last check found nothing, and when that was.
+
+Like a failed download, a song that misses stays on the list of the pages and apps that were open when that happened. When the server no longer remembers the import, the row says that it cannot be checked any more.
+
 ## Existing library import
 
 Choose **Import from disk** on Home or **Import music** under **Settings > My Library**. Scan the folder, then check whether the preview describes files in your personal library or copies from an external folder. The server checks the folder path, including any subfolder you enter. If you are not an administrator, choose a subfolder inside an approved import location. It cannot overlap another listener’s library.

@@ -35,13 +35,14 @@ use crate::transfers::{
 use crate::{ActiveDiscoveryPlay, SoulbeetCore};
 use shared::download::{
     AcquireAndPlayEvent, AcquireAndPlayStage, AsIsTagOverrides, AutoDownloadEvent, DiscardReply,
-    DownloadableGroup, ImportChoice, ManualReason, MatchCandidate, MatchChoices, MatchKind,
-    TrackFit,
+    DownloadProgress, DownloadableGroup, ImportChoice, ManualReason, MatchCandidate, MatchChoices,
+    MatchKind, TrackFit,
 };
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessResponse, EndlessTrack};
+use shared::failure::FailureCode;
 use shared::transfers::{
-    history_items, problem, SongResult, TransferAction, TransferCard, TransferNote,
-    TransferProblem, TransferRefusal, TransferSection,
+    find_card, history_items, problem, song_key, CheckOffer, LookEnd, SongResult, TransferAction,
+    TransferCard, TransferNote, TransferProblem, TransferRefusal, TransferSection,
 };
 
 // ============================================================================
@@ -2306,9 +2307,20 @@ impl From<ShareHistoryPage> for FfiShareHistoryPage {
 pub enum FfiTransferState {
     Queued,
     Downloading,
+    /// Behind other imports.
+    Waiting,
+    /// Being imported.
     Organizing,
+    /// Imported, and the library is about to show it.
+    Adding,
     InLibrary,
+    /// It was there before the download.
+    AlreadyInLibrary,
+    /// Imported, and nobody says whether the library shows it.
+    Imported,
     NeedsMatch,
+    /// Imported, but the library does not show it.
+    NeedsAttention,
     Failed,
     Cancelled,
 }
@@ -2318,9 +2330,14 @@ impl From<TransferState> for FfiTransferState {
         match v {
             TransferState::Queued => Self::Queued,
             TransferState::Downloading => Self::Downloading,
+            TransferState::Waiting => Self::Waiting,
             TransferState::Organizing => Self::Organizing,
+            TransferState::Adding => Self::Adding,
             TransferState::InLibrary => Self::InLibrary,
+            TransferState::AlreadyInLibrary => Self::AlreadyInLibrary,
+            TransferState::Imported => Self::Imported,
             TransferState::NeedsMatch => Self::NeedsMatch,
+            TransferState::NeedsAttention => Self::NeedsAttention,
             TransferState::Failed => Self::Failed,
             TransferState::Cancelled => Self::Cancelled,
         }
@@ -2348,13 +2365,35 @@ pub struct FfiTransferItem {
     pub can_cancel: bool,
     pub needs_attention: bool,
     pub is_active: bool,
-    /// Whether it is downloaded and other imports go first.
-    pub is_waiting: bool,
+    /// Why it failed.
+    pub problem: Option<FfiTransferProblem>,
+    /// What it offers besides its album, in the order of its menu.
+    pub menu: Vec<FfiTransferAction>,
+    /// Whether its own import was asked for already, and the server has not answered with a new
+    /// row.
+    pub import_sent: bool,
+    /// Whether the library is looked through for it once more.
+    pub is_checking: bool,
+    /// Where its menu offers them.
+    pub details: Option<FfiTransferDetails>,
 }
 
-impl From<TransferItem> for FfiTransferItem {
-    fn from(v: TransferItem) -> Self {
+impl FfiTransferItem {
+    fn of(card: &TransferCard, row: &DownloadProgress) -> Self {
+        let v: TransferItem = map_transfer_item(row, card.is_album);
+        let menu: Vec<FfiTransferAction> = match card.is_album {
+            true => (card.song_offer(row).into_iter()).map(Into::into).collect(),
+            false => vec![],
+        };
+        let alone = (!menu.is_empty())
+            .then(|| find_card(std::slice::from_ref(card), &song_key(row)))
+            .flatten();
         Self {
+            problem: (v.state == TransferState::Failed).then(|| problem(row).into()),
+            menu,
+            import_sent: row.import_sent,
+            is_checking: row.is_checking(),
+            details: alone.as_ref().map(Into::into),
             id: v.id,
             item: v.item,
             source: v.source,
@@ -2374,7 +2413,6 @@ impl From<TransferItem> for FfiTransferItem {
             can_cancel: v.can_cancel,
             needs_attention: v.needs_attention,
             is_active: v.is_active,
-            is_waiting: v.is_waiting,
         }
     }
 }
@@ -2384,6 +2422,8 @@ impl From<TransferItem> for FfiTransferItem {
 pub enum FfiTransferSection {
     NeedsSource,
     NeedsMatch,
+    /// Imported, but the library does not show it.
+    NeedsAttention,
     Failed,
     InProgress,
     Completed,
@@ -2394,7 +2434,8 @@ impl From<TransferSection> for FfiTransferSection {
         match v {
             TransferSection::NeedsSource => Self::NeedsSource,
             TransferSection::NeedsMatch => Self::NeedsMatch,
-            TransferSection::NeedsAttention | TransferSection::Failed => Self::Failed,
+            TransferSection::NeedsAttention => Self::NeedsAttention,
+            TransferSection::Failed => Self::Failed,
             TransferSection::InProgress => Self::InProgress,
             TransferSection::Completed => Self::Completed,
         }
@@ -2411,8 +2452,6 @@ pub enum FfiTransferProblem {
     DiskFull,
     DownloadFailed,
     NotAdded,
-    /// Imported, but the library does not list it.
-    NotListed,
     /// Imported, but a step after it failed.
     AddedWithProblem,
     /// The library has it, and the server still keeps the new copy.
@@ -2431,7 +2470,6 @@ impl From<TransferProblem> for FfiTransferProblem {
             TransferProblem::DiskFull => Self::DiskFull,
             TransferProblem::DownloadFailed => Self::DownloadFailed,
             TransferProblem::NotAdded => Self::NotAdded,
-            TransferProblem::NotListed => Self::NotListed,
             TransferProblem::AddedWithProblem => Self::AddedWithProblem,
             TransferProblem::AlreadyOwned => Self::AlreadyOwned,
             TransferProblem::NotFound => Self::NotFound,
@@ -2439,14 +2477,32 @@ impl From<TransferProblem> for FfiTransferProblem {
     }
 }
 
-/// The line under a download's name.
+/// One part of the line under a download's name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiTransferNote {
+    Problem {
+        problem: FfiTransferProblem,
+    },
+    NeedAttention {
+        songs: u32,
+    },
     AlreadyIn {
         songs: u32,
     },
-    Problem {
-        problem: FfiTransferProblem,
+    ImportedSongs {
+        songs: u32,
+    },
+    StillDownloading {
+        songs: u32,
+    },
+    AddingSongs {
+        songs: u32,
+    },
+    Cancelled {
+        songs: u32,
+    },
+    FailedSongs {
+        songs: u32,
     },
     Downloading {
         percent: u8,
@@ -2458,23 +2514,29 @@ pub enum FfiTransferNote {
     Waiting {
         ahead: u32,
     },
+    Organizing,
     Adding,
-    Cancelled {
-        songs: u32,
-    },
+    Imported,
+    /// The server is too old to look for the songs that miss.
+    CheckNeedsUpdate,
+    /// The server does not know the songs that miss any more.
+    CheckGone,
 }
 
-impl FfiTransferNote {
-    /// None for the numbers the line does not say.
-    fn of(v: TransferNote) -> Option<Self> {
-        let count = |songs: usize| u32::try_from(songs).unwrap_or(u32::MAX);
-        Some(match v {
-            TransferNote::AlreadyIn(songs) => Self::AlreadyIn {
-                songs: count(songs),
-            },
+impl From<TransferNote> for FfiTransferNote {
+    fn from(v: TransferNote) -> Self {
+        let songs = |songs: usize| u32::try_from(songs).unwrap_or(u32::MAX);
+        match v {
             TransferNote::Problem(problem) => Self::Problem {
                 problem: problem.into(),
             },
+            TransferNote::NeedAttention(n) => Self::NeedAttention { songs: songs(n) },
+            TransferNote::AlreadyIn(n) => Self::AlreadyIn { songs: songs(n) },
+            TransferNote::ImportedSongs(n) => Self::ImportedSongs { songs: songs(n) },
+            TransferNote::StillDownloading(n) => Self::StillDownloading { songs: songs(n) },
+            TransferNote::AddingSongs(n) => Self::AddingSongs { songs: songs(n) },
+            TransferNote::Cancelled(n) => Self::Cancelled { songs: songs(n) },
+            TransferNote::FailedSongs(n) => Self::FailedSongs { songs: songs(n) },
             TransferNote::Downloading(percent) => Self::Downloading { percent },
             TransferNote::Queued {
                 at_source,
@@ -2484,22 +2546,63 @@ impl FfiTransferNote {
                 position,
             },
             TransferNote::Waiting { ahead } => Self::Waiting { ahead },
-            TransferNote::Organizing | TransferNote::Adding | TransferNote::Imported => {
-                Self::Adding
-            }
-            TransferNote::Cancelled(songs) => Self::Cancelled {
-                songs: count(songs),
-            },
-            TransferNote::NeedAttention(_)
-            | TransferNote::CheckNeedsUpdate
-            | TransferNote::CheckGone => Self::Problem {
-                problem: FfiTransferProblem::NotListed,
-            },
-            TransferNote::ImportedSongs(_)
-            | TransferNote::StillDownloading(_)
-            | TransferNote::AddingSongs(_)
-            | TransferNote::FailedSongs(_) => return None,
-        })
+            TransferNote::Organizing => Self::Organizing,
+            TransferNote::Adding => Self::Adding,
+            TransferNote::Imported => Self::Imported,
+            TransferNote::CheckNeedsUpdate => Self::CheckNeedsUpdate,
+            TransferNote::CheckGone => Self::CheckGone,
+        }
+    }
+}
+
+/// Whether the library can be asked again for the songs that miss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiCheckOffer {
+    Ready,
+    /// The server was asked for it, and has not answered.
+    Asked,
+    /// The server asks the library.
+    Running,
+    NeedsUpdate,
+    Gone,
+}
+
+impl From<CheckOffer> for FfiCheckOffer {
+    fn from(v: CheckOffer) -> Self {
+        match v {
+            CheckOffer::Ready => Self::Ready,
+            CheckOffer::Asked => Self::Asked,
+            CheckOffer::Running => Self::Running,
+            CheckOffer::NeedsUpdate => Self::NeedsUpdate,
+            CheckOffer::Gone => Self::Gone,
+        }
+    }
+}
+
+/// The songs of a download the library does not show, and where another look for them stands.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiLibraryCheck {
+    pub missing: u32,
+    /// What `check_library` is asked for.
+    pub items: Vec<String>,
+    pub offer: FfiCheckOffer,
+    /// How the last look ended that did not find them all, since `forget_looks`.
+    pub ended: Option<FfiLookEnd>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiLookEnd {
+    NotThere,
+    /// The library did not answer.
+    NoAnswer,
+}
+
+impl From<LookEnd> for FfiLookEnd {
+    fn from(v: LookEnd) -> Self {
+        match v {
+            LookEnd::NotThere => Self::NotThere,
+            LookEnd::NoAnswer => Self::NoAnswer,
+        }
     }
 }
 
@@ -2512,6 +2615,8 @@ pub enum FfiTransferAction {
     MatchAgain,
     ChooseMatch,
     CurrentTags,
+    /// Looks for the songs that miss once more. It downloads, imports and deletes nothing.
+    CheckLibrary,
     /// Stops the songs of an album that still download behind the one it waits for.
     StopDownloads,
     Details,
@@ -2520,10 +2625,9 @@ pub enum FfiTransferAction {
     Discard,
 }
 
-impl FfiTransferAction {
-    /// None for what the app has no button for.
-    fn of(v: TransferAction) -> Option<Self> {
-        Some(match v {
+impl From<TransferAction> for FfiTransferAction {
+    fn from(v: TransferAction) -> Self {
+        match v {
             TransferAction::PickSource => Self::PickSource,
             TransferAction::TryAgain => Self::TryAgain,
             TransferAction::MatchAgain => Self::MatchAgain,
@@ -2533,9 +2637,18 @@ impl FfiTransferAction {
             TransferAction::Details => Self::Details,
             TransferAction::RemoveFromList => Self::RemoveFromList,
             TransferAction::Discard => Self::Discard,
-            TransferAction::CheckLibrary => return None,
-        })
+            TransferAction::CheckLibrary => Self::CheckLibrary,
+        }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiNotListed {
+    /// The library was looked through, and it was not there.
+    NotThere,
+    /// Nothing can make the library look for it.
+    NoScan,
+    ScanFailed,
 }
 
 /// How songs of a download ended.
@@ -2546,7 +2659,15 @@ pub enum FfiSongResult {
         /// In the words of the server, for the details only.
         said: String,
     },
+    /// Imported, but the library did not list it.
+    NotListed {
+        why: FfiNotListed,
+    },
+    /// Imported, and waiting for the library to show it.
+    WaitingForScan,
     InLibrary,
+    /// Imported, and nobody says whether the library shows it.
+    Imported,
     Cancelled,
 }
 
@@ -2561,6 +2682,8 @@ pub struct FfiTransferResult {
 pub struct FfiTransferDetails {
     /// Every different result, with the songs it is about.
     pub results: Vec<FfiTransferResult>,
+    /// When the library was last looked through for it, in seconds since 1970.
+    pub last_check: Option<i64>,
     pub service: Option<String>,
     pub sources: Vec<String>,
     pub size_bytes: u64,
@@ -2579,11 +2702,18 @@ impl From<&TransferCard> for FfiTransferDetails {
                 said: said.to_string(),
             };
             match result {
+                SongResult::Failure(failure) if row.is_missed() => FfiSongResult::NotListed {
+                    why: match failure.code {
+                        FailureCode::IndexNoScanPossible => FfiNotListed::NoScan,
+                        FailureCode::ScanFailed => FfiNotListed::ScanFailed,
+                        _ => FfiNotListed::NotThere,
+                    },
+                },
                 SongResult::Failure(failure) => problem(&failure.message),
                 SongResult::Said(said) => problem(said),
-                SongResult::InLibrary | SongResult::Imported | SongResult::WaitingForScan => {
-                    FfiSongResult::InLibrary
-                }
+                SongResult::WaitingForScan => FfiSongResult::WaitingForScan,
+                SongResult::InLibrary => FfiSongResult::InLibrary,
+                SongResult::Imported => FfiSongResult::Imported,
                 SongResult::Cancelled => FfiSongResult::Cancelled,
             }
         });
@@ -2592,6 +2722,7 @@ impl From<&TransferCard> for FfiTransferDetails {
             results: (results.into_iter())
                 .map(|(result, songs)| FfiTransferResult { result, songs })
                 .collect(),
+            last_check: known.last_check,
             service: known.service.map(|service| service.name.to_string()),
             sources: known.sources,
             size_bytes: known.size_bytes,
@@ -2612,9 +2743,12 @@ pub struct FfiTransferGroup {
     pub title: String,
     pub artist: String,
     pub section: FfiTransferSection,
-    pub note: Option<FfiTransferNote>,
-    /// How many songs still download behind what it waits for.
-    pub still_downloading: u32,
+    /// The line under its name, part by part.
+    pub notes: Vec<FfiTransferNote>,
+    /// How it ended, when that is true of every song.
+    pub ending: Option<FfiTransferState>,
+    /// None while no song misses in the library.
+    pub check: Option<FfiLibraryCheck>,
     /// How much of it is downloaded, in percent.
     pub percent: u8,
     pub items: Vec<FfiTransferItem>,
@@ -2638,31 +2772,45 @@ pub struct FfiTransferGroup {
     pub removable: Vec<String>,
 }
 
-impl From<TransferCard> for FfiTransferGroup {
-    fn from(v: TransferCard) -> Self {
-        let items: Vec<TransferItem> = (v.rows.iter())
-            .map(|row| map_transfer_item(row, v.is_album))
+impl FfiTransferGroup {
+    fn of(v: TransferCard, looked: Option<LookEnd>) -> Self {
+        let items: Vec<FfiTransferItem> = (v.rows.iter())
+            .map(|row| FfiTransferItem::of(&v, row))
             .collect();
-        let count = |which: fn(&TransferItem) -> bool| {
+        let count = |which: fn(&FfiTransferItem) -> bool| {
             u32::try_from(items.iter().filter(|item| which(item)).count()).unwrap_or(u32::MAX)
         };
         let offer = v.offer();
         Self {
             batch_id: v.rows.first().and_then(|row| row.batch_id.clone()),
             section: v.section().into(),
-            note: v.notes().into_iter().find_map(FfiTransferNote::of),
-            still_downloading: u32::try_from(v.still_downloading()).unwrap_or(u32::MAX),
+            notes: v.notes().into_iter().map(Into::into).collect(),
+            ending: v.ending().map(|status| TransferState::from(status).into()),
+            check: v.check().map(|offer| FfiLibraryCheck {
+                missing: u32::try_from(v.missing()).unwrap_or(u32::MAX),
+                items: v.checkable(),
+                offer: offer.into(),
+                ended: looked.map(Into::into),
+            }),
             percent: v.percent(),
             active_count: count(|item| item.is_active),
             needs_attention_count: count(|item| item.needs_attention),
-            completed_count: count(|item| item.state == TransferState::InLibrary),
-            kept_item: v.kept().map(|row| row.item.clone()),
+            completed_count: count(|item| {
+                matches!(
+                    item.state,
+                    FfiTransferState::InLibrary
+                        | FfiTransferState::AlreadyInLibrary
+                        | FfiTransferState::Imported
+                )
+            }),
+            // Where songs miss, the card is about them, and a kept one is asked for by itself.
+            kept_item: (v.section() != TransferSection::NeedsAttention)
+                .then(|| v.kept().map(|row| row.item.clone()))
+                .flatten(),
             import_sent: v.import_sent(),
             lossy_service: v.lossy_service().map(|service| service.name.to_string()),
-            main: offer.main.and_then(FfiTransferAction::of),
-            menu: (offer.menu.into_iter())
-                .filter_map(FfiTransferAction::of)
-                .collect(),
+            main: offer.main.map(Into::into),
+            menu: offer.menu.into_iter().map(Into::into).collect(),
             opens_details: v.opens_details(),
             details: FfiTransferDetails::from(&v),
             removable: v.removable(),
@@ -2670,7 +2818,7 @@ impl From<TransferCard> for FfiTransferGroup {
             is_album: v.is_album,
             title: v.title,
             artist: v.artist,
-            items: items.into_iter().map(Into::into).collect(),
+            items,
         }
     }
 }
@@ -2688,11 +2836,20 @@ pub struct FfiTransferSnapshot {
 
 impl From<TransferSnapshot> for FfiTransferSnapshot {
     fn from(v: TransferSnapshot) -> Self {
+        let history = history_items(&v.cards);
+        let groups: Vec<FfiTransferGroup> = (v.cards.into_iter())
+            .map(|card| {
+                let looked = v.looks.get(&card.key).copied();
+                FfiTransferGroup::of(card, looked)
+            })
+            .collect();
         Self {
             connected: v.connected,
-            items: v.items.into_iter().map(Into::into).collect(),
-            history: history_items(&v.cards),
-            groups: v.cards.into_iter().map(Into::into).collect(),
+            items: (groups.iter())
+                .flat_map(|group| group.items.iter().cloned())
+                .collect(),
+            history,
+            groups,
             active_count: v.active_count,
             needs_attention_count: v.needs_attention_count,
         }
@@ -5388,6 +5545,26 @@ impl SoulbeetCoreHandle {
         let core = self.core.clone();
         self.run_async_uninterruptible(async move {
             core.stop_downloads(&items).await.map_err(FfiError::from)
+        })
+        .await
+    }
+
+    /// Looks in the library again for `items`, which it did not list after their import. The rows
+    /// say how it goes. It downloads, imports and deletes nothing.
+    pub async fn check_library(&self, items: Vec<String>) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            core.check_library(&items).await.map_err(FfiError::from)
+        })
+        .await
+    }
+
+    /// The list was opened anew, so it tells no more how the looks before it ended.
+    pub async fn forget_looks(&self) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move {
+            core.forget_looks().await;
+            Ok(())
         })
         .await
     }

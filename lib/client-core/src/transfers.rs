@@ -8,17 +8,17 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use shared::download::{
-    apply_discard, apply_snapshot, begin_import, clear_history, dismiss_rows, undo_import,
-    AcquireAndPlayEvent, AutoDownloadEvent, DiscardOutcome, DiscardReply, DownloadEvent,
-    DownloadProgress, DownloadState, ImportChoice, IndexState, JobDiagnostics, KeptImport,
-    MatchChoices, SkipKind,
+    apply_check, apply_discard, apply_snapshot, begin_check, begin_import, clear_history,
+    dismiss_rows, note_checks, undo_check, undo_import, AcquireAndPlayEvent, AutoDownloadEvent,
+    DiscardOutcome, DiscardReply, DownloadEvent, DownloadProgress, DownloadState, ImportChoice,
+    IndexState, JobDiagnostics, KeptImport, LibraryLook, LibraryLookAnswer, MatchChoices, SkipKind,
 };
 use shared::events::{CurationPatch, DomainRevisions, StateDomain};
 use shared::navidrome::DiscoveryProgress;
 use shared::notifications::UserNotificationDto;
 use shared::transfers::{
-    attention_count, can_stop, is_active, song_name, song_status, transfer_cards, SongStatus,
-    TransferCard, TransferRefusal,
+    attention_count, can_stop, is_active, song_name, song_status, transfer_cards, LookEnd,
+    LooksSeen, SongStatus, TransferCard, TransferRefusal,
 };
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, watch, Mutex as TokioMutex, RwLock};
@@ -51,11 +51,41 @@ type TransfersWsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 pub enum TransferState {
     Queued,
     Downloading,
+    /// Behind other imports.
+    Waiting,
+    /// Being imported.
     Organizing,
+    /// Imported, and the library is about to show it.
+    Adding,
     InLibrary,
+    /// It was there before the download.
+    AlreadyInLibrary,
+    /// Imported, and nobody says whether the library shows it.
+    Imported,
     NeedsMatch,
+    /// Imported, but the library does not show it.
+    NeedsAttention,
     Failed,
     Cancelled,
+}
+
+impl From<SongStatus> for TransferState {
+    fn from(status: SongStatus) -> Self {
+        match status {
+            SongStatus::NeedsMatch => Self::NeedsMatch,
+            SongStatus::NeedsAttention => Self::NeedsAttention,
+            SongStatus::Failed => Self::Failed,
+            SongStatus::Queued => Self::Queued,
+            SongStatus::Downloading(_) => Self::Downloading,
+            SongStatus::Waiting => Self::Waiting,
+            SongStatus::Organizing => Self::Organizing,
+            SongStatus::Adding => Self::Adding,
+            SongStatus::InLibrary => Self::InLibrary,
+            SongStatus::AlreadyInLibrary => Self::AlreadyInLibrary,
+            SongStatus::Imported => Self::Imported,
+            SongStatus::Cancelled => Self::Cancelled,
+        }
+    }
 }
 
 /// Typed, plain-language representation of one server download/import row.
@@ -82,8 +112,6 @@ pub struct TransferItem {
     pub can_cancel: bool,
     pub needs_attention: bool,
     pub is_active: bool,
-    /// Whether it is downloaded and other imports go first.
-    pub is_waiting: bool,
 }
 
 /// Live snapshot of all server transfers tracked over `WS /api/downloads/updates`.
@@ -93,6 +121,9 @@ pub struct TransferSnapshot {
     pub items: Vec<TransferItem>,
     /// The same downloads as the list shows them, in its order.
     pub cards: Vec<TransferCard>,
+    /// How the last look at the library ended that did not find every song, by the key of the
+    /// card, since [`TransfersClient::forget_looks`].
+    pub looks: HashMap<String, LookEnd>,
     /// The songs still on their way.
     pub active_count: u32,
     /// The cards that wait for their listener.
@@ -135,6 +166,31 @@ struct TransfersInner {
     connected: bool,
     raw_rows: HashMap<String, DownloadProgress>,
     reported_imported: HashSet<String>,
+    looks: LooksSeen,
+}
+
+impl TransfersInner {
+    fn snapshot(&mut self) -> TransferSnapshot {
+        let cards = transfer_cards(self.raw_rows.values());
+        let looks = (cards.iter())
+            .filter_map(|card| {
+                let end = (self.looks).see(&card.key, card.check(), card.last_check())?;
+                Some((card.key.clone(), end))
+            })
+            .collect();
+        let items: Vec<TransferItem> = (cards.iter())
+            .flat_map(|card| (card.rows.iter()).map(|row| map_transfer_item(row, card.is_album)))
+            .collect();
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        TransferSnapshot {
+            connected: self.connected,
+            active_count: count(items.iter().filter(|item| item.is_active).count()),
+            needs_attention_count: count(attention_count(&cards)),
+            items,
+            cards,
+            looks,
+        }
+    }
 }
 
 /// Live client for Soulbeet's `/api/downloads/updates` WebSocket and transfer/account actions.
@@ -182,8 +238,7 @@ impl TransfersClient {
     }
 
     pub async fn snapshot(&self) -> TransferSnapshot {
-        let guard = self.inner.read().await;
-        build_snapshot(guard.connected, &guard.raw_rows)
+        self.inner.write().await.snapshot()
     }
 
     /// Connects to `ws(s)://<soulbeet_base_url>/api/downloads/updates?snapshot=true` and runs a
@@ -223,7 +278,7 @@ impl TransfersClient {
                 let snap = {
                     let mut st = self.inner.write().await;
                     st.connected = true;
-                    build_snapshot(st.connected, &st.raw_rows)
+                    st.snapshot()
                 };
                 let _ = self.snapshot_tx.send(snap);
                 (Some(stream), None)
@@ -274,7 +329,7 @@ impl TransfersClient {
                                 let snap = {
                                     let mut st = inner.write().await;
                                     st.connected = true;
-                                    build_snapshot(st.connected, &st.raw_rows)
+                                    st.snapshot()
                                 };
                                 let _ = snapshot_tx.send(snap);
                                 stream
@@ -319,7 +374,7 @@ impl TransfersClient {
                     let snap = {
                         let mut st = inner.write().await;
                         st.connected = false;
-                        build_snapshot(st.connected, &st.raw_rows)
+                        st.snapshot()
                     };
                     let _ = snapshot_tx.send(snap);
                 }
@@ -406,7 +461,7 @@ impl TransfersClient {
             st.connected = false;
             st.raw_rows.clear();
             st.reported_imported.clear();
-            build_snapshot(false, &st.raw_rows)
+            st.snapshot()
         };
         let _ = self.snapshot_tx.send(snap);
     }
@@ -436,7 +491,7 @@ impl TransfersClient {
             st.connected = false;
             st.raw_rows.clear();
             st.reported_imported.clear();
-            build_snapshot(false, &st.raw_rows)
+            st.snapshot()
         };
         let _ = self.snapshot_tx.send(snap);
     }
@@ -578,6 +633,55 @@ impl TransfersClient {
         error
     }
 
+    /// Looks in the library again for those of `items` it did not list after their import
+    /// (`POST /api/downloads/check-library`). Asked twice, the server looks once.
+    pub async fn check_library(&self, items: &[String]) -> CoreResult<()> {
+        let looks = self.update_rows(|rows| begin_check(rows, items)).await;
+        if looks.is_empty() {
+            return Ok(());
+        }
+        let answer = self.look_again(&looks).await;
+        self.update_rows(|rows| match answer {
+            Ok(Some(answer)) => {
+                apply_check(rows, answer);
+                Ok(())
+            }
+            // The rows say so in place of their button.
+            Ok(None) => {
+                note_checks(rows, false);
+                Ok(())
+            }
+            Err(error) => {
+                undo_check(rows, &looks);
+                Err(error)
+            }
+        })
+        .await
+    }
+
+    /// The list was opened anew, so it tells no more how the looks before it ended.
+    pub async fn forget_looks(&self) {
+        let mut st = self.inner.write().await;
+        st.looks = LooksSeen::default();
+        let _ = self.snapshot_tx.send(st.snapshot());
+    }
+
+    /// None from a server that is too old to look again.
+    async fn look_again(&self, looks: &[LibraryLook]) -> CoreResult<Option<LibraryLookAnswer>> {
+        let url = self.endpoint_url("/api/downloads/check-library")?;
+        let body = json!({ "looks": looks });
+        let resp = self.authorized_post(&url).await.json(&body).send().await?;
+        let status = resp.status();
+        if matches!(status.as_u16(), 404 | 405) {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(transfer_refused(status.as_u16(), &body));
+        }
+        Ok(Some(resp.json().await?))
+    }
+
     /// Takes those of `items` that are finished history off the list, and returns how many. The
     /// server is not asked: it keeps no list of them, and every kept download stays kept.
     pub async fn clear_history(&self, items: &[String]) -> u32 {
@@ -659,7 +763,7 @@ impl TransfersClient {
         let changed = change(&mut st.raw_rows);
         let rows = &st.raw_rows;
         st.reported_imported.retain(|item| rows.contains_key(item));
-        let _ = self.snapshot_tx.send(build_snapshot(st.connected, rows));
+        let _ = self.snapshot_tx.send(st.snapshot());
         changed
     }
 
@@ -921,7 +1025,7 @@ async fn handle_download_event(
                 }
                 apply_snapshot(&mut st.raw_rows, rows);
                 let imported = collect_newly_imported(&mut st);
-                let snap = build_snapshot(st.connected, &st.raw_rows);
+                let snap = st.snapshot();
                 (snap, imported)
             };
             let _ = snapshot_tx.send(snap);
@@ -942,7 +1046,7 @@ async fn handle_download_event(
                     st.raw_rows.insert(row.item.clone(), row);
                 }
                 let imported = collect_newly_imported(&mut st);
-                let snap = build_snapshot(st.connected, &st.raw_rows);
+                let snap = st.snapshot();
                 (snap, imported)
             };
             let _ = snapshot_tx.send(snap);
@@ -967,7 +1071,7 @@ async fn handle_download_event(
                 }
                 st.raw_rows.insert(entry.item.clone(), entry);
                 let imported = collect_newly_imported(&mut st);
-                let snap = build_snapshot(st.connected, &st.raw_rows);
+                let snap = st.snapshot();
                 (snap, imported)
             };
             let _ = snapshot_tx.send(snap);
@@ -984,8 +1088,18 @@ async fn handle_download_event(
         DownloadEvent::Hello {
             server_epoch,
             revisions,
+            checks_library,
             ..
         } => {
+            let snap = {
+                let mut st = inner.write().await;
+                if conn_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                note_checks(&mut st.raw_rows, checks_library);
+                st.snapshot()
+            };
+            let _ = snapshot_tx.send(snap);
             let _ = events_tx.send(TransferEvent::RevisionsSync {
                 server_epoch,
                 revisions,
@@ -1042,43 +1156,9 @@ fn collect_newly_imported(st: &mut TransfersInner) -> Vec<TransferEvent> {
     newly_imported
 }
 
-pub(crate) fn build_snapshot(
-    connected: bool,
-    raw_rows: &HashMap<String, DownloadProgress>,
-) -> TransferSnapshot {
-    let cards = transfer_cards(raw_rows.values());
-    let items: Vec<TransferItem> = (cards.iter())
-        .flat_map(|card| {
-            card.rows
-                .iter()
-                .map(|row| map_transfer_item(row, card.is_album))
-        })
-        .collect();
-    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-    TransferSnapshot {
-        connected,
-        active_count: count(items.iter().filter(|item| item.is_active).count()),
-        needs_attention_count: count(attention_count(&cards)),
-        items,
-        cards,
-    }
-}
-
 pub(crate) fn map_transfer_item(row: &DownloadProgress, in_album: bool) -> TransferItem {
     let (artist, title) = song_name(row, in_album);
-    let state = match song_status(row) {
-        SongStatus::NeedsMatch => TransferState::NeedsMatch,
-        SongStatus::NeedsAttention | SongStatus::Failed => TransferState::Failed,
-        SongStatus::Queued => TransferState::Queued,
-        SongStatus::Downloading(_) => TransferState::Downloading,
-        SongStatus::Waiting | SongStatus::Organizing | SongStatus::Adding => {
-            TransferState::Organizing
-        }
-        SongStatus::InLibrary | SongStatus::AlreadyInLibrary | SongStatus::Imported => {
-            TransferState::InLibrary
-        }
-        SongStatus::Cancelled => TransferState::Cancelled,
-    };
+    let state = TransferState::from(song_status(row));
 
     let (skip_reason, candidate_count) = match row.skip {
         Some(SkipKind::NoMatch { candidates }) => (Some("no_match".to_string()), candidates),
@@ -1118,9 +1198,11 @@ pub(crate) fn map_transfer_item(row: &DownloadProgress, in_album: bool) -> Trans
         skip_reason,
         candidate_count,
         can_cancel: can_stop(row),
-        needs_attention: matches!(state, TransferState::NeedsMatch | TransferState::Failed),
+        needs_attention: matches!(
+            state,
+            TransferState::NeedsMatch | TransferState::NeedsAttention | TransferState::Failed
+        ),
         is_active: is_active(row),
-        is_waiting: song_status(row) == SongStatus::Waiting,
     }
 }
 
@@ -1199,7 +1281,7 @@ mod tests {
     use axum::{Json, Router};
     use shared::download::{LibraryCheck, MatchKind};
     use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
-    use shared::transfers::{history_items, TransferSection};
+    use shared::transfers::{history_items, CheckOffer, TransferSection};
 
     #[test]
     fn an_album_is_one_card_and_counts_once() {
@@ -1234,7 +1316,12 @@ mod tests {
         raw.insert(row1.item.clone(), row1);
         raw.insert(row2.item.clone(), row2);
 
-        let snap = build_snapshot(true, &raw);
+        let snap = TransfersInner {
+            connected: true,
+            raw_rows: raw,
+            ..TransfersInner::default()
+        }
+        .snapshot();
         assert!(snap.connected);
         assert_eq!(snap.items.len(), 2);
         assert_eq!(snap.active_count, 1);
@@ -1823,16 +1910,142 @@ mod tests {
         assert!(!client.snapshot().await.cards[0].import_sent());
     }
 
+    fn missed() -> IndexState {
+        IndexState::Failed(Failure::new(
+            FailureCode::IndexNotFoundAfterScan,
+            Stage::Index,
+            RetryAdvice::NotRetryable,
+            "not listed",
+        ))
+    }
+
+    fn missed_row(item: &str, check: LibraryCheck) -> DownloadProgress {
+        DownloadProgress {
+            index: Some(missed()),
+            library_check: Some(check),
+            job_id: Some("j1".into()),
+            ..finished_row(item, DownloadState::Imported)
+        }
+    }
+
+    /// The songs of an album, both missed at the third second.
+    fn missed_album() -> (Vec<DownloadProgress>, Vec<String>) {
+        let items = ["a.flac", "b.flac"];
+        let rows = items.map(|item| missed_row(item, LibraryCheck::Missed { at: Some(3) }));
+        (rows.to_vec(), items.map(String::from).to_vec())
+    }
+
+    async fn check_and_end(client: &TransfersClient) -> (Option<CheckOffer>, Option<LookEnd>) {
+        let snapshot = client.snapshot().await;
+        let card = &snapshot.cards[0];
+        (card.check(), snapshot.looks.get(&card.key).copied())
+    }
+
+    #[tokio::test]
+    async fn a_look_is_sent_once_and_tells_how_it_ended_until_the_list_is_opened_anew() {
+        let (rows, items) = missed_album();
+        let again = LibraryCheck::Again { last: Some(3) };
+        let answer = LibraryLookAnswer {
+            rows: rows
+                .iter()
+                .map(|row| missed_row(&row.item, again))
+                .collect(),
+            gone: vec![],
+        };
+        let answer = serde_json::to_value(answer).unwrap();
+        let (client, requests) = client_with(rows, StatusCode::OK, answer).await;
+        assert_eq!(
+            check_and_end(&client).await,
+            (Some(CheckOffer::Ready), None)
+        );
+        client.check_library(&items).await.unwrap();
+        assert_eq!(
+            check_and_end(&client).await,
+            (Some(CheckOffer::Running), None)
+        );
+        client.check_library(&items).await.unwrap();
+        assert_eq!(*requests.lock().unwrap(), ["/api/downloads/check-library"]);
+
+        client
+            .update_rows(|rows| {
+                for item in &items {
+                    let row = missed_row(item, LibraryCheck::Missed { at: Some(9) });
+                    rows.insert(item.clone(), row);
+                }
+            })
+            .await;
+        let not_there = (Some(CheckOffer::Ready), Some(LookEnd::NotThere));
+        assert_eq!(check_and_end(&client).await, not_there);
+        client.forget_looks().await;
+        assert_eq!(
+            check_and_end(&client).await,
+            (Some(CheckOffer::Ready), None)
+        );
+        client.check_library(&items).await.unwrap();
+        assert_eq!(requests.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_look_that_is_not_answered_can_be_asked_for_again() {
+        let (rows, items) = missed_album();
+        let (client, requests) = client_with(rows, StatusCode::BAD_GATEWAY, json!("a page")).await;
+        assert!(client.check_library(&items).await.is_err());
+        assert_eq!(
+            check_and_end(&client).await,
+            (Some(CheckOffer::Ready), None)
+        );
+        assert!(client.check_library(&items).await.is_err());
+        assert_eq!(requests.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_is_too_old_or_forgot_the_songs_is_not_asked_again() {
+        let (rows, items) = missed_album();
+        let gone = json!({ "rows": [], "gone": items });
+        for (status, body, offer) in [
+            (StatusCode::NOT_FOUND, json!(null), CheckOffer::NeedsUpdate),
+            (
+                StatusCode::METHOD_NOT_ALLOWED,
+                json!(null),
+                CheckOffer::NeedsUpdate,
+            ),
+            (StatusCode::OK, gone, CheckOffer::Gone),
+        ] {
+            let (client, requests) = client_with(rows.clone(), status, body).await;
+            client.check_library(&items).await.unwrap();
+            assert_eq!(check_and_end(&client).await, (Some(offer), None));
+            client.check_library(&items).await.unwrap();
+            assert_eq!(requests.lock().unwrap().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_says_when_it_connects_whether_it_can_look_again() {
+        let (rows, _) = missed_album();
+        let (client, _) = client_with(rows, StatusCode::OK, json!(null)).await;
+        for (hello, offer) in [
+            (json!({}), CheckOffer::NeedsUpdate),
+            (json!({ "checks_library": true }), CheckOffer::Ready),
+        ] {
+            let mut event = json!({ "build_id": "b1", "server_epoch": "e1", "revisions": {} });
+            let fields = event.as_object_mut().unwrap();
+            fields.extend(hello.as_object().unwrap().clone());
+            let event = serde_json::from_value(json!({ "Hello": event })).unwrap();
+            handle_download_event(
+                event,
+                client.conn_gen.load(Ordering::SeqCst),
+                &client.conn_gen,
+                &client.inner,
+                &client.snapshot_tx,
+                &client.events_tx,
+            )
+            .await;
+            assert_eq!(check_and_end(&client).await, (Some(offer), None));
+        }
+    }
+
     #[tokio::test]
     async fn a_song_is_announced_once_and_only_when_the_library_lists_it() {
-        let missed = || {
-            IndexState::Failed(Failure::new(
-                FailureCode::IndexNotFoundAfterScan,
-                Stage::Index,
-                RetryAdvice::NotRetryable,
-                "not listed",
-            ))
-        };
         let row = |index, library_check| DownloadProgress {
             index,
             library_check,

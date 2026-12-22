@@ -35,6 +35,11 @@ fn use_desktop_transfers() -> DesktopTransfers {
                 Box::pin(studio.cancel_server_transfers(items))
             },
         ),
+        check: use_callback(
+            move |items: Vec<String>| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
+                Box::pin(studio.check_library(items))
+            },
+        ),
         load_choices: use_callback(
             move |item: String| -> Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>> {
                 Box::pin(studio.fetch_transfer_match_choices(item))
@@ -272,6 +277,11 @@ mod tests {
         let cards = use_memo(move || transfer_cards(&*downloads.read()));
         let requests = TransferRequests {
             stop: use_callback(move |_| {
+                let answer = answer.call(());
+                Box::pin(async move { Err(answer.await) })
+                    as Pin<Box<dyn Future<Output = Result<(), String>>>>
+            }),
+            check: use_callback(move |_| {
                 let answer = answer.call(());
                 Box::pin(async move { Err(answer.await) })
                     as Pin<Box<dyn Future<Output = Result<(), String>>>>

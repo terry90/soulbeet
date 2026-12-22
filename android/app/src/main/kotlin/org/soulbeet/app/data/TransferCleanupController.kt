@@ -39,8 +39,8 @@ sealed interface DiscardStep {
 }
 
 /**
- * Stops downloads, takes finished transfers off the list, and separately reviews and discards
- * kept downloads.
+ * Stops downloads, looks for songs in the library again, takes finished transfers off the list,
+ * and separately reviews and discards kept downloads.
  */
 class TransferCleanupController(
     private val scope: CoroutineScope,
@@ -50,7 +50,7 @@ class TransferCleanupController(
     private val onDiscarded: (title: String, deleted: Int) -> Unit,
     private val text: (Int) -> String,
     /** Told why, when the row that asked is out of sight. */
-    private val onStopRefused: (reason: String) -> Unit,
+    private val onRefused: (reason: String) -> Unit,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     fun stop(items: List<FfiTransferItem>) {
@@ -73,8 +73,27 @@ class TransferCleanupController(
                         ?: state.transferRefusals,
                 )
             }
-            if (refusal != null && !readState().showTransfersSheet) onStopRefused(refusal.reason)
+            if (refusal != null && !readState().showTransfersSheet) onRefused(refusal.reason)
         }
+    }
+
+    /** The rows say how it goes. A second request while the first is on its way sends nothing. */
+    fun checkLibrary(items: List<String>) {
+        val core = coreProvider() ?: return
+        updateState { it.copy(transferRefusals = it.transferRefusals - items.toSet()) }
+        scope.launch {
+            val refused = withContext(ioDispatcher) { runCatching { core.checkLibrary(items) }.exceptionOrNull() }
+                ?: return@launch
+            val refusal = TransferRefusal(TransferRequest.CHECK_LIBRARY, transferRefusal(refused, text))
+            updateState { it.copy(transferRefusals = it.transferRefusals + items.associateWith { refusal }) }
+            if (!readState().showTransfersSheet) onRefused(refusal.reason)
+        }
+    }
+
+    /** A list that opens anew tells no more how the looks before it ended. */
+    fun forgetLooks() {
+        val core = coreProvider() ?: return
+        scope.launch { withContext(ioDispatcher) { runCatching { core.forgetLooks() } } }
     }
 
     fun clearHistory(items: List<String>) {

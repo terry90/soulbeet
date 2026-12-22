@@ -1,7 +1,7 @@
 //! What the Transfers list shows, worked out once for every client: the section a download is in,
 //! the line under its name and what may be done with it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -92,8 +92,6 @@ pub enum TransferProblem {
     DiskFull,
     DownloadFailed,
     NotAdded,
-    /// Imported, but the library does not list it.
-    NotListed,
     /// Imported, but a step after it failed.
     AddedWithProblem,
     /// The library has it, and the server still keeps the new copy.
@@ -230,10 +228,76 @@ pub enum TransferNote {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckOffer {
     Ready,
-    /// It is being asked.
+    /// The server was asked for it, and has not answered.
+    Asked,
+    /// The server asks the library.
     Running,
     NeedsUpdate,
     Gone,
+}
+
+impl CheckOffer {
+    /// Whether nothing more can be asked for until it ended.
+    pub fn is_on_its_way(self) -> bool {
+        matches!(self, Self::Asked | Self::Running)
+    }
+}
+
+/// How another look at the library ended that did not find every song.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LookEnd {
+    NotThere,
+    /// The library did not answer.
+    NoAnswer,
+}
+
+/// What a list saw of the looks at the library since it was opened, by the key of the card.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LooksSeen(HashMap<String, LookSeen>);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LookSeen {
+    /// The time of the look before it.
+    before: Option<i64>,
+    /// Whether the server took it on.
+    ran: bool,
+    is_over: bool,
+}
+
+impl LooksSeen {
+    /// Notes how the card stands now, and tells how the last look for its songs ended.
+    pub fn see(
+        &mut self,
+        key: &str,
+        check: Option<CheckOffer>,
+        last_check: Option<i64>,
+    ) -> Option<LookEnd> {
+        let check = check?;
+        if check.is_on_its_way() {
+            let new = LookSeen {
+                before: last_check,
+                ran: false,
+                is_over: false,
+            };
+            let seen = self.0.entry(key.to_string()).or_insert_with(|| new.clone());
+            if seen.is_over {
+                *seen = new;
+            }
+            seen.ran |= check == CheckOffer::Running;
+            return None;
+        }
+        if check != CheckOffer::Ready {
+            self.0.remove(key);
+            return None;
+        }
+        let seen = self.0.get_mut(key)?;
+        seen.is_over = true;
+        match last_check > seen.before {
+            true => Some(LookEnd::NotThere),
+            // Why the server did not take it on is told where it was asked.
+            false => seen.ran.then_some(LookEnd::NoAnswer),
+        }
+    }
 }
 
 /// The section a row is in by itself.
@@ -282,9 +346,6 @@ fn whole_percent(percent: f64) -> u8 {
 pub fn problem(row: &DownloadProgress) -> TransferProblem {
     use TransferProblem as Problem;
     match row.state {
-        DownloadState::Imported if matches!(row.index, Some(IndexState::Failed(_))) => {
-            return Problem::NotListed
-        }
         DownloadState::Imported => return Problem::AddedWithProblem,
         DownloadState::ImportSkipped if row.skip == Some(SkipKind::AlreadyInLibrary) => {
             return Problem::AlreadyOwned
@@ -425,7 +486,8 @@ impl TransferCard {
     /// The files of the songs that miss are in the library folder, so there is nothing to discard.
     fn check_offer(&self) -> TransferOffer {
         use TransferAction as Action;
-        let can_ask = matches!(self.check(), Some(CheckOffer::Ready | CheckOffer::Running));
+        let can_ask =
+            (self.check()).is_some_and(|check| check == CheckOffer::Ready || check.is_on_its_way());
         let mut menu = vec![Action::Details];
         if self.still_downloading() > 0 {
             menu.insert(0, Action::StopDownloads);
@@ -471,8 +533,10 @@ impl TransferCard {
     pub fn check(&self) -> Option<CheckOffer> {
         let missed = || self.rows.iter().filter(|row| row.is_missed());
         missed().next()?;
-        Some(if missed().any(DownloadProgress::is_checking) {
+        Some(if missed().any(DownloadProgress::in_flight) {
             CheckOffer::Running
+        } else if missed().any(|row| row.check_sent) {
+            CheckOffer::Asked
         } else if missed().any(DownloadProgress::can_check) {
             CheckOffer::Ready
         } else if missed().any(|row| row.library_check == Some(LibraryCheck::Gone)) {
@@ -609,28 +673,28 @@ impl TransferCard {
                 .filter(|row| is_counted(song_status(row)))
                 .count()
         };
-        let parts: [(fn(usize) -> TransferNote, usize); 7] = [
-            (TransferNote::NeedAttention, self.missing()),
-            (
+        let part = |note: fn(usize) -> TransferNote, songs: usize| (songs > 0).then(|| note(songs));
+        [
+            part(TransferNote::NeedAttention, self.missing()),
+            part(
                 TransferNote::AlreadyIn,
                 count(|song| matches!(song, Song::InLibrary | Song::AlreadyInLibrary)),
             ),
-            (TransferNote::ImportedSongs, self.count(Song::Imported)),
-            (
+            part(TransferNote::ImportedSongs, self.count(Song::Imported)),
+            part(
                 TransferNote::StillDownloading,
                 count(|song| matches!(song, Song::Queued | Song::Downloading(_))),
             ),
-            (
+            part(
                 TransferNote::AddingSongs,
                 count(|song| matches!(song, Song::Waiting | Song::Organizing | Song::Adding)),
             ),
-            (TransferNote::Cancelled, self.count(Song::Cancelled)),
-            (TransferNote::FailedSongs, self.count(Song::Failed)),
-        ];
-        (parts.into_iter())
-            .filter(|(_, songs)| *songs > 0)
-            .map(|(part, songs)| part(songs))
-            .collect()
+            part(TransferNote::Cancelled, self.count(Song::Cancelled)),
+            part(TransferNote::FailedSongs, self.count(Song::Failed)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     fn progress_note(&self) -> TransferNote {
@@ -715,8 +779,12 @@ impl TransferCard {
         (self.importable()).or_else(|| self.rows.iter().find(|row| row.keeps_download()))
     }
 
-    /// The kept song another import can still add. A song the library already has needs none.
+    /// The kept song another import can still add. A song the library already has needs none, and
+    /// where songs miss, the card itself is about them.
     pub fn importable(&self) -> Option<&DownloadProgress> {
+        if self.section() == TransferSection::NeedsAttention {
+            return None;
+        }
         (self.rows.iter())
             .filter(|row| row.keeps_download() && row.skip != Some(SkipKind::AlreadyInLibrary))
             .min_by_key(|row| section(row))
@@ -758,7 +826,7 @@ pub fn transfer_cards<'a>(
         let batch = row.batch_id.as_deref().map(str::trim);
         let key = match batch.filter(|id| !id.is_empty()) {
             Some(id) => format!("batch:{id}"),
-            None => format!("item:{}", row.item),
+            None => song_key(row),
         };
         grouped.entry(key).or_default().push(row.clone());
     }
@@ -767,6 +835,20 @@ pub fn transfer_cards<'a>(
         .collect();
     cards.sort_by_cached_key(|card| (card.section(), card.title.to_lowercase()));
     cards
+}
+
+/// The card with this key, or the song of an album with it as a card of its own.
+pub fn find_card(cards: &[TransferCard], key: &str) -> Option<TransferCard> {
+    (cards.iter().find(|card| card.key == key).cloned()).or_else(|| {
+        (cards.iter().flat_map(|card| &card.rows))
+            .find(|row| song_key(row) == key)
+            .map(|row| TransferCard::new(key.to_string(), vec![row.clone()]))
+    })
+}
+
+/// The key of a song by itself.
+pub fn song_key(row: &DownloadProgress) -> String {
+    format!("item:{}", row.item)
 }
 
 /// How many downloads wait for their listener.
@@ -1531,6 +1613,16 @@ mod tests {
             assert!(!card.offer().menu.contains(&Discard));
             assert!(history_items(&[card]).is_empty());
         }
+
+        // A song that failed beside it goes on with its own import, from its own dots.
+        let failed = kept(track("4.flac", State::Failed("beets exited".into())));
+        let sent = DownloadProgress {
+            import_sent: true,
+            ..failed
+        };
+        let card = card(&[checkable(track("1.flac", State::Imported), 1), sent]);
+        assert_eq!((card.importable(), card.import_sent()), (None, false));
+        assert_eq!(card.song_offer(&card.rows[1]), [TryAgain, Details]);
     }
 
     #[test]
@@ -1552,6 +1644,12 @@ mod tests {
             ..again.rows[0].clone()
         };
         assert_eq!(card(&[sent]).check(), Some(CheckOffer::Running));
+        let sent = card(&[DownloadProgress {
+            check_sent: true,
+            ..row(LibraryCheck::Missed { at: Some(5) })
+        }]);
+        assert_eq!(sent.check(), Some(CheckOffer::Asked));
+        assert_eq!(sent.offer(), again.offer());
 
         let back = card(&[row(LibraryCheck::Missed { at: Some(9) })]);
         assert_eq!(back.check(), Some(CheckOffer::Ready));
@@ -1561,6 +1659,46 @@ mod tests {
             card(&[row(LibraryCheck::Gone)]).check(),
             Some(CheckOffer::Gone)
         );
+    }
+
+    #[test]
+    fn a_list_tells_how_the_looks_it_saw_ended_until_the_next_one() {
+        use CheckOffer::*;
+        let mut seen = LooksSeen::default();
+        let mut see = |check, last| seen.see("a", Some(check), last);
+        // It ended before the list was opened.
+        assert_eq!(see(Ready, Some(3)), None);
+        assert_eq!(see(Asked, Some(3)), None);
+        assert_eq!(see(Running, Some(3)), None);
+        // The first of two imports of an album ended.
+        assert_eq!(see(Running, Some(8)), None);
+        assert_eq!(see(Ready, Some(8)), Some(LookEnd::NotThere));
+        assert_eq!(see(Ready, Some(8)), Some(LookEnd::NotThere));
+        // The request did not get through: that has a reason of its own.
+        assert_eq!(see(Asked, Some(8)), None);
+        assert_eq!(see(Ready, Some(8)), None);
+        // Another device asked, and the library did not answer.
+        assert_eq!(see(Running, Some(8)), None);
+        assert_eq!(see(Ready, Some(8)), Some(LookEnd::NoAnswer));
+        assert_eq!(see(Running, Some(8)), None);
+        assert_eq!(see(Ready, Some(9)), Some(LookEnd::NotThere));
+        // It ended before the list was drawn again.
+        assert_eq!(see(Asked, Some(9)), None);
+        assert_eq!(see(Ready, Some(10)), Some(LookEnd::NotThere));
+        assert_eq!(seen.see("b", Some(Ready), Some(9)), None);
+        assert_eq!(seen.see("a", None, None), None);
+    }
+
+    #[test]
+    fn a_song_of_an_album_is_found_by_its_own_key() {
+        let failed = track("2.flac", State::Failed("offline".into()));
+        let cards = transfer_cards(&[listed("1.flac"), failed.clone()]);
+        let song = find_card(&cards, &song_key(&failed)).unwrap();
+        assert!(!song.is_album);
+        assert_eq!(song.rows, [failed]);
+        assert_eq!(song.removable(), ["2.flac"]);
+        assert_eq!(find_card(&cards, &cards[0].key), Some(cards[0].clone()));
+        assert_eq!(find_card(&cards, "item:gone"), None);
     }
 
     #[test]

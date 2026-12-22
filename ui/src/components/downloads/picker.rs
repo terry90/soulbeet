@@ -400,10 +400,19 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
 
 /// Why the last load or import failed. It is there before it has text, so it is read out.
 #[component]
-pub(super) fn PickerNotice(text: Option<String>) -> Element {
+pub(super) fn PickerNotice(
+    text: Option<String>,
+    /// Nothing went wrong.
+    #[props(default)]
+    quiet: bool,
+) -> Element {
+    let tone = match quiet {
+        true => "text-beet-text-secondary",
+        false => "text-beet-crimson-text",
+    };
     rsx! {
         p {
-            class: if text.is_some() { "mt-[10px] text-[13px] text-beet-crimson-text break-words" } else { "sr-only" },
+            class: if text.is_some() { "mt-[10px] text-[13px] {tone} break-words" } else { "sr-only" },
             role: "status",
             aria_live: "polite",
             if let Some(text) = &text { "{text}" }

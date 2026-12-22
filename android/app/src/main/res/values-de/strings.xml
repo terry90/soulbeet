@@ -1000,6 +1000,7 @@
     <string name="downloads_adding_to_library">Wird zur Mediathek hinzugefügt</string>
     <string name="downloads_already_in">%1$d bereits in deiner Mediathek</string>
     <string name="downloads_batch_cancelled">%1$d abgebrochen</string>
+    <string name="downloads_batch_failed">%1$d fehlgeschlagen</string>
     <string name="downloads_cancel_album">Album-Downloads abbrechen</string>
     <string name="downloads_cancel_download">Download abbrechen</string>
     <string name="downloads_check_gone">Soulbeet kann diesen Titel nicht mehr prüfen. Suche ihn in deiner Mediathek.</string>
@@ -1062,6 +1063,7 @@
     <string name="downloads_label_size">Größe</string>
     <string name="downloads_label_source">Quelle</string>
     <string name="downloads_label_speed">Geschwindigkeit</string>
+    <string name="downloads_last_check_today">Heute, %1$s</string>
     <string name="downloads_match_again">Abgleich wiederholen</string>
     <string name="downloads_match_again_hint">Sucht noch einmal nach der richtigen Veröffentlichung.</string>
     <plurals name="downloads_need_attention">
@@ -1084,7 +1086,6 @@
     <string name="downloads_problem_download_failed">Der Download wurde nicht fertig</string>
     <string name="downloads_problem_not_added">Konnte nicht zur Mediathek hinzugefügt werden</string>
     <string name="downloads_problem_not_found">Keine Quelle hat diesen Titel</string>
-    <string name="downloads_problem_not_listed">Gespeichert, aber deine Mediathek zeigt es noch nicht</string>
     <string name="downloads_problem_source_offline">Die Quelle ist offline gegangen</string>
     <string name="downloads_problem_source_refused">Die Quelle hat die Datei nicht gesendet</string>
     <string name="downloads_problem_too_long">Die Quelle hat zu lange gebraucht</string>
@@ -1106,6 +1107,7 @@
     <string name="downloads_state_in_library">In Mediathek</string>
     <string name="downloads_state_in_progress">In Arbeit</string>
     <string name="downloads_state_needs_match">Abgleich nötig</string>
+    <string name="downloads_state_organizing">Wird organisiert</string>
     <string name="downloads_state_queued">Eingereiht</string>
     <string name="downloads_state_waiting">Wartend</string>
     <string name="downloads_state_waiting_ahead">Wartet auf Mediathek (%1$s davor)</string>
@@ -1121,9 +1123,12 @@
     <string name="errors_code_expired_handle">Diese Referenz ist abgelaufen. Starte die Aktion erneut.</string>
     <string name="errors_code_folder_required">Richte zuerst einen Musikbibliotheksordner ein.</string>
     <string name="errors_code_import_target_unwritable">Der Ziel-Bibliotheksordner ist nicht beschreibbar.</string>
+    <string name="errors_code_index_no_scan_possible">Automatisches Scannen der Navidrome-Bibliothek ist nicht verfügbar.</string>
+    <string name="errors_code_index_not_found_after_scan">Die importierten Titel erschienen nach dem Scan nicht in Navidrome.</string>
     <string name="errors_code_invalid_input">Ungültige Eingabe.</string>
     <string name="errors_code_permission_not_granted">Für diese Aktion wurde keine Berechtigung erteilt.</string>
     <string name="errors_code_rate_limited">Zu viele Anfragen. Bitte warte kurz und versuch es erneut.</string>
+    <string name="errors_code_scan_failed">Der Navidrome-Bibliotheksscan ist fehlgeschlagen.</string>
     <string name="errors_code_search_lost">Die laufende Suche ging im Backend verloren. Starte sie erneut.</string>
     <string name="errors_code_settings_unreadable">Soulbeet konnte seine Einstellungsdatenbank nicht lesen.</string>
     <string name="errors_code_slskd_too_old">Deine slskd-Version ist zu alt. Bitte aktualisiere slskd.</string>

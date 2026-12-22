@@ -164,6 +164,21 @@
     "context": "FailureCode::ImportTargetUnwritable localized message",
     "android": "app"
   },
+  "errors.code.index_not_found_after_scan": {
+    "slot": "error_detail",
+    "context": "FailureCode::IndexNotFoundAfterScan localized message",
+    "android": "app"
+  },
+  "errors.code.index_no_scan_possible": {
+    "slot": "error_detail",
+    "context": "FailureCode::IndexNoScanPossible localized message",
+    "android": "app"
+  },
+  "errors.code.scan_failed": {
+    "slot": "error_detail",
+    "context": "FailureCode::ScanFailed localized message",
+    "android": "app"
+  },
   "errors.code.navidrome_unreachable": {
     "slot": "error_detail",
     "max_chars": 64,

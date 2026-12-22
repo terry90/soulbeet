@@ -16,30 +16,38 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Locale
 import org.soulbeet.app.R
 import org.soulbeet.app.data.FormattingUtils.formatBytes
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.core.FfiNotListed
 import org.soulbeet.core.FfiSongResult
-import org.soulbeet.core.FfiTransferGroup
+import org.soulbeet.core.FfiTransferDetails
 import org.soulbeet.core.FfiTransferResult
 
 /** The technical side of a download, which the list itself leaves out. What is not known is left out here. */
 @Composable
-internal fun TransferDetailsDialog(group: FfiTransferGroup, onClose: () -> Unit) {
+internal fun TransferDetailsDialog(title: String, details: FfiTransferDetails, onClose: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    val details = group.details
     val bytes = { bytes: Long -> listOf(formatBytes(bytes)).takeIf { bytes > 0 }.orEmpty() }
     val lines = listOf(
         R.string.downloads_label_result to details.results.flatMap { resultLines(it, alone = details.results.size == 1) },
+        R.string.downloads_label_last_check to listOfNotNull(details.lastCheck?.let { clockTime(it) }),
         R.string.downloads_label_service to listOfNotNull(details.service),
         R.string.downloads_label_source to listOf(details.sources.joinToString()).filter { it.isNotEmpty() },
         R.string.downloads_label_size to bytes(details.sizeBytes.toLong()),
@@ -53,7 +61,7 @@ internal fun TransferDetailsDialog(group: FfiTransferGroup, onClose: () -> Unit)
         containerColor = colors.surfaceHigh,
         title = {
             Text(
-                text = stringResource(R.string.downloads_details_for, group.title),
+                text = stringResource(R.string.downloads_details_for, title),
                 style = type.titleMd,
                 color = colors.textPrimary,
             )
@@ -122,6 +130,17 @@ internal fun TransferDetailsDialog(group: FfiTransferGroup, onClose: () -> Unit)
     )
 }
 
+/** [seconds] since 1970, as the clock and the calendar of this device say it. */
+@Composable
+private fun clockTime(seconds: Long): String {
+    val at = Instant.ofEpochSecond(seconds).atZone(ZoneId.systemDefault())
+    val time = at.format(DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT))
+    if (at.toLocalDate() == LocalDate.now(at.zone)) return stringResource(R.string.downloads_last_check_today, time)
+    val calendar = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
+        .withLocale(LocalConfiguration.current.locales[0])
+    return "${at.format(calendar)}, $time"
+}
+
 /** In plain words, then in those of the server, under the names of its songs when an album has more than one. */
 @Composable
 private fun resultLines(of: FfiTransferResult, alone: Boolean): List<String> {
@@ -129,7 +148,14 @@ private fun resultLines(of: FfiTransferResult, alone: Boolean): List<String> {
     val plain = stringResource(
         when (result) {
             is FfiSongResult.Problem -> problemText(result.problem)
+            is FfiSongResult.NotListed -> when (result.why) {
+                FfiNotListed.NOT_THERE -> R.string.errors_code_index_not_found_after_scan
+                FfiNotListed.NO_SCAN -> R.string.errors_code_index_no_scan_possible
+                FfiNotListed.SCAN_FAILED -> R.string.errors_code_scan_failed
+            }
+            FfiSongResult.WaitingForScan -> R.string.downloads_result_waiting_scan
             FfiSongResult.InLibrary -> R.string.downloads_state_in_library
+            FfiSongResult.Imported -> R.string.downloads_state_imported
             FfiSongResult.Cancelled -> R.string.downloads_state_cancelled
         },
     )

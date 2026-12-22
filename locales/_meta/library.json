@@ -324,6 +324,10 @@
     "context": "When the library was last looked through for a song, in front of the time",
     "android": "app"
   },
+  "downloads.last_check_today": {
+    "context": "When the library was last looked through for a song, when that was today. {time} is a clock time, such as 14:32",
+    "android": "app"
+  },
   "downloads.result_waiting_scan": {
     "context": "The result of a song that is being added, in its details",
     "android": "app"
@@ -434,9 +438,6 @@
   "downloads.problem_not_added": {
     "android": "app"
   },
-  "downloads.problem_not_listed": {
-    "android": "app"
-  },
   "downloads.problem_added_with_problem": {
     "android": "app"
   },
@@ -488,6 +489,10 @@
     "context": "The library had the song before the download",
     "android": "app"
   },
+  "downloads.state_organizing": {
+    "context": "A downloaded song that is tagged and moved to its place",
+    "android": "app"
+  },
   "downloads.state_imported": {
     "context": "The song was imported, and nobody says whether the library shows it",
     "android": "app"
@@ -511,6 +516,10 @@
     "android": "app"
   },
   "downloads.adding_to_library": {
+    "android": "app"
+  },
+  "downloads.batch_failed": {
+    "context": "Songs of an album",
     "android": "app"
   },
   "downloads.batch_cancelled": {

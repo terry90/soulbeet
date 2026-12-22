@@ -5531,6 +5531,13 @@ impl DesktopStudio {
         stopped.map_err(|e| transfer_refusal(self.settings_translator(), self.notices, &e))
     }
 
+    /// Looks in the library again for these items. The error says why the server did not.
+    pub async fn check_library(self, items: Vec<String>) -> Result<(), String> {
+        let core = self.transfers_core()?;
+        let looked = core.check_library(&items).await;
+        looked.map_err(|e| transfer_refusal(self.settings_translator(), self.notices, &e))
+    }
+
     pub async fn fetch_transfer_match_choices(self, item: String) -> Result<MatchChoices, String> {
         let core = self.transfers_core()?;
         let choices = core.fetch_import_choices(&item).await;

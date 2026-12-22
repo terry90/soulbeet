@@ -6,10 +6,12 @@ use std::rc::Rc;
 use api::CancelDownloadRequest;
 use dioxus::prelude::*;
 use shared::download::{
-    apply_discard, begin_import, clear_history, dismiss_rows, undo_import, DownloadProgress,
-    DownloadState, ImportChoice, KeptImport, MatchChoices,
+    apply_check, apply_discard, begin_check, begin_import, clear_history, dismiss_rows, undo_check,
+    undo_import, DownloadProgress, DownloadState, ImportChoice, KeptImport, MatchChoices,
 };
-use shared::transfers::{can_stop, history_items, transfer_cards, TransferCard, TransferRefusal};
+use shared::transfers::{
+    can_stop, find_card, history_items, transfer_cards, TransferCard, TransferRefusal,
+};
 pub use shared::transfers::{TransferAction, TransferSection};
 use soulbeet_i18n::{use_i18n, Translator};
 
@@ -24,7 +26,9 @@ pub use diagnostics::{DiagnosticsLoader, JobDiagnosticsPanel};
 pub use discard::{
     read_discard, read_preview, DiscardAnswer, DiscardRequests, DiscardReview, DiscardTarget,
 };
-pub use list::{ImportHandler, ListHandlers, MatchesShown, StopHandler, TransferList};
+pub use list::{
+    CheckHandler, ImportHandler, ListHandlers, MatchesShown, StopHandler, TransferList,
+};
 pub use picker::{ChoicesLoader, MatchPicker};
 pub use rows::{
     problem_text, refusal_text, transfer_row, AcquireStage, AcquireTransferRow, ImportTarget,
@@ -59,6 +63,7 @@ enum OpenDialog {
 #[derive(Clone, Copy, PartialEq)]
 pub struct TransferRequests {
     pub stop: StopHandler,
+    pub check: CheckHandler,
     pub load_choices: ChoicesLoader,
     pub import: ImportHandler,
     pub discard: DiscardRequests,
@@ -115,7 +120,7 @@ pub fn use_hosted_list(
             }
             return;
         }
-        let Some(card) = cards.peek().iter().find(|card| card.key == key).cloned() else {
+        let Some(card) = find_card(&cards.peek(), &key) else {
             return;
         };
         match action {
@@ -135,6 +140,7 @@ pub fn use_hosted_list(
         handlers: ListHandlers {
             on_action,
             stop: Some(requests.stop),
+            check: Some(requests.check),
             load_choices: requests.load_choices,
             import: requests.import,
             matches: requests.matches,
@@ -178,6 +184,33 @@ fn use_page_requests(mut downloads: Panel) -> TransferRequests {
             })
         },
     );
+    let check = use_callback(
+        move |items: Vec<String>| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
+            Box::pin(async move {
+                let looks = (downloads.try_write())
+                    .map_or_else(|_| vec![], |mut rows| begin_check(&mut rows, &items));
+                if looks.is_empty() {
+                    return Ok(());
+                }
+                let answer = call_with_auth(auth, api::check_library(looks.clone())).await;
+                let Ok(mut rows) = downloads.try_write() else {
+                    return answer
+                        .map(|_| ())
+                        .map_err(|error| transfer_refusal(&error, t));
+                };
+                match answer {
+                    Ok(answer) => {
+                        apply_check(&mut rows, answer);
+                        Ok(())
+                    }
+                    Err(error) => {
+                        undo_check(&mut rows, &looks);
+                        Err(transfer_refusal(&error, t))
+                    }
+                }
+            })
+        },
+    );
     let mut refused = move |item: &str, choice: &ImportChoice, error: &ServerFnError| -> String {
         let reason = import_refusal(error, choice, t);
         if let Ok(mut rows) = downloads.try_write() {
@@ -217,6 +250,7 @@ fn use_page_requests(mut downloads: Panel) -> TransferRequests {
     );
     TransferRequests {
         stop,
+        check,
         load_choices,
         import,
         discard: use_discard_requests(downloads),
@@ -300,8 +334,8 @@ fn TransferDialogs(hosted: HostedList) -> Element {
         },
         Some(OpenDialog::Details(key)) => {
             let cards = hosted.cards.read();
-            let details = (cards.iter().find(|card| card.key == key))
-                .map(|card| details::transfer_details(t, card))
+            let details = find_card(&cards, &key)
+                .map(|card| details::transfer_details(t, &card))
                 .or_else(|| {
                     (hosted.acquire_items.iter())
                         .find(|item| item.list_key() == key)
@@ -1013,6 +1047,16 @@ mod tests {
         }
         taken.sort_by_key(Vec::len);
         taken
+    }
+
+    #[test]
+    fn why_a_song_is_missed_is_told_without_the_words_of_the_server() {
+        let cards = transfer_cards(&every_ending());
+        let missed = find_card(&cards, "item:scan missed").unwrap();
+        assert_eq!(
+            details::transfer_details(T, &missed).results,
+            ["The imported tracks did not appear in Navidrome after scanning."]
+        );
     }
 
     #[test]

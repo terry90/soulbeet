@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -1160,7 +1161,11 @@ internal fun RemoteTrackRow(
     val isInFlight = acquireState is TrackAcquireState.InFlight
     val isInLibrary = acquireState is TrackAcquireState.InLibrary
     val isManualChoice = acquireState is TrackAcquireState.NeedsManualChoice
-    val failedMessage = (acquireState as? TrackAcquireState.Failed)?.message?.takeIf { it.isNotBlank() }
+    val message = when (acquireState) {
+        is TrackAcquireState.NeedsAttention -> stringResource(R.string.activity_badge_attention)
+        is TrackAcquireState.Failed -> acquireState.message.takeIf { it.isNotBlank() }
+        else -> null
+    }
 
     val subtitle = buildString {
         append(match.artist)
@@ -1178,21 +1183,23 @@ internal fun RemoteTrackRow(
     val pillBg = when (acquireState) {
         is TrackAcquireState.InFlight -> colors.accentSurface
         is TrackAcquireState.InLibrary -> colors.leafSurface
-        is TrackAcquireState.NeedsManualChoice -> colors.goldSurface
+        is TrackAcquireState.NeedsManualChoice, is TrackAcquireState.NeedsAttention -> colors.goldSurface
         is TrackAcquireState.Failed -> colors.crimsonSurface
         null -> colors.surfaceHigh
     }
     val pillBorder = when (acquireState) {
         is TrackAcquireState.InFlight -> colors.accentText.copy(alpha = 0.45f)
         is TrackAcquireState.InLibrary -> colors.leafText.copy(alpha = 0.45f)
-        is TrackAcquireState.NeedsManualChoice -> colors.gold.copy(alpha = 0.50f)
+        is TrackAcquireState.NeedsManualChoice,
+        is TrackAcquireState.NeedsAttention,
+        -> colors.gold.copy(alpha = 0.50f)
         is TrackAcquireState.Failed -> colors.crimsonText.copy(alpha = 0.45f)
         null -> colors.borderDefault
     }
     val pillContentColor = when (acquireState) {
         is TrackAcquireState.InFlight -> colors.accentText
         is TrackAcquireState.InLibrary -> colors.leafText
-        is TrackAcquireState.NeedsManualChoice -> colors.gold
+        is TrackAcquireState.NeedsManualChoice, is TrackAcquireState.NeedsAttention -> colors.gold
         is TrackAcquireState.Failed -> colors.crimsonText
         null -> colors.textPrimary
     }
@@ -1200,6 +1207,7 @@ internal fun RemoteTrackRow(
         is TrackAcquireState.InFlight -> acquireState.stageLabel
         is TrackAcquireState.InLibrary -> stringResource(R.string.android_common_in_library)
         is TrackAcquireState.NeedsManualChoice -> stringResource(R.string.android_search_pick_source)
+        is TrackAcquireState.NeedsAttention -> stringResource(R.string.android_transfers_title)
         is TrackAcquireState.Failed -> stringResource(R.string.android_common_retry)
         null -> stringResource(R.string.android_search_acquire)
     }
@@ -1289,11 +1297,11 @@ internal fun RemoteTrackRow(
                         )
                     }
                 }
-                if (failedMessage != null) {
+                if (message != null) {
                     Text(
-                        text = failedMessage,
+                        text = message,
                         style = type.bodySm,
-                        color = colors.crimsonText,
+                        color = pillContentColor,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1327,6 +1335,12 @@ internal fun RemoteTrackRow(
                         )
                         is TrackAcquireState.NeedsManualChoice -> Icon(
                             imageVector = Icons.Filled.Tune,
+                            contentDescription = null,
+                            tint = colors.gold,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        is TrackAcquireState.NeedsAttention -> Icon(
+                            imageVector = Icons.Outlined.WarningAmber,
                             contentDescription = null,
                             tint = colors.gold,
                             modifier = Modifier.size(14.dp),
@@ -1384,11 +1398,17 @@ internal fun RemoteAlbumDetailSheet(
     val metaLine = formatRemoteAlbumMeta(album)
     val albumDownloadState = state.effectiveAlbumDownloadState(album)
     val statusBannerMsg = when (albumDownloadState) {
+        is AlbumDownloadState.NeedsAttention -> stringResource(R.string.activity_badge_attention)
         is AlbumDownloadState.Failed -> albumDownloadState.message
         else -> detail.downloadMessage
     }
     val statusBannerVisible = !statusBannerMsg.isNullOrBlank() && albumDownloadState !is AlbumDownloadState.InLibrary
-    val statusBannerIsError = albumDownloadState is AlbumDownloadState.Failed || detail.downloadIsError
+    val (bannerSurface, bannerText) = when {
+        albumDownloadState is AlbumDownloadState.NeedsAttention -> colors.goldSurface to colors.gold
+        albumDownloadState is AlbumDownloadState.Failed || detail.downloadIsError ->
+            colors.crimsonSurface to colors.crimsonText
+        else -> colors.leafSurface to colors.leafText
+    }
 
     val resolvedArtistId = album.artistId?.trim()?.takeIf { it.isNotEmpty() }
         ?: detail.tracks.firstOrNull { !it.artistId.isNullOrBlank() }?.artistId?.trim()
@@ -1529,21 +1549,25 @@ internal fun RemoteAlbumDetailSheet(
                     val ctaContainer = when {
                         isInFlight -> colors.accentSurface
                         albumDownloadState is AlbumDownloadState.InLibrary -> colors.leafSurface
-                        albumDownloadState is AlbumDownloadState.NeedsManualChoice -> colors.goldSurface
+                        albumDownloadState is AlbumDownloadState.NeedsManualChoice ||
+                            albumDownloadState is AlbumDownloadState.NeedsAttention -> colors.goldSurface
                         albumDownloadState is AlbumDownloadState.Failed -> colors.crimsonSurface
                         else -> colors.leafSolid
                     }
                     val ctaContent = when {
                         isInFlight -> colors.accentText
                         albumDownloadState is AlbumDownloadState.InLibrary -> colors.leafText
-                        albumDownloadState is AlbumDownloadState.NeedsManualChoice -> colors.gold
+                        albumDownloadState is AlbumDownloadState.NeedsManualChoice ||
+                            albumDownloadState is AlbumDownloadState.NeedsAttention -> colors.gold
                         albumDownloadState is AlbumDownloadState.Failed -> colors.crimsonText
                         else -> colors.leafInk
                     }
                     val ctaBorder = when {
                         isInFlight -> BorderStroke(1.dp, colors.accentText.copy(alpha = 0.45f))
                         albumDownloadState is AlbumDownloadState.InLibrary -> BorderStroke(1.dp, colors.leafText.copy(alpha = 0.45f))
-                        albumDownloadState is AlbumDownloadState.NeedsManualChoice -> BorderStroke(1.dp, colors.gold.copy(alpha = 0.50f))
+                        albumDownloadState is AlbumDownloadState.NeedsManualChoice ||
+                            albumDownloadState is AlbumDownloadState.NeedsAttention ->
+                            BorderStroke(1.dp, colors.gold.copy(alpha = 0.50f))
                         albumDownloadState is AlbumDownloadState.Failed -> BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.45f))
                         else -> null
                     }
@@ -1601,6 +1625,20 @@ internal fun RemoteAlbumDetailSheet(
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
                                         text = stringResource(R.string.search_download_options),
+                                        style = buttonText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                is AlbumDownloadState.NeedsAttention -> {
+                                    Icon(
+                                        imageVector = Icons.Outlined.WarningAmber,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = stringResource(R.string.android_transfers_title),
                                         style = buttonText,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -1674,21 +1712,14 @@ internal fun RemoteAlbumDetailSheet(
 
                     if (statusBannerVisible) {
                         Surface(
-                            color = if (statusBannerIsError) colors.crimsonSurface else colors.leafSurface,
+                            color = bannerSurface,
                             shape = SoulbeetShapes.md,
-                            border = BorderStroke(
-                                1.dp,
-                                if (statusBannerIsError) {
-                                    colors.crimsonText.copy(alpha = 0.4f)
-                                } else {
-                                    colors.leafText.copy(alpha = 0.4f)
-                                },
-                            ),
+                            border = BorderStroke(1.dp, bannerText.copy(alpha = 0.4f)),
                         ) {
                             Text(
                                 text = statusBannerMsg.orEmpty(),
                                 style = type.bodySm,
-                                color = if (statusBannerIsError) colors.crimsonText else colors.leafText,
+                                color = bannerText,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
