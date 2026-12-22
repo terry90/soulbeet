@@ -126,12 +126,14 @@ import org.soulbeet.app.ui.components.PreparingStatusChip
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.SheetContent
 import org.soulbeet.app.ui.components.SlimSeasonalHeroStrip
+import org.soulbeet.app.ui.components.TextFieldDialogProperties
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.mixSleeveSpecFor
 import org.soulbeet.app.ui.components.normalizeMixSlug
 import org.soulbeet.app.ui.components.tabListPadding
+import org.soulbeet.app.ui.components.textFieldDialogWidth
 import org.soulbeet.app.ui.localizedDiscoverUpdatedLabel
 import org.soulbeet.app.ui.localizedDiscoveryProfileLabel
 import org.soulbeet.app.ui.localizedLabel
@@ -2404,6 +2406,8 @@ private fun TasteAndWeatherDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = TextFieldDialogProperties,
+        modifier = Modifier.textFieldDialogWidth(),
         containerColor = colors.surfaceHigh,
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {

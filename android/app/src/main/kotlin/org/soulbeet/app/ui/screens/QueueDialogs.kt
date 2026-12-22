@@ -55,13 +55,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import org.soulbeet.app.R
 import org.soulbeet.app.SaveQueueUi
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ChangingWords
+import org.soulbeet.app.ui.components.TextFieldDialogProperties
+import org.soulbeet.app.ui.components.textFieldDialogWidth
 
 /** Moves a song one place at a time, for the keyboard, a screen reader and an unsteady hand. */
 @Composable
@@ -175,10 +176,8 @@ internal fun SaveQueueDialog(dialog: SaveQueueUi, onSave: (name: String) -> Unit
 
     AlertDialog(
         onDismissRequest = close,
-        // With the platform's width Android measures a dialog twice, and a text field then asks for
-        // another layout in every frame.
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 400.dp),
+        properties = TextFieldDialogProperties,
+        modifier = Modifier.textFieldDialogWidth(),
         containerColor = colors.surfaceHigh,
         title = {
             Text(stringResource(R.string.playlists_save_playlist_btn), style = type.titleMd, color = colors.textPrimary)

@@ -124,6 +124,8 @@ import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.SheetContent
+import org.soulbeet.app.ui.components.TextFieldDialogProperties
+import org.soulbeet.app.ui.components.textFieldDialogWidth
 import org.soulbeet.app.ui.localizedDescription
 import org.soulbeet.app.ui.localizedLabel
 import org.soulbeet.core.FfiEndlessSync
@@ -1521,6 +1523,8 @@ private fun ChangePasswordDialog(
 
     AlertDialog(
         onDismissRequest = { if (!inFlight) onDismiss() },
+        properties = TextFieldDialogProperties,
+        modifier = Modifier.textFieldDialogWidth(),
         containerColor = colors.surfaceHigh,
         titleContentColor = colors.textPrimary,
         textContentColor = colors.textSecondary,
