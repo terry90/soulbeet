@@ -5,7 +5,6 @@
 use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
-use std::rc::Rc;
 
 use api::models::track_share::{LinkMode, ShareDirection, ShareHistoryEntry, ShareOrigin};
 use api::PlaylistImportDecision;
@@ -14,6 +13,7 @@ use shared::download::{
     ArchivalUpgradeJob, ArchivalUpgradeStatus, ImportChoice, MatchChoices, MatchKind,
     TriggerArchivalUpgradeRequest,
 };
+use shared::freshness::Freshness;
 use shared::library_import::{
     LibraryImportBatch, LibraryImportBatchStatus, LibraryImportItem, LibraryImportItemStatus,
     LibraryImportMode, LibraryImportResolveAction,
@@ -23,12 +23,12 @@ use shared::transfers::{attention_count, transfer_cards, TransferProblem};
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
     dashboard::DeletionHistoryTab, friendly_error, import_refusal, problem_text, source_refusal,
-    transfer_refusal, use_player, Chevron, ChoicesLoader, IconChevronRight, IconClock, IconDisc3,
-    IconDownload, IconLibrary, IconLoader, IconMusic, IconPause, IconPlay, IconRefreshCw, IconX,
-    ImportHandler, ImportTarget, InlineTransfers, JobDiagnosticsPanel, LibraryImportModal,
-    ListByItself, ListHandlers, ListRow, LiveDetails, MatchPicker, RowDetails, RowEnd,
-    SharedMusicMessage, StripTab, TabBadge, TabBadgeTone, TabStrip, TransferAction, TransferList,
-    TransferSection, TransfersStatus,
+    transfer_refusal, use_freshness, use_held, use_list_title, use_player, Chevron, ChoicesLoader,
+    IconChevronRight, IconClock, IconDisc3, IconDownload, IconLibrary, IconLoader, IconMusic,
+    IconPause, IconPlay, IconRefreshCw, IconX, ImportHandler, ImportTarget, InlineTransfers,
+    JobDiagnosticsPanel, LibraryImportModal, ListByItself, ListHandlers, ListRow, LiveDetails,
+    MatchPicker, RowDetails, RowEnd, SharedMusicMessage, StripTab, TabBadge, TabBadgeTone,
+    TabStrip, TransferAction, TransferList, TransferSection, TransfersStatus, HELD_LOOK,
 };
 
 use crate::auth::use_auth;
@@ -585,6 +585,7 @@ fn import_job_row(t: Translator, job: &ImportJobSummary, is_asked: bool) -> List
         busy: is_asked,
         stoppable: vec![],
         opens_details: matches!(section, Section::InProgress | Section::Completed),
+        is_own: false,
     }
 }
 
@@ -601,6 +602,69 @@ fn import_details(job: &ImportJobSummary) -> RowDetails {
         job_id: Some(job.job_id.clone()),
         ..RowDetails::default()
     }
+}
+
+/// The sources of a playlist song that needs one, inside its card.
+#[component]
+fn ImportSources(
+    job: ImportJobSummary,
+    busy: bool,
+    /// The index of the source, or None to leave the song out.
+    on_pick: EventHandler<Option<usize>>,
+) -> Element {
+    let t = use_i18n();
+    let held = use_held();
+    let look = match held {
+        Some(_) => HELD_LOOK,
+        None => "cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+    };
+    let pick = use_callback(move |choice: Option<usize>| {
+        if held.is_none() {
+            on_pick.call(choice);
+        }
+    });
+    rsx! {
+        div { class: "mt-[14px] pt-[14px] border-t border-beet-border-subtle flex flex-wrap items-center gap-[8px]",
+            for cand in job.candidates {
+                button {
+                    key: "{cand.candidate_index}",
+                    r#type: "button",
+                    disabled: busy,
+                    aria_disabled: held.is_some(),
+                    title: held.map_or_else(|| cand.label.clone(), str::to_string),
+                    class: "inline-flex flex-wrap items-center gap-x-[8px] min-h-[44px] px-[16px] py-[6px] rounded-[22px] bg-beet-surface-high border border-beet-border-default not-aria-disabled:hover:bg-beet-surface-highest not-aria-disabled:hover:border-beet-border-strong text-[13px] text-left text-beet-text-primary transition-colors {look}",
+                    onclick: move |_| pick.call(Some(cand.candidate_index)),
+                    span { class: "font-medium [overflow-wrap:anywhere]", "{cand.source}" }
+                    span { class: "tabular-nums-mono text-[12px] text-beet-text-secondary", "{cand.quality}" }
+                    if cand.is_lossy {
+                        span { class: "px-[8px] py-[2px] rounded-full bg-beet-gold-surface text-beet-gold tabular-nums-mono text-[11px] font-semibold",
+                            "{t.activity_lossy_badge()}"
+                        }
+                    }
+                }
+            }
+            button {
+                r#type: "button",
+                disabled: busy,
+                aria_disabled: held.is_some(),
+                title: held,
+                class: "inline-flex items-center min-h-[44px] px-[16px] rounded-full text-[13px] font-medium text-beet-text-secondary not-aria-disabled:hover:text-beet-text-primary not-aria-disabled:hover:bg-beet-surface-high transition-colors {look}",
+                onclick: move |_| pick.call(None),
+                "{t.activity_skip()}"
+            }
+        }
+    }
+}
+
+/// How far the lists of the Imports tab are behind: what changes on them comes over the
+/// connection of the transfers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Behind {
+    No,
+    /// The connection is gone, or did not come about yet.
+    Missing,
+    /// It is back, and the lists are asked for again.
+    Loading,
 }
 
 fn is_active_import_state(state: &str) -> bool {
@@ -1069,6 +1133,32 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
         }
     });
 
+    // What changed while the connection was gone was missed. The loads end with this page.
+    let freshness = use_freshness();
+    let mut behind = use_signal(|| Behind::No);
+    use_effect(use_reactive!(|(freshness,)| match freshness {
+        Freshness::Unanswered | Freshness::Stale => behind.set(Behind::Missing),
+        Freshness::Live if *behind.peek() == Behind::Missing => {
+            load_library_batches.call(());
+            load_import_jobs.restart();
+            let opened = expanded_batch.peek().clone();
+            if let Some(batch) = opened {
+                load_expanded_items.call((batch, *expanded_filter.peek()));
+            }
+            behind.set(Behind::Loading);
+        }
+        _ => {}
+    }));
+    use_effect(move || {
+        let is_loading = library_batches_loading()
+            || expanded_loading()
+            || *load_import_jobs.state().read() == UseResourceState::Pending;
+        if behind() == Behind::Loading && !is_loading {
+            behind.set(Behind::No);
+        }
+    });
+    let loads_again = freshness == Freshness::Live && behind() != Behind::No;
+
     let load_matches: ChoicesLoader = use_callback(move |job_id: String| {
         Box::pin(async move {
             auth.call(api::playlist_import_choices(job_id))
@@ -1166,39 +1256,11 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
         let Some(job) = jobs.iter().find(|job| job.job_id == job_id) else {
             return rsx! {};
         };
-        let busy = asked_jobs.read().contains(&job_id);
         rsx! {
-            div { class: "mt-[14px] pt-[14px] border-t border-beet-border-subtle flex flex-wrap items-center gap-[8px]",
-                for cand in job.candidates.iter() {
-                    button {
-                        key: "{cand.candidate_index}",
-                        r#type: "button",
-                        disabled: busy,
-                        title: "{cand.label}",
-                        class: "inline-flex flex-wrap items-center gap-x-[8px] min-h-[44px] px-[16px] py-[6px] rounded-[22px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest hover:border-beet-border-strong text-[13px] text-left text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
-                        onclick: {
-                            let choice = (job_id.clone(), Some(cand.candidate_index));
-                            move |_| resolve_import_job.call(choice.clone())
-                        },
-                        span { class: "font-medium [overflow-wrap:anywhere]", "{cand.source}" }
-                        span { class: "tabular-nums-mono text-[12px] text-beet-text-secondary", "{cand.quality}" }
-                        if cand.is_lossy {
-                            span { class: "px-[8px] py-[2px] rounded-full bg-beet-gold-surface text-beet-gold tabular-nums-mono text-[11px] font-semibold",
-                                "{t.activity_lossy_badge()}"
-                            }
-                        }
-                    }
-                }
-                button {
-                    r#type: "button",
-                    disabled: busy,
-                    class: "inline-flex items-center min-h-[44px] px-[16px] rounded-full text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
-                    onclick: {
-                        let job_id = job_id.clone();
-                        move |_| resolve_import_job.call((job_id.clone(), None))
-                    },
-                    "{t.activity_skip()}"
-                }
+            ImportSources {
+                job: job.clone(),
+                busy: asked_jobs.read().contains(&job_id),
+                on_pick: move |choice| resolve_import_job.call((job_id.clone(), choice)),
             }
         }
     });
@@ -1259,7 +1321,8 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
     let upgrades_badge = upgrades_tab_badge(&upgrades);
 
     let current_tab = active_tab();
-    let mut title = use_signal(|| None::<Rc<MountedData>>);
+    let mut title = use_list_title();
+    let drawer_is_open = (studio.downloads_drawer_open)();
 
     let refresh_upgrades = move |_| {
         refreshing_upgrades.set(true);
@@ -1288,7 +1351,10 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                         if matches!(current_tab, ActivityTab::Transfers | ActivityTab::Imports) {
                             TransfersStatus {
                                 title,
-                                is_covered: (studio.downloads_drawer_open)(),
+                                has_rows: current_tab == ActivityTab::Transfers
+                                    && !(downloads_snapshot.is_empty()
+                                        && studio.acquire_states.read().is_empty()),
+                                is_covered: drawer_is_open,
                                 class: "ml-[12px]",
                             }
                         }
@@ -1323,7 +1389,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                 downloads: studio.downloads,
                                 acquire_items: acquire_transfer_rows(&studio.acquire_states.read(), t),
                                 on_pick_acquire_source: Some(EventHandler::new(move |key: String| {
-                                    studio.open_acquire_picker(&key);
+                                    studio.open_acquire_picker(auth, player, &key);
                                 })),
                                 on_retry_acquire: Some(EventHandler::new(move |key: String| {
                                     studio.retry_acquire(auth, player, &key);
@@ -1331,6 +1397,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                 on_dismiss_acquire: Some(EventHandler::new(move |key: String| {
                                     studio.dismiss_acquire_state(&key);
                                 })),
+                                is_covered: drawer_is_open,
                             }
                         }
                     },
@@ -1629,7 +1696,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                                                 .filter(|(id, _)| id == &item.id)
                                                                                 .map(|(_, msg)| msg.clone());
                                                                             rsx! {
-                                                                                ListByItself { key: "lib-item-{item.id}",
+                                                                                ListByItself { key: "lib-item-{item.id}", loads_again,
                                                                                     LibraryImportItemRow {
                                                                                         item: item.clone(),
                                                                                         mode: batch.mode,
@@ -1741,7 +1808,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                 }
                             }
 
-                            ListByItself {
+                            ListByItself { loads_again,
                                 TransferList {
                                     rows: import_job_list.iter()
                                         .map(|job| import_job_row(t, job, asked_jobs.read().contains(&job.job_id)))

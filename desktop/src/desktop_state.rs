@@ -2472,6 +2472,15 @@ pub struct ActiveAcquireRequest {
     pub requested_device_id: Option<String>,
 }
 
+/// Until the app has opened its files and asks for the list, that is about to happen.
+fn shown_freshness(is_wanted: bool, told: Freshness, is_refused: bool) -> Freshness {
+    match told {
+        _ if !is_wanted => Freshness::Off,
+        Freshness::Off if !is_refused => Freshness::Asking,
+        told => told,
+    }
+}
+
 fn should_autoplay_acquired_track(
     requested_device_id: Option<&str>,
     current_device_id: Option<&str>,
@@ -2585,6 +2594,8 @@ pub struct DesktopStudio {
     pub pending_acquire_events: Signal<PendingAcquireEventBuffer>,
     pub downloading_albums: Signal<HashMap<String, RemoteAlbumDownloadState>>,
     pub transfers_snapshot: Signal<TransferSnapshot>,
+    /// Whether the server refused the session, so that no list is asked for any more.
+    transfers_refused: Signal<bool>,
     pub connect_devices: Signal<Vec<ConnectDevice>>,
     pub connect_status: Signal<ui::ConnectHubStatus>,
     pub controlled_device_id: Signal<Option<String>>,
@@ -5167,6 +5178,7 @@ impl DesktopStudio {
         let gen_arc = self.transfers_gen.peek().clone();
         let running_arc = self.transfers_supervisor_running.peek().clone();
         running_arc.store(true, Ordering::SeqCst);
+        self.transfers_refused.set(false);
         let mut studio = *self;
 
         spawn(async move {
@@ -5202,8 +5214,7 @@ impl DesktopStudio {
                 }
             };
             if gen_arc.load(Ordering::SeqCst) == my_gen {
-                let told = core.transfer_snapshot().await;
-                studio.transfers_snapshot.set(told);
+                studio.hear_of_transfers(core.transfer_snapshot().await);
             }
             match dialed {
                 Ok(()) => {}
@@ -5291,9 +5302,7 @@ impl DesktopStudio {
                             break;
                         }
                         let snap = snap_rx.borrow_and_update().clone();
-                        if *studio.transfers_snapshot.peek() != snap {
-                            studio.transfers_snapshot.set(snap);
-                        }
+                        studio.hear_of_transfers(snap);
                     }
                     ev_res = ev_rx.recv() => {
                         match ev_res {
@@ -5553,12 +5562,22 @@ impl DesktopStudio {
         });
     }
 
+    /// Takes over what the running connection tells. It gives up only when its account is refused.
+    fn hear_of_transfers(&mut self, told: TransferSnapshot) {
+        let is_refused = told.freshness == Freshness::Off;
+        if *self.transfers_refused.peek() != is_refused {
+            self.transfers_refused.set(is_refused);
+        }
+        if *self.transfers_snapshot.peek() != told {
+            self.transfers_snapshot.set(told);
+        }
+    }
+
     /// How far the list of transfers can be trusted.
     pub fn list_freshness(&self, player: PlayerContext) -> Freshness {
-        if player.offline_only() || !self.has_soulbeet_server() {
-            return Freshness::Off;
-        }
-        self.transfers_snapshot.read().freshness
+        let is_wanted = self.has_soulbeet_server() && !player.offline_only();
+        let told = self.transfers_snapshot.read().freshness;
+        shown_freshness(is_wanted, told, (self.transfers_refused)())
     }
 
     /// Stops the downloads of these items. The error says why the server refused one of them.
@@ -8231,6 +8250,11 @@ impl DesktopStudio {
                     studio.pending_drops.set(PendingDropQueue::new());
                     studio.endless_sync.set(EndlessSync::Loading);
                     studio.core.set(Some(core.clone()));
+                    let has_server = next_config.soulbeet_base_url.is_some();
+                    // The list of transfers waits for none of the requests below.
+                    if !core.is_offline_only() && has_server {
+                        studio.start_supervised_transfers(core.clone(), player);
+                    }
                     studio.adopt_history(&core);
                     // Align embedded SoulbeetCore locale with DesktopConfig / initial bootstrap.
                     // On explicit sign-in (`has_initial_bootstrap`), the server's bootstrap locale
@@ -8318,10 +8342,8 @@ impl DesktopStudio {
                         tracing::warn!("Failed to restore desktop playback session: {err}");
                     }
 
-                    // Start supervised Connect & Transfers WS loops when online
-                    if !core.is_offline_only() && next_config.soulbeet_base_url.is_some() {
+                    if !core.is_offline_only() && has_server {
                         studio.start_supervised_connect(core.clone(), player);
-                        studio.start_supervised_transfers(core.clone(), player);
                     }
 
                     // Initial background sync when online
@@ -9954,6 +9976,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let pending_acquire_events = use_signal(PendingAcquireEventBuffer::default);
     let downloading_albums = use_signal(HashMap::<String, RemoteAlbumDownloadState>::new);
     let transfers_snapshot = use_signal(TransferSnapshot::default);
+    let transfers_refused = use_signal(|| false);
     let connect_devices = use_signal(Vec::<ConnectDevice>::new);
     let connect_status = use_signal(|| ui::ConnectHubStatus::Connecting);
     let controlled_device_id = use_signal(|| None::<String>);
@@ -10135,6 +10158,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         pending_acquire_events,
         downloading_albums,
         transfers_snapshot,
+        transfers_refused,
         connect_devices,
         connect_status,
         controlled_device_id,
@@ -12937,6 +12961,21 @@ mod tests {
             let connect_snap = build_connect_snapshot_from_state(&snap_state, 24.0, 180.0, 1_000);
             assert_eq!(connect_snap.queue_song_ids, ["active", "up-next", "tail"]);
         });
+    }
+
+    #[test]
+    fn a_list_that_was_not_asked_for_yet_is_not_a_refused_one() {
+        use Freshness::{Asking, Live, Off, Stale};
+        for (is_wanted, told, is_refused, shown) in [
+            (true, Off, false, Asking),
+            (true, Off, true, Off),
+            (true, Live, false, Live),
+            (true, Stale, false, Stale),
+            (false, Stale, false, Off),
+            (false, Off, false, Off),
+        ] {
+            assert_eq!(shown_freshness(is_wanted, told, is_refused), shown);
+        }
     }
 
     #[test]

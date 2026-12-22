@@ -272,6 +272,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         }
     });
     ui::use_transfers_link_provider(list_freshness.shown(), attempt);
+    ui::use_outdated_page_provider(outdated.into());
     use_context_provider(|| ui::LiveDiscoverySync {
         progress: discovery_progress,
         ws_connected,

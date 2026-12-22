@@ -13,7 +13,6 @@ use client_core::models::{
 };
 use client_core::SoulbeetCore;
 use dioxus::prelude::*;
-use shared::freshness::Freshness;
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
     use_player, AcquireStageBadge, DownloadOptions, IconCheck, IconChevronLeft, IconChevronRight,
@@ -397,9 +396,7 @@ pub fn SearchView() -> Element {
     let is_playing = player.is_playing();
 
     if pick.is_open() {
-        // Before the first answer nobody can say.
-        let freshness = studio.list_freshness(player);
-        let is_connected = matches!(freshness, Freshness::Asking | Freshness::Live);
+        let is_connected = !studio.list_freshness(player).holds_requests();
         return rsx! {
             div { class: "min-h-full flex flex-col max-w-6xl mx-auto px-6 pt-6 [--page-side:1.5rem]",
                 DownloadOptions {

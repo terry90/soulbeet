@@ -602,8 +602,15 @@ pub(super) fn use_downloads_and_state_sync_ws(
                 dioxus::fullstack::WebSocketOptions::new(),
             )
         },
-        // A greeting or a progress message says nothing about the rest of the list.
-        is_awaited: |event: &DownloadEvent| matches!(event, DownloadEvent::Snapshot(_)),
+        // A greeting or a progress message says nothing about the rest of the list, except that a
+        // page older than the server does not get one.
+        is_awaited: |event: &DownloadEvent| match event {
+            DownloadEvent::Snapshot(_) => true,
+            DownloadEvent::Build(build_id) | DownloadEvent::Hello { build_id, .. } => {
+                !api::build_id::is_current(build_id)
+            }
+            _ => false,
+        },
         on_message: move |event: DownloadEvent| {
             if *outdated_sig.peek() {
                 return;

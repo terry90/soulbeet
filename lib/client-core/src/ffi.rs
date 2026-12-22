@@ -2715,6 +2715,9 @@ pub struct FfiTransferSnapshot {
     pub history: Vec<String>,
     pub active_count: u32,
     pub needs_attention_count: u32,
+    /// Whether what is asked of the server waits until the list is up to date.
+    #[uniffi(default = false)]
+    pub holds_requests: bool,
 }
 
 impl From<TransferSnapshot> for FfiTransferSnapshot {
@@ -2729,6 +2732,7 @@ impl From<TransferSnapshot> for FfiTransferSnapshot {
                 .collect(),
             active_count: v.active_count,
             needs_attention_count: v.needs_attention_count,
+            holds_requests: v.freshness.holds_requests(),
         }
     }
 }

@@ -139,22 +139,25 @@ pub(crate) async fn sleep_or_wake_on_foreground(delay_ms: u32) -> bool {
 #[cfg(feature = "web")]
 const TRUSTED_HIDDEN_MS: f64 = 30_000.0;
 #[cfg(feature = "web")]
-const CLOCK_CHECK_MS: u32 = 10_000;
+const CLOCK_CHECK_MS: u32 = 2_000;
 /// How long a connection may be quiet before the server is asked whether it is still there, and
 /// how long the answer may take. The page does not see the pings that keep a connection open.
 #[cfg(feature = "web")]
 const QUIET_MS: f64 = 30_000.0;
 #[cfg(feature = "web")]
 const ANSWER_MS: u32 = 10_000;
+/// How long a new connection may take until its first message. The server greets at once.
+#[cfg(feature = "web")]
+const GREETING_MS: u32 = 10_000;
 
-/// How long a connection may go without the message it is opened for, by how many before it
-/// failed. A slow server gets more time with every attempt.
+/// How long a connection whose server greeted may go without the message it is opened for, by how
+/// many before it failed. A slow server gets more time with every attempt.
 #[cfg(any(feature = "web", test))]
 fn first_message_wait(failures: u32) -> u32 {
     15_000 * 2u32.pow(failures.min(3))
 }
 
-/// The hand on a supervisor from outside: ends its pause, and tells when its attempt is over.
+/// The hand on a supervisor from outside: asks for an attempt, and tells when it is over.
 #[cfg(any(feature = "web", test))]
 #[derive(Clone, Default)]
 pub struct Redial(Rc<RefCell<RedialState>>);
@@ -162,35 +165,70 @@ pub struct Redial(Rc<RefCell<RedialState>>);
 #[cfg(any(feature = "web", test))]
 #[derive(Default)]
 struct RedialState {
-    pausing: Option<oneshot::Sender<()>>,
+    phase: Phase,
+    /// Who waits for the attempt that runs, or for the next one.
     asking: Vec<oneshot::Sender<()>>,
+    /// Who asked while an attempt ran. Should that one fail, they get one of their own.
+    asking_again: Vec<oneshot::Sender<()>>,
+}
+
+#[cfg(any(feature = "web", test))]
+#[derive(Default)]
+enum Phase {
+    /// Nothing is missing, or nobody would make an attempt.
+    #[default]
+    Idle,
+    Running,
+    /// Ends when somebody asks.
+    Pausing(oneshot::Sender<()>),
 }
 
 #[cfg(any(feature = "web", test))]
 impl Redial {
-    /// Starts the attempt that waits for its pause to end, or joins the one that runs. There is
-    /// never a second one. Resolves once it is over.
+    /// Ends the pause before the next attempt. There is never a second one beside one that runs:
+    /// should that one fail, another follows at once. Resolves once the attempt that was asked for
+    /// is over.
     pub fn now(&self) -> impl Future<Output = ()> + 'static {
         let (tell, over) = oneshot::channel();
         let mut state = self.0.borrow_mut();
-        state.asking.push(tell);
-        if let Some(wake) = state.pausing.take() {
-            let _ = wake.send(());
+        match std::mem::take(&mut state.phase) {
+            // Nothing keeps `tell`, so it is over at once.
+            Phase::Idle => {}
+            Phase::Running => {
+                state.phase = Phase::Running;
+                state.asking_again.push(tell);
+            }
+            Phase::Pausing(wake) => {
+                state.phase = Phase::Running;
+                state.asking.push(tell);
+                let _ = wake.send(());
+            }
         }
         async move {
             let _ = over.await;
         }
     }
 
-    /// The attempt brought what it was for, or failed.
+    fn begins(&self) {
+        self.0.borrow_mut().phase = Phase::Running;
+    }
+
+    /// The attempt brought what it was for, or nobody makes one any more.
     pub fn is_over(&self) {
-        self.0.borrow_mut().asking.clear();
+        *self.0.borrow_mut() = RedialState::default();
+    }
+
+    /// Whether somebody asked for another attempt while this one ran.
+    fn failed(&self) -> bool {
+        let mut state = self.0.borrow_mut();
+        state.asking = std::mem::take(&mut state.asking_again);
+        !state.asking.is_empty()
     }
 
     /// Resolves once somebody does not want to wait for the end of the pause.
     fn is_pressed(&self) -> oneshot::Receiver<()> {
         let (wake, pressed) = oneshot::channel();
-        self.0.borrow_mut().pausing = Some(wake);
+        self.0.borrow_mut().phase = Phase::Pausing(wake);
         pressed
     }
 }
@@ -280,6 +318,7 @@ async fn supervise<T, C, Fut, M, I, S, R, Checked>(
 {
     let mut failures: u32 = 0;
     loop {
+        redial.begins();
         info!(
             "Connecting to WebSocket (attempt {})",
             failures.saturating_add(1)
@@ -308,21 +347,41 @@ async fn supervise<T, C, Fut, M, I, S, R, Checked>(
             // The page is back, or on another network: the next connection need not wait.
             continue;
         }
-        if heard.last.get().is_none() {
-            let answer = (socket.borrow().still_answers)();
-            answers_in_time(answer).await;
+        if redial.failed() {
+            failures = 0;
+            continue;
         }
-        redial.is_over();
         failures = next_retry_count(failures, heard.awaited.get());
         let delay = config.calculate_delay(failures);
         warn!(
             "WebSocket disconnected, reconnecting in {}ms (attempt {})",
             delay, failures
         );
-        let pause = sleep_or_wake_on_foreground(delay);
+        let pause = async {
+            let slept = sleep_or_wake_on_foreground(delay);
+            // Signs out here when the server ended the session.
+            let checked = async {
+                if heard.last.get().is_none() {
+                    let answer = (socket.borrow().still_answers)();
+                    answers_in_time(answer).await;
+                }
+            };
+            pin_mut!(slept);
+            pin_mut!(checked);
+            match select(slept, checked).await {
+                Either::Left((true, _)) => true,
+                Either::Left((false, checked)) => {
+                    checked.await;
+                    false
+                }
+                Either::Right(((), slept)) => slept.await,
+            }
+        };
         pin_mut!(pause);
-        if let Either::Left((true, _)) = select(pause, redial.is_pressed()).await {
-            failures = 0;
+        match select(pause, redial.is_pressed()).await {
+            Either::Left((false, _)) => {}
+            // The page is back, or somebody asked.
+            _ => failures = 0,
         }
     }
 }
@@ -404,7 +463,10 @@ async fn is_left_behind<Checked: Future<Output = bool>>(
         ]
     };
     let late = async {
-        TimeoutFuture::new(first_wait).await;
+        TimeoutFuture::new(GREETING_MS).await;
+        if heard.last.get().is_some() {
+            TimeoutFuture::new(first_wait.saturating_sub(GREETING_MS)).await;
+        }
         if heard.awaited.get() {
             std::future::pending::<()>().await;
         }
@@ -507,17 +569,47 @@ mod tests {
     #[test]
     fn presses_end_one_pause_and_all_hear_of_the_one_attempt() {
         let redial = Redial::default();
+        redial.begins();
+        assert!(!redial.failed());
         let mut paused = redial.is_pressed();
         assert_eq!(paused.try_recv(), Ok(None));
         let mut first = Box::pin(redial.now());
-        let mut second = Box::pin(redial.now());
         assert_eq!(paused.try_recv(), Ok(Some(())));
 
-        // The attempt runs. Another press joins it, and none of them is stored for the next pause.
-        let mut third = Box::pin(redial.now());
-        assert!(!is_done(&mut first) && !is_done(&mut second) && !is_done(&mut third));
+        redial.begins();
+        let mut second = Box::pin(redial.now());
+        assert!(!is_done(&mut first) && !is_done(&mut second));
         redial.is_over();
-        assert!(is_done(&mut first) && is_done(&mut second) && is_done(&mut third));
-        assert_eq!(redial.is_pressed().try_recv(), Ok(None));
+        assert!(is_done(&mut first) && is_done(&mut second));
+    }
+
+    #[test]
+    fn a_press_during_an_attempt_that_fails_gets_another_one_at_once() {
+        let redial = Redial::default();
+        redial.begins();
+        assert!(!redial.failed());
+        let _paused = redial.is_pressed();
+        let mut first = Box::pin(redial.now());
+        redial.begins();
+        let mut second = Box::pin(redial.now());
+        assert!(redial.failed(), "without a pause");
+        assert!(is_done(&mut first), "its attempt is over");
+        assert!(!is_done(&mut second), "its own runs now");
+        redial.begins();
+        assert!(!redial.failed(), "the pauses are back");
+        assert!(is_done(&mut second));
+    }
+
+    #[test]
+    fn a_press_never_waits_for_an_attempt_that_nobody_makes() {
+        let redial = Redial::default();
+        assert!(is_done(&mut Box::pin(redial.now())), "nobody signed in");
+        redial.begins();
+        redial.is_over();
+        assert!(is_done(&mut Box::pin(redial.now())), "the list is there");
+        redial.begins();
+        let mut pressed = Box::pin(redial.now());
+        redial.is_over();
+        assert!(is_done(&mut pressed), "signed out meanwhile");
     }
 }

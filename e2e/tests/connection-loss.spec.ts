@@ -11,9 +11,11 @@ import {
   loginViaApi,
   loginViaUi,
   openDownloadsPanel,
+  performSearch,
   registerUser,
   uniqueUser,
 } from '../helpers/app.js';
+import { glassAtlas } from '../fixtures/dataset.js';
 import { e2eRoot } from '../helpers/env.js';
 import { answerUpdates, type Updates } from '../helpers/updates.js';
 
@@ -288,7 +290,11 @@ test('presses, the network and a page that comes back make one connection betwee
   expect(updates.open()).toBe(1);
 
   // The press is seen while its attempt runs, and one more of it does nothing.
-  await expect(retry(main(page))).toBeVisible();
+  await expect(retry(main(page))).toHaveAttribute('aria-disabled', 'true');
+  const during = updates.made();
+  await retry(main(page)).click({ force: true });
+  await page.waitForTimeout(500);
+  expect(updates.made()).toBe(during);
   updates.list(mixed);
   await expect(retry(main(page))).toBeHidden();
   const made = updates.made();
@@ -445,4 +451,343 @@ test('without a network the list is old at once, and new when it is back', async
   await expect(main(page).getByText('No active transfers')).toBeVisible();
   await context.setOffline(false);
   await expect(retry(main(page))).toBeHidden();
+});
+
+test('a press while an attempt runs that fails is followed by another one at once', async ({ context, page }) => {
+  const updates = await open(context, page, mixed);
+  await expect(rows(main(page))).toHaveCount(5);
+  await lose(updates);
+  // Four failures in a row, so that the pause before the next attempt is a long one.
+  for (let i = 0; i < 4; i++) {
+    await expect.poll(updates.open, { timeout: 30_000 }).toBe(1);
+    await page.waitForTimeout(100);
+    await updates.drop();
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  }
+  await expect.poll(updates.open).toBe(1);
+  await retry(main(page)).click();
+  const made = updates.made();
+  await updates.drop();
+  await expect.poll(updates.made, { timeout: 900 }).toBe(made + 1);
+});
+
+test('a computer that slept knows it as soon as it is awake', async ({ context, page }) => {
+  await page.addInitScript(() => {
+    const now = Date.now.bind(Date);
+    let slept = 0;
+    Date.now = () => now() + slept;
+    Object.assign(window, { sleepFor: (ms: number) => { slept += ms; } });
+  });
+  const updates = await open(context, page, [antenna(41)]);
+  await expect(main(page).getByText('Downloading 41%')).toBeVisible();
+  const made = updates.made();
+  await page.evaluate(() => (window as unknown as { sleepFor: (ms: number) => void }).sleepFor(3_600_000));
+  await expect.poll(updates.made, { timeout: 4_000 }).toBeGreaterThan(made);
+});
+
+test('a connection over which nobody greets is given up after ten seconds', async ({ context, page }) => {
+  const updates = await open(context, page, null);
+  const made = updates.made();
+  await page.waitForTimeout(8_000);
+  expect(updates.made()).toBe(made);
+  await expect.poll(updates.made, { timeout: 6_000 }).toBeGreaterThan(made);
+});
+
+/** Whether a press on the middle of `button` would reach it now. */
+const isInReach = (button: Locator) => button.evaluate((el) => {
+  const { x, y, width, height } = el.getBoundingClientRect();
+  return el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+});
+
+test('a press meant for the message does not reach the list that takes its place', async ({ context, page }) => {
+  const updates = await open(context, page, null);
+  const first = main(page).getByRole('button', { name: 'Retry now' });
+  await expect(first).toBeVisible({ timeout: 8_000 });
+  await first.click();
+  const asked = noteChanges(page);
+  // What is in reach is looked at when the rows come, before anybody could press.
+  await page.evaluate(() => {
+    const inReach: boolean[] = [];
+    Object.assign(window, { inReach });
+    const look = () => {
+      const button = document.querySelector('main [data-testid=transfer-row] button');
+      if (!button || !button.getClientRects().length) return;
+      const { x, y, width, height } = button.getBoundingClientRect();
+      inReach.push(button.contains(document.elementFromPoint(x + width / 2, y + height / 2)));
+    };
+    new MutationObserver(look).observe(document.querySelector('main')!, { subtree: true, childList: true, attributes: true });
+  });
+  updates.list([failed]);
+  const again = rows(main(page)).getByRole('button', { name: /^(Remove from list|Try again)/ }).first();
+  await expect(again).toBeVisible();
+  const seen = await page.evaluate(() => (window as unknown as { inReach: boolean[] }).inReach[0]);
+  expect(seen).toBe(false);
+  await expect(again).toHaveCSS('opacity', '1');
+  // The keyboard was on its way to nothing else.
+  await expect(again).toBeEnabled();
+  await page.waitForTimeout(600);
+  expect(await isInReach(again)).toBe(true);
+  expect(asked).toEqual([]);
+});
+
+test('the first list takes the keyboard to its title when Retry now goes', async ({ context, page }) => {
+  const updates = await open(context, page, null);
+  const first = (within: Locator) => within.getByRole('button', { name: 'Retry now' }).last();
+  await expect(first(main(page))).toBeVisible({ timeout: 8_000 });
+  await first(main(page)).focus();
+  updates.list(mixed);
+  await expect(rows(main(page))).toHaveCount(5);
+  await expect(page.getByRole('heading', { name: 'Activity', exact: true })).toBeFocused();
+
+  updates.list(null);
+  await page.reload();
+  await openDownloadsPanel(page);
+  const drawer = downloadsPanel(page);
+  await expect(first(drawer)).toBeVisible({ timeout: 8_000 });
+  await first(drawer).focus();
+  updates.list([]);
+  await expect(drawer.getByText('No active transfers')).toBeVisible();
+  await expect(drawer.getByRole('heading', { name: 'Transfers', exact: true })).toBeFocused();
+});
+
+test('the drawer over the page is the only one that says something', async ({ context, page }) => {
+  await open(context, page, null);
+  const message = (within: Locator) => within.getByText('Waiting for the latest transfer list.').locator('xpath=ancestor::*[@aria-live][1]');
+  await expect(message(main(page))).toHaveAttribute('aria-live', 'polite', { timeout: 8_000 });
+  await openDownloadsPanel(page);
+  await expect(message(downloadsPanel(page))).toHaveAttribute('aria-live', 'polite');
+  await expect(message(main(page))).toHaveAttribute('aria-live', 'off');
+});
+
+const song = glassAtlas.tracks[0]!.title;
+
+/** Asks for a song under Search. What the server says to it is made up. */
+async function askForSong(page: Page, answer: { status: number; json: unknown }): Promise<void> {
+  await page.route('**/api/acquire-and-play', (route) => route.fulfill(answer));
+  await performSearch(page, song, 'TRACK');
+  await page.getByRole('button', { name: `Acquire and play ${song}` }).first().click();
+}
+
+const started = {
+  status: 200,
+  json: { request_id: 'request-1', status: { kind: 'started', batch_id: 'batch-1', job_id: 'job-1', backend_ids: [] } },
+};
+
+const toActivity = (page: Page) => page.getByRole('link', { name: /^Activity/ }).first().click();
+
+test('a request that failed here can be tried again where no connection for updates comes about', async ({
+  context,
+  page,
+}) => {
+  // As behind a proxy that lets no WebSocket through.
+  let refused = 0;
+  await page.routeWebSocket(/\/api\/downloads\/updates/, async (socket) => {
+    refused += 1;
+    await socket.close();
+  });
+  await freshSession(context, page, 'connection');
+  await expect.poll(() => refused).toBeGreaterThan(0);
+  await askForSong(page, { status: 500, json: { message: 'busy', code: 500, details: null } });
+  await toActivity(page);
+  const row = rows(main(page));
+  await expect(row).toHaveCount(1);
+  // The page says so as soon as there is something the connection would tell about.
+  await expect(retry(main(page))).toBeVisible();
+  await openDownloadsPanel(page);
+  await expect(retry(downloadsPanel(page))).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  const asked = noteChanges(page);
+  const again = row.getByRole('button', { name: /^Try again/ });
+  await expect(again).not.toHaveAttribute('aria-disabled', 'true');
+  await again.click();
+  await expect.poll(() => asked).toContain('/api/acquire-and-play');
+  await expect(row.getByRole('button', { name: /^Try again/ })).toBeVisible();
+  await row.getByRole('button', { name: /^Actions for/ }).click();
+  const remove = page.getByRole('menuitem', { name: 'Remove from list' });
+  await expect(remove).toHaveAttribute('aria-disabled', 'false');
+  await remove.click();
+  await expect(row).toHaveCount(0);
+});
+
+for (const [end, diagnostics, told] of [
+  ['is in the library', { status: 200, json: { job_id: 'job-1', state: 'done', attempts: [
+    { slot: 0, attempt: 1, source: 'peer', backend: 'slskd', item: `Static Harbor/01 ${song}.flac`, outcome: 'done' },
+  ] } }, 'In library'],
+  ['failed', { status: 200, json: { job_id: 'job-1', state: 'failed', failure: {
+    code: 'peer_offline', stage: 'transfer', message: 'raw words', cause: null, retry: 'same_source_later',
+    retry_after_seconds: null, user_action: null,
+  } } }, 'Failed'],
+  ['needs a source', { status: 200, json: { job_id: 'job-1', state: 'needs_source_choice' } }, 'Needs a source'],
+  ['is not known', { status: 404, json: { message: 'gone', code: 404, details: null } }, 'Couldn’t confirm'],
+] as const) {
+  test(`a song whose end was missed ${end}, and is not played any more`, async ({ context, page }) => {
+    const updates = await answerUpdates(page);
+    updates.list([]);
+    await freshSession(context, page, 'connection');
+    await askForSong(page, started);
+    await toActivity(page);
+    const row = rows(main(page));
+    await expect(row).toHaveCount(1);
+    await expect(row.getByText('Downloading')).toBeVisible();
+
+    let asked = 0;
+    await page.route('**/api/downloads/diagnostics', async (route) => {
+      asked += 1;
+      await route.fulfill(diagnostics);
+    });
+    await lose(updates);
+    await expect(retry(main(page))).toBeVisible();
+    updates.list([]);
+    await expect(main(page).getByTestId('transfer-row')).toHaveCount(1);
+    await expect(main(page).getByText(told, { exact: end !== 'is not known' }).first()).toBeVisible();
+    await expect(row.getByText('Downloading')).toHaveCount(0);
+    expect(asked).toBe(1);
+    await expect(page.getByText(`Playing “${song}”.`)).toHaveCount(0);
+    await expect(main(page).getByText('raw words')).toHaveCount(0);
+
+    if (end === 'is in the library') {
+      await main(page).getByRole('button', { name: 'Clear history' }).click();
+    } else {
+      await row.getByRole('button', { name: /^Actions for/ }).click();
+      await page.getByRole('menuitem', { name: 'Remove from list' }).click();
+    }
+    await expect(row).toHaveCount(0);
+  });
+}
+
+test('a song that still downloads is waited for', async ({ context, page }) => {
+  const updates = await answerUpdates(page);
+  updates.list([]);
+  await freshSession(context, page, 'connection');
+  await askForSong(page, started);
+  await toActivity(page);
+  const answered = page.waitForRequest('**/api/downloads/diagnostics');
+  await page.route('**/api/downloads/diagnostics', (route) =>
+    route.fulfill({ json: { job_id: 'job-1', state: 'downloading' } }));
+  await lose(updates);
+  await expect(retry(main(page))).toBeVisible();
+  updates.list([]);
+  await answered;
+  await page.waitForTimeout(500);
+  await expect(rows(main(page)).getByText('Downloading')).toBeVisible();
+  updates.send({ AcquireAndPlay: {
+    request_id: 'request-1', artist: glassAtlas.artist, title: song, recording_mbid: null,
+    stage: { stage: 'failed', failure: {
+      code: 'peer_offline', stage: 'transfer', message: 'late', cause: null, retry: 'same_source_later',
+      retry_after_seconds: null, user_action: null,
+    } },
+  } });
+  await expect(rows(main(page)).getByRole('button', { name: /^Try again/ })).toBeVisible();
+});
+
+test('a page that is older than the server asks to be loaded again, and for nothing else', async ({ context, page }) => {
+  const updates = await open(context, page, mixed);
+  await expect(rows(main(page))).toHaveCount(5);
+  updates.list(null);
+  await updates.drop();
+  await expect.poll(updates.open).toBe(1);
+  updates.send({ Hello: { build_id: 'a newer one', server_epoch: 'epoch-2', revisions: {} } });
+  const banner = 'Soulbeet was updated. Reload this page.';
+  await expect(page.getByText(banner).first()).toBeVisible();
+  updates.send({ Snapshot: mixed });
+  await page.waitForTimeout(1_500);
+  await expect(retry(main(page))).toBeHidden();
+  await expect(status(main(page)).getByRole('status')).toHaveText('');
+  const held = main(page).getByRole('button', { name: /^Choose match/ });
+  await expect(held).toHaveAttribute('aria-disabled', 'true');
+  await expect(held).toHaveAttribute('title', banner);
+  // Its connection brought all it can, and is not given up for the list.
+  const made = updates.made();
+  await page.waitForTimeout(17_000);
+  expect(updates.made()).toBe(made);
+});
+
+test('a page that is older than the server says so in place of its first list', async ({ context, page }) => {
+  const updates = await open(context, page, null);
+  updates.send({ Hello: { build_id: 'a newer one', server_epoch: 'epoch-2', revisions: {} } });
+  await page.waitForTimeout(6_000);
+  await expect(main(page).getByText('Soulbeet was updated. Reload this page.')).toBeVisible();
+  await expect(main(page).getByRole('button', { name: 'Retry now' })).toHaveCount(0);
+  await expect(main(page).getByText('Reconnecting…').filter({ visible: true })).toHaveCount(0);
+});
+
+const importJob = (over: Record<string, unknown> = {}) => ({
+  job_id: 'import-1', batch_id: 'batch-1', artist: glassAtlas.artist, title: song, state: 'needs_source_choice',
+  candidates: [{ candidate_index: 0, source: 'peer-north', label: 'Static Harbor', quality: 'FLAC 16/44.1', is_lossy: false }],
+  ...over,
+});
+
+test('the sources of a playlist import wait too, until its list is loaded again', async ({ context, page }) => {
+  let jobs = [importJob()];
+  let hold: Promise<void> | null = null;
+  const loaded = { jobs: 0, batches: 0 };
+  await page.route('**/api/playlists/import/jobs', async (route) => {
+    loaded.jobs += 1;
+    await hold;
+    await route.fulfill({ json: jobs });
+  });
+  page.on('request', (request) => {
+    loaded.batches += Number(new URL(request.url()).pathname === '/api/library-import/batches');
+  });
+  const updates = await open(context, page, []);
+  await main(page).getByRole('tab', { name: /^Imports/ }).click();
+  await main(page).getByRole('button', { name: /^Pick source/ }).click();
+  const source = main(page).getByRole('button', { name: /^peer-north/ });
+  const skip = main(page).getByRole('button', { name: 'Skip', exact: true });
+  for (const button of [source, skip]) {
+    await expect(button).toBeEnabled();
+  }
+
+  const asked = noteChanges(page);
+  await lose(updates);
+  await expect(retry(main(page))).toBeVisible();
+  for (const button of [source, skip]) {
+    await expect(button).toHaveAttribute('aria-disabled', 'true');
+    await expect(button).toHaveAttribute('title', 'Reconnecting…');
+    await button.click({ force: true });
+  }
+
+  // What changed in between came over the connection that was gone.
+  const before = { ...loaded };
+  let answer = () => {};
+  hold = new Promise((resolve) => { answer = resolve; });
+  updates.list([]);
+  await expect(retry(main(page))).toBeHidden();
+  await expect.poll(() => loaded.jobs).toBe(before.jobs + 1);
+  await expect.poll(() => loaded.batches).toBe(before.batches + 1);
+  await expect(source).toHaveAttribute('aria-disabled', 'true');
+  await expect(source).toHaveAttribute('title', 'Checking transfers…');
+  jobs = [importJob({ state: 'failed', candidates: [] })];
+  hold = null;
+  answer();
+  await expect(source).toHaveCount(0);
+  await expect(main(page).getByRole('button', { name: /^Try again/ })).not.toHaveAttribute('aria-disabled', 'true');
+  expect(asked).toEqual([]);
+});
+
+test('an answer for a page that was left changes nothing on the next one', async ({ context, page }) => {
+  let hold: Promise<void> | null = null;
+  let waiting = 0;
+  await page.route(/\/api\/(playlists\/import\/jobs|library-import\/batches)$/, async (route) => {
+    waiting += Number(hold !== null);
+    await hold;
+    await route.fulfill({ json: [] }).catch(() => {});
+  });
+  const updates = await open(context, page, []);
+  await main(page).getByRole('tab', { name: /^Imports/ }).click();
+  await lose(updates);
+  await expect(retry(main(page))).toBeVisible();
+  let answer = () => {};
+  hold = new Promise((resolve) => { answer = resolve; });
+  updates.list([]);
+  await expect.poll(() => waiting).toBe(2);
+  await page.getByRole('link', { name: 'Search', exact: true }).click();
+  await expect(page.locator('#search-query')).toBeVisible();
+  hold = null;
+  answer();
+  await page.waitForTimeout(500);
+  // The page still answers.
+  await toActivity(page);
+  await expect(main(page).getByText('No active transfers')).toBeVisible();
 });

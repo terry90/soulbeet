@@ -38,6 +38,13 @@ impl Freshness {
         matches!(self, Self::Unanswered | Self::Stale)
     }
 
+    /// Whether a request that needs no list waits, such as a download of a picked source. Only
+    /// where a connection was: some never let one through, and the request itself says what is
+    /// wrong.
+    pub fn holds_requests(self) -> bool {
+        self == Self::Stale
+    }
+
     /// Whether anything on the list may be changed: stopped, imported, discarded or taken off it.
     pub fn allows_changes(self) -> bool {
         self == Self::Live
@@ -138,6 +145,19 @@ impl FreshnessWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_that_needs_no_list_waits_only_for_a_connection_that_was_there() {
+        for (freshness, waits) in [
+            (Freshness::Asking, false),
+            (Freshness::Unanswered, false),
+            (Freshness::Live, false),
+            (Freshness::Stale, true),
+            (Freshness::Off, false),
+        ] {
+            assert_eq!(freshness.holds_requests(), waits, "{freshness:?}");
+        }
+    }
 
     fn asked_at(now: u64) -> FreshnessWatch {
         let mut watch = FreshnessWatch::default();

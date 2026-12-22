@@ -32,8 +32,8 @@ pub use rows::{
     ListRow, RowEnd,
 };
 pub use status::{
-    use_freshness, use_held, use_transfers_link_provider, Attempt, ListByItself, TransfersStatus,
-    HELD_LOOK,
+    use_freshness, use_held, use_list_title, use_outdated_page_provider,
+    use_transfers_link_provider, Attempt, ListByItself, TransfersStatus, HELD_LOOK,
 };
 
 use crate::{
@@ -93,6 +93,12 @@ pub struct HostedList {
     handlers: ListHandlers,
     requests: TransferRequests,
     dialog: Signal<Option<OpenDialog>>,
+}
+
+impl HostedList {
+    fn is_empty(&self) -> bool {
+        self.acquire_items.is_empty() && self.cards.read().is_empty()
+    }
 }
 
 pub fn use_hosted_list(
@@ -329,10 +335,15 @@ fn TransferDialogs(hosted: HostedList) -> Element {
 
 /// What stands in for the list until it is known, and while nothing is on it.
 #[component]
-pub fn NoTransfers(hint: &'static str) -> Element {
+pub fn NoTransfers(
+    hint: &'static str,
+    /// Leaves the words for screen readers to the list over this one.
+    #[props(default)]
+    is_covered: bool,
+) -> Element {
     let t = use_i18n();
     if !use_freshness().has_list() {
-        return rsx! { status::FirstList {} };
+        return rsx! { status::FirstList { is_covered } };
     }
     rsx! {
         // With its border, the icon and the title are where those of the message before it were.
@@ -422,7 +433,8 @@ pub fn TransfersDrawer(
     // back to the toggle when it closes (including via external Escape):
     // focus left inside an inert drawer falls to the top of the page.
     let mut close_button = use_signal(|| None::<Rc<MountedData>>);
-    let mut title = use_signal(|| None::<Rc<MountedData>>);
+    let mut title = use_list_title();
+    let has_rows = !hosted.is_empty();
     let mut was_open = use_signal(|| false);
     use_effect(move || {
         let now_open = is_open();
@@ -489,7 +501,7 @@ pub fn TransfersDrawer(
               "{t.activity_tab_transfers()}"
             }
             // Its target ends where that of the cross starts.
-            TransfersStatus { title, class: "ml-[12px] mr-[6px]" }
+            TransfersStatus { title, has_rows, class: "ml-[12px] mr-[6px]" }
             button {
               r#type: "button",
               class: "group/close -mr-[16px] w-[44px] h-[44px] rounded-full inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer shrink-0",
@@ -540,6 +552,9 @@ pub fn InlineTransfers(
     #[props(default)] on_pick_acquire_source: Option<EventHandler<String>>,
     #[props(default)] on_retry_acquire: Option<EventHandler<String>>,
     #[props(default)] on_dismiss_acquire: Option<EventHandler<String>>,
+    /// Whether the drawer is open over it.
+    #[props(default)]
+    is_covered: bool,
 ) -> Element {
     let t = use_i18n();
     let hosted = use_page_list(
@@ -554,7 +569,7 @@ pub fn InlineTransfers(
     rsx! {
         HostedTransfers {
             hosted,
-            empty: rsx! { NoTransfers { hint: t.downloads_empty_inline_hint() } },
+            empty: rsx! { NoTransfers { hint: t.downloads_empty_inline_hint(), is_covered } },
         }
     }
 }
@@ -1150,7 +1165,7 @@ mod tests {
         let queued = vec![row(song, DownloadState::Queued)];
         let listed = dioxus_ssr::render(&page_that_is(Freshness::Asking, queued));
         assert!(listed.contains(">Cold Frame<"), "{listed}");
-        assert!(!listed.contains("Checking transfers"), "{listed}");
+        assert!(!listed.contains(">Checking transfers…<"), "{listed}");
     }
 
     #[test]

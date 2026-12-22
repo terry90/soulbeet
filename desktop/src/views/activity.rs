@@ -3,7 +3,6 @@
 
 mod transfers;
 
-use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -11,8 +10,8 @@ use client_core::models::OutboxRow;
 use client_core::{ShareDirection, ShareHistoryEntry};
 use dioxus::prelude::*;
 use ui::{
-    use_i18n, use_player, IconClock, IconDownload, IconRefreshCw, SharedMusicMessage, StripTab,
-    TabBadge, TabBadgeTone, TabStrip, TransfersStatus, Translator,
+    use_i18n, use_list_title, use_player, IconClock, IconDownload, IconRefreshCw,
+    SharedMusicMessage, StripTab, TabBadge, TabBadgeTone, TabStrip, TransfersStatus, Translator,
 };
 
 pub use self::transfers::DesktopTransfersDrawer;
@@ -136,16 +135,17 @@ pub(crate) fn is_outgoing_share(
 #[component]
 pub fn ActivityView(drawer_is_open: bool) -> Element {
     let t = use_i18n();
-    let mut title = use_signal(|| None::<Rc<MountedData>>);
+    let mut title = use_list_title();
     let mut studio = use_desktop_studio();
     let tab = (studio.activity_tab)();
-    let tabs = {
+    let (tabs, has_rows) = {
         let transfers = studio.transfers_snapshot.read();
-        tabs(
+        let tabs = tabs(
             transfers.needs_attention_count,
             transfers.active_count,
             &studio.sync_status.read(),
-        )
+        );
+        (tabs, !transfers.cards.is_empty())
     };
     rsx! {
         div { class: "p-[24px] space-y-[32px] max-w-4xl mx-auto",
@@ -159,7 +159,7 @@ pub fn ActivityView(drawer_is_open: bool) -> Element {
                             "{t.activity_title()}"
                         }
                         if tab == ActivityTab::Transfers {
-                            TransfersStatus { title, is_covered: drawer_is_open, class: "ml-[12px]" }
+                            TransfersStatus { title, has_rows, is_covered: drawer_is_open, class: "ml-[12px]" }
                         }
                     }
                     p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
@@ -179,7 +179,7 @@ pub fn ActivityView(drawer_is_open: bool) -> Element {
                 role: "tabpanel",
                 aria_labelledby: "activity-tab-{tab.id()}",
                 match tab {
-                    ActivityTab::Transfers => rsx! { ServerTransfers {} },
+                    ActivityTab::Transfers => rsx! { ServerTransfers { is_covered: drawer_is_open } },
                     ActivityTab::Offline => rsx! { OfflineChanges {} },
                     ActivityTab::History => rsx! { SharedMusic {} },
                 }

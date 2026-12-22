@@ -59,6 +59,8 @@ pub struct ListRow {
     pub stoppable: Vec<String>,
     /// Whether pressing the row itself opens its details.
     pub opens_details: bool,
+    /// Whether it tells of a request made here, and not of the list: that one is never old.
+    pub is_own: bool,
 }
 
 /// The row of a card, from a list this fresh.
@@ -110,6 +112,7 @@ pub fn transfer_row(t: Translator, card: &TransferCard, freshness: Freshness) ->
         busy: card.import_sent(),
         stoppable,
         opens_details: card.opens_details(),
+        is_own: false,
     }
 }
 
@@ -277,6 +280,7 @@ pub(super) fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
         busy: false,
         stoppable: vec![],
         opens_details: section == TransferSection::InProgress,
+        is_own: true,
     }
 }
 

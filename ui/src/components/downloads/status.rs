@@ -59,26 +59,63 @@ pub fn use_transfers_link_provider(
     });
 }
 
+/// Whether the server is newer than this page. Its connection then brings no list any more, and
+/// only loading the page again helps.
+#[derive(Clone, Copy, PartialEq)]
+struct OutdatedPage(ReadSignal<bool>);
+
+pub fn use_outdated_page_provider(is_outdated: ReadSignal<bool>) {
+    use_context_provider(|| OutdatedPage(is_outdated));
+}
+
+fn use_is_outdated() -> bool {
+    try_use_context::<OutdatedPage>().is_some_and(|page| (page.0)())
+}
+
 pub fn use_freshness() -> Freshness {
-    try_use_context::<TransfersLink>().map_or(Freshness::Live, |link| (link.freshness)())
+    let link = try_use_context::<TransfersLink>();
+    match use_is_outdated() {
+        true => Freshness::Off,
+        false => link.map_or(Freshness::Live, |link| (link.freshness)()),
+    }
 }
 
 /// Why nothing on the list can be changed now. Read as the description of what is held back, which
 /// keeps its place, its size and the keyboard focus.
 pub fn use_held() -> Option<&'static str> {
     let t = use_i18n();
-    (!use_freshness().allows_changes()).then(|| t.downloads_reconnecting())
+    let is_outdated = use_is_outdated();
+    match use_freshness() {
+        Freshness::Live => None,
+        Freshness::Off if is_outdated => Some(t.library_banner_update_msg()),
+        Freshness::Asking | Freshness::Off => Some(t.downloads_checking()),
+        Freshness::Unanswered | Freshness::Stale => Some(t.downloads_reconnecting()),
+    }
 }
 
-/// Around a list that is asked for apart from the transfers, as the imports are. It waits only once
-/// the connection of a list that came is gone.
+/// Where the title of a list is, for what stands in place of the list.
+#[derive(Clone, Copy, PartialEq)]
+struct ListTitle(Signal<Option<Rc<MountedData>>>);
+
+/// The title of the list below it. It takes the keyboard focus when the button that had it goes.
+pub fn use_list_title() -> Signal<Option<Rc<MountedData>>> {
+    let title = use_signal(|| None);
+    use_context_provider(|| ListTitle(title));
+    title
+}
+
+/// Around a list that is asked for apart from the transfers, as the imports are. It waits once the
+/// connection of a list that came is gone, and while it is loaded again after that.
 #[component]
-pub fn ListByItself(children: Element) -> Element {
+pub fn ListByItself(#[props(default)] loads_again: bool, children: Element) -> Element {
     let link = try_use_context::<TransfersLink>();
-    let freshness = use_memo(move || match link.map(|link| (link.freshness)()) {
-        Some(Freshness::Stale) => Freshness::Stale,
-        _ => Freshness::Live,
-    });
+    let freshness = use_memo(use_reactive!(|(loads_again,)| {
+        match link.map(|link| (link.freshness)()) {
+            Some(Freshness::Stale) => Freshness::Stale,
+            _ if loads_again => Freshness::Asking,
+            _ => Freshness::Live,
+        }
+    }));
     use_hook(|| {
         if let Some(link) = link {
             provide_context(TransfersLink {
@@ -130,6 +167,9 @@ const CIRCLE: &str = "size-[32px] grid place-items-center";
 pub fn TransfersStatus(
     /// Takes the keyboard focus when the button goes.
     title: ReadSignal<Option<Rc<MountedData>>>,
+    /// Whether rows are in sight before any list came, as those of requests made here.
+    #[props(default)]
+    has_rows: bool,
     /// Leaves the words for screen readers to the list over this one.
     #[props(default)]
     is_covered: bool,
@@ -138,8 +178,9 @@ pub fn TransfersStatus(
     let t = use_i18n();
     let link = try_use_context::<TransfersLink>();
     let freshness = use_freshness();
-    // Without a list, the message in its place says all this.
-    let is_shown = freshness == Freshness::Stale;
+    // Without any row, the message in place of the list says all this.
+    let is_shown =
+        freshness == Freshness::Stale || (freshness == Freshness::Unanswered && has_rows);
     let is_retrying = link.is_some_and(|link| (link.retrying)());
 
     let mut room = use_signal(|| f64::INFINITY);
@@ -154,7 +195,7 @@ pub fn TransfersStatus(
 
     let was_gone = use_hook(|| Rc::new(Cell::new(false)));
     let said = match freshness {
-        Freshness::Stale => t.downloads_reconnecting(),
+        _ if is_shown => t.downloads_reconnecting(),
         Freshness::Live if was_gone.get() => t.settings_status_connected(),
         _ => "",
     };
@@ -270,26 +311,75 @@ pub fn TransfersStatus(
 
 /// In place of the first list, until it came.
 #[component]
-pub(super) fn FirstList() -> Element {
+pub(super) fn FirstList(is_covered: bool) -> Element {
     let t = use_i18n();
     let link = try_use_context::<TransfersLink>();
+    let is_outdated = use_is_outdated();
     let is_late = use_freshness().is_reconnecting();
     let is_retrying = link.is_some_and(|link| (link.retrying)());
+
+    // Focus on a button that goes with the message would fall back to the top of the page.
+    let title = try_use_context::<ListTitle>();
+    let has_focus = use_hook(|| Rc::new(Cell::new(false)));
+    use_drop({
+        let has_focus = has_focus.clone();
+        move || {
+            let title = title.and_then(|title| title.0.try_peek().ok()?.clone());
+            if let Some(title) = title.filter(|_| has_focus.get()) {
+                spawn_forever(async move {
+                    let _ = title.set_focus(true).await;
+                });
+            }
+        }
+    });
     rsx! {
-        ListMessage {
-            icon: rsx! { IconRadio { size: 28 } },
-            title: if is_late { t.downloads_reconnecting() } else { t.downloads_checking() },
-            line: is_late.then(|| t.downloads_waiting_for_list().to_string()),
-            action: is_late.then(|| t.downloads_retry_now().to_string()),
-            on_action: move |()| {
-                if let Some(link) = link {
-                    link.retry();
-                }
+        div {
+            onfocusin: {
+                let has_focus = has_focus.clone();
+                move |_| has_focus.set(true)
             },
-            busy: !is_late || is_retrying,
-            failed: is_late,
+            onfocusout: move |_| has_focus.set(false),
+            ListMessage {
+                icon: rsx! { IconRadio { size: 28 } },
+                title: match is_late {
+                    _ if is_outdated => t.library_banner_update_msg(),
+                    true => t.downloads_reconnecting(),
+                    false => t.downloads_checking(),
+                },
+                line: is_late.then(|| t.downloads_waiting_for_list().to_string()),
+                action: is_late.then(|| t.downloads_retry_now().to_string()),
+                on_action: move |()| {
+                    if let Some(link) = link {
+                        link.retry();
+                    }
+                },
+                busy: !(is_late || is_outdated) || is_retrying,
+                failed: is_late,
+                is_covered,
+            }
         }
     }
+}
+
+/// How long what takes the place of something else lets no press through.
+const SETTLES_MS: u32 = 500;
+
+/// Whether what is `there` has just taken the place of something else. A press that was meant for
+/// that must not reach it. The keyboard goes where its focus is, so it need not wait.
+pub(super) fn use_is_settling(there: bool) -> bool {
+    let was_there = use_hook(|| Rc::new(Cell::new(there)));
+    let begun = use_hook(|| Rc::new(Cell::new(0u32)));
+    let mut over = use_signal(|| 0u32);
+    if there && !was_there.replace(there) {
+        let turn = begun.get() + 1;
+        begun.set(turn);
+        spawn(async move {
+            sleep_ms(SETTLES_MS).await;
+            over.set(turn);
+        });
+    }
+    was_there.set(there);
+    begun.get() != over()
 }
 
 /// A list whose freshness a test decides.
@@ -363,13 +453,17 @@ mod tests {
     }
 
     fn page(freshness: Freshness) -> VirtualDom {
+        page_with(freshness, false)
+    }
+
+    fn page_with(freshness: Freshness, has_rows: bool) -> VirtualDom {
         let mut dom = VirtualDom::new_with_props(
-            |freshness: Freshness| {
+            |(freshness, has_rows): (Freshness, bool)| {
                 use_list_that_is(freshness);
                 let title = use_signal(|| None);
-                rsx! { TransfersStatus { title } }
+                rsx! { TransfersStatus { title, has_rows } }
             },
-            freshness,
+            (freshness, has_rows),
         );
         dom.rebuild_in_place();
         dom
@@ -407,8 +501,135 @@ mod tests {
         assert_eq!(told(&dom), nothing);
     }
 
+    #[component]
+    fn Held() -> Element {
+        let why = use_held().unwrap_or("not held");
+        rsx! { "[{why}]" }
+    }
+
     #[test]
-    fn a_list_by_itself_waits_only_for_a_connection_that_is_gone() {
+    fn rows_that_are_there_before_any_list_say_that_none_came() {
+        let mut dom = page_with(Freshness::Asking, true);
+        assert_eq!(told(&dom), (String::new(), false));
+        becomes(&mut dom, Freshness::Unanswered);
+        assert_eq!(told(&dom), ("Reconnecting…".into(), true));
+        becomes(&mut dom, Freshness::Live);
+        assert_eq!(told(&dom), ("Connected".into(), false));
+    }
+
+    #[test]
+    fn what_waits_says_whether_a_list_is_only_asked_for() {
+        let mut dom = VirtualDom::new(|| {
+            use_list_that_is(Freshness::Asking);
+            rsx! { Held {} }
+        });
+        dom.rebuild_in_place();
+        for (freshness, why) in [
+            (Freshness::Asking, "[Checking transfers…]"),
+            (Freshness::Unanswered, "[Reconnecting…]"),
+            (Freshness::Live, "[not held]"),
+            (Freshness::Stale, "[Reconnecting…]"),
+        ] {
+            becomes(&mut dom, freshness);
+            assert_eq!(dioxus_ssr::render(&dom), why, "{freshness:?}");
+        }
+    }
+
+    #[test]
+    fn a_page_older_than_the_server_asks_to_be_loaded_again_and_never_reconnects() {
+        const LOAD: &str = "Soulbeet was updated. Reload this page.";
+        thread_local! {
+            static OUTDATED: Cell<Option<Signal<bool>>> = const { Cell::new(None) };
+        }
+        for freshness in [Freshness::Live, Freshness::Stale, Freshness::Unanswered] {
+            let mut dom = VirtualDom::new_with_props(
+                |freshness: Freshness| {
+                    use_list_that_is(freshness);
+                    let is_outdated = use_signal(|| false);
+                    use_hook(|| OUTDATED.set(Some(is_outdated)));
+                    use_outdated_page_provider(is_outdated.into());
+                    let title = use_signal(|| None);
+                    rsx! {
+                        TransfersStatus { title, has_rows: true }
+                        Held {}
+                        FirstList { is_covered: false }
+                    }
+                },
+                freshness,
+            );
+            dom.rebuild_in_place();
+            dom.in_scope(ScopeId::ROOT, || OUTDATED.get().unwrap().set(true));
+            crate::settle_and_find(&mut dom, "click");
+            let html = dioxus_ssr::render(&dom);
+            assert_eq!(told(&dom), (String::new(), false), "{freshness:?}");
+            assert_eq!(html.matches(LOAD).count(), 2, "{html}");
+            let message = &html[html.rfind(LOAD).unwrap()..];
+            assert!(!message.contains("Retry now"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_list_under_another_one_leaves_the_words_to_that() {
+        for is_covered in [false, true] {
+            let mut dom = VirtualDom::new_with_props(
+                |is_covered: bool| {
+                    use_list_that_is(Freshness::Unanswered);
+                    let title = use_signal(|| None);
+                    rsx! {
+                        TransfersStatus { title, is_covered }
+                        FirstList { is_covered }
+                    }
+                },
+                is_covered,
+            );
+            dom.rebuild_in_place();
+            let html = dioxus_ssr::render(&dom);
+            assert_eq!(html.contains("aria-live=\"polite\""), !is_covered, "{html}");
+            let silent = html.matches("aria-live=\"off\"").count();
+            assert_eq!(silent, if is_covered { 2 } else { 0 }, "{html}");
+        }
+    }
+
+    #[tokio::test]
+    async fn what_takes_a_place_lets_no_press_through_for_half_a_second() {
+        #[component]
+        fn Place(there: bool) -> Element {
+            let is_settling = use_is_settling(there);
+            rsx! { "{is_settling}" }
+        }
+        thread_local! {
+            static THERE: Cell<Option<Signal<bool>>> = const { Cell::new(None) };
+        }
+        for starts_with in [true, false] {
+            let mut dom = VirtualDom::new_with_props(
+                |starts_with: bool| {
+                    let there = use_signal(|| starts_with);
+                    use_hook(|| THERE.set(Some(there)));
+                    rsx! { Place { there: there() } }
+                },
+                starts_with,
+            );
+            dom.rebuild_in_place();
+            let set = |dom: &mut VirtualDom, there| {
+                dom.in_scope(ScopeId::ROOT, || THERE.get().unwrap().set(there));
+                crate::settle_and_find(dom, "click");
+            };
+            assert_eq!(dioxus_ssr::render(&dom), "false", "{starts_with}");
+            set(&mut dom, false);
+            assert_eq!(dioxus_ssr::render(&dom), "false");
+            set(&mut dom, true);
+            let came = std::time::Instant::now();
+            assert_eq!(dioxus_ssr::render(&dom), "true");
+            while dioxus_ssr::render(&dom) == "true" {
+                dom.wait_for_work().await;
+                dom.render_immediate_to_vec();
+            }
+            assert!(came.elapsed().as_millis() >= u128::from(SETTLES_MS) - 1);
+        }
+    }
+
+    #[test]
+    fn a_list_by_itself_waits_for_a_gone_connection_and_until_it_is_loaded_again() {
         #[component]
         fn Row() -> Element {
             let held = use_held();
@@ -430,6 +651,19 @@ mod tests {
             becomes(&mut dom, freshness);
             assert_eq!(dioxus_ssr::render(&dom), held, "{freshness:?}");
         }
+
+        let mut dom = VirtualDom::new(|| {
+            use_list_that_is(Freshness::Live);
+            rsx! {
+                Held {}
+                ListByItself { loads_again: true, Held {} }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = |dom: &VirtualDom| dioxus_ssr::render(dom);
+        assert_eq!(html(&dom), "[not held][Checking transfers…]");
+        becomes(&mut dom, Freshness::Stale);
+        assert_eq!(html(&dom), "[Reconnecting…][Reconnecting…]");
     }
 
     #[tokio::test]

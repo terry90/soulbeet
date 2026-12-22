@@ -32,6 +32,9 @@ pub fn ListMessage(
     /// reason of two lines and the button, so that nothing below it moves. Longer reasons are cut.
     #[props(default, into)]
     room_for: Option<String>,
+    /// Something over it says the same. Screen readers do not hear it from here.
+    #[props(default)]
+    is_covered: bool,
 ) -> Element {
     let tone = if failed {
         "text-beet-gold"
@@ -80,8 +83,12 @@ pub fn ListMessage(
                 // An alert is read even when it takes the place of a list. Polite, it waits its turn.
                 div {
                     class: "mt-[12px] w-full max-w-[384px] outline-none",
-                    role: if failed { "alert" } else { "status" },
-                    aria_live: "polite",
+                    role: match failed {
+                        _ if is_covered => None,
+                        true => Some("alert"),
+                        false => Some("status"),
+                    },
+                    aria_live: if is_covered { "off" } else { "polite" },
                     tabindex: "-1",
                     onmounted: move |event| *words.borrow_mut() = Some(event.data()),
                     for attempt in [attempt] {

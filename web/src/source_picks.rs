@@ -3,7 +3,6 @@
 use dioxus::prelude::*;
 use shared::download::DownloadQuery;
 use shared::failure::Failure;
-use shared::freshness::Freshness;
 use shared::source_pick::{request_failure, SendRequest};
 use ui::{use_source_pick, Pending, PickHandle, PickMessage, PickServer, Transfers};
 
@@ -74,7 +73,9 @@ pub fn request_refusal(error: &ServerFnError) -> Option<Failure> {
     }
 }
 
-/// False while the connection to the server is gone. Before the first one nobody can say.
+/// False while the connection to the server is gone. A page older than the server gets no list
+/// any more, which says nothing about its connection.
 pub fn use_is_connected() -> bool {
-    use_studio().list_freshness.get() != Freshness::Stale
+    let studio = use_studio();
+    (studio.outdated)() || !studio.list_freshness.get().holds_requests()
 }

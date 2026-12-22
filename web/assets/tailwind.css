@@ -4908,6 +4908,9 @@
     .not-aria-disabled\:hover\:text-beet-crimson-text:not([aria-disabled="true"]):hover {
       color: var(--color-beet-crimson-text);
     }
+    .not-aria-disabled\:hover\:text-beet-text-primary:not([aria-disabled="true"]):hover {
+      color: var(--color-beet-text-primary);
+    }
     .not-aria-disabled\:hover\:brightness-105:not([aria-disabled="true"]):hover {
       --tw-brightness: brightness(105%);
       filter: var(--tw-blur, ) var(--tw-brightness, ) var(--tw-contrast, ) var(--tw-grayscale, ) var(--tw-hue-rotate, ) var(--tw-invert, ) var(--tw-saturate, ) var(--tw-sepia, ) var(--tw-drop-shadow, );

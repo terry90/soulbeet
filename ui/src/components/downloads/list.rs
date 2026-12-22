@@ -14,6 +14,7 @@ use soulbeet_i18n::{use_i18n, Translator};
 
 use super::picker::{use_picker_draft, ChoicesLoader, PickerBody, PickerNotice};
 use super::rows::{ImportTarget, ListRow, RowEnd, SongRow};
+use super::status::use_is_settling;
 use super::{focus, use_freshness, use_held, HELD_LOOK};
 use crate::{
     button_classes, restore_focus_to_trigger, ButtonShape, ButtonSize, ButtonVariant,
@@ -257,6 +258,8 @@ pub fn TransferList(
     let sections: Vec<Vec<ListRow>> = (rows.chunk_by(|a, b| a.section == b.section))
         .map(<[ListRow]>::to_vec)
         .collect();
+    // The message in place of the list has a button where a row now has one.
+    let is_settling = use_is_settling(!sections.is_empty());
     // Sizes are in px: a rem is smaller on phones.
     let is_wide = wide() == Some(true);
     let gap = match (is_wide, nested) {
@@ -268,6 +271,7 @@ pub fn TransferList(
         div {
             // Not seen before it is known how wide it is.
             class: if wide().is_some() { "{gap} outline-none" } else { "{gap} outline-none invisible" },
+            class: if is_settling { "pointer-events-none" },
             tabindex: "-1",
             "data-focus-list": "",
             onmounted: move |e| list.set(Some(e.data())),
@@ -408,7 +412,8 @@ fn Section(
 fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Element {
     use TransferAction as Action;
     let t = use_i18n();
-    let (freshness, held) = (use_freshness(), use_held());
+    let freshness = use_freshness();
+    let held = use_held().filter(|_| !row.is_own);
     // The matches, or the sources, are open inside the card.
     let mut panel_open = use_signal(|| false);
     let mut loading = use_signal(|| false);
@@ -479,7 +484,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
     let (key, target) = (row.key.clone(), row.import.clone());
     let stoppable = row.stoppable.clone();
     let act = use_callback(move |action: TransferAction| match (action, &target) {
-        _ if !freshness.allows(action) => {}
+        _ if held.is_some() && !freshness.allows(action) => {}
         (Action::ChooseMatch, Some(target)) => load.call(target.clone()),
         (Action::TryAgain | Action::MatchAgain, Some(_)) => import.call(ImportChoice::Auto),
         (Action::CurrentTags, Some(_)) => import.call(ImportChoice::AsIs),
@@ -566,8 +571,10 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
             }
         }
     };
+    // How far it is came over the connection, whoever asked for it.
+    let is_old = held.is_some() || freshness.is_reconnecting();
     let is_moving = row.section == TransferSection::InProgress || !row.stoppable.is_empty();
-    let note_tone = match is_moving && held.is_some() {
+    let note_tone = match is_moving && is_old {
         true => "text-beet-text-secondary",
         false => "text-beet-text-primary",
     };
@@ -690,7 +697,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
                     RowEnd::Working => rsx! {
                         span { class: "h-[44px] shrink-0 inline-flex items-center",
                             // A quarter that stands still would say 25 %.
-                            if held.is_some() {
+                            if is_old {
                                 Ring { percent: 0, class: "" }
                             } else {
                                 Ring { percent: 25, class: "animate-spin motion-reduce:animate-none", arc: "stroke-beet-accent-text" }
@@ -703,7 +710,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
                     },
                 }
                 if !menu.is_empty() {
-                    RowMenu { title: row.title.clone(), actions: menu, stopping: stops_all, on_action: act }
+                    RowMenu { title: row.title.clone(), actions: menu, held, stopping: stops_all, on_action: act }
                 }
             }
             div { class: if wide { "pl-[56px]" } else { "" },
@@ -919,12 +926,14 @@ fn Song(song: SongRow, stopping: bool, on_stop: EventHandler<String>) -> Element
 fn RowMenu(
     title: String,
     actions: Vec<TransferAction>,
+    /// Why what changes something cannot be picked now.
+    held: Option<&'static str>,
     /// The server was asked to stop all it can already.
     stopping: bool,
     on_action: Callback<TransferAction>,
 ) -> Element {
     let t = use_i18n();
-    let (freshness, held) = (use_freshness(), use_held());
+    let freshness = use_freshness();
     let held = |action| held.filter(|_| !freshness.allows(action));
     let mut open = use_signal(|| false);
     let mut trigger = use_signal(|| None::<MenuTriggerRef>);
@@ -1023,7 +1032,7 @@ fn MenuItem(
 
 #[cfg(test)]
 mod tests {
-    use super::super::rows::transfer_row;
+    use super::super::rows::{acquire_row, transfer_row, AcquireStage, AcquireTransferRow};
     use super::super::status::testing::{becomes, use_list_that_is};
     use super::*;
     use dioxus::core::{ElementId, Mutation};
@@ -1700,6 +1709,101 @@ mod tests {
         for what in &old {
             assert!(what.starts_with("Details "), "{old:?}");
         }
+    }
+
+    #[test]
+    fn a_row_that_answers_a_request_made_here_is_never_old() {
+        let page = |freshness| {
+            let mut dom = VirtualDom::new_with_props(
+                |freshness: Freshness| {
+                    use_list_that_is(freshness);
+                    let own = AcquireTransferRow {
+                        key: "own".into(),
+                        title: "Roygbiv".into(),
+                        artist: "Boards of Canada".into(),
+                        stage: AcquireStage::Failed {
+                            reason: "No source has this song".into(),
+                            told: None,
+                            can_pick_source: false,
+                        },
+                        service: None,
+                        job_id: None,
+                    };
+                    let handlers = ListHandlers {
+                        on_action: use_callback(|(key, action): (String, TransferAction)| {
+                            ask(format!("{action:?} {key}"));
+                        }),
+                        stop: None,
+                        load_choices: use_callback(|_| {
+                            Box::pin(async { Err(String::new()) })
+                                as Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>>
+                        }),
+                        import: use_callback(|_| {
+                            Box::pin(async { Ok(()) })
+                                as Pin<Box<dyn Future<Output = Result<(), String>>>>
+                        }),
+                        matches: None,
+                        sources: None,
+                    };
+                    let rows = vec![acquire_row(Translator(Locale::En), &own)];
+                    rsx! { TransferList { rows, handlers, on_clear: |_| {} } }
+                },
+                freshness,
+            );
+            let clicks = crate::listeners(&mut dom, "click");
+            (dom, clicks)
+        };
+        let said = |freshness| {
+            let (dom, clicks) = page(freshness);
+            assert!(!html(&dom).contains("aria-disabled=true"), "{}", html(&dom));
+            let press = |nth: usize| {
+                let (mut dom, clicks) = page(freshness);
+                asked();
+                let opened = crate::click_and_find(&mut dom, clicks[nth], "click");
+                (dom, opened)
+            };
+            let mut said = Vec::new();
+            for nth in 0..clicks.len() {
+                let (_, opened) = press(nth);
+                said.extend(asked());
+                for then in 0..opened.len() {
+                    let (mut dom, opened) = press(nth);
+                    crate::click(&mut dom, opened[then]);
+                    said.extend(asked());
+                }
+            }
+            said.sort();
+            said.dedup();
+            said
+        };
+        let live = said(Freshness::Live);
+        for wanted in ["RemoveFromList play:own", "TryAgain play:own"] {
+            assert!(live.iter().any(|what| what == wanted), "{live:?}");
+        }
+        for freshness in [Freshness::Asking, Freshness::Unanswered, Freshness::Stale] {
+            assert_eq!(said(freshness), live, "{freshness:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn rows_in_place_of_a_message_take_no_press_meant_for_that() {
+        let takes_none = |dom: &VirtualDom| {
+            let html = html(dom);
+            crate::opening_tag(&html, "outline-none").contains("pointer-events-none")
+        };
+        let mut dom = list(every_row());
+        dom.rebuild_in_place();
+        assert!(!takes_none(&dom), "nothing stood there before");
+        change(&mut dom, vec![]);
+        assert!(!takes_none(&dom), "the message has a button");
+        change(&mut dom, every_row());
+        assert!(takes_none(&dom));
+        while takes_none(&dom) {
+            dom.wait_for_work().await;
+            dom.render_immediate_to_vec();
+        }
+        change(&mut dom, every_row().split_off(1));
+        assert!(!takes_none(&dom));
     }
 
     #[test]
