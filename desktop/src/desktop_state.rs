@@ -46,10 +46,10 @@ use shared::recommendation::{
 use tokio::sync::{broadcast, mpsc, watch};
 use ui::{
     classify_guard_mode, classify_local_playlist_category, discovery_days_remaining,
-    percent_encode_param, AcquireStageBadge, DrawerTab, GuardModalMode, PendingDropItem,
-    PendingDropQueue, PlaybackFailure, PlaybackStatus, PlayerCommand, PlayerContext, PlayerState,
-    PlayerTrack, Removal, RepeatMode, ShareModalTarget, SidebarPlaylistItem, SignInFailure,
-    StudioNavSection, UndoOffer, UNDO_REMOVALS,
+    percent_encode_param, withdraw_removals, AcquireStageBadge, DrawerTab, GuardModalMode,
+    PendingDropItem, PendingDropQueue, PlaybackFailure, PlaybackStatus, PlayerCommand,
+    PlayerContext, PlayerState, PlayerTrack, Removal, RepeatMode, ShareModalTarget,
+    SidebarPlaylistItem, SignInFailure, SongRemovals, StudioNavSection,
 };
 use uuid::Uuid;
 
@@ -6254,6 +6254,9 @@ impl DesktopStudio {
             self.remove_with_undo(player, track, Removal::Drop);
             return;
         }
+        if self.pending_drops.peek().waits(&PendingDropItem::from(&track)) {
+            return;
+        }
         self.guard_preview.set(Some(fail_closed_guard_preview(
             track.id.clone(),
             self.settings_translator()
@@ -6269,34 +6272,20 @@ impl DesktopStudio {
         let Some(core) = self.core.peek().clone() else {
             return;
         };
-        let mut studio = *self;
-        let item = PendingDropItem {
-            song_id: track.id.clone(),
-            discovery_track_id: track.discovery_track_id,
-            title: track.title,
-        };
-        let cut = player.remove_track_from_queue(&track.id);
-        self.pending_drops.write().hide(item.clone());
-
-        let (undone, left) = (item.clone(), item.clone());
+        let studio = *self;
+        let item = PendingDropItem::from(&track);
+        let (sent, left) = (item.clone(), item.clone());
         let last_core = core.clone();
-        self.undo.offer(
-            UndoOffer::new(
-                item.undo_key(),
-                removal.notice(self.settings_translator(), &item.title),
-            )
-            .group(UNDO_REMOVALS)
-            .alone()
-            .on_undo(move || {
-                studio.pending_drops.write().show(&undone);
-                if let Some(cut) = cut {
-                    player.restore_to_queue(cut);
-                }
+        self.removals(player).offer(
+            &item,
+            removal,
+            self.settings_translator(),
+            move || {
                 let t = studio.settings_translator();
-                studio.notices.show(t.undo_restored(&undone.title));
-            })
-            .on_commit(move || studio.send_removal(player, core, item, removal))
-            .on_leave(move || {
+                studio.notices.show(t.undo_restored(&track.title));
+            },
+            move |_| studio.send_removal(player, core, sent, removal),
+            move || {
                 tokio::task::block_in_place(|| {
                     tokio::runtime::Handle::current().block_on(async {
                         if let Err(err) = enqueue_removal(&last_core, &left, removal).await {
@@ -6304,8 +6293,23 @@ impl DesktopStudio {
                         }
                     })
                 });
-            }),
+            },
         );
+    }
+
+    fn removals(self, player: PlayerContext) -> SongRemovals {
+        SongRemovals {
+            player,
+            undo: self.undo,
+            waiting: self.pending_drops,
+        }
+    }
+
+    /// Without the songs whose Drop or deletion can still be undone or is on its way.
+    pub fn without_leaving(self, mut tracks: Vec<PlayerTrack>) -> Vec<PlayerTrack> {
+        let leaving = self.pending_drops.read();
+        tracks.retain(|track| !leaving.leaves(track));
+        tracks
     }
 
     async fn send_removal(
@@ -6319,7 +6323,6 @@ impl DesktopStudio {
         if !self.is_current_core(&core) {
             return;
         }
-        self.pending_drops.write().show(&item);
         match sent {
             Ok(()) => {
                 if removal == Removal::Hide {
@@ -6330,8 +6333,13 @@ impl DesktopStudio {
                     self.push_mini_snapshot(player);
                 }
                 self.finish_curation(&core, &[]).await;
+                // The lists have read the library again by now, so no row comes back for a moment.
+                if self.is_current_core(&core) {
+                    self.pending_drops.write().show(&item);
+                }
             }
             Err(err) => {
+                self.pending_drops.write().show(&item);
                 let t = self.settings_translator();
                 self.notices
                     .show(removal.failure(t, &item.title, &err.to_string()));
@@ -6347,7 +6355,10 @@ impl DesktopStudio {
         mut track: PlayerTrack,
         preview: DeleteGuardPreview,
     ) {
-        self.guard_modal_track.set(None);
+        // A second press finds the question answered.
+        if self.guard_modal_track.write().take().is_none() {
+            return;
+        }
         let removal = match classify_guard_mode(&preview) {
             GuardModalMode::HardBlocked => return,
             GuardModalMode::ListenerProtected => Removal::Hide,
@@ -8184,7 +8195,7 @@ impl DesktopStudio {
                     studio.collections.clear();
                     studio.in_flight_triage.write().clear();
                     studio.optimistic_kept.write().clear();
-                    studio.undo.withdraw_group(UNDO_REMOVALS);
+                    withdraw_removals(studio.undo);
                     studio.pending_drops.set(PendingDropQueue::default());
                     studio.endless_sync.set(EndlessSync::Loading);
                     studio.core.set(Some(core.clone()));
@@ -8299,7 +8310,7 @@ impl DesktopStudio {
         self.endless_sync.set(EndlessSync::Unavailable);
         self.endless_settings_gen.peek().fetch_add(1, Ordering::SeqCst);
         // What can still be undone must not enter the shared outbox during a switch of accounts.
-        self.undo.withdraw_group(UNDO_REMOVALS);
+        withdraw_removals(self.undo);
         self.pending_drops.set(PendingDropQueue::default());
         self.in_flight_triage.write().clear();
         self.optimistic_kept.write().clear();
@@ -12610,8 +12621,8 @@ mod tests {
                 title: id.into(),
             };
             let mut queue = PendingDropQueue::default();
-            queue.hide(drop("first"));
-            queue.hide(drop("second"));
+            queue.hide(drop("first"), Removal::Drop);
+            queue.hide(drop("second"), Removal::Drop);
             (
                 Signal::new(guards.clone()),
                 Signal::new(guards),

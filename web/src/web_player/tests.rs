@@ -1033,7 +1033,7 @@ fn player_track_pending_drop_predicate_hides_and_restores_by_song_or_discovery_i
         discovery_track_id: track.discovery_track_id.clone(),
         title: track.title.clone(),
     };
-    queue.hide(item.clone());
+    queue.hide(item.clone(), ui::Removal::Drop);
     assert!(is_player_track_hidden_by_pending_drop(&queue, &track));
     assert!(is_player_track_hidden_by_pending_drop(&queue, &disc_only));
     assert!(!is_player_track_hidden_by_pending_drop(&queue, &unrelated));
