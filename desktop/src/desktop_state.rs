@@ -2207,7 +2207,7 @@ pub fn connect_devices_visibly_equal(a: &[ConnectDevice], b: &[ConnectDevice]) -
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteAlbumDownloadState {
     Downloading,
-    Queued { batch_id: String },
+    Queued { since: Instant },
     Failed(String),
 }
 
@@ -6776,21 +6776,12 @@ impl DesktopStudio {
                 return;
             }
             match result {
-                Ok(batch_id) => {
-                    let queued_state = RemoteAlbumDownloadState::Queued { batch_id };
-                    studio
-                        .downloading_albums
-                        .write()
-                        .insert(album_key.clone(), queued_state.clone());
+                Ok(_) => {
+                    studio.show_album_queued(&album);
                     studio.notices.show(format!(
                         "Queued \"{}\" in Activity",
                         album.title
                     ));
-                    tokio::time::sleep(Duration::from_secs(6)).await;
-                    let mut map = studio.downloading_albums.write();
-                    if map.get(&album_key) == Some(&queued_state) {
-                        map.remove(&album_key);
-                    }
                 }
                 Err(err) => {
                     let msg = err.to_string();
@@ -6800,6 +6791,25 @@ impl DesktopStudio {
                     );
                     studio.notices.show(format!("Album download failed: {msg}"));
                 }
+            }
+        });
+    }
+
+    /// The button of the album says for a moment that it is queued.
+    pub fn show_album_queued(&mut self, album: &RemoteCatalogAlbum) {
+        let album_key = remote_album_download_key(album);
+        let queued = RemoteAlbumDownloadState::Queued {
+            since: Instant::now(),
+        };
+        let mut downloading_albums = self.downloading_albums;
+        downloading_albums
+            .write()
+            .insert(album_key.clone(), queued.clone());
+        spawn_studio_task(downloading_albums, async move {
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            let mut albums = downloading_albums.write();
+            if albums.get(&album_key) == Some(&queued) {
+                albums.remove(&album_key);
             }
         });
     }
