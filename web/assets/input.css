@@ -222,12 +222,35 @@
                transition-[color,background-color,border-color] duration-150 hover:bg-beet-leaf-solid hover:text-beet-leaf-ink cursor-pointer;
     }
 
-    /* For a scrolling box: fades its bottom edge while more content is below it. */
+    /* For a scrolling box: fades its bottom edge, where the browser can only while more content
+       is below it. */
     .fade-bottom {
+        --fade-bottom: 2.5rem;
         mask-image: linear-gradient(to bottom, black calc(100% - var(--fade-bottom)), transparent);
-        animation: fade-bottom linear both;
-        animation-timeline: scroll(self);
-        animation-range: calc(100% - 2.5rem) 100%;
+
+        @supports (animation-timeline: scroll()) {
+            --fade-bottom: 0px;
+            animation: fade-bottom linear both;
+            animation-timeline: scroll(self);
+            animation-range: calc(100% - 2.5rem) 100%;
+        }
+    }
+
+    /* The same above a foot that stays in view while the page scrolls under it. */
+    .fade-above::before {
+        content: "";
+        position: absolute;
+        inset: auto 0 100%;
+        height: 2.5rem;
+        pointer-events: none;
+        background: linear-gradient(to top, var(--beet-surface), transparent);
+
+        @supports (animation-timeline: scroll()) {
+            opacity: 0;
+            animation: fade-above linear both;
+            animation-timeline: scroll();
+            animation-range: calc(100% - 2.5rem) 100%;
+        }
     }
 
     /* Free room is shared above and below the panel until its top is held; a panel
@@ -692,6 +715,11 @@ body {
 @keyframes fade-bottom {
     from { --fade-bottom: 2.5rem; }
     to { --fade-bottom: 0px; }
+}
+
+@keyframes fade-above {
+    from { opacity: 1; }
+    to { opacity: 0; }
 }
 
 @keyframes beet-notice-arrive {

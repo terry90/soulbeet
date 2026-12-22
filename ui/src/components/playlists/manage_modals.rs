@@ -141,7 +141,8 @@ pub fn CreateEditPlaylistModal(
             },
             header: rsx! {
                 div { class: "flex items-center gap-2.5",
-                    div { class: "w-8 h-8 rounded-[8px] bg-beet-accent-surface text-beet-accent-text flex items-center justify-center shrink-0",
+                    // No higher than the title's line, which the cross stands on.
+                    div { class: "-my-[4px] w-8 h-8 rounded-[8px] bg-beet-accent-surface text-beet-accent-text flex items-center justify-center shrink-0",
                         IconListMusic { size: 16 }
                     }
                     div {

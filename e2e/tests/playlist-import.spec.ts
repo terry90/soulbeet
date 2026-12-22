@@ -314,3 +314,55 @@ test('Play Now on a shared song keeps its size while the song is fetched and is 
   await expect(busy).toBeVisible();
   expect(sent).toBe(1);
 });
+
+for (const [width, height] of [[390, 844], [1280, 800]] as const) {
+  test(`a window keeps its top while its content arrives, ${width} wide`, async ({ context, page }) => {
+    await page.setViewportSize({ width, height });
+    await freshSession(context, page, 'window-top');
+    const later = () => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      return { gate, release };
+    };
+    const songs = later();
+    const track = (n: number) => ({ share_id: `s${n}`, title: `Song ${n}`, artist: 'Hollow Pines', album: 'Night Garden', status: 'indexing' });
+    await page.route('**/api/shares/batch/batch-1*', async (route) => {
+      await songs.gate;
+      await route.fulfill({
+        json: {
+          batch_id: 'batch-1', sender_username: 'Juniper', is_recipient: true, created_at: '2026-01-02T03:04:05Z',
+          is_album: false, indexing_count: 12, tracks: Array.from({ length: 12 }, (_, n) => track(n)),
+        },
+      });
+    });
+    await page.goto('/shared/batch-1');
+    const dialog = page.getByRole('dialog');
+    const panel = dialog.locator('[id$="-panel"]');
+    const close = dialog.getByRole('button', { name: 'Close', exact: true });
+    const before = [await boxOf(panel), await boxOf(close)] as const;
+    songs.release();
+    await expect(dialog.getByText('Song 11', { exact: true })).toBeAttached();
+    expect((await boxOf(panel)).y).toBe(before[0].y);
+    expect((await boxOf(panel)).height).toBeGreaterThan(before[0].height);
+    expect(await boxOf(close)).toEqual(before[1]);
+
+    const link = later();
+    await stage(page, Array.from({ length: 12 }, (_, n) => `Song ${n}`));
+    await page.route('**/api/playlists/import/preview', async (route) => {
+      await link.gate;
+      await route.fallback();
+    });
+    await page.goto('/library?tab=playlists');
+    await page.getByRole('button', { name: 'Import Playlist', exact: true }).click();
+    const top = (await boxOf(panel)).y;
+    await dialog.getByLabel('Playlist URL').fill(LINK);
+    await dialog.getByRole('button', { name: 'Preview', exact: true }).click();
+    const button = dialog.getByRole('button', { name: 'Import songs' });
+    const reading = [await boxOf(panel), await boxOf(button)] as const;
+    expect(reading[0].y).toBe(top);
+    link.release();
+    await expect(dialog.getByRole('button', { name: 'Import 12 songs' })).toBeVisible();
+    expect(await boxOf(panel)).toEqual(reading[0]);
+    expect(await boxOf(dialog.getByRole('button', { name: 'Import 12 songs' }))).toEqual(reading[1]);
+  });
+}

@@ -20,7 +20,7 @@ pub fn PlaylistLibraryButtons(
     let (fold, words) = match t.0 {
         Locale::En => ("", ""),
         _ => (
-            "max-[373px]:w-[36px] max-[373px]:px-0 max-[373px]:after:-inset-x-[4px]",
+            "max-[373px]:w-[36px] max-[373px]:px-0 max-[373px]:after:-inset-x-[5px]",
             "max-[373px]:sr-only",
         ),
     };

@@ -155,6 +155,8 @@ pub fn Modal(props: Props) -> Element {
             id: "{id}-panel",
             class: "bg-beet-surface-low border border-beet-border-subtle min-h-[min(var(--modal-height,0px),85dvh,100%)] max-h-[min(85dvh,100%)] overflow-hidden flex flex-col rounded-[16px] shadow-2xl {width} w-full",
             class: if props.tall == Some(true) { "[--modal-height:100%]" },
+            // Too low for a list between head and foot, so all of it scrolls.
+            class: if props.tall.is_some() { "[@media(max-height:480px)]:overflow-y-auto" },
             "data-grows": props.grows.then_some("true"),
             "data-tall": props.tall.map(|tall| tall.to_string()),
             onclick: move |event| event.stop_propagation(),
@@ -178,11 +180,12 @@ pub fn Modal(props: Props) -> Element {
               class: "flex-1 min-h-0 overflow-y-auto px-[16px] md:px-[20px] fade-bottom outline-none studio-scrollbar",
               // A word in the head can be pressed up to here, so nothing scrolls under it.
               class: if props.tall.is_some() { "mt-[16px] md:mt-[20px] pb-[16px] md:pb-[20px]" } else { "py-[16px] md:py-[20px]" },
+              class: if props.tall.is_some() { "[@media(max-height:480px)]:flex-none [@media(max-height:480px)]:overflow-visible [@media(max-height:480px)]:[mask-image:none]" },
               tabindex: "-1",
               {props.children}
             }
             if let Some(footer) = props.footer {
-              div { class: "px-[16px] md:px-[20px] py-[12px] border-t border-beet-border-subtle bg-beet-sunken/40 shrink-0 [&_button]:min-h-[44px]", {footer} }
+              div { class: "px-[16px] md:px-[20px] py-[12px] border-t border-beet-border-subtle bg-beet-sunken/40 shrink-0 [&>button]:min-h-[44px] [&_:not(p)>button]:min-h-[44px]", {footer} }
             }
           }
         }
@@ -324,7 +327,7 @@ mod tests {
         }
         assert!(foot.contains(&"py-[12px]".to_string()), "{foot:?}");
         assert!(
-            foot.iter().any(|c| c.ends_with("_button]:min-h-[44px]")),
+            foot.iter().any(|c| c.ends_with(";button]:min-h-[44px]")),
             "{foot:?}"
         );
         // The cross, not its target, ends on that margin, level with the first line of the title.
