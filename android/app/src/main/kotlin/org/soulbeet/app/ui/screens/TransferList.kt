@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -129,7 +130,7 @@ import org.soulbeet.core.FfiTransferSection
 import org.soulbeet.core.FfiTransferState
 
 /** From this width on, the main button of a row fits beside its text. */
-private val WideList = 560.dp
+internal val WideList = 560.dp
 
 /** What the end of a row leaves to its text before it gives up its words. */
 private val LeadWidth = 200.dp
@@ -313,14 +314,18 @@ private fun SectionHeading(section: FfiTransferSection, onClearHistory: () -> Un
 }
 
 /** Reaches over what is around it, so a large target takes no more room than what is seen of it. */
-private fun Modifier.reachesOver(start: Dp, end: Dp, vertical: Dp) = layout { measurable, constraints ->
+internal fun Modifier.reachesOver(start: Dp, end: Dp, vertical: Dp) = layout { measurable, constraints ->
     val (left, y) = start.roundToPx() to vertical.roundToPx()
     val sides = left + end.roundToPx()
     val placeable = measurable.measure(constraints.offset(sides, 2 * y))
     layout(placeable.width - sides, placeable.height - 2 * y) { placeable.placeRelative(-left, -y) }
 }
 
-private data class ActionFace(@StringRes val label: Int, val icon: ImageVector, @StringRes val hint: Int? = null)
+/** At half strength, in its place, and said to be off. The press itself is ignored by its button. */
+internal fun Modifier.heldBack(isHeld: Boolean): Modifier =
+    if (isHeld) alpha(0.5f).semantics { disabled() } else this
+
+internal data class ActionFace(@StringRes val label: Int, val icon: ImageVector, @StringRes val hint: Int? = null)
 
 private fun face(action: FfiTransferAction): ActionFace = when (action) {
     FfiTransferAction.PICK_SOURCE -> ActionFace(R.string.downloads_pick_source, Icons.Outlined.Tune)
@@ -414,19 +419,7 @@ private fun TransferRow(
                             },
                         ),
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .background(colors.surfaceHigh, SoulbeetShapes.sm),
-                    ) {
-                        Icon(
-                            imageVector = if (group.isAlbum) Icons.Outlined.Album else Icons.Outlined.MusicNote,
-                            contentDescription = null,
-                            tint = colors.textSecondary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
+                    Tile(group.isAlbum)
                     Column(Modifier.weight(1f)) {
                         Text(
                             text = group.title,
@@ -518,8 +511,26 @@ private fun TransferRow(
     }
 }
 
+@Composable
+internal fun Tile(isAlbum: Boolean) {
+    val colors = LocalSoulbeetColors.current
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(44.dp)
+            .background(colors.surfaceHigh, SoulbeetShapes.sm),
+    ) {
+        Icon(
+            imageVector = if (isAlbum) Icons.Outlined.Album else Icons.Outlined.MusicNote,
+            contentDescription = null,
+            tint = colors.textSecondary,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
 /** The first and the last line are as high as those between them. */
-private fun TextStyle.inLinesOf(height: TextUnit) = copy(
+internal fun TextStyle.inLinesOf(height: TextUnit) = copy(
     lineHeight = height,
     lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
 )
@@ -561,7 +572,7 @@ private fun Modifier.opensSongs(open: Boolean, onChange: (Boolean) -> Unit) = th
     }
 
 @Composable
-private fun MainButton(
+internal fun MainButton(
     action: FfiTransferAction,
     title: String,
     isKept: Boolean,
@@ -570,18 +581,26 @@ private fun MainButton(
     isImporting: Boolean,
     onClick: () -> Unit,
     modifier: Modifier,
+    isHeld: Boolean = false,
+    isRemoving: Boolean = false,
+    /** How long it cannot be asked for yet. */
+    seconds: Long? = null,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    val isBusy = isFinding || isImporting
+    val isBusy = isFinding || isImporting || isRemoving
     val word = stringResource(face(action).label)
     val finding = stringResource(R.string.downloads_finding_matches)
     val importing = stringResource(R.string.downloads_importing)
     val hide = stringResource(R.string.downloads_hide_matches)
+    val removing = stringResource(R.string.downloads_dismiss)
+    val later = seconds?.let { stringResource(R.string.downloads_try_again_in, it.toString()) }
     val label = when {
+        isRemoving -> removing
         isImporting -> importing
         isOpen -> hide
         isFinding -> finding
+        later != null -> later
         else -> word
     }
     val style = type.body.copy(fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
@@ -591,26 +610,32 @@ private fun MainButton(
     val isGold = asks && !isOpen
     Button(
         // It keeps its colours, and the focus, while it waits.
-        onClick = { if (!isBusy) onClick() },
+        onClick = { if (!isBusy && !isHeld && seconds == null) onClick() },
         shape = SoulbeetShapes.full,
         colors = ButtonDefaults.buttonColors(
             containerColor = if (isGold) colors.gold else colors.surfaceHigh,
-            contentColor = if (isGold) colors.sunken else colors.textPrimary,
+            contentColor = when {
+                isGold -> colors.sunken
+                label == later -> colors.textMuted
+                else -> colors.textPrimary
+            },
         ),
-        border = if (isGold) null else BorderStroke(1.dp, colors.borderDefault),
+        border = if (isGold || label == later) null else BorderStroke(1.dp, colors.borderDefault),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
         // Every row has one, so it says which it is.
         modifier = modifier
             .heightIn(min = 48.dp)
             .semantics {
                 contentDescription = "$label: $title"
-                if (isBusy) disabled()
-            },
+                if (isBusy || seconds != null) disabled()
+            }
+            .heldBack(isHeld),
     ) {
         // Everything it can say lies in one place, so its size never changes.
         Box(contentAlignment = Alignment.Center) {
             fun now(said: String) = if (said == label) said else ""
-            ChangingWords(listOf(word), now(word), style = style)
+            ChangingWords(listOfNotNull(word, later), if (isBusy) "" else now(later ?: word), style = style)
+            if (isRemoving) ChangingWords(emptyList(), removing, working = removing, style = style)
             if (isKept) {
                 for (wait in listOf(finding, importing)) {
                     ChangingWords(emptyList(), now(wait), working = wait, style = style)
@@ -840,17 +865,43 @@ internal fun problemText(problem: FfiTransferProblem): Int = when (problem) {
     FfiTransferProblem.NOT_FOUND -> R.string.downloads_problem_not_found
 }
 
-/** The dots, not their target, end where the text of other rows does. The target stays inside the card. */
 @Composable
-private fun RowMenu(
+internal fun RowMenu(
     title: String,
     menu: List<FfiTransferAction>,
     /** The server was asked to stop all it can already. */
     isStopping: Boolean,
     margin: Dp,
+    /** What waits for a list that is up to date. */
+    held: List<FfiTransferAction> = emptyList(),
     onPick: (FfiTransferAction) -> Unit,
 ) {
     if (menu.isEmpty()) return
+    DotsMenu(title, margin) { close ->
+        menu.forEach { action ->
+            if (action == FfiTransferAction.DISCARD && menu.size > 1) MenuDivider()
+            RowMenuItem(
+                action = action,
+                enabled = action !in held && (!isStopping || action != FfiTransferAction.STOP_DOWNLOADS),
+            ) {
+                close()
+                onPick(action)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun MenuDivider() {
+    HorizontalDivider(
+        color = LocalSoulbeetColors.current.borderDefault,
+        modifier = Modifier.padding(vertical = 6.dp),
+    )
+}
+
+/** The dots, not their target, end where the text of other rows does. The target stays inside the card. */
+@Composable
+internal fun DotsMenu(title: String, margin: Dp, items: @Composable ColumnScope.(close: () -> Unit) -> Unit) {
     val colors = LocalSoulbeetColors.current
     val touches = remember { MutableInteractionSource() }
     var expanded by remember { mutableStateOf(false) }
@@ -895,18 +946,7 @@ private fun RowMenu(
                     modifier = Modifier.width(280.dp),
                 ) {
                     Column(Modifier.verticalScroll(rememberScrollState()).padding(5.dp)) {
-                        menu.forEach { action ->
-                            if (action == FfiTransferAction.DISCARD && menu.size > 1) {
-                                HorizontalDivider(
-                                    color = colors.borderDefault,
-                                    modifier = Modifier.padding(vertical = 6.dp),
-                                )
-                            }
-                            RowMenuItem(action, enabled = !isStopping || action != FfiTransferAction.STOP_DOWNLOADS) {
-                                expanded = false
-                                onPick(action)
-                            }
-                        }
+                        items { expanded = false }
                     }
                 }
             }
@@ -938,11 +978,13 @@ private val DotsCircle = 24.dp
 private val DotsHalfWidth = 1.67.dp
 
 @Composable
-private fun RowMenuItem(action: FfiTransferAction, enabled: Boolean, onClick: () -> Unit) {
+private fun RowMenuItem(action: FfiTransferAction, enabled: Boolean, onClick: () -> Unit) =
+    MenuItem(face(action), enabled, isSerious = action == FfiTransferAction.DISCARD, onClick)
+
+@Composable
+internal fun MenuItem(face: ActionFace, enabled: Boolean, isSerious: Boolean = false, onClick: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    val face = face(action)
-    val deletes = action == FfiTransferAction.DISCARD
     Row(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier
@@ -956,14 +998,14 @@ private fun RowMenuItem(action: FfiTransferAction, enabled: Boolean, onClick: ()
         Icon(
             imageVector = face.icon,
             contentDescription = null,
-            tint = if (deletes) colors.crimsonText else colors.textSecondary,
+            tint = if (isSerious) colors.crimsonText else colors.textSecondary,
             modifier = Modifier.size(20.dp),
         )
         Column {
             Text(
                 text = stringResource(face.label),
                 style = type.body.copy(fontSize = 14.sp, lineHeight = 20.sp),
-                color = if (deletes) colors.crimsonText else colors.textPrimary,
+                color = if (isSerious) colors.crimsonText else colors.textPrimary,
             )
             face.hint?.let {
                 Text(

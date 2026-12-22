@@ -28,15 +28,12 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.core.FfiSongResult
-import org.soulbeet.core.FfiTransferGroup
+import org.soulbeet.core.FfiTransferDetails
 import org.soulbeet.core.FfiTransferResult
 
 /** The technical side of a download, which the list itself leaves out. What is not known is left out here. */
 @Composable
-internal fun TransferDetailsDialog(group: FfiTransferGroup, onClose: () -> Unit) {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    val details = group.details
+internal fun TransferDetailsDialog(title: String, details: FfiTransferDetails, onClose: () -> Unit) {
     val bytes = { bytes: Long -> listOf(formatBytes(bytes)).takeIf { bytes > 0 }.orEmpty() }
     val lines = listOf(
         R.string.downloads_label_result to details.results.flatMap { resultLines(it, alone = details.results.size == 1) },
@@ -46,14 +43,24 @@ internal fun TransferDetailsDialog(group: FfiTransferGroup, onClose: () -> Unit)
         R.string.downloads_label_speed to bytes(details.speedBps.toLong()).map { "$it/s" },
         R.string.downloads_label_file to listOfNotNull(details.file),
         R.string.downloads_label_kept_in to listOfNotNull(details.keptIn),
-    ).filter { (_, values) -> values.isNotEmpty() }.map { (label, values) -> stringResource(label) to values }
+    )
+    DetailsDialog(title, lines, details.output, onClose)
+}
+
+/** [facts] under their labels, then what the importer printed. A label without one is left out. */
+@Composable
+internal fun DetailsDialog(title: String, facts: List<Pair<Int, List<String>>>, output: String?, onClose: () -> Unit) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    val lines = facts.filter { (_, values) -> values.isNotEmpty() }
+        .map { (label, values) -> stringResource(label) to values }
 
     AlertDialog(
         onDismissRequest = onClose,
         containerColor = colors.surfaceHigh,
         title = {
             Text(
-                text = stringResource(R.string.downloads_details_for, group.title),
+                text = stringResource(R.string.downloads_details_for, title),
                 style = type.titleMd,
                 color = colors.textPrimary,
             )
@@ -85,7 +92,7 @@ internal fun TransferDetailsDialog(group: FfiTransferGroup, onClose: () -> Unit)
                             }
                         }
                     }
-                    details.output?.let { output ->
+                    if (output != null) {
                         Column(
                             modifier = Modifier.padding(top = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),

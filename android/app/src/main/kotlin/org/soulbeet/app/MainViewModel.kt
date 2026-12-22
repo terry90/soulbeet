@@ -3,6 +3,7 @@ package org.soulbeet.app
 import android.app.Application
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -57,6 +58,9 @@ import org.soulbeet.app.data.FailedSignIn
 import org.soulbeet.app.data.FavoriteEraPortraitUi
 import org.soulbeet.app.data.HourWindowUi
 import org.soulbeet.app.data.IncomingRoute
+import org.soulbeet.app.data.LibraryImportActions
+import org.soulbeet.app.data.LibraryImportController
+import org.soulbeet.app.data.LibraryImportsUiState
 import org.soulbeet.app.data.LivingMixFilterTab
 import org.soulbeet.app.data.NativeAuthExchangeResult
 import org.soulbeet.app.data.NativeOidcController
@@ -95,6 +99,7 @@ import org.soulbeet.app.data.parseAudioQualityProfile
 import org.soulbeet.app.data.parseNotificationEpochSec
 import org.soulbeet.app.data.sameDisplayMixes
 import org.soulbeet.app.data.toCachedSharePayload
+import org.soulbeet.app.data.withLibraryImports
 import org.soulbeet.app.data.withTransfers
 import org.soulbeet.app.tv.TvHandoff
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
@@ -699,6 +704,7 @@ data class AppUiState(
     val stoppingTransfers: Set<String> = emptySet(),
     /** By item. */
     val transferRefusals: Map<String, TransferRefusal> = emptyMap(),
+    val libraryImports: LibraryImportsUiState = LibraryImportsUiState(),
     val discardReview: DiscardReviewUiState? = null,
     val showChangePasswordDialog: Boolean = false,
     val passwordChangeInFlight: Boolean = false,
@@ -960,7 +966,7 @@ data class AppUiState(
         return localMatch?.let { AlbumDownloadState.InLibrary(albumId = it.id) }
     }
     val needsAttentionTransfersCount: Int
-        get() = transferSnapshot?.needsAttentionCount?.toInt() ?: 0
+        get() = (transferSnapshot?.needsAttentionCount?.toInt() ?: 0) + libraryImports.openSongs
     val pendingDiscoveryCount: Int get() = triageDeck.size
     val seasonalHeroMix: ContextualMixUi?
         get() = contextualMixes.firstOrNull { it.kind == "seasonal" && it.trackCount > 0 }
@@ -1292,6 +1298,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         onRefused = { reason -> showNotice(reason, isError = true) },
     )
 
+    val libraryImportActions: LibraryImportActions = LibraryImportController(
+        scope = viewModelScope,
+        readState = { _uiState.value },
+        updateState = { transform -> _uiState.update(transform) },
+        coreProvider = { SoulbeetCoreProvider.getOrNull() },
+        text = ::savedLanguageString,
+        onRefused = { reason -> showNotice(reason, isError = true) },
+    )
+
     private fun savedLanguageString(id: Int): String = LocalizedContext.wrapSaved(appContext).getString(id)
 
     private val devicePairingController = DevicePairingController(apiClient = apiClient)
@@ -1481,6 +1496,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (snap != null) {
                     reconcileAcquisitionsFromTransferSnapshot(snap)
                 }
+            }
+        }
+        viewModelScope.launch {
+            connectController.libraryImports.collect { imports ->
+                _uiState.update { it.withLibraryImports(imports, SystemClock.elapsedRealtime()) }
             }
         }
         viewModelScope.launch {
@@ -2372,6 +2392,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 optimisticRemoteMuted = if (next) null else state.optimisticRemoteMuted,
                 isConnectingConnectWs = if (next) false else state.isConnectingConnectWs,
                 transferSnapshot = if (next) null else state.transferSnapshot,
+                libraryImports = if (next) LibraryImportsUiState() else state.libraryImports,
                 isConnectingTransfersWs = if (next) false else state.isConnectingTransfersWs,
                 matchPickerState = if (next) null else state.matchPickerState,
                 stoppingTransfers = if (next) emptySet() else state.stoppingTransfers,

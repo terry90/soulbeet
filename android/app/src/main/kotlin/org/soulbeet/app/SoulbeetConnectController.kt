@@ -51,11 +51,13 @@ import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDomainRevisions
 import org.soulbeet.core.FfiDrainReport
+import org.soulbeet.core.FfiLibraryImports
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.FfiSyncReport
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiUserNotification
+import org.soulbeet.core.LibraryImportsListener
 import org.soulbeet.core.TransferEventListener
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
@@ -288,6 +290,9 @@ class SoulbeetConnectController internal constructor(
 
     private val _transferSnapshot = MutableStateFlow<FfiTransferSnapshot?>(null)
     val transferSnapshot: StateFlow<FfiTransferSnapshot?> = _transferSnapshot.asStateFlow()
+
+    private val _libraryImports = MutableStateFlow<FfiLibraryImports?>(null)
+    val libraryImports: StateFlow<FfiLibraryImports?> = _libraryImports.asStateFlow()
 
     private val _isConnectingTransfersWs = MutableStateFlow(false)
     val isConnectingTransfersWs: StateFlow<Boolean> = _isConnectingTransfersWs.asStateFlow()
@@ -755,6 +760,14 @@ class SoulbeetConnectController internal constructor(
                 }
             },
         )
+
+        core.setLibraryImportsListener(
+            object : LibraryImportsListener {
+                override fun onLibraryImportsChanged(imports: FfiLibraryImports) {
+                    if (attached.get()) _libraryImports.value = imports
+                }
+            },
+        )
     }
 
     /**
@@ -779,6 +792,7 @@ class SoulbeetConnectController internal constructor(
         _connectState.value = null
         _isConnectingConnectWs.value = false
         _transferSnapshot.value = null
+        _libraryImports.value = null
         _isConnectingTransfersWs.value = false
         _lastRevisionsSync.value = null
         _pendingDomainRefreshEpoch.value = 0L
@@ -792,6 +806,7 @@ class SoulbeetConnectController internal constructor(
         if (target != null) {
             runCatching { target.clearEventListener() }
             runCatching { target.clearTransferListener() }
+            runCatching { target.setLibraryImportsListener(null) }
         }
     }
 

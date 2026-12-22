@@ -45,6 +45,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.AskedOfImports
 import org.soulbeet.app.ConnectRemoteControlTest
 import org.soulbeet.app.MatchPickerUiState
 import org.soulbeet.app.UiNotice
@@ -221,6 +222,7 @@ class TransfersSheetTest {
                     asked += "import $item $choice"
                     imports?.import(item, choice)
                 },
+                importActions = AskedOfImports(asked),
             )
         }
     }

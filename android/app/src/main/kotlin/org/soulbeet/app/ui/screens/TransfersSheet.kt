@@ -48,6 +48,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.R
+import org.soulbeet.app.data.LibraryImportActions
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -76,6 +77,7 @@ fun TransfersSheet(
     onFindMatches: (item: String) -> Unit,
     onCloseMatchPicker: () -> Unit,
     onResolveImportChoice: (item: String, choice: FfiImportChoice) -> Unit,
+    importActions: LibraryImportActions,
     onReconnect: () -> Unit = {},
     notice: UiNotice? = state.notice,
     onDismissNotice: () -> Unit = {},
@@ -179,6 +181,9 @@ fun TransfersSheet(
                     }
                 }
 
+                val hasImports = state.libraryImports.cards.isNotEmpty()
+                if (hasImports) LibraryImports(state.libraryImports, importActions, Modifier.padding(bottom = 14.dp))
+
                 when {
                     state.config.offlineOnly -> {
                         EmptyTransfersCard(
@@ -195,7 +200,7 @@ fun TransfersSheet(
                         DisconnectedTransfersCard(onReconnect = onReconnect)
                     }
 
-                    groups.isEmpty() -> {
+                    groups.isEmpty() -> if (!hasImports) {
                         EmptyTransfersCard(
                             title = stringResource(R.string.android_transfers_empty_title),
                             subtitle = stringResource(R.string.android_transfers_empty_sub),
@@ -229,7 +234,7 @@ fun TransfersSheet(
         }
     }
 
-    detailed?.let { TransferDetailsDialog(it, onClose = { detailedId = null }) }
+    detailed?.let { TransferDetailsDialog(it.title, it.details, onClose = { detailedId = null }) }
 
     state.discardReview?.let { review ->
         DiscardReviewDialog(

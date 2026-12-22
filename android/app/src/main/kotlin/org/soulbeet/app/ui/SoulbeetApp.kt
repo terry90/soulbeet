@@ -743,6 +743,7 @@ private fun MainStudioShell(
             onFindMatches = viewModel::findTransferMatches,
             onCloseMatchPicker = viewModel::closeMatchPicker,
             onResolveImportChoice = viewModel::resolveImportChoice,
+            importActions = viewModel.libraryImportActions,
             onReconnect = viewModel::reconnectTransfers,
             notice = state.notice,
             onDismissNotice = viewModel::dismissNotice,
