@@ -110,6 +110,7 @@ struct Reader {
     position: u64,
     length: Option<u64>,
     seekable: bool,
+    refused: Option<PlaybackFailure>,
 }
 
 fn range_length(value: &str, offset: u64) -> Option<u64> {
@@ -181,8 +182,16 @@ impl Reader {
         if limit == 0 || self.length == Some(self.position) {
             return Ok(Bytes::new());
         }
+        if let Some(failure) = self.refused {
+            return Err(failure);
+        }
         if self.response.is_none() {
-            self.seek(stream, self.position).await?;
+            let opening = self.length.is_none();
+            if let Err(failure) = self.seek(stream, self.position).await {
+                // Each format mpv tries reads again. They all share the first answer.
+                self.refused = opening.then_some(failure);
+                return Err(failure);
+            }
         }
         while self.pending.is_empty() {
             let Some(chunk) = self

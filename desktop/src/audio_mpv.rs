@@ -1563,9 +1563,12 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let core = stream::tests::test_core(dir.path(), &base).await;
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&asked);
         let server = tokio::spawn(async move {
             loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
+                count.fetch_add(1, Ordering::SeqCst);
                 let mut request = Vec::new();
                 while !request.ends_with(b"\r\n\r\n") {
                     request.push(socket.read_u8().await.unwrap());
@@ -1596,6 +1599,7 @@ mod tests {
             None
         });
         assert_eq!(failed.await.unwrap(), Some((7, PlaybackFailure::Server)));
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "one attempt asks once");
         server.abort();
     }
 
