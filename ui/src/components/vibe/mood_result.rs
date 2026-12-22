@@ -25,7 +25,7 @@ pub(super) enum MainAction {
     Retry { keeps_filters: bool },
     Reset,
     GoOnline,
-    /// The first answer is on its way. What stood here before stays, held back.
+    /// The first answer is on its way. What stood here before stays, held back, except Play mix.
     Wait,
     /// Nothing on this page helps.
     None,
@@ -52,6 +52,14 @@ impl MainAction {
             NoAnswer::NoServer => Self::None,
         }
     }
+
+    /// What stays while the first answer is asked for again. There is no mix to play then.
+    fn held_back(self) -> Self {
+        match self {
+            Self::Play { .. } => Self::None,
+            other => other,
+        }
+    }
 }
 
 /// What the place of the main button shows, and whether it is held back until an answer comes. A
@@ -59,7 +67,7 @@ impl MainAction {
 fn use_standing(action: MainAction) -> (MainAction, bool) {
     let stood = use_hook(|| Rc::new(Cell::new(MainAction::None)));
     if action == MainAction::Wait {
-        return (stood.get(), true);
+        return (stood.get().held_back(), true);
     }
     stood.set(action);
     (action, false)
@@ -666,6 +674,14 @@ mod tests {
         assert_eq!(card, MainAction::of(updating, None));
         let bar = MainAction::of(updating, Some(StartedWith::PlayMix));
         assert_eq!(bar, MainAction::Play { ready: false, starting: true });
+    }
+
+    #[test]
+    fn play_mix_goes_away_while_the_first_answer_is_asked_for_again() {
+        for (ready, starting) in [(true, false), (false, true), (false, false)] {
+            assert_eq!(MainAction::Play { ready, starting }.held_back(), MainAction::None);
+        }
+        assert_eq!(MainAction::Reset.held_back(), MainAction::Reset);
     }
 
     #[test]

@@ -86,7 +86,7 @@ internal sealed interface MoodAction {
     data object Reset : MoodAction
     data object GoOnline : MoodAction
 
-    /** The first answer is on its way. What stood here before stays, held back. */
+    /** The first answer is on its way. What stood here before stays, held back, except Play mix. */
     data object Wait : MoodAction
 
     /** Nothing on this page helps. */
@@ -243,7 +243,10 @@ private class StandingAction {
         private set
 
     fun take(asked: MoodAction): Boolean {
-        if (asked == MoodAction.Wait) return false
+        if (asked == MoodAction.Wait) {
+            if (action is MoodAction.Play) action = MoodAction.None
+            return false
+        }
         action = asked
         return true
     }

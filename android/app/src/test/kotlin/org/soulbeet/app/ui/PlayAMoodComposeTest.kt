@@ -370,6 +370,12 @@ class PlayAMoodComposeTest {
         // The button stays while it is asked again, held back.
         compose.runOnIdle { vibe.value = states.getValue("loading") }
         compose.onNodeWithContentDescription("Retry").assertIsNotEnabled()
+        for (before in listOf("selected", "starting")) {
+            compose.runOnIdle { vibe.value = states.getValue(before) }
+            compose.waitForIdle()
+            compose.runOnIdle { vibe.value = states.getValue("loading") }
+            compose.onAllNodesWithTag("MoodMain").assertCountEquals(0)
+        }
     }
 
     @Test
