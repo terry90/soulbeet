@@ -198,6 +198,74 @@
     "slot": "filter_tab",
     "max_chars": 16
   },
+  "care.find_add": {
+    "slot": "button",
+    "max_chars": 24
+  },
+  "care.find_add_covers": {
+    "slot": "button",
+    "max_chars": 34
+  },
+  "care.find_add_lyrics": {
+    "slot": "button",
+    "max_chars": 34
+  },
+  "care.stop": {
+    "slot": "button",
+    "max_chars": 14
+  },
+  "care.see_songs": {
+    "slot": "button",
+    "max_chars": 18
+  },
+  "care.missing_title": {
+    "slot": "section_title",
+    "max_chars": 34
+  },
+  "care.scan_again": {
+    "slot": "button",
+    "max_chars": 20,
+    "context": "Scans the library again"
+  },
+  "care.covers_for": {
+    "context": "Part of the sentences care.not_found_one and care.not_found_both"
+  },
+  "care.lyrics_for": {
+    "context": "Part of the sentences care.added_both, care.replaced_both, care.not_found_one and care.not_found_both"
+  },
+  "care.n_covers": {
+    "context": "Part of the sentences care.added_both and care.replaced_both"
+  },
+  "care.add_hint": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "care.add_hint_limit": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "care.server_too_old": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "care.needs_server": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "care.replace_pick": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "care.replace_unsupported": {
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
   "care.low_bitrate_desc": {
     "protected_terms": [
       "FLAC"
@@ -224,7 +292,9 @@
     ]
   },
   "care.retag_mb_hint": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "dashboard.empty_body": {
     "protected_terms": [
@@ -332,7 +402,9 @@
   },
   "downloads.refused_link": {
     "context": "After an import with a link to an artist, or to a release where a recording is needed",
-    "protected_terms": ["MusicBrainz"],
+    "protected_terms": [
+      "MusicBrainz"
+    ],
     "android": "app"
   },
   "downloads.refused_input": {
@@ -461,7 +533,9 @@
     "android": "app"
   },
   "downloads.discard_unsupported": {
-    "protected_terms": ["Soulbeet"],
+    "protected_terms": [
+      "Soulbeet"
+    ],
     "android": "app"
   },
   "downloads.discard_unconfirmed": {
@@ -480,7 +554,9 @@
   },
   "downloads.picker_musicbrainz": {
     "slot": "filter_tab",
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "downloads.picker_edit_tags": {
     "slot": "filter_tab",
@@ -491,34 +567,54 @@
     "context": "Localized names of the fields that differ from the downloaded file"
   },
   "downloads.picker_mb_recording": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "downloads.picker_mb_release": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "downloads.picker_album_stamp_tags": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "downloads.picker_track_stamp_tags": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "search.no_releases_mb": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "search.no_artist_mb": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "search.deeper_mb_active": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "search.deeper_mb_btn": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "search.no_editions_body": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "search.desktop_niche_btn": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "activity.subtitle": {
     "protected_terms": [
@@ -542,10 +638,14 @@
     "max_chars": 16
   },
   "activity.reason_no_mb_match": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "activity.reason_invalid_mb": {
-    "protected_terms": ["MusicBrainz"]
+    "protected_terms": [
+      "MusicBrainz"
+    ]
   },
   "activity.no_playlist_imports": {
     "protected_terms": [

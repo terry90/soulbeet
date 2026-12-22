@@ -2,14 +2,22 @@
 //! and Plain-English System Readiness checklist.
 
 mod batch_delete_modal;
+mod gap_box;
+mod loaded;
+#[cfg(test)]
+mod page_tests;
 mod readiness_panel;
+mod replace_dialog;
 mod retag_modal;
+mod server;
 mod studio;
+mod tools;
 
 pub use batch_delete_modal::BatchDeleteGuardModal;
 pub use readiness_panel::SystemReadinessPanel;
-pub use retag_modal::TrackRetagModal;
-pub use studio::LibraryCareStudio;
+pub use retag_modal::{TrackRetagDialog, TrackRetagModal};
+pub use server::{care_reply, care_unreachable, CareAnswer, CareApi, CareServer};
+pub use studio::{LibraryCarePage, LibraryCareStudio};
 
 /// Formats a byte count into a clean human-readable storage size (`"31.4 MB"`, `"1.2 GB"`).
 pub fn format_bytes(bytes: u64) -> String {

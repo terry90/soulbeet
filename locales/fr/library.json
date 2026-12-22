@@ -550,61 +550,141 @@
   "playlists.no_playable_queue": "Aucun titre de bibliothèque lisible dans la file à enregistrer.",
   "care.title": "Maintenance",
   "care.tab_short": "Maintenance",
-  "care.subtitle": "Gardez vos pochettes, paroles synchronisées, tags et qualité audio propres en toute sécurité.",
   "care.filter_folder_aria": "Filtrer par dossier de bibliothèque",
   "care.all_my_folders": "Tous mes dossiers",
   "care.scanning": "Analyse...",
-  "care.run_health_scan": "Lancer l'analyse",
-  "care.readiness_banner": "Certaines fonctions de la bibliothèque nécessitent votre attention. Consultez « État des services ».",
-  "care.open_readiness": "Voir l'état des services",
-  "care.metric_missing_art": "Pochettes manquantes",
-  "care.metric_missing_lyrics": "Paroles manquantes",
-  "care.metric_duplicates": "Groupes de doublons",
-  "care.metric_low_bitrate": "Titres bas débit",
-  "care.metric_split_unindexed": "Scindés et non indexés",
-  "care.metric_unmatched": "Métadonnées non vérifiées",
-  "care.backfill_title": "Complétion des pochettes et paroles",
-  "care.backfill_desc": "Ajoutez les pochettes et paroles manquantes en arrière-plan sans déplacer de fichiers ni modifier vos notes.",
-  "care.previewing": "Aperçu...",
+  "care.scan_again": "Analyser à nouveau",
+  "care.missing_title": "Pochettes et paroles manquantes",
+  "care.covers": "Pochettes",
+  "care.lyrics": "Paroles",
+  "care.n_songs": {
+    "one": "{count} titre",
+    "other": "{count} titres"
+  },
+  "care.n_groups": {
+    "one": "{count} groupe",
+    "other": "{count} groupes"
+  },
+  "care.n_issues": {
+    "one": "{count} problème",
+    "other": "{count} problèmes"
+  },
+  "care.add_hint": "Soulbeet cherche en ligne et n’ajoute que ce qui manque.",
+  "care.add_hint_limit": "Soulbeet vérifie jusqu’à {max} titres à la fois et n’ajoute que ce qui manque.",
+  "care.find_add": "Trouver et ajouter",
+  "care.find_add_covers": "Trouver et ajouter les pochettes",
+  "care.find_add_lyrics": "Trouver et ajouter les paroles",
+  "care.stop": "Arrêter",
+  "care.stopping": "Arrêt en cours...",
+  "care.see_songs": "Voir les titres",
+  "care.adding_both": "Ajout des pochettes et paroles",
+  "care.adding_covers": "Ajout des pochettes",
+  "care.adding_lyrics": "Ajout des paroles",
+  "care.replacing_both": "Remplacement des pochettes et paroles",
+  "care.replacing_covers": "Remplacement des pochettes",
+  "care.replacing_lyrics": "Remplacement des paroles",
+  "care.songs_checked": {
+    "one": "{done} titre vérifié sur {count}",
+    "other": "{done} titres vérifiés sur {count}"
+  },
+  "care.files_checked": {
+    "one": "{done} fichier vérifié sur {count}",
+    "other": "{done} fichiers vérifiés sur {count}"
+  },
+  "care.updating_library": "Mise à jour de votre bibliothèque...",
+  "care.n_covers": {
+    "one": "{count} pochette",
+    "other": "{count} pochettes"
+  },
+  "care.covers_for": {
+    "one": "la pochette de {count} album",
+    "other": "les pochettes de {count} albums"
+  },
+  "care.lyrics_for": {
+    "one": "les paroles de {count} titre",
+    "other": "les paroles de {count} titres"
+  },
+  "care.added_covers": {
+    "one": "{count} pochette ajoutée",
+    "other": "{count} pochettes ajoutées"
+  },
+  "care.added_lyrics": {
+    "one": "Paroles ajoutées pour {count} titre",
+    "other": "Paroles ajoutées pour {count} titres"
+  },
+  "care.added_both": "{covers} et {lyrics} : ajout terminé",
+  "care.added_none": "Aucune nouvelle pochette ni parole",
+  "care.replaced_covers": {
+    "one": "{count} pochette remplacée",
+    "other": "{count} pochettes remplacées"
+  },
+  "care.replaced_lyrics": {
+    "one": "Paroles remplacées pour {count} titre",
+    "other": "Paroles remplacées pour {count} titres"
+  },
+  "care.replaced_both": "{covers} et {lyrics} : remplacement terminé",
+  "care.replaced_none": "Aucun fichier remplacé",
+  "care.not_found_one": "Introuvable : {what}.",
+  "care.not_found_both": "Introuvables : {covers} et {lyrics}.",
+  "care.n_left": {
+    "one": "Il reste {count} titre à vérifier.",
+    "other": "Il reste {count} titres à vérifier."
+  },
+  "care.n_failed": {
+    "one": "{count} titre n’a pas pu être vérifié. Réessayez.",
+    "other": "{count} titres n’ont pas pu être vérifiés. Réessayez."
+  },
+  "care.run_stopped": "Arrêt anticipé. Ce qui est déjà fait est conservé.",
+  "care.run_failed": "Opération interrompue. Ce qui est déjà fait est conservé.",
+  "care.complete": "Pochettes et paroles au complet",
+  "care.check_failed": "Impossible d’analyser votre bibliothèque.",
+  "care.not_checked": "Non vérifié",
+  "care.server_too_old": "Mettez à jour Soulbeet sur votre serveur pour utiliser la maintenance ici.",
+  "care.needs_server": "Connectez-vous à votre serveur Soulbeet pour utiliser la maintenance.",
+  "care.replace_title": "Remplacer des fichiers existants",
+  "care.replace_hint": "Vérifiez d’abord les fichiers. Remplacer un fichier écrase votre copie actuelle.",
+  "care.review_files": "Vérifier les fichiers",
+  "care.review_covers": "Vérifier les pochettes",
+  "care.review_lyrics": "Vérifier les paroles",
+  "care.replace_checking": "Recherche de vos pochettes et paroles...",
+  "care.replace_pick": "Choisissez les fichiers à remplacer. Soulbeet cherche une nouvelle version en ligne et n’écrase votre copie que s’il en trouve une.",
+  "care.replace_nothing": "Il n’y a pas encore de fichiers à remplacer ici. Commencez par ajouter ce qui manque.",
+  "care.replace_changed": "Vos fichiers ont changé ou cette liste est trop ancienne. Rien n’a été remplacé. Vérifiez la nouvelle liste.",
+  "care.replace_unsupported": "Mettez à jour Soulbeet sur votre serveur pour remplacer pochettes et paroles. Rien n’a été modifié.",
+  "care.replace": "Remplacer",
+  "care.replace_n_covers": {
+    "one": "Remplacer {count} pochette",
+    "other": "Remplacer {count} pochettes"
+  },
+  "care.replace_n_lyrics": {
+    "one": "Remplacer les paroles de {count} titre",
+    "other": "Remplacer les paroles de {count} titres"
+  },
+  "care.replace_n_files": {
+    "one": "Remplacer {count} fichier",
+    "other": "Remplacer {count} fichiers"
+  },
+  "care.replace_kept_n": {
+    "one": "{count} fichier a changé après votre vérification et a été conservé.",
+    "other": "{count} fichiers ont changé après votre vérification et ont été conservés."
+  },
+  "care.replace_failed_n": {
+    "one": "{count} fichier n’a pas pu être remplacé et a été conservé.",
+    "other": "{count} fichiers n’ont pas pu être remplacés et ont été conservés."
+  },
+  "care.other_issues": "Autres problèmes de la bibliothèque",
+  "care.files_title": "Problèmes d’albums et de fichiers",
+  "care.first_of": "Affichage des {shown} premiers sur {total}.",
   "care.preview_changes": "Aperçu des changements",
   "care.starting": "Démarrage...",
-  "care.fill_missing_btn": "Compléter pochettes et paroles",
-  "care.choose_art_or_lyrics": "Choisissez Pochettes, Paroles synchronisées, ou les deux.",
-  "care.started_backfill_toast": "Complétion des pochettes et paroles lancée.",
-  "care.cover_art_missing": "Pochettes ({count} manquantes)",
-  "care.synced_lyrics_missing": "Paroles synchronisées ({count} manquantes)",
-  "care.replace_existing": "Remplacer les pochettes ou paroles existantes",
-  "care.backfill_working": "En cours en arrière-plan",
-  "care.backfill_refreshing": "Actualisation de la bibliothèque",
-  "care.backfill_complete": "Complétion terminée",
-  "care.backfill_cancelled": "Complétion annulée",
-  "care.backfill_stopped": "Complétion interrompue",
-  "care.backfill_art_added": "{count} pochette(s) ajoutée(s)",
-  "care.backfill_lyrics_added": "{count} parole(s) ajoutée(s)",
-  "care.backfill_not_found": "{count} introuvable(s)",
-  "care.backfill_errors": {
-    "one": "{count} erreur",
-    "other": "{count} erreurs"
-  },
-  "care.dry_run_preview": "Aperçu à blanc ({previewed} sur {total})",
-  "care.art_ready": "{count} pochette(s) prête(s)",
-  "care.lyrics_ready": "{count} parole(s) prête(s)",
-  "care.nothing_to_add": "Rien à ajouter pour la sélection actuelle.",
-  "care.art_prefix": "Pochette : {label}",
-  "care.lyrics_prefix": "Paroles : {label}",
-  "care.status_already_complete": "Déjà complet",
-  "care.status_ready_add": "Prêt à ajouter",
-  "care.status_added": "Ajouté",
   "care.status_not_found": "Introuvable",
   "care.status_skipped": "Ignoré",
-  "care.status_could_not_fetch": "Récupération impossible",
   "care.duplicates_title": "Titres en double",
   "care.duplicates_desc": "Sélectionnez jusqu'à {max} copies de moindre qualité d'un même enregistrement. Vérifiez les autres versions individuellement.",
   "care.select_lower_quality": "Sélectionner les copies basse qualité",
   "care.checking_protection": "Vérification de la protection...",
   "care.review_remove_n": "Vérifier et supprimer ({count})",
   "care.scanning_duplicates": "Recherche des doublons...",
-  "care.no_duplicates_title": "Aucun doublon détecté",
   "care.no_duplicates_body": "Chaque titre dans vos dossiers analysés n'existe qu'en un seul exemplaire.",
   "care.different_recordings": "Enregistrements différents",
   "care.check_versions": "Vérifiez ces versions",
@@ -641,7 +721,7 @@
     "one": "Dans {count} de vos playlists",
     "other": "Dans {count} de vos playlists"
   },
-  "care.low_bitrate_title": "Titres bas débit et avec perte",
+  "care.low_bitrate_title": "Qualité audio faible",
   "care.low_bitrate_desc": "Mettez en file des mises à niveau FLAC sans perte en arrière-plan. Les titres sans débit connu sont exclus.",
   "care.view_upgrade_queue": "Voir la file de mise à niveau",
   "care.filter_under_256": "Moins de 256 kbps",
@@ -649,7 +729,6 @@
   "care.filter_all_lossy": "Tout avec perte",
   "care.checking_formats": "Vérification des formats audio...",
   "care.no_low_bitrate_title": "Aucun titre bas débit pour ce filtre",
-  "care.no_low_bitrate_body": "La qualité de votre bibliothèque est excellente ici.",
   "care.queueing": "Mise en file...",
   "care.upgrade_to_flac": "Passer en FLAC",
   "care.fix_match_first": "Corriger d'abord",
@@ -673,7 +752,7 @@
   "care.all_indexed": "Tous les fichiers analysés sont correctement indexés.",
   "care.not_indexed": "Non indexé",
   "care.file_missing": "Fichier manquant",
-  "care.unmatched_title": "Titres aux métadonnées non vérifiées",
+  "care.unmatched_title": "Titres non identifiés",
   "care.unmatched_desc": "Titres non encore associés à une sortie officielle. Les associer améliore pochettes, paroles et mises à niveau sans perte.",
   "care.all_verified": "Tous les titres analysés ont des métadonnées vérifiées",
   "care.fix_match": "Associer",
