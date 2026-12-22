@@ -13,8 +13,8 @@ use client_core::{
 use dioxus::prelude::*;
 use shared::endless::EndlessFeel;
 use ui::{
-    use_player, IconActivity, IconChevronDown, IconChevronUp, IconLoader, IconLogOut,
-    IconPictureInPicture2, IconRefreshCw, IconShare2,
+    use_player, IconActivity, IconAlertTriangle, IconChevronDown, IconChevronUp, IconCloudOff,
+    IconLogOut, IconPictureInPicture2, IconRefreshCw, IconShare2, ListMessage,
 };
 
 use self::transfers::ServerTransfers;
@@ -135,7 +135,6 @@ pub fn ActivityView() -> Element {
             share_loaded_direction.set(None);
         }
         share_loading.set(true);
-        share_error.set(None);
         spawn(async move {
             let res = studio.get_share_history(dir, Some(50), None).await;
             if gen_ref.load(Ordering::SeqCst) != gen {
@@ -338,29 +337,46 @@ pub fn ActivityView() -> Element {
                     }
                 }
 
-                if !has_server {
-                    div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 text-[13px] text-beet-text-secondary",
-                        "{t.settings_desktop_activity_connect_shares_hint()}"
-                    }
-                } else if offline_only {
-                    div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 text-[13px] text-beet-text-secondary",
-                        "{t.settings_desktop_activity_offline_shares_hint()}"
-                    }
-                } else if let Some(err) = share_error() {
-                    div { class: "rounded-[12px] bg-beet-crimson-surface border border-beet-crimson-text/30 p-4 text-[13px] text-beet-crimson-text",
-                        "{t.activity_err_load_shares(&err)}"
-                    }
-                } else if share_loading() && share_entries.read().is_empty() {
-                    div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
-                        IconLoader { size: 14 }
-                        span { "{t.activity_loading_shares()}" }
-                    }
-                } else if share_entries.read().is_empty() {
-                    div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 text-[13px] text-beet-text-secondary",
-                        match share_direction() {
-                            ShareDirection::All => t.activity_no_shares_all(),
-                            ShareDirection::Incoming => t.activity_no_shares_received(),
-                            ShareDirection::Outgoing => t.activity_no_shares_sent(),
+                if !has_server || offline_only || share_error.read().is_some() || share_entries.read().is_empty() {
+                    {
+                        let failure = share_error().filter(|_| has_server && !offline_only);
+                        let failed = failure.is_some();
+                        let (title, line) = if !has_server {
+                            (t.settings_desktop_activity_connect_shares_hint(), None)
+                        } else if offline_only {
+                            let hint = t.settings_desktop_activity_offline_shares_hint();
+                            (t.modal_offline_only(), Some(hint.to_string()))
+                        } else if failed {
+                            (t.activity_err_load_shares(), failure)
+                        } else if share_loading() {
+                            (t.activity_loading_shares(), None)
+                        } else {
+                            match share_direction() {
+                                ShareDirection::All => (
+                                    t.activity_no_shares_all(),
+                                    Some(t.activity_no_shares_all_hint().to_string()),
+                                ),
+                                ShareDirection::Incoming => (t.activity_no_shares_received(), None),
+                                ShareDirection::Outgoing => (t.activity_no_shares_sent(), None),
+                            }
+                        };
+                        let icon = if failed {
+                            rsx! { IconAlertTriangle { size: 28 } }
+                        } else if has_server && offline_only {
+                            rsx! { IconCloudOff { size: 28 } }
+                        } else {
+                            rsx! { IconShare2 { size: 28 } }
+                        };
+                        rsx! {
+                            ListMessage {
+                                icon,
+                                title,
+                                line,
+                                action: failed.then(|| t.modal_retry().to_string()),
+                                on_action: move |_| share_reload_nonce += 1,
+                                busy: share_loading() && has_server && !offline_only,
+                                failed,
+                            }
                         }
                     }
                 } else {
