@@ -81,6 +81,7 @@ import org.soulbeet.app.ui.components.PreparingPulseDot
 import org.soulbeet.app.ui.components.PreparingStatusChip
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.mixSleeveSpecFor
+import org.soulbeet.app.ui.components.offlineProgress
 import org.soulbeet.core.FfiPinTarget
 import org.soulbeet.core.FfiPlaylist
 import org.soulbeet.core.FfiTrack
@@ -272,7 +273,7 @@ internal fun MixDetailSheet(
                     offline = {
                         OfflineCircle(
                             kept = isPinned,
-                            progress = downloadProgress,
+                            progress = offlineProgress(downloadProgress, isPinned, detail.tracks, state.offlineTrackIds),
                             enabled = hasTracks || isPinned || downloadProgress != null,
                             onToggle = { onTogglePin(pinTarget, mixTitle) },
                             onRest = { onKeepOffline(pinTarget, mixTitle) },
@@ -285,13 +286,18 @@ internal fun MixDetailSheet(
                             circle = true,
                             busy = state.refreshingMixSlug == mix.slug,
                         ) {
+                            val online = !state.config.offlineOnly
+                            val offline = stringResource(R.string.discover_offline_only_active).takeUnless { online }
+                            val empty = stringResource(
+                                if (detail.isLoading) R.string.android_mix_loading_tracks else R.string.android_mix_empty_tracks,
+                            ).takeUnless { hasTracks }
                             MenuEntry(
                                 Icons.Outlined.Refresh, stringResource(R.string.mix_detail_refresh_mix),
-                                onRefreshMix, enabled = !state.config.offlineOnly,
+                                onRefreshMix, hint = offline, enabled = online,
                             )
                             MenuEntry(
                                 Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.mix_detail_save_as_playlist),
-                                { showSaveDialog = true }, enabled = hasTracks && !state.config.offlineOnly,
+                                { showSaveDialog = true }, hint = offline ?: empty, enabled = online && hasTracks,
                             )
                         }
                     },

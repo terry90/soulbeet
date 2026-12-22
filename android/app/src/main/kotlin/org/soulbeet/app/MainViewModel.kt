@@ -254,6 +254,13 @@ internal fun isOwnedStaticUserPlaylist(playlist: FfiPlaylist, username: String):
     return owner.isEmpty() || currentUser.isEmpty() || owner.equals(currentUser, ignoreCase = true)
 }
 
+private val MIX_MARKS = listOf("soulbeet:contextual:", "soulbeet:i18n:", "soulbeet discovery")
+
+/** What the listener wrote about a playlist, without the mark that ties one to its mix. */
+internal fun listenerComment(comment: String?): String? = comment?.trim()?.takeUnless { text ->
+    text.isEmpty() || text.startsWith("soulbeet:", ignoreCase = true) || MIX_MARKS.any { text.contains(it, ignoreCase = true) }
+}
+
 data class ContainerDetailUi(
     val id: String,
     val kind: ContainerKind,
@@ -1257,6 +1264,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val mixDetailGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var inlinePreviewJob: Job? = null
     private val inlinePreviewGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private val refreshMixGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var containerDetailJob: Job? = null
     private var songGuardPreviewJob: Job? = null
     private var albumGuardPreviewJob: Job? = null
@@ -1566,7 +1574,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 for (target in finished) {
                     val label = pinLabels.remove(target) ?: continue
-                    if (isPinned(target)) showNotice("$label is ready offline")
+                    if (isPinned(target)) showOfflineNotice(R.string.library_offline_ready_toast, label)
                 }
                 val stopped = previous.any { (target, status) ->
                     status.phase == PinDownloadPhase.DOWNLOADING &&
@@ -5867,28 +5875,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured || _uiState.value.refreshingMixSlug != null) return
         val session = sessionGen.get()
+        val gen = refreshMixGen.incrementAndGet()
         _uiState.update { it.copy(refreshingMixSlug = slug) }
         viewModelScope.launch {
             val texts = LocalizedContext.wrapSaved(appContext)
+            fun failed(why: Throwable?) {
+                android.util.Log.w("SoulbeetMix", "Refreshing $slug failed", why)
+                val reason = texts.getString(R.string.errors_try_again)
+                showNotice(texts.getString(R.string.mix_detail_refresh_failed_toast, reason), isError = true)
+            }
             try {
                 val done = apiClient.refreshContextualMix(cfg, slug)
                 if (sessionGen.get() != session) return@launch
                 val mix = done.getOrNull()
-                if (mix == null) {
-                    android.util.Log.w("SoulbeetMix", "Refreshing $slug failed", done.exceptionOrNull())
-                    val reason = texts.getString(R.string.errors_try_again)
-                    showNotice(texts.getString(R.string.mix_detail_refresh_failed_toast, reason), isError = true)
-                    return@launch
-                }
+                if (mix == null) return@launch failed(done.exceptionOrNull())
                 contextualMixesGen.incrementAndGet()
-                val tracks = resolveMixTracks(mix).getOrNull()
+                val songs = resolveMixTracks(mix, onlyFresh = true)
                 if (sessionGen.get() != session) return@launch
+                val tracks = songs.getOrNull()
+                if (tracks != null && _uiState.value.selectedMixDetail?.mix?.slug == slug) {
+                    // The first load can still be under way with the old songs.
+                    mixDetailJob?.cancel()
+                    mixDetailGen.incrementAndGet()
+                }
                 _uiState.update { state ->
                     state.copy(
                         contextualMixes = state.contextualMixes.map { if (it.slug == slug) mix else it },
                         selectedMixDetail = state.selectedMixDetail?.let { open ->
                             if (open.mix.slug == slug) {
-                                open.copy(mix = mix, tracks = tracks ?: open.tracks, isLoading = false, error = null)
+                                if (tracks == null) open.copy(mix = mix)
+                                else open.copy(mix = mix, tracks = tracks, isLoading = false, error = null)
                             } else {
                                 open
                             }
@@ -5896,9 +5912,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 syncDiscoveryProgressPolling()
+                if (tracks == null) return@launch failed(songs.exceptionOrNull())
                 showConfirmation(texts.getString(R.string.mix_detail_refreshed_toast))
+                // A kept mix downloads its new songs once the library knows them.
+                viewModelScope.launch { syncAndRefreshPlaylists() }
             } finally {
-                _uiState.update { it.copy(refreshingMixSlug = null) }
+                // After signing out, the next listener can be refreshing already.
+                if (refreshMixGen.get() == gen) _uiState.update { it.copy(refreshingMixSlug = null) }
             }
         }
     }
@@ -5999,7 +6019,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    private suspend fun resolveMixTracks(mix: ContextualMixUi): Result<List<FfiTrack>> {
+    private suspend fun resolveMixTracks(mix: ContextualMixUi, onlyFresh: Boolean = false): Result<List<FfiTrack>> {
         val core = SoulbeetCoreProvider.getOrNull()
         val cfg = _uiState.value.config
 
@@ -6057,6 +6077,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 return Result.success(tracks)
             }
+            if (onlyFresh) return Result.failure(remote.exceptionOrNull() ?: IllegalStateException("No songs"))
         }
 
         // Offline or network fallback: resolve from synced local playlist if available
@@ -6558,7 +6579,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun requestAlbumDeletion(albumId: String, albumName: String, artistName: String) {
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to delete albums", isError = true)
+            showNotice(LocalizedContext.wrapSaved(appContext).getString(R.string.discover_offline_only_active), isError = true)
             return
         }
         if (_uiState.value.albumDeleteInFlight) return
@@ -6592,7 +6613,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to delete albums", isError = true)
+            showNotice(LocalizedContext.wrapSaved(appContext).getString(R.string.discover_offline_only_active), isError = true)
             return
         }
         if (_uiState.value.albumDeleteInFlight) return
@@ -8900,12 +8921,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     unpinResult.onSuccess {
                         ManualPinDownloads.forget(target)
-                        showNotice("Removed offline download for $label")
+                        showOfflineNotice(R.string.library_offline_removed_toast, label)
                         if (ManualPinDownloads.pausedForStorage) {
                             resumePausedDownloads(core)
                         }
                     }.onFailure {
-                        showNotice("Couldn’t remove the offline download for $label", isError = true)
+                        showOfflineNotice(R.string.library_offline_remove_failed_toast, label, isError = true)
                     }
                 } catch (ce: CancellationException) {
                     cancelledByNewerOp = true
@@ -8926,6 +8947,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         keepOffline(target, label)
     }
+
+    private fun showOfflineNotice(text: Int, label: String, isError: Boolean = false) =
+        showNotice(LocalizedContext.wrapSaved(appContext).getString(text, label), isError)
 
     /** Also goes on with a download that ended before it had every song. */
     fun keepOffline(target: FfiPinTarget, label: String) {
@@ -8978,32 +9002,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             selectedContainer = nextContainer,
                         )
                     }
-                    showNotice(
-                        "Couldn’t save $label for offline listening",
-                        isError = true,
-                    )
+                    showOfflineNotice(R.string.library_offline_keep_failed_toast, label, isError = true)
                     return@launch
                 }
 
                 if (missing.isEmpty()) {
                     ManualPinDownloads.forget(target)
-                    showNotice("$label is ready offline")
+                    showOfflineNotice(R.string.library_offline_ready_toast, label)
                     return@launch
                 }
 
                 pinLabels[target] = label
                 ManualPinDownloads.queue(target, missing.size)
                 if (core.isOfflineOnly()) {
-                    showNotice("$label will download when you go online")
+                    showOfflineNotice(R.string.library_offline_later_toast, label)
                 } else {
                     runCatching {
                         SoulbeetWorkScheduler.enqueueManualPins(appContext)
                     }.onSuccess {
-                        val unit = if (missing.size == 1) "track" else "tracks"
-                        showNotice("Queued $label for offline listening · ${missing.size} $unit")
+                        showOfflineNotice(R.string.library_offline_queued_toast, label)
                     }.onFailure {
                         ManualPinDownloads.markIncomplete(target)
-                        showNotice("Couldn’t start downloading $label", isError = true)
+                        showOfflineNotice(R.string.library_offline_keep_failed_toast, label, isError = true)
                     }
                 }
             } catch (ce: CancellationException) {
@@ -9029,7 +9049,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         downloadJob.start()
     }
 
+    /** A playlist that belongs to a mix opens as that mix, with the same menu as everywhere. */
     fun openPlaylistDetail(playlist: FfiPlaylist) {
+        val state = _uiState.value
+        if (!isOwnedStaticUserPlaylist(playlist, state.config.username)) {
+            state.contextualMixes.firstOrNull { it.navidromePlaylistId == playlist.id || it.slug == playlist.slug }
+                ?.let { return openMixDetail(it) }
+        }
         containerDetailJob?.cancel()
         val gen = containerDetailGeneration.incrementAndGet()
         val target = FfiPinTarget.Playlist(playlist.id)
@@ -9042,7 +9068,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     kind = if (isStaticUser) ContainerKind.USER_PLAYLIST else ContainerKind.SMART_PLAYLIST,
                     title = playlist.name,
                     subtitle = initialSubtitle,
-                    comment = playlist.comment,
+                    comment = listenerComment(playlist.comment),
                     coverArtId = playlist.coverArtId,
                     pinTarget = target,
                     isPinned = state.pinnedTargets.any { it.target == target },
@@ -9080,7 +9106,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         kind = if (isStaticUser) ContainerKind.USER_PLAYLIST else ContainerKind.SMART_PLAYLIST,
                         title = cur?.takeIf { it.id == playlist.id }?.title ?: playlist.name,
                         subtitle = if (tracks.size == 1) "1 track" else "${tracks.size} tracks",
-                        comment = cur?.takeIf { it.id == playlist.id }?.comment ?: playlist.comment,
+                        comment = cur?.takeIf { it.id == playlist.id }?.comment ?: listenerComment(playlist.comment),
                         coverArtId = playlist.coverArtId,
                         pinTarget = target,
                         isPinned = state.pinnedTargets.any { it.target == target },
@@ -10569,7 +10595,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             openContainer.copy(
                                 title = pl.name,
                                 subtitle = if (plTracks.size == 1) "1 track" else "${plTracks.size} tracks",
-                                comment = pl.comment,
+                                comment = listenerComment(pl.comment),
                                 coverArtId = pl.coverArtId,
                                 tracks = plTracks,
                                 slug = pl.slug,

@@ -58,8 +58,8 @@ class AlbumMenuViewModelTest {
         val request = chain.request()
         val path = request.url.encodedPath
         asked += path to Buffer().also { request.body?.writeTo(it) }.readUtf8()
-        held[path]?.await(20, TimeUnit.SECONDS)
         val answer = answers[path]
+        held[path]?.await(20, TimeUnit.SECONDS)
         Response.Builder()
             .request(request).protocol(Protocol.HTTP_1_1).code(if (answer == null) 500 else 200).message("-")
             .body(
@@ -183,7 +183,7 @@ class AlbumMenuViewModelTest {
         val after = vm.uiState.first { it.notice != null }
         assertNull(after.albumDeletion)
         assertTrue(after.notice!!.isError)
-        assertEquals("Couldn’t check the album. Nothing was deleted.", after.notice!!.message)
+        assertEquals("Couldn’t check the files. Nothing was deleted.", after.notice!!.message)
         assertTrue(asked.none { "drop" in it.first })
     }
 
@@ -217,18 +217,19 @@ class AlbumMenuViewModelTest {
         assertEquals("Hollow Pines" to "Night Garden", input.getString("artist") to input.getString("title"))
     }
 
+    private fun playlist(id: String, comment: String? = null, kind: String = "user") = FfiPlaylist(
+        id = id, name = "Evenings", kind = kind, slug = null, comment = comment, owner = "me",
+        songCount = 3L, durationSecs = 550L, coverArtId = null, isSmart = kind != "user", changedAt = null,
+        offlinePriority = false, updatedAt = 0L,
+    )
+
     @Test
     fun aWholeAlbumGoesIntoAPlaylistInOneRequest() = runTest(main) {
         val vm = viewModel()
         vm.addSongsToPlaylist("Night Garden", "Hollow Pines", listOf("s1", " ", "s2"))
         val songs = vm.uiState.value.addToPlaylist!!
         assertEquals(listOf("s1", "s2"), songs.songIds)
-        val playlist = FfiPlaylist(
-            id = "pl-1", name = "Evenings", kind = "user", slug = null, comment = null, owner = "me",
-            songCount = 3L, durationSecs = 550L, coverArtId = null, isSmart = false, changedAt = null,
-            offlinePriority = false, updatedAt = 0L,
-        )
-        vm.addToPlaylist(playlist, songs)
+        vm.addToPlaylist(playlist("pl-1"), songs)
         vm.uiState.first { it.notice != null }
         val sent = asked.filter { "playlist" in it.first }
         assertEquals(1, sent.size)
@@ -271,5 +272,106 @@ class AlbumMenuViewModelTest {
         assertEquals(listOf("Wisteria"), after.selectedMixDetail!!.tracks.map { it.title })
         assertEquals(30, after.selectedMixDetail!!.mix.trackCount)
         assertEquals(30, after.contextualMixes.single().trackCount)
+    }
+
+    private val refreshPath = "/api/discovery/contextual/refresh"
+    private val songsPath = "/api/discovery/contextual-mixes/playlist"
+
+    private fun mix(slug: String) = SoulbeetApiClient().parseContextualMix(
+        JSONObject("""{"slug": "$slug", "track_count": 25, "navidrome_playlist_id": "pl-$slug"}"""),
+    )
+
+    private fun refreshed(slug: String) = """{"summary": {"slug": "$slug", "kind": "weather", "i18n_key": "", "track_count": 1}}"""
+
+    private fun songs(title: String) =
+        """{"tracks": [{"song_id": "s-$title", "title": "$title", "artist": "Hollow Pines", "owned": true}]}"""
+
+    @Test
+    fun aPlaylistThatBelongsToAMixOpensAsThatMix() = runTest(main) {
+        val vm = viewModel()
+        val mix = mix("rainy_day")
+        vm.updateUiStateForTest { it.copy(contextualMixes = listOf(mix("focus"), mix)) }
+        vm.openPlaylistDetail(playlist("pl-rainy_day", "soulbeet:contextual:rainy_day", kind = "moment"))
+        assertEquals(mix, vm.uiState.value.selectedMixDetail?.mix)
+        assertNull(vm.uiState.value.selectedContainer)
+        vm.closeMixDetail()
+
+        vm.openPlaylistDetail(playlist("pl-1", "Quiet songs"))
+        assertNull(vm.uiState.value.selectedMixDetail)
+        assertEquals("Quiet songs", vm.uiState.value.selectedContainer?.comment)
+    }
+
+    @Test
+    fun theMarkOfAMixIsNotShownOrCopied() = runTest(main) {
+        val vm = viewModel()
+        for (mark in listOf("soulbeet:contextual:rainy_day", "Soulbeet discovery (Adventurous)")) {
+            vm.openPlaylistDetail(playlist("pl-2", mark, kind = "moment"))
+            assertNull(mark, vm.uiState.value.selectedContainer!!.comment)
+            vm.uiState.first { it.selectedContainer?.isLoading == false }
+            assertNull(mark, vm.uiState.value.selectedContainer!!.comment)
+        }
+    }
+
+    @Test
+    fun aSlowFirstLoadDoesNotBringBackTheSongsFromBeforeTheRefresh() = runTest(main) {
+        val vm = viewModel()
+        val slow = CountDownLatch(1)
+        held[songsPath] = slow
+        answers[songsPath] = songs("Old")
+        vm.updateUiStateForTest { it.copy(contextualMixes = listOf(mix("rainy_day"))) }
+        vm.openMixDetail(mix("rainy_day"))
+        waitUntilAsked(songsPath)
+
+        held.remove(songsPath)
+        answers[songsPath] = songs("New")
+        answers[refreshPath] = refreshed("rainy_day")
+        vm.refreshMix("rainy_day")
+        vm.uiState.first { it.notice != null }
+        fun shown() = vm.uiState.value.selectedMixDetail!!.tracks.map { it.title }
+        assertEquals(listOf("New"), shown())
+        slow.countDown()
+        waitFor("the first answer never came") { read.count { it == songsPath } == 2 }
+        Thread.sleep(200)
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf("New"), shown())
+    }
+
+    @Test
+    fun aRefreshWhoseSongsCannotBeReadIsNotConfirmed() = runTest(main) {
+        val vm = viewModel()
+        answers[refreshPath] = refreshed("rainy_day")
+        val song = buildFallbackFfiTrack("s1", "Moth Lantern", "Hollow Pines", "Night Garden", null, 252000uL)
+        vm.updateUiStateForTest {
+            it.copy(
+                contextualMixes = listOf(mix("rainy_day")),
+                selectedMixDetail = MixDetailUi(mix("rainy_day"), listOf(song), isLoading = false),
+            )
+        }
+        vm.refreshMix("rainy_day")
+        val after = vm.uiState.first { it.notice != null }
+        assertTrue(after.notice!!.message, after.notice!!.isError)
+        assertEquals(listOf(song), after.selectedMixDetail!!.tracks)
+    }
+
+    @Test
+    fun aRefreshOfTheListenerBeforeDoesNotTouchTheOneOfTheNext() = runTest(main) {
+        val vm = viewModel()
+        val signedIn = vm.uiState.value.config
+        val (before, now) = List(2) { CountDownLatch(1) }
+        held[refreshPath] = before
+        vm.refreshMix("rainy_day")
+        waitUntilAsked(refreshPath)
+        vm.disconnectSession()
+        waitFor("never signed out") { vm.uiState.value.config.authKind == StoredAuthKind.NONE }
+        assertNull("the next listener can refresh at once", vm.uiState.value.refreshingMixSlug)
+
+        vm.updateUiStateForTest { it.copy(config = signedIn) }
+        held[refreshPath] = now
+        vm.refreshMix("focus")
+        waitFor("never asked again") { asked.count { it.first == refreshPath } == 2 }
+        handOut(refreshPath, before)
+        assertEquals("focus", vm.uiState.value.refreshingMixSlug)
+        now.countDown()
+        vm.uiState.first { it.refreshingMixSlug == null }
     }
 }

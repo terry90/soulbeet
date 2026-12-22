@@ -125,6 +125,7 @@ import org.soulbeet.app.ui.components.PreparingPulseDot
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.isActiveMixSlug
+import org.soulbeet.app.ui.components.offlineProgress
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.components.tabIcon
 import org.soulbeet.app.ui.components.tabListPadding
@@ -1619,7 +1620,7 @@ internal fun ContainerDetailSheet(
                         {
                             OfflineCircle(
                                 kept = detail.isPinned,
-                                progress = downloadProgress,
+                                progress = offlineProgress(downloadProgress, detail.isPinned, detail.tracks, state.offlineTrackIds),
                                 enabled = ready || detail.isPinned || downloadProgress != null,
                                 onToggle = onTogglePin,
                                 onRest = onKeepOffline,
@@ -1968,6 +1969,14 @@ private fun ContainerMenu(
 ) {
     val isAlbum = detail.kind == ContainerKind.ALBUM
     val hasTracks = detail.tracks.isNotEmpty()
+    val offline = stringResource(R.string.discover_offline_only_active).takeUnless { online }
+    val empty = stringResource(
+        when {
+            detail.isLoading -> R.string.android_common_loading_tracks
+            isAlbum -> R.string.android_library_empty_album_tracks
+            else -> R.string.android_library_empty_playlist_tracks
+        },
+    ).takeUnless { hasTracks }
     DotsMenu(
         label = stringResource(
             if (isAlbum) R.string.android_library_album_actions_cd else R.string.android_library_playlist_actions_cd,
@@ -1981,40 +1990,44 @@ private fun ContainerMenu(
         if (isAlbum) {
             MenuEntry(
                 Icons.AutoMirrored.Rounded.PlaylistPlay, stringResource(R.string.android_common_add_to_queue),
-                onAddAllToQueue, enabled = hasTracks,
+                onAddAllToQueue, hint = empty, enabled = hasTracks,
             )
             MenuEntry(
                 Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.android_common_add_to_playlist),
-                onAddAllToPlaylist, enabled = hasTracks,
+                onAddAllToPlaylist, hint = empty, enabled = hasTracks,
             )
+            val canShare = detail.tracks.any { !it.isDiscovery }
+            val nothingKept = stringResource(R.string.library_desktop_keep_before_share).takeUnless { canShare }
             MenuEntry(
                 Icons.Outlined.Share, stringResource(R.string.share_title_album),
-                onShareAlbum, enabled = online && detail.tracks.any { !it.isDiscovery },
+                onShareAlbum, hint = offline ?: empty ?: nothingKept, enabled = online && canShare,
             )
             MenuEntry(
                 Icons.Outlined.Album, stringResource(R.string.search_editions_btn),
-                onOpenEditions, tone = MenuTone.ACCENT, enabled = online,
+                onOpenEditions, hint = offline, tone = MenuTone.ACCENT, enabled = online,
             )
             MenuDivider()
             MenuEntry(
                 Icons.Outlined.DeleteOutline, stringResource(R.string.android_library_delete_album),
-                onDeleteAlbum, tone = MenuTone.DANGER, enabled = online && hasTracks,
+                onDeleteAlbum, hint = offline ?: empty, tone = MenuTone.DANGER, enabled = online && hasTracks,
             )
             return@DotsMenu
         }
         if (detail.isStaticUserPlaylist) {
             MenuEntry(
-                Icons.Outlined.Edit, stringResource(R.string.android_library_rename_edit), onEditPlaylist, enabled = online,
+                Icons.Outlined.Edit, stringResource(R.string.android_library_rename_edit),
+                onEditPlaylist, hint = offline, enabled = online,
             )
         }
         MenuEntry(
-            Icons.Outlined.ContentCopy, stringResource(R.string.library_duplicate), onDuplicatePlaylist, enabled = online,
+            Icons.Outlined.ContentCopy, stringResource(R.string.library_duplicate),
+            onDuplicatePlaylist, hint = offline ?: empty, enabled = online && hasTracks,
         )
         if (detail.isStaticUserPlaylist) {
             MenuDivider()
             MenuEntry(
                 Icons.Outlined.DeleteOutline, stringResource(R.string.android_library_delete_playlist),
-                onDeletePlaylist, tone = MenuTone.DANGER, enabled = online,
+                onDeletePlaylist, hint = offline, tone = MenuTone.DANGER, enabled = online,
             )
         }
     }

@@ -7,6 +7,7 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
@@ -14,7 +15,10 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
@@ -126,6 +130,28 @@ class CollectionActionsTest {
         show()
         assertOneLine(shuffleInWords = false)
     }
+
+    private fun assertThePlayWordIsWholeWithTheLargestText() {
+        RuntimeEnvironment.setFontScale(2f)
+        room.value = 288.dp
+        show()
+        assertOneLine(shuffleInWords = false)
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(word(R.string.android_common_play), useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val text = layouts.single()
+        val wants = text.multiParagraph.maxIntrinsicWidth
+        assertTrue("$wants in ${text.size}", wants <= text.size.width + 1f && !text.isLineEllipsized(0))
+        assertTrue("still larger than normal", text.layoutInput.style.fontSize.value * 2 > 15f)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun theLargestTextDoesNotCutTheGermanPlayWord() = assertThePlayWordIsWholeWithTheLargestText()
+
+    @Test
+    @Config(sdk = [34], qualifiers = "es-w320dp-h640dp-xhdpi")
+    fun theLargestTextDoesNotCutTheSpanishPlayWord() = assertThePlayWordIsWholeWithTheLargestText()
 
     @Test
     fun theRowStandsBeforeThereIsAnythingToPlay() {

@@ -303,6 +303,7 @@ fun MenuEntry(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit,
+    /** Under the label. Why the entry is off, if it is. */
     hint: String? = null,
     tone: MenuTone = MenuTone.PLAIN,
     enabled: Boolean = true,
@@ -315,6 +316,7 @@ fun MenuEntry(
         MenuTone.ACCENT -> colors.accentText
         MenuTone.DANGER -> colors.crimsonText
     }
+    val strength = if (enabled) 1f else 0.5f
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -323,7 +325,6 @@ fun MenuEntry(
                 close()
                 onClick()
             }
-            .alpha(if (enabled) 1f else 0.5f)
             .heightIn(min = 48.dp)
             .padding(horizontal = 10.dp, vertical = 14.dp),
     ) {
@@ -331,7 +332,7 @@ fun MenuEntry(
             imageVector = icon,
             contentDescription = null,
             tint = if (tone == MenuTone.PLAIN) colors.textSecondary else word,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(20.dp).alpha(strength),
         )
         Spacer(Modifier.width(12.dp))
         Column {
@@ -339,6 +340,7 @@ fun MenuEntry(
                 text = label,
                 style = type.body.copy(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
                 color = word,
+                modifier = Modifier.alpha(strength),
             )
             hint?.let {
                 Text(
