@@ -273,14 +273,13 @@ class DownloadOptionsSheetTest {
 
     @Test
     fun whatWasFoundBeforeStaysInSightWhenNothingIsFoundNow() {
-        show(
-            pickView(
-                cards = emptyList(), nothingFound = true, leftOut = FfiPickLeftOut.LOSSY,
-                earlier = listOf(pickCard(songs = pickSongs().take(2))),
-            ),
-            FfiManualReason.NoConfidentMatch,
+        val nothing = pickView(
+            cards = emptyList(), nothingFound = true, earlier = listOf(pickCard(songs = pickSongs().take(2))),
         )
+        show(nothing, FfiManualReason.NoConfidentMatch)
         compose.saveScreen("options-nothing-found")
+        turnTo(nothing.copy(leftOut = FfiPickLeftOut.LOSSY))
+        compose.onNodeWithText("Your download quality choice in", substring = true).assertIsDisplayed()
         compose.onNodeWithText("No results found").assertIsDisplayed()
         compose.onNodeWithText("Previous matches, not available right now").assertIsDisplayed()
         compose.onNodeWithText("Driftwood Codes").assertIsDisplayed()
@@ -458,6 +457,18 @@ class DownloadOptionsSheetTest {
     @Config(sdk = [34], qualifiers = "en-w844dp-h390dp-land-xhdpi")
     fun largeTextOnAPhoneOnItsSideIsNotCutOff() =
         assertNothingIsCutOff("options-land-200", 2f, listOf("Retry 1", "Choose another source", "View transfers"), "Lighthouse")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w844dp-h390dp-land-xhdpi")
+    fun largeGermanTextOnAPhoneOnItsSideIsNotCutOff() = assertNothingIsCutOff(
+        "options-land-de-200", 2f, listOf("Erneut senden (1)", "Andere Quelle wählen", "Transfers anzeigen"), "Lighthouse",
+    )
+
+    @Test
+    @Config(sdk = [34], qualifiers = "ru-w844dp-h390dp-land-xhdpi")
+    fun largeRussianTextOnAPhoneOnItsSideIsNotCutOff() = assertNothingIsCutOff(
+        "options-land-ru-200", 2f, listOf("Повторить (1)", "Выбрать другой источник", "Открыть загрузки"), "Lighthouse",
+    )
 
     @Test
     fun aButtonKeepsItsWidthWhileItWorks() {
