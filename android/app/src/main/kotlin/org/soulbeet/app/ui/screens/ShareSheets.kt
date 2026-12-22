@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueuePlayNext
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.Notifications
@@ -63,12 +64,14 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -904,10 +907,13 @@ internal fun ShareHistorySheet(
     onSelectDirection: (FfiShareDirection) -> Unit,
     onRefresh: () -> Unit,
     onOpenEntry: (FfiShareHistoryEntry) -> Unit = {},
+    offlineOnly: Boolean = false,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // What stands in the place of the list then has Retry, or nothing to load.
+    val noRefresh = offlineOnly || historyState.error != null
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -931,10 +937,12 @@ internal fun ShareHistorySheet(
                     )
                     IconButton(
                         onClick = onRefresh,
-                        enabled = !historyState.isLoading,
-                        modifier = Modifier.size(48.dp),
+                        enabled = !historyState.isLoading && !noRefresh,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .then(if (noRefresh) Modifier.alpha(0f).clearAndSetSemantics {} else Modifier),
                     ) {
-                        if (historyState.isLoading) {
+                        if (historyState.isLoading && historyState.entries.isNotEmpty()) {
                             CircularProgressIndicator(
                                 color = colors.leafSolid,
                                 strokeWidth = 2.dp,
@@ -994,29 +1002,8 @@ internal fun ShareHistorySheet(
             }
 
             when {
-                historyState.error != null || historyState.entries.isEmpty() -> sheetSection {
-                    val failed = historyState.error != null
-                    ListMessage(
-                        icon = if (failed) Icons.Outlined.WarningAmber else Icons.Outlined.Share,
-                        title = stringResource(
-                            when {
-                                failed -> R.string.activity_err_load_shares
-                                historyState.isLoading -> R.string.android_share_loading_history
-                                else -> when (historyState.direction) {
-                                    FfiShareDirection.ALL -> R.string.android_share_empty_all
-                                    FfiShareDirection.INCOMING -> R.string.android_share_empty_received
-                                    FfiShareDirection.OUTGOING -> R.string.android_share_empty_sent
-                                }
-                            },
-                        ),
-                        // The sheet stands on the lower edge: with room for the button its heading never moves.
-                        modifier = Modifier.heightIn(min = 264.dp),
-                        line = historyState.error,
-                        action = if (failed) stringResource(R.string.android_common_retry) else null,
-                        onAction = onRefresh,
-                        busy = historyState.isLoading,
-                        failed = failed,
-                    )
+                noRefresh || historyState.entries.isEmpty() -> sheetSection {
+                    ShareHistoryMessage(historyState, offlineOnly, onRetry = onRefresh)
                 }
 
                 else -> {
@@ -1032,6 +1019,44 @@ internal fun ShareHistorySheet(
             }
         }
     }
+}
+
+/** Why the list has nothing to show. */
+@Composable
+private fun ShareHistoryMessage(state: ShareHistoryUiState, offlineOnly: Boolean, onRetry: () -> Unit) {
+    val failure = stringResource(R.string.activity_err_load_shares)
+    val failed = !offlineOnly && state.error != null
+    ListMessage(
+        icon = when {
+            offlineOnly -> Icons.Outlined.CloudOff
+            failed -> Icons.Outlined.WarningAmber
+            else -> Icons.Outlined.Share
+        },
+        title = when {
+            offlineOnly -> stringResource(R.string.android_common_offline_only_mode)
+            failed -> failure
+            state.isLoading -> stringResource(R.string.android_share_loading_history)
+            else -> stringResource(
+                when (state.direction) {
+                    FfiShareDirection.ALL -> R.string.android_share_empty_all
+                    FfiShareDirection.INCOMING -> R.string.android_share_empty_received
+                    FfiShareDirection.OUTGOING -> R.string.android_share_empty_sent
+                },
+            )
+        },
+        line = when {
+            offlineOnly -> stringResource(R.string.activity_shares_offline_hint)
+            failed -> state.error
+            state.isLoading || state.direction != FfiShareDirection.ALL -> null
+            else -> stringResource(R.string.android_share_empty_all_hint)
+        },
+        action = if (failed) stringResource(R.string.android_common_retry) else null,
+        onAction = onRetry,
+        busy = state.isLoading && !offlineOnly,
+        failed = failed,
+        // The sheet stands on its lower edge: its heading moves with every change of this height.
+        roomFor = failure,
+    )
 }
 
 @Composable
