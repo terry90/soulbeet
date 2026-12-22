@@ -12,4 +12,5 @@
     <string name="auto_browse_starred_favorites">Избранное</string>
     <string name="auto_continue_listening">Продолжить</string>
     <string name="auto_radio_no_similar">Похожие треки не найдены. Попробуйте другой трек.</string>
+    <string name="player_go_online">Выйти в сеть</string>
 </resources>

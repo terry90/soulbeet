@@ -9,7 +9,8 @@ use shared::vibe::{SaveVibeMixRequest, VibeFilter};
 use ui::soulbeet_i18n::use_locale_signal;
 use ui::{
     friendly_error, use_mood_mixer, use_player, CoverArtMode, LivingMixesStudio, Locale,
-    MoodStart, MoodStartEnd, PlayAMoodPanel, Translator, YourSoundPortraitPanel,
+    MoodSource, MoodStart, MoodStartEnd, NoAnswer, NotSaved, PlayAMoodPanel, Translator,
+    YourSoundPortraitPanel,
 };
 
 fn peek_translator(locale: Option<Signal<Locale>>) -> Translator {
@@ -29,9 +30,17 @@ pub(super) fn WebPlayAMoodView() -> Element {
 
     let mut mixer = use_mood_mixer(
         || studio.vibe_initial_filter.peek().clone().unwrap_or_default(),
-        move || (!player.offline_only()).then(|| "web".to_string()),
-        move || async move { auth.call(api::get_vibe_capabilities()).await.ok() },
-        move |request| async move { auth.call(api::preview_vibe_mix(request)).await.ok() },
+        move || {
+            if player.offline_only() {
+                MoodSource::OfflineOnly
+            } else {
+                MoodSource::Library("web".to_string())
+            }
+        },
+        move || async move { auth.call(api::get_vibe_capabilities()).await.map_err(NoAnswer::from) },
+        move |request| async move {
+            auth.call(api::preview_vibe_mix(request)).await.map_err(NoAnswer::from)
+        },
     );
     let mut saving_mix = use_signal(|| false);
     let mut save_error = use_signal(|| None::<String>);
@@ -50,7 +59,9 @@ pub(super) fn WebPlayAMoodView() -> Element {
         let seed = chrono::Utc::now().timestamp_millis().unsigned_abs();
         let request = start.request(seed);
         spawn(async move {
-            let reply = async { auth.call(api::preview_vibe_mix(request)).await.ok() };
+            let reply = async {
+                auth.call(api::preview_vibe_mix(request)).await.map_err(NoAnswer::from)
+            };
             let t = peek_translator(locale);
             match mixer.finish_start(player, start, reply).await {
                 MoodStartEnd::Play(songs) => {
@@ -89,8 +100,9 @@ pub(super) fn WebPlayAMoodView() -> Element {
                         peek_translator(locale).discover_saved_living_mix_toast(&name),
                     );
                 }
-                Err(_) => {
-                    save_error.set(Some(peek_translator(locale).vibe_mood_save_failed().to_string()));
+                Err(error) => {
+                    let words = NotSaved::from(error).words(peek_translator(locale));
+                    save_error.set(Some(words.to_string()));
                 }
             }
             saving_mix.set(false);
@@ -98,12 +110,11 @@ pub(super) fn WebPlayAMoodView() -> Element {
     };
 
     rsx! {
-        div { class: "[--mood-side:1rem] sm:[--mood-side:1.5rem] [--mood-page-end:1.5rem] [--mood-below:4rem]",
+        div { class: "[--mood-side:1rem] sm:[--mood-side:1.5rem] [--mood-above:calc(8px-1.75rem)] sm:[--mood-above:calc(8px-2rem)] [--mood-page-end:1.5rem] [--mood-below:4rem]",
             PlayAMoodPanel {
                 capabilities: mixer.capabilities(),
                 filter: (mixer.filter)(),
                 stage: mixer.stage(),
-                online: mixer.online(),
                 starting: mixer.starting(),
                 samples: mixer.samples(),
                 editing_mix: (studio.vibe_editing_mix)(),
@@ -117,6 +128,7 @@ pub(super) fn WebPlayAMoodView() -> Element {
                 on_play_sample,
                 on_save_living_mix,
                 on_retry: move |()| mixer.retry(),
+                on_go_online: move |()| player.set_offline_only(false),
                 on_clear_editing_mix: move |()| studio.vibe_editing_mix.set(None),
             }
         }

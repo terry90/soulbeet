@@ -20,9 +20,9 @@ use ui::soulbeet_i18n::use_locale_signal;
 use ui::{
     normalize_mix_slug, use_i18n, use_mood_mixer, use_player, CoverArtMode, DiscoverSubPanel,
     IconDiscover, IconListMusic, IconLoader, IconPlay, IconRefreshCw, IconSettings,
-    LivingMixesStudio, Locale, MixSleeveCard, MixSleeveLayout, MoodStart, MoodStartEnd,
-    PlayAMoodPanel, SeasonalHeroCard, StudioNavSection, TasteDnaBar, TrackRow,
-    TrackRowState, Translator, YourSoundPortraitPanel,
+    LivingMixesStudio, Locale, MixSleeveCard, MixSleeveLayout, MoodSource, MoodStart,
+    MoodStartEnd, NoAnswer, PlayAMoodPanel, SeasonalHeroCard, StudioNavSection, TasteDnaBar,
+    TrackRow, TrackRowState, Translator, YourSoundPortraitPanel,
 };
 
 fn peek_translator(locale: Option<Signal<Locale>>) -> Translator {
@@ -748,14 +748,22 @@ pub fn DiscoverView() -> Element {
 
 type MoodConnection = Memo<Option<(String, Option<SoulbeetAuth>)>>;
 
+fn mood_source(offline_only: bool, server: Option<String>) -> MoodSource {
+    match server {
+        _ if offline_only => MoodSource::OfflineOnly,
+        Some(base) => MoodSource::Library(base),
+        None => MoodSource::NoServer,
+    }
+}
+
 async fn fetch_mood_preview(
     studio: DesktopStudio,
     connection: MoodConnection,
     request: VibePreviewRequest,
-) -> Option<VibePreviewResponse> {
+) -> Result<VibePreviewResponse, NoAnswer> {
     let (client, connection) = (studio.http_client(), connection.peek().clone());
-    let (base, auth) = connection?;
-    crate::vibe_api::fetch_vibe_preview(&client, &base, auth.as_ref(), &request).await.ok()
+    let (base, auth) = connection.ok_or(NoAnswer::NoServer)?;
+    crate::vibe_api::fetch_vibe_preview(&client, &base, auth.as_ref(), &request).await
 }
 
 async fn offline_track_ids(studio: DesktopStudio) -> HashSet<String> {
@@ -775,21 +783,22 @@ fn DesktopPlayAMoodView() -> Element {
     let mut studio = use_desktop_studio();
     let player = use_player();
     let server = studio.server;
-    // The preview belongs to one server, and to nobody while the app is offline.
     let connection = use_memo(move || {
         let server = server();
-        let offline = player.offline_only() || server.offline_only;
-        server.base_url.filter(|_| !offline).map(|base| (base, server.auth))
+        server.base_url.map(|base| (base, server.auth))
     });
 
     let mut mixer = use_mood_mixer(
         || studio.vibe_initial_filter.peek().clone().unwrap_or_default(),
-        move || connection().map(|(base, _)| base),
+        move || {
+            let offline = player.offline_only() || server.read().offline_only;
+            mood_source(offline, connection().map(|(base, _)| base))
+        },
         move || {
             let (client, connection) = (studio.http_client(), connection.peek().clone());
             async move {
-                let (base, auth) = connection?;
-                crate::vibe_api::fetch_vibe_capabilities(&client, &base, auth.as_ref()).await.ok()
+                let (base, auth) = connection.ok_or(NoAnswer::NoServer)?;
+                crate::vibe_api::fetch_vibe_capabilities(&client, &base, auth.as_ref()).await
             }
         },
         move |request| fetch_mood_preview(studio, connection, request),
@@ -874,8 +883,8 @@ fn DesktopPlayAMoodView() -> Element {
                         peek_translator(locale).discover_saved_living_mix_toast(&name),
                     );
                 }
-                Err(_) => {
-                    save_error.set(Some(peek_translator(locale).vibe_mood_save_failed().to_string()));
+                Err(error) => {
+                    save_error.set(Some(error.words(peek_translator(locale)).to_string()));
                 }
             }
             saving_mix.set(false);
@@ -883,12 +892,11 @@ fn DesktopPlayAMoodView() -> Element {
     };
 
     rsx! {
-        div { class: "[--mood-side:1.5rem] [--mood-below:1.5rem]",
+        div { class: "[--mood-side:1.5rem] [--mood-above:calc(8px-2rem)] [--mood-below:1.5rem]",
             PlayAMoodPanel {
                 capabilities: mixer.capabilities(),
                 filter: (mixer.filter)(),
                 stage: mixer.stage(),
-                online: mixer.online(),
                 starting: mixer.starting(),
                 samples: mixer.samples(),
                 editing_mix: (studio.vibe_editing_mix)(),
@@ -902,6 +910,7 @@ fn DesktopPlayAMoodView() -> Element {
                 on_play_sample,
                 on_save_living_mix,
                 on_retry: move |()| mixer.retry(),
+                on_go_online: move |()| player.set_offline_only(false),
                 on_clear_editing_mix: move |()| studio.vibe_editing_mix.set(None),
             }
         }
@@ -1183,6 +1192,15 @@ fn DesktopYourSoundView() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_only_and_a_missing_server_are_told_apart() {
+        let server = || Some("https://music.example".to_string());
+        assert_eq!(mood_source(true, server()), MoodSource::OfflineOnly);
+        assert_eq!(mood_source(true, None), MoodSource::OfflineOnly);
+        assert_eq!(mood_source(false, None), MoodSource::NoServer);
+        assert_eq!(mood_source(false, server()), MoodSource::Library(server().unwrap()));
+    }
 
     #[test]
     fn discovery_header_explains_why_refresh_is_disabled() {

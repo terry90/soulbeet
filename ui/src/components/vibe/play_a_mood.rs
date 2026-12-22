@@ -2,12 +2,14 @@
 //!
 //! Four named moods, the filters behind them, what those match and one way to play it.
 
+use std::rc::Rc;
+
 use dioxus::prelude::*;
 use shared::recommendation::{
     ContextualMixDefinition, ContextualMixTrack, HourWindow, WeatherCondition,
 };
 use shared::vibe::{
-    SaveVibeMixRequest, VibeCapabilities, VibeFeel, VibeFilter, VibePreset, VibeRotation,
+    quick_moods, SaveVibeMixRequest, VibeCapabilities, VibeFilter, VibePreset,
 };
 use soulbeet_i18n::{use_i18n, Translator};
 
@@ -19,7 +21,7 @@ use crate::{
 
 use super::mood_controls::MoodCard;
 use super::mood_filters::{blank_class, MoodFilterSkeleton, MoodFilters};
-use super::mood_preview::MoodStage;
+use super::mood_preview::{MoodStage, StartedWith};
 use super::mood_result::{spoken_result, MoodBar, MoodPanel, MoodResultProps, MoodSamples};
 use super::{
     custom_mix_accent_gradient, format_day_short_localized, format_days_of_week_localized,
@@ -27,52 +29,10 @@ use super::{
     CoverArtMode, LIVING_MIX_ACCENTS,
 };
 
-fn fallback_curated_presets() -> Vec<VibePreset> {
-    vec![
-        VibePreset {
-            id: "late_night_calm".into(),
-            title: "Late Night Calm".into(),
-            subtitle: "Quiet, mellow tracks to wind down with".into(),
-            filter: VibeFilter {
-                energy_max: Some(42),
-                bpm_max: Some(108),
-                feels: vec![VibeFeel::Chill, VibeFeel::LateNight],
-                ..Default::default()
-            },
-        },
-        VibePreset {
-            id: "upbeat_sunny".into(),
-            title: "Upbeat & Sunny".into(),
-            subtitle: "Bright, lively grooves with forward momentum".into(),
-            filter: VibeFilter {
-                energy_min: Some(58),
-                bpm_min: Some(104),
-                feels: vec![VibeFeel::Upbeat, VibeFeel::Danceable],
-                ..Default::default()
-            },
-        },
-        VibePreset {
-            id: "focus_instrumental".into(),
-            title: "Focus Instrumental".into(),
-            subtitle: "Steady, distraction-free soundscapes".into(),
-            filter: VibeFilter {
-                energy_min: Some(20),
-                energy_max: Some(65),
-                feels: vec![VibeFeel::Instrumental],
-                ..Default::default()
-            },
-        },
-        VibePreset {
-            id: "deep_cuts".into(),
-            title: "Deep Cuts".into(),
-            subtitle: "Beloved tracks you have not played in a while".into(),
-            filter: VibeFilter {
-                rotation: VibeRotation::Rediscover,
-                ..Default::default()
-            },
-        },
-    ]
-}
+/// The desktop app drops "nearest" from the scroll options of Dioxus. It would align the line with
+/// the top instead, and move the whole window with it.
+const SHOW_EDITED_MIX: &str =
+    r#"document.getElementById("mood-edited-mix")?.scrollIntoView({ block: "nearest" })"#;
 
 fn localize_preset_copy(preset: &VibePreset, t: Translator) -> (&str, &str) {
     match preset.id.as_str() {
@@ -117,6 +77,13 @@ fn same_filter(one: &VibeFilter, other: &VibeFilter) -> bool {
     sorted(one) == sorted(other)
 }
 
+async fn focus(element: Signal<Option<Rc<MountedData>>>) {
+    let element = element.peek().clone();
+    if let Some(element) = element {
+        let _ = element.set_focus(true).await;
+    }
+}
+
 /// Play a Mood: named moods, the filters behind them, what they match and the way to play or
 /// save it.
 #[component]
@@ -124,8 +91,7 @@ pub fn PlayAMoodPanel(
     capabilities: Option<VibeCapabilities>,
     filter: VibeFilter,
     stage: MoodStage,
-    online: bool,
-    starting: bool,
+    starting: Option<StartedWith>,
     samples: Vec<ContextualMixTrack>,
     #[props(default)] editing_mix: Option<ContextualMixDefinition>,
     saving_mix: bool,
@@ -138,10 +104,13 @@ pub fn PlayAMoodPanel(
     on_play_sample: EventHandler<ContextualMixTrack>,
     on_save_living_mix: EventHandler<SaveVibeMixRequest>,
     on_retry: EventHandler<()>,
+    on_go_online: EventHandler<()>,
     on_clear_editing_mix: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
     let nothing_set = filter.is_empty();
+    let tier = capabilities.as_ref().map(|lists| lists.tier).unwrap_or_default();
+    let mut heading = use_signal(|| None::<Rc<MountedData>>);
     let mut show_save_modal = use_signal(|| false);
     let mut last_seen_save_tick = use_signal(|| save_success_tick);
 
@@ -162,16 +131,20 @@ pub fn PlayAMoodPanel(
     });
     let matching_count = match stage {
         MoodStage::Match { count, .. } => count,
-        MoodStage::Updating { last } | MoodStage::Stale { last } => last,
-        MoodStage::Checking | MoodStage::FirstFailed | MoodStage::NoMatch => 0,
+        MoodStage::Updating { last } | MoodStage::Stale { last, .. } => last,
+        MoodStage::Checking
+        | MoodStage::FirstFailed(_)
+        | MoodStage::NoMatch
+        | MoodStage::EmptyLibrary => 0,
     };
     let result = MoodResultProps {
         stage,
-        online,
+        tier,
         starting,
         editing: editing_mix.is_some(),
         on_play,
         on_retry,
+        on_go_online,
         on_reset: EventHandler::new(move |()| on_filter_change.call(VibeFilter::default())),
         on_save: EventHandler::new(move |()| show_save_modal.set(true)),
     };
@@ -179,7 +152,13 @@ pub fn PlayAMoodPanel(
     rsx! {
         div { class: "beet-mood min-w-0", "data-testid": "play-a-mood",
             if let Some(title) = editing_title {
-                div { class: "mb-[16px] flex items-center justify-between gap-[12px] rounded-[14px] bg-beet-surface-high px-[14px] lg:px-[16px] py-[8px]",
+                div {
+                    id: "mood-edited-mix",
+                    class: "my-[8px] scroll-mt-[80px] scroll-mb-[88px] flex items-center justify-between gap-[12px] rounded-[14px] bg-beet-surface-high px-[14px] lg:px-[16px] py-[8px]",
+                    // The page can be opened far down, where nothing says which mix is changed.
+                    onmounted: |_| {
+                        document::eval(SHOW_EDITED_MIX);
+                    },
                     div { class: "min-w-0",
                         p { class: "text-[15px] font-semibold leading-[20px] text-beet-text-primary [overflow-wrap:anywhere]", "{t.vibe_mood_editing(&title)}" }
                         p { class: "text-[13px] leading-[18px] text-beet-text-secondary", "{t.vibe_mood_editing_note()}" }
@@ -187,17 +166,32 @@ pub fn PlayAMoodPanel(
                     button {
                         r#type: "button",
                         class: "min-h-[44px] shrink-0 max-w-[45%] rounded-[8px] text-right text-[14px] font-semibold leading-[18px] text-beet-text-primary hover:text-beet-accent-text cursor-pointer transition-colors",
-                        onclick: move |_| on_clear_editing_mix.call(()),
+                        onclick: move |_| async move {
+                            // The dialog gives the focus back to where it was when it opened, and
+                            // this button goes away.
+                            focus(heading).await;
+                            on_clear_editing_mix.call(());
+                            show_save_modal.set(true);
+                        },
                         "{t.vibe_mood_save_as_new()}"
                     }
                 }
             }
             div { class: "flex items-center justify-between gap-[8px] min-h-[44px]",
-                h2 { class: "text-[17px] font-semibold leading-[22px] text-beet-text-primary", "{t.vibe_mood_quick_moods()}" }
+                h2 {
+                    class: "py-[4px] text-[17px] font-semibold leading-[22px] text-beet-text-primary outline-none",
+                    tabindex: "-1",
+                    onmounted: move |event| heading.set(Some(event.data())),
+                    "{t.vibe_mood_quick_moods()}"
+                }
                 button {
                     r#type: "button",
                     class: if nothing_set { "invisible min-h-[44px] shrink-0 inline-flex items-center gap-[8px] text-[14px] font-semibold" } else { "min-h-[44px] shrink-0 inline-flex items-center gap-[8px] rounded-[8px] text-[14px] font-semibold text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors" },
-                    onclick: move |_| on_filter_change.call(VibeFilter::default()),
+                    onclick: move |_| async move {
+                        // The button goes away with the last filter.
+                        focus(heading).await;
+                        on_filter_change.call(VibeFilter::default());
+                    },
                     IconRefreshCw { size: 16 }
                     "{t.vibe_mood_reset()}"
                 }
@@ -206,7 +200,8 @@ pub fn PlayAMoodPanel(
                 MoodCards {
                     presets: capabilities.presets.clone(),
                     filter: filter.clone(),
-                    starting,
+                    starting: starting == Some(StartedWith::MoodCard),
+                    can_start: stage.moods_can_start(),
                     on_filter_change,
                     on_play_mood,
                 }
@@ -222,7 +217,7 @@ pub fn PlayAMoodPanel(
                 }
             }
             MoodBar { ..result }
-            p { class: "sr-only", role: "status", "{spoken_result(stage, t)}" }
+            p { class: "sr-only", role: "status", "{spoken_result(stage, tier, t)}" }
 
             if show_save_modal() {
                 SaveLivingMixModal {
@@ -244,11 +239,12 @@ fn MoodCards(
     presets: Vec<VibePreset>,
     filter: VibeFilter,
     starting: bool,
+    can_start: bool,
     on_filter_change: EventHandler<VibeFilter>,
     on_play_mood: EventHandler<VibeFilter>,
 ) -> Element {
     let t = use_i18n();
-    let presets = if presets.is_empty() { fallback_curated_presets() } else { presets };
+    let presets = if presets.is_empty() { quick_moods() } else { presets };
     rsx! {
         div { class: "grid grid-cols-2 lg:grid-cols-4 gap-[12px]",
             for preset in presets {
@@ -264,6 +260,7 @@ fn MoodCards(
                             hint,
                             selected,
                             starting: starting && selected,
+                            can_start,
                             on_select: move |()| on_filter_change.call(to_select.clone()),
                             on_play: move |()| on_play_mood.call(to_play.clone()),
                         }
@@ -283,9 +280,10 @@ fn MoodResultCard(
     on_play_sample: EventHandler<ContextualMixTrack>,
 ) -> Element {
     let stage = result.stage;
-    let bare = matches!(stage, MoodStage::NoMatch | MoodStage::FirstFailed);
+    let bare =
+        matches!(stage, MoodStage::NoMatch | MoodStage::FirstFailed(_) | MoodStage::EmptyLibrary);
     rsx! {
-        div { class: if bare { "min-w-0 rounded-[14px] border border-transparent lg:border-beet-border-subtle lg:bg-beet-surface px-[14px] pt-[14px] lg:p-[16px] lg:sticky lg:top-[16px]" } else { "min-w-0 rounded-[14px] border border-beet-border-subtle bg-beet-surface px-[14px] pt-[14px] lg:p-[16px] lg:sticky lg:top-[16px]" },
+        div { class: if bare { "min-w-0 rounded-[14px] border border-transparent lg:border-beet-border-subtle lg:bg-beet-surface px-[14px] pt-[14px] pb-[6px] lg:px-[16px] lg:pt-[16px] lg:pb-[8px] lg:sticky lg:top-[16px]" } else { "min-w-0 rounded-[14px] border border-beet-border-subtle bg-beet-surface px-[14px] pt-[14px] pb-[6px] lg:px-[16px] lg:pt-[16px] lg:pb-[8px] lg:sticky lg:top-[16px]" },
             MoodPanel { ..result }
             MoodSamples { stage, samples, cover_mode, on_play: on_play_sample }
         }
@@ -417,7 +415,7 @@ pub fn SaveLivingMixModal(
 
     let is_update = editing_mix.is_some();
     let title_trimmed = title().trim().to_string();
-    let can_save = !title_trimmed.is_empty() && title_trimmed.len() <= 80 && !saving;
+    let can_save = !title_trimmed.is_empty() && title_trimmed.chars().count() <= 80 && !saving;
     let sleeve_bg = custom_mix_accent_gradient(Some(&accent()));
     let sleeve_slug = editing_mix
         .as_ref()
@@ -785,7 +783,8 @@ pub fn SaveLivingMixModal(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use shared::vibe::{AudioAnalysisTier, DecadeFacet, StyleFacet};
+    use super::super::NoAnswer;
+    use shared::vibe::{AudioAnalysisTier, DecadeFacet, StyleFacet, VibeFeel};
 
     fn capabilities(tier: AudioAnalysisTier) -> VibeCapabilities {
         VibeCapabilities {
@@ -803,19 +802,18 @@ mod tests {
                 end_year: 1999,
                 track_count: 24,
             }],
-            presets: fallback_curated_presets(),
+            presets: quick_moods(),
         }
     }
 
     #[component]
-    fn Panel(tier: Option<AudioAnalysisTier>, filter: VibeFilter, stage: MoodStage, online: bool) -> Element {
+    fn Panel(tier: Option<AudioAnalysisTier>, filter: VibeFilter, stage: MoodStage) -> Element {
         rsx! {
             PlayAMoodPanel {
                 capabilities: tier.map(capabilities),
                 filter,
                 stage,
-                online,
-                starting: false,
+                starting: None,
                 samples: Vec::new(),
                 saving_mix: false,
                 save_error: None,
@@ -825,13 +823,14 @@ mod tests {
                 on_play_sample: |_| {},
                 on_save_living_mix: |_| {},
                 on_retry: |_| {},
+                on_go_online: |_| {},
                 on_clear_editing_mix: |_| {},
             }
         }
     }
 
     fn html(tier: Option<AudioAnalysisTier>, filter: VibeFilter, stage: MoodStage) -> String {
-        let mut dom = VirtualDom::new_with_props(Panel, PanelProps { tier, filter, stage, online: true });
+        let mut dom = VirtualDom::new_with_props(Panel, PanelProps { tier, filter, stage });
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
     }
@@ -871,7 +870,7 @@ mod tests {
 
     #[test]
     fn a_mood_is_selected_only_while_the_filters_are_its_own() {
-        let calm = fallback_curated_presets().remove(0).filter;
+        let calm = quick_moods().remove(0).filter;
         let mut reordered = calm.clone();
         reordered.feels.reverse();
         let mut warmer = calm.clone();
@@ -884,6 +883,32 @@ mod tests {
         assert!(selected(calm));
         assert!(selected(reordered));
         assert!(!selected(warmer));
+    }
+
+    #[test]
+    fn the_moods_and_save_are_held_back_while_nothing_can_be_played() {
+        let page = |stage| html(Some(AudioAnalysisTier::FullAudio), VibeFilter::default(), stage);
+        let buttons = |html: &str, name: &str| -> Vec<String> {
+            let named = |part: &&str| part.contains(name);
+            let buttons = html.split("<button").filter_map(|part| part.split("</button>").next());
+            buttons.filter(named).map(str::to_string).collect()
+        };
+        for why in [NoAnswer::OfflineOnly, NoAnswer::NoServer] {
+            let cards = buttons(&page(MoodStage::Stale { last: 142, why }), "Play Late Night Calm");
+            assert_eq!(cards.len(), 1);
+            assert!(cards[0].contains("aria-disabled=true"), "{cards:?}");
+        }
+        for (stage, saves) in [
+            (FOUND, true),
+            (MoodStage::NoMatch, false),
+            (MoodStage::Stale { last: 142, why: NoAnswer::Failed }, false),
+            (MoodStage::Stale { last: 142, why: NoAnswer::OfflineOnly }, false),
+        ] {
+            let html = page(stage);
+            let save = buttons(&html, ">Save as Living Mix<").pop().expect("the panel has it");
+            assert!(!save.contains("invisible"), "{stage:?}");
+            assert_eq!(save.contains("aria-disabled=\"true\""), !saves, "{stage:?}: {save}");
+        }
     }
 
     #[test]

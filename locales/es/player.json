@@ -124,6 +124,7 @@
   "player.preview_mini_tooltip": "Pendiente de guardar o descartar",
   "player.autoplay_resume_label": "Reanudar reproducción",
   "player.autoplay_resume_tooltip": "El navegador pausó la reproducción automática. Haz clic para reanudar desde tu posición.",
+  "player.go_online": "Conectarse",
   "player.discovery_badge": "Descubrimiento",
   "player.discovery_badge_urgent": "Descubrimiento · {expiry}",
   "player.expires_today": "Caduca hoy",

@@ -589,6 +589,9 @@
   .my-\[6px\] {
     margin-block: 6px;
   }
+  .my-\[8px\] {
+    margin-block: 8px;
+  }
   .my-auto {
     margin-block: auto;
   }
@@ -675,6 +678,9 @@
   }
   .mr-2 {
     margin-right: calc(var(--spacing) * 2);
+  }
+  .mr-\[2px\] {
+    margin-right: 2px;
   }
   .mr-\[8px\] {
     margin-right: 8px;
@@ -1828,6 +1834,9 @@
   }
   .scroll-mt-5 {
     scroll-margin-top: calc(var(--spacing) * 5);
+  }
+  .scroll-mt-\[80px\] {
+    scroll-margin-top: 80px;
   }
   .scroll-mb-4 {
     scroll-margin-bottom: calc(var(--spacing) * 4);
@@ -3333,6 +3342,9 @@
   .pb-12 {
     padding-bottom: calc(var(--spacing) * 12);
   }
+  .pb-\[6px\] {
+    padding-bottom: 6px;
+  }
   .pb-\[14px\] {
     padding-bottom: 14px;
   }
@@ -3431,6 +3443,9 @@
   }
   .text-right {
     text-align: right;
+  }
+  .align-\[-3px\] {
+    vertical-align: -3px;
   }
   .align-\[calc\(0\.35em-8px\)\] {
     vertical-align: calc(0.35em - 8px);
@@ -4201,6 +4216,12 @@
   .\[--glow-color\:var\(--color-blue-500\)\] {
     --glow-color: var(--color-blue-500);
   }
+  .\[--mood-above\:calc\(8px-1\.75rem\)\] {
+    --mood-above: calc(8px - 1.75rem);
+  }
+  .\[--mood-above\:calc\(8px-2rem\)\] {
+    --mood-above: calc(8px - 2rem);
+  }
   .\[--mood-below\:1\.5rem\] {
     --mood-below: 1.5rem;
   }
@@ -4371,6 +4392,18 @@
   }
   :is(:where(.group):focus-visible .group-focus-visible\:opacity-100) {
     opacity: 100%;
+  }
+  :is(:where(.group\/play)[aria-disabled="true"] .group-aria-disabled\/play\:bg-black\/55) {
+    background-color: color-mix(in srgb, #000 55%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      background-color: color-mix(in oklab, var(--color-black) 55%, transparent);
+    }
+  }
+  :is(:where(.group\/play)[aria-disabled="true"] .group-aria-disabled\/play\:text-white\/50) {
+    color: color-mix(in srgb, #fff 50%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      color: color-mix(in oklab, var(--color-white) 50%, transparent);
+    }
   }
   :is(:where(.group\/dots)[aria-expanded="true"] .group-aria-expanded\/dots\:bg-beet-surface-highest) {
     background-color: var(--color-beet-surface-highest);
@@ -5049,6 +5082,9 @@
   .has-focus-visible\:outline-beet-leaf-solid:has(:focus-visible) {
     outline-color: var(--color-beet-leaf-solid);
   }
+  .aria-disabled\:cursor-not-allowed[aria-disabled="true"] {
+    cursor: not-allowed;
+  }
   .aria-disabled\:cursor-wait[aria-disabled="true"] {
     cursor: wait;
   }
@@ -5684,6 +5720,9 @@
     .sm\:opacity-0 {
       opacity: 0%;
     }
+    .sm\:\[--mood-above\:calc\(8px-2rem\)\] {
+      --mood-above: calc(8px - 2rem);
+    }
     .sm\:\[--mood-side\:1\.5rem\] {
       --mood-side: 1.5rem;
     }
@@ -5974,9 +6013,6 @@
     .lg\:bg-beet-surface {
       background-color: var(--color-beet-surface);
     }
-    .lg\:p-\[16px\] {
-      padding: 16px;
-    }
     .lg\:px-8 {
       padding-inline: calc(var(--spacing) * 8);
     }
@@ -5986,8 +6022,14 @@
     .lg\:py-5 {
       padding-block: calc(var(--spacing) * 5);
     }
+    .lg\:pt-\[16px\] {
+      padding-top: 16px;
+    }
     .lg\:pb-0 {
       padding-bottom: 0px;
+    }
+    .lg\:pb-\[8px\] {
+      padding-bottom: 8px;
     }
     .lg\:pb-\[16px\] {
       padding-bottom: 16px;
@@ -6683,9 +6725,13 @@ input[type="search"]::-webkit-search-decoration, input[type="search"]::-webkit-s
   padding-left: calc(var(--mood-side, 14px) + env(safe-area-inset-left, 0px));
   padding-right: calc(var(--mood-side, 14px) + env(safe-area-inset-right, 0px));
 }
+.beet-mood {
+  display: flow-root;
+  margin-top: var(--mood-above, 0px);
+}
 @media (max-width: 63.99rem) {
   .beet-mood {
-    margin-top: -100vh;
+    margin-top: calc(var(--mood-above, 0px) - 100vh);
     padding-top: 100vh;
     pointer-events: none;
   }
