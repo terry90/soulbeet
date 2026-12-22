@@ -11,6 +11,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import org.soulbeet.app.ui.screens.isLosslessQuality
 import org.soulbeet.core.FfiNavidromeCredentials
 import org.soulbeet.media.SoulbeetHttp
 import org.soulbeet.media.isSoulbeetProxyUrl
@@ -2623,6 +2624,22 @@ class SoulbeetApiClient(
             return trimmed.takeIf { it != "null" }
         }
 
+        /**
+         * [quality], or each format of [items], most common first (`flac + mp3`), when they mix
+         * lossless and lossy files. Mirrors `DownloadableGroup::format_label` in `lib/shared`.
+         */
+        private fun groupFormatLabel(quality: String, items: JSONArray): String {
+            val formats = (0 until items.length()).mapNotNull { i ->
+                val item = items.optJSONObject(i) ?: return@mapNotNull null
+                (item.optJSONObject("facts")?.optNonNullString("extension") ?: item.optNonNullString("quality"))
+                    ?.lowercase(Locale.ROOT)
+            }
+            if (formats.none(::isLosslessQuality) || formats.all(::isLosslessQuality)) return quality
+            return formats.groupingBy { it }.eachCount().entries
+                .sortedByDescending { it.value }
+                .joinToString(" + ") { it.key }
+        }
+
         internal fun parseDownloadSearchPollResponse(
             raw: String,
             fallbackSearchId: String,
@@ -2660,7 +2677,7 @@ class SoulbeetApiClient(
                             itemCount = g.optInt("item_count", rawItems.size).coerceAtLeast(rawItems.size),
                             expectedCount = expected,
                             totalSize = g.optLong("total_size", 0L).coerceAtLeast(0L),
-                            quality = g.optNonNullString("quality").orEmpty(),
+                            quality = groupFormatLabel(g.optNonNullString("quality").orEmpty(), itemsArr),
                             score = g.optDouble("score", 0.0),
                             rawItemsJson = rawItems,
                         ),

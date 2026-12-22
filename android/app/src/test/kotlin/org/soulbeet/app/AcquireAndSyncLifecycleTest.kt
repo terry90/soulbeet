@@ -1124,5 +1124,6 @@ class AcquireAndSyncLifecycleTest {
         assertTrue(isLosslessQuality("ALAC"))
         assertFalse(isLosslessQuality("320KBPS MP3"))
         assertFalse(isLosslessQuality("OPUS"))
+        assertFalse(isLosslessQuality("FLAC + MP3"))
     }
 }

@@ -185,6 +185,19 @@ class FormattingAndThemeTest {
     }
 
     @Test
+    fun parseDownloadSearchPollResponseNamesEachFormatOfAMixedGroup() {
+        fun quality(vararg extensions: String): String {
+            val items = extensions.joinToString(",") {
+                """{"id":"1.$it","backend":"slskd","quality":"$it","facts":{"extension":"$it"}}"""
+            }
+            val raw = """{"search_id":"s","state":"Completed","groups":[{"source":"p","quality":"flac","items":[$items]}]}"""
+            return SoulbeetApiClient.parseDownloadSearchPollResponse(raw, fallbackSearchId = "s").groups.single().quality
+        }
+        assertEquals("flac + mp3", quality("mp3", "flac", "flac"))
+        assertEquals("flac", quality("flac", "flac"))
+    }
+
+    @Test
     fun optNonNullStringReturnsNullForJsonNullAndBlanks() {
         val obj = JSONObject("""{"present":"hello","nil":null,"blank":"   "}""")
         assertEquals("hello", obj.optNonNullString("present"))

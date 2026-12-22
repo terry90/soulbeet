@@ -2750,6 +2750,7 @@ pub struct FfiAcquireChoiceCandidate {
 impl From<DownloadableGroup> for FfiAcquireChoiceCandidate {
     fn from(g: DownloadableGroup) -> Self {
         let backend = g.items.first().map(|item| item.backend.clone());
+        let quality = g.format_label();
         let raw_items_json = g
             .items
             .iter()
@@ -2764,7 +2765,7 @@ impl From<DownloadableGroup> for FfiAcquireChoiceCandidate {
             item_count: g.item_count.min(u32::MAX as usize) as u32,
             expected_count: g.expected_count,
             total_size: g.total_size,
-            quality: g.quality,
+            quality,
             score: g.score,
             raw_items_json,
         }
