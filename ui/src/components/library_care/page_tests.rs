@@ -599,6 +599,58 @@ fn counts_go_down_with_the_run_and_are_not_taken_off_twice() {
 }
 
 #[test]
+fn the_next_run_takes_the_place_of_the_last_result() {
+    let mut page = Page::ready(3, 12);
+    page.press("Find & add");
+    page.told(|server| {
+        server
+            .adds
+            .give(Ok(run("first", BackfillJobState::Running)))
+    });
+    let first = BackfillJobStatus {
+        processed: 10,
+        artwork_written: 3,
+        ..run("first", BackfillJobState::Completed)
+    };
+    page.live(first);
+    page.told(|server| server.audits.give(Ok(report(0, 12))));
+    assert!(page.says("Added 3 covers"), "{}", page.html());
+
+    let mut second = BackfillJobStatus {
+        replacing: true,
+        lyrics: false,
+        total: 1,
+        ..run("second", BackfillJobState::Running)
+    };
+    page.live(second.clone());
+    assert!(page.says("0 of 1 file checked"), "{}", page.html());
+    second.state = BackfillJobState::Completed;
+    second.processed = 1;
+    second.artwork_written = 1;
+    page.live(second);
+    assert!(page.says("Replaced 1 cover"), "{}", page.html());
+    assert!(!page.says("Added 3 covers"), "{}", page.html());
+}
+
+#[test]
+fn an_answer_asked_for_before_the_run_started_does_not_hide_it() {
+    let old = |state| run("old", state);
+    for late in [None, Some(old(BackfillJobState::Completed))] {
+        let mut page = Page::ready(3, 12);
+        page.live(old(BackfillJobState::Running));
+        page.wait(3_000);
+        assert_eq!(page.server.runs.waiting(), 1);
+        page.live(old(BackfillJobState::Completed));
+        page.live(BackfillJobStatus {
+            processed: 2,
+            ..run("new", BackfillJobState::Running)
+        });
+        page.told(|server| server.runs.give(Ok(late)));
+        assert!(page.says("2 of 10 songs checked"), "{}", page.html());
+    }
+}
+
+#[test]
 fn a_scan_of_the_folder_left_behind_is_dropped() {
     let mut page = Page::open();
     page.told(|server| server.runs.give(Ok(None)));

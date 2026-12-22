@@ -191,8 +191,14 @@ pub fn LibraryCarePage(
         let server = server.clone();
         move |()| {
             let answer = server.run();
+            let before = *heard.peek();
             async move {
-                match answer.await {
+                let answer = answer.await;
+                // What was heard meanwhile is newer.
+                if *heard.peek() != before {
+                    return;
+                }
+                match answer {
                     Ok(Some(status)) => {
                         hear.call(status.clone());
                         if let Some(tell) = on_backfill_update {
