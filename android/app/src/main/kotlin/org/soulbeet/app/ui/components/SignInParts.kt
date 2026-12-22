@@ -46,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -152,17 +153,6 @@ private fun MessageBox(message: SignInMessage) {
     }
 }
 
-@Composable
-private fun ButtonWords(text: String, ink: Color, lead: (@Composable () -> Unit)? = null) {
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (lead != null) Box(Modifier.size(18.dp)) { lead() }
-        Text(text = text, style = LocalSoulbeetTypography.current.body, color = ink, textAlign = TextAlign.Center)
-    }
-}
-
 /**
  * A full-width button that starts a sign-in. Its size never follows its words, and while it works
  * it stays whole and takes no second press.
@@ -189,7 +179,6 @@ fun SignInButton(
         filled -> colors.leafInk
         else -> accent ?: colors.textPrimary
     }
-    val again = stringResource(R.string.auth_try_again)
     Button(
         onClick = { if (working == null) onClick() },
         enabled = enabled,
@@ -197,6 +186,8 @@ fun SignInButton(
         border = if (filled) null else BorderStroke(1.dp, accent?.copy(alpha = 0.55f) ?: colors.borderDefault),
         colors = ButtonDefaults.buttonColors(
             containerColor = if (filled) colors.leafSolid else Color.Transparent,
+            contentColor = ink,
+            disabledContentColor = ink,
             disabledContainerColor = if (filled) colors.surfaceHigh else Color.Transparent,
         ),
         elevation = null,
@@ -206,25 +197,19 @@ fun SignInButton(
             .heightIn(min = 52.dp)
             .semantics { if (working != null) liveRegion = LiveRegionMode.Polite },
     ) {
+        val again = failed && working == null
+        val style = LocalSoulbeetTypography.current.body.copy(color = ink, textAlign = TextAlign.Center)
         Box(contentAlignment = Alignment.Center) {
-            val style = LocalSoulbeetTypography.current.body
-            val (besideIcon, alone) = (workingLabels + label + again - (working ?: if (failed) again else label))
-                .partition { it in workingLabels || (it == label && icon != null) }
-            ChangingWords(besideIcon, "", Modifier.clearAndSetSemantics {}.padding(start = 26.dp), style = style)
-            ChangingWords(alone, "", Modifier.clearAndSetSemantics {}, style = style)
-            when {
-                working != null -> ButtonWords(working, ink) {
-                    CircularProgressIndicator(color = ink, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                }
-                failed -> ButtonWords(again, ink)
-                else -> ButtonWords(
-                    text = label,
-                    ink = ink,
-                    lead = icon?.let {
-                        { Icon(imageVector = it, contentDescription = null, tint = ink, modifier = Modifier.size(18.dp)) }
-                    },
-                )
-            }
+            // The shared part has the icon before all its words, "Try again" has none.
+            ChangingWords(
+                words = workingLabels + label,
+                showing = working ?: label,
+                modifier = if (again) Modifier.alpha(0f).clearAndSetSemantics {} else Modifier,
+                working = working ?: workingLabels.firstOrNull(),
+                style = style,
+                icon = icon,
+            )
+            if (again) Text(text = stringResource(R.string.auth_try_again), style = style)
         }
     }
 }
