@@ -192,6 +192,7 @@ pub fn DiscardReview(
 
     rsx! {
         Modal {
+            grows: true,
             on_close: close,
             header: rsx! {
                 h2 { class: "text-base font-semibold text-beet-text-primary font-display leading-snug [overflow-wrap:anywhere]",
@@ -403,6 +404,12 @@ mod tests {
         let keep = dialog.actions[0];
         crate::click(&mut dialog.dom, keep);
         assert!(!CLOSED.with(Cell::get));
+    }
+
+    #[test]
+    fn the_window_opens_high_enough_for_the_files_still_to_come() {
+        let dialog = Dialog::open([]);
+        assert!(dialog.html().contains("data-grows"), "{}", dialog.html());
     }
 
     #[test]
