@@ -45,8 +45,10 @@ const ALBUM_DETAIL_CONCURRENCY: usize = 4;
 const DELTA_PAGE_SIZE: usize = 50;
 const RATING_SYNC_PAGE_SIZE: usize = 500;
 const REMOVAL_STEP_SIZE: usize = 2000;
+/// Changed pages of songs saved in a row before other writes get a pause.
+const PAGES_PER_PAUSE: usize = 10;
 /// A write that waits looks again every 100 ms, and would miss a shorter gap between two steps.
-const REMOVAL_PAUSE: Duration = Duration::from_millis(150);
+const WRITE_PAUSE: Duration = Duration::from_millis(150);
 const TRIAGE_DISAPPEARED_PROBE_LIMIT: usize = 64;
 const TRIAGE_PROBE_CONCURRENCY: usize = 4;
 const DISCOVERY_STATUS_BATCH_SIZE: usize = 500;
@@ -1467,7 +1469,7 @@ impl SyncEngine {
         let mut rest = gone.as_slice();
         while !rest.is_empty() && !cancelled.load(Ordering::Relaxed) {
             if rest.len() < gone.len() {
-                tokio::time::sleep(REMOVAL_PAUSE).await;
+                tokio::time::sleep(WRITE_PAUSE).await;
             }
             let mut end = rest.len().min(REMOVAL_STEP_SIZE);
             while end < rest.len() && rest[end].1.is_some() && rest[end].1 == rest[end - 1].1 {
@@ -1752,11 +1754,13 @@ impl SyncEngine {
         let mut outcome = DeltaReconcileOutcome::default();
 
         // Saved in pages, and read before the lock, so other writes get a turn in a large library.
+        let mut changed_pages = 0;
         for songs in remote_songs.chunks(RATING_SYNC_PAGE_SIZE) {
             if cancelled.load(Ordering::Relaxed) {
                 return Ok(outcome);
             }
             let mut albums_to_refresh: HashSet<String> = HashSet::new();
+            let mut changed = false;
             let ids: Vec<&str> = songs.iter().map(|song| song.id.as_str()).collect();
             let local_rows: Vec<LocalTrackMeta> = sqlx::query_as(
                 r#"
@@ -1787,6 +1791,7 @@ impl SyncEngine {
                         }
                         let local = song_to_local(song.clone(), now);
                         upsert_track_exec(&mut *tx, &local, false).await?;
+                        changed = true;
                         outcome.tracks_synced += 1;
                         if let Some(ref aid) = song.album_id {
                             if !aid.trim().is_empty() && !refreshed_album_ids.contains(aid) {
@@ -1837,6 +1842,7 @@ impl SyncEngine {
 
                         if metadata_changed {
                             upsert_track_exec(&mut *tx, &local, false).await?;
+                            changed = true;
                             if album_changed {
                                 if let Some(ref old_aid) = existing.album_id {
                                     if !old_aid.trim().is_empty()
@@ -1863,6 +1869,12 @@ impl SyncEngine {
                 refresh_album_later_tx(&mut tx, &album_id, now).await?;
             }
             tx.commit().await?;
+
+            changed_pages += usize::from(changed);
+            if changed_pages == PAGES_PER_PAUSE {
+                changed_pages = 0;
+                tokio::time::sleep(WRITE_PAUSE).await;
+            }
         }
 
         let album_keys: Vec<String> =
