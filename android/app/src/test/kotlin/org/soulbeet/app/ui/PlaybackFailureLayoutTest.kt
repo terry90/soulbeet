@@ -1,0 +1,340 @@
+package org.soulbeet.app.ui
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.View
+import android.view.inspector.WindowInspector
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescriptionExactly
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.DpRect
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.soulbeet.app.AppTab
+import org.soulbeet.app.AppUiState
+import org.soulbeet.app.R
+import org.soulbeet.app.theme.LocalSoulbeetColors
+import org.soulbeet.app.theme.SoulbeetTheme
+import org.soulbeet.app.ui.screens.NowPlayingSheet
+import org.soulbeet.core.FfiConnectState
+import org.soulbeet.media.FailureAction
+import org.soulbeet.media.MediaPlaybackUiState
+import org.soulbeet.media.PlaybackFailure
+import org.soulbeet.media.PlaybackNotice
+import java.io.File
+import org.soulbeet.media.R as MediaR
+
+/** A song that does not play borrows places in the player. SOULBEET_SCREENSHOT_DIR saves each. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi")
+class PlaybackFailureLayoutTest {
+    @get:Rule val compose = createComposeRule()
+
+    private val song = MediaPlaybackUiState(
+        currentTrackId = "song", title = "Night Drive", artist = "Avery Lane", album = "Glass Atlas",
+        coverArtId = "drive", isPlaying = true, playWhenReady = true, durationMs = 180_000L,
+        queueTrackIds = listOf("song", "next"),
+    )
+    private val playback = mutableStateOf(song)
+    private val width = mutableStateOf(390.dp)
+    private val presses = mutableListOf<String>()
+    private lateinit var view: View
+    private lateinit var input: InputModeManager
+
+    private fun text(id: Int, vararg args: Any) = RuntimeEnvironment.getApplication().getString(id, *args)
+    private val pause get() = text(R.string.android_player_pause_cd)
+    private val retry get() = text(MediaR.string.player_retry_song, song.title)
+    private val load = PlaybackNotice.Failed(PlaybackFailure.LOAD)
+
+    private val notices: Map<PlaybackNotice, String>
+        get() = buildMap {
+            put(PlaybackNotice.Trying, pause)
+            put(PlaybackNotice.Retrying, text(MediaR.string.player_retrying))
+            for (cause in PlaybackFailure.entries) {
+                val name = when (cause.action) {
+                    FailureAction.RETRY -> retry
+                    FailureAction.GO_ONLINE -> text(MediaR.string.player_go_online)
+                    FailureAction.OPEN_SETTINGS -> text(MediaR.string.search_open_settings)
+                    null -> text(R.string.android_player_play_cd)
+                }
+                put(PlaybackNotice.Failed(cause), name)
+            }
+        }
+
+    private fun state() = AppUiState(
+        isBooting = false,
+        playback = playback.value,
+        connectState = FfiConnectState(true, emptyList(), null, emptyMap()),
+    )
+
+    private fun show(fontScale: Float = 1f, content: @Composable () -> Unit) {
+        RuntimeEnvironment.setFontScale(fontScale)
+        cachePlayerTestArtwork()
+        compose.setContent {
+            view = LocalView.current
+            input = LocalInputModeManager.current
+            SoulbeetTheme(content = content)
+        }
+    }
+
+    private fun showBar(fontScale: Float = 1f) = show(fontScale) {
+        Box(Modifier.fillMaxSize().background(LocalSoulbeetColors.current.canvas), contentAlignment = Alignment.BottomCenter) {
+            Box(Modifier.width(width.value)) {
+                StudioBottomPanel(AppTab.LIBRARY, {}, "test.art", "drive", true) { tint ->
+                    MiniPlayer(
+                        state(), MutableStateFlow(45_000L), "test.art",
+                        onExpand = { presses += "expand" }, onOpenConnect = {},
+                        onTogglePlayPause = { presses += "toggle" }, onRecover = { presses += it.name },
+                        onSeekTo = {}, onSkipNext = {}, onSkipPrevious = {}, onContextAction = {}, onArtworkTint = tint,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun showSheet(fontScale: Float = 1f) = show(fontScale) {
+        NowPlayingSheet(
+            state = state(), playbackPositionMs = MutableStateFlow(45_000L), artAuthority = "test.art",
+            onDismiss = {}, onTogglePlayPause = { presses += "toggle" }, onRecover = { presses += it.name },
+            onSkipNext = {}, onSkipPrevious = {}, onSeekTo = {}, onToggleShuffle = {}, onCycleRepeat = {},
+            onKeepDiscovery = {}, onDropDiscovery = {}, onStarToggle = {}, onRate = {}, onRequestLibraryRemoval = {},
+            onAddToPlaylist = {}, onShareTrack = {}, onStartRadio = {}, onClickPlayingFrom = {},
+            onClickTitleOrAlbum = {}, onClickArtist = { presses += "artist" }, onToggleLyrics = {}, onFetchLyrics = {},
+            onOpenQueue = {}, onDismissQueue = {}, onPlayQueueIndex = {}, onRemoveQueueIndex = {},
+            onMoveQueueItem = { _, _ -> }, onClearQueue = {}, onOpenConnect = {}, onClaimActiveDevice = {},
+            onSetRemoteVolume = {}, onToggleRemoteMute = {}, onUndoPendingDrop = {},
+        )
+    }
+
+    private fun play(notice: PlaybackNotice?) {
+        val still = notice is PlaybackNotice.Failed
+        // A spinner never lets the clock rest.
+        compose.mainClock.autoAdvance = notice != PlaybackNotice.Retrying
+        compose.runOnIdle {
+            playback.value = song.copy(notice = notice, isPlaying = notice == null, playWhenReady = !still)
+        }
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(700)
+    }
+
+    private fun capture(name: String) {
+        val dir = System.getenv("SOULBEET_SCREENSHOT_DIR") ?: return
+        val window = WindowInspector.getGlobalWindowViews().last()
+        val left = ((window.width / compose.density.density - width.value.value) / 2 * compose.density.density).toInt()
+        val bitmap = Bitmap.createBitmap(window.width - 2 * left, window.height, Bitmap.Config.ARGB_8888)
+        compose.runOnUiThread { window.draw(Canvas(bitmap).apply { translate(-left.toFloat(), 0f) }) }
+        File(dir).mkdirs()
+        File(dir, "$name.png").outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+    }
+
+    /** The button itself: the message next to it can say the same. */
+    private fun button(name: String) = compose.onNode(hasContentDescriptionExactly(name) and hasClickAction())
+
+    private fun byText(words: String) = compose.onNodeWithText(words, useUnmergedTree = true)
+    private fun byTag(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true)
+
+    private fun message(notice: PlaybackNotice) = byText(text(notice.label))
+
+    private fun SemanticsNodeInteraction.cut(): Boolean {
+        val layouts = mutableListOf<TextLayoutResult>()
+        performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        return layouts.single().run { isLineEllipsized(lineCount - 1) }
+    }
+
+    private fun measure(line: String) {
+        val dir = System.getenv("SOULBEET_SCREENSHOT_DIR") ?: return
+        File(dir).apply { mkdirs() }.resolve("measured.txt").appendText("$line\n")
+    }
+
+    private fun checkBar(language: String) {
+        showBar()
+        for (size in listOf(320, 360, 390)) {
+            width.value = size.dp
+            play(null)
+            fun places(control: String) = listOf(
+                byTag("MiniPlayerArtwork"), byText(song.title), byTag("MiniPlayerRail"), byTag("StudioBottomPanel"),
+                button(control),
+            ).map { it.getUnclippedBoundsInRoot() }
+            val before = places(pause)
+            val artist = byText(song.artist).getUnclippedBoundsInRoot()
+            if (language != "ru") capture("bar-$language-$size-playing")
+            for ((notice, control) in notices) {
+                play(notice)
+                assertEquals("$language $size $notice", before, places(control))
+                button(control).assertWidthIsAtLeast(48.dp)
+                val words = message(notice)
+                val at = words.getUnclippedBoundsInRoot()
+                assertEquals(artist.left, at.left)
+                assertEquals(artist.top, at.top)
+                assertEquals(artist.bottom, at.bottom)
+                assertFalse("$language $size ${text(notice.label)} is cut", words.cut())
+                val button = if (size == 360 || notice == PlaybackNotice.Trying) null else before.last().left
+                if (button != null && size == 320) assertTrue(at.right + 8.dp <= button)
+                measure("bar $language $size $notice message=${at.right - at.left} play=${before.last()} artist=$at")
+                capture("bar-$language-$size-${name(notice)}")
+            }
+            play(null)
+            assertEquals(before, places(pause))
+        }
+    }
+
+    private fun name(notice: PlaybackNotice) = when (notice) {
+        PlaybackNotice.Trying -> "trying"
+        PlaybackNotice.Retrying -> "retrying"
+        is PlaybackNotice.Failed -> notice.cause.name.lowercase().replace('_', '-')
+    }
+
+    @Test fun theBarStaysStillInEnglish() = checkBar("en")
+
+    @Test
+    @Config(qualifiers = "de-w390dp-h844dp-xhdpi")
+    fun theBarStaysStillInGerman() = checkBar("de")
+
+    @Test
+    @Config(qualifiers = "ru-w390dp-h844dp-xhdpi")
+    fun theBarStaysStillInRussian() = checkBar("ru")
+
+    @Test
+    fun oneButtonForEachCauseAndNoneWithoutOne() {
+        showBar()
+        for ((notice, control) in notices) {
+            play(notice)
+            val shown = button(control)
+            if (notice == PlaybackNotice.Failed(PlaybackFailure.MISSING)) shown.assertIsNotEnabled() else shown.performClick()
+        }
+        // Not while it loads again, and never the song behind it.
+        compose.runOnIdle {
+            assertEquals(listOf("toggle", "RETRY", "RETRY", "RETRY", "GO_ONLINE", "OPEN_SETTINGS"), presses)
+        }
+    }
+
+    @Test
+    fun songToolsMakeRoomAndTheCastButtonStaysWhereItFits() {
+        showBar()
+        val heart = text(R.string.android_player_star_cd)
+        val devices = text(R.string.android_topbar_connect_cd)
+        play(PlaybackNotice.Trying)
+        button(heart).assertExists()
+        for (notice in listOf(load, PlaybackNotice.Retrying)) {
+            play(notice)
+            button(heart).assertDoesNotExist()
+            button(devices).assertExists()
+        }
+        width.value = 340.dp
+        play(load)
+        button(devices).assertDoesNotExist()
+        play(null)
+        button(heart).assertExists()
+        button(devices).assertExists()
+    }
+
+    @Test
+    @OptIn(ExperimentalComposeUiApi::class)
+    fun theReasonIsSpokenOnceAndTheButtonNamesTheSong() {
+        showBar()
+        play(load)
+        val row = compose.onNodeWithContentDescription(text(PlaybackFailure.LOAD.detail), useUnmergedTree = true)
+        row.assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+        compose.runOnIdle { input.requestInputMode(InputMode.Keyboard) }
+        button("Retry Night Drive").assertHeightIsAtLeast(48.dp)
+            .performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
+        play(PlaybackNotice.Trying)
+        compose.onNodeWithContentDescription(text(MediaR.string.player_trying_again), useUnmergedTree = true)
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.LiveRegion))
+        play(null)
+        button(pause).assertIsFocused()
+        byText(song.artist).assertTextEquals(song.artist)
+    }
+
+    private fun checkSheet(language: String, fontScale: Float = 1f) {
+        showSheet(fontScale)
+        play(null)
+        val size = view.resources.configuration.screenWidthDp
+        width.value = size.dp
+        fun places(control: String): List<DpRect> = listOf(
+            byTag("NowPlayingCover"), byText(song.title), byText("00:45"),
+            button(text(R.string.android_player_prev_cd)),
+            button(text(R.string.android_player_next_cd)),
+            button(control),
+        ).map { it.getBoundsInRoot() }
+        val before = places(pause)
+        val artist = byText(song.artist).getBoundsInRoot()
+        val suffix = if (fontScale > 1f) "-large" else ""
+        capture("sheet-$language-$size$suffix-playing")
+        for ((notice, control) in notices) {
+            play(notice)
+            assertEquals("$language $size $notice", before, places(control))
+            val at = message(notice).getBoundsInRoot()
+            assertEquals(artist.top, at.top)
+            assertFalse("$language ${text(notice.label)} is cut", message(notice).cut())
+            measure("sheet $language $size x$fontScale $notice message=${at.right - at.left} artist=$artist at=$at")
+            capture("sheet-$language-$size$suffix-${name(notice)}")
+        }
+        play(null)
+        assertEquals(before, places(pause))
+    }
+
+    @Test fun nowPlayingStaysStillInEnglish() = checkSheet("en")
+
+    @Test
+    @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun nowPlayingStaysStillInGermanOnASmallPhone() = checkSheet("de")
+
+    @Test
+    @Config(qualifiers = "ru-w320dp-h640dp-xhdpi")
+    fun nowPlayingStaysStillInRussianWithLargeText() = checkSheet("ru", 1.5f)
+
+    @Test
+    fun nowPlayingRetriesAndLeavesTheArtistAlone() {
+        showSheet()
+        play(load)
+        button(retry).performClick()
+        compose.onNodeWithText(song.artist).assertDoesNotExist()
+        play(PlaybackNotice.Failed(PlaybackFailure.MISSING))
+        button(text(R.string.android_player_play_cd)).assertIsNotEnabled()
+        compose.runOnIdle { assertEquals(listOf("RETRY"), presses) }
+    }
+}

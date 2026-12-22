@@ -107,7 +107,7 @@ class MiniPlayerStatesTest {
                         StudioBottomPanel(AppTab.LIBRARY, { taps += it.name }, "test.art", pb.coverArtId, showPlayer) { tint ->
                             MiniPlayer(
                                 app, position, "test.art", onExpand = { taps += "expand" }, onOpenConnect = { taps += "devices" },
-                                onTogglePlayPause = { taps += "toggle" }, onSeekTo = { position.value = it },
+                                onTogglePlayPause = { taps += "toggle" }, onRecover = { taps += it.name }, onSeekTo = { position.value = it },
                                 onSkipNext = {}, onSkipPrevious = {}, onContextAction = { taps += "favorite" },
                                 onArtworkTint = { tint(it); tinted = true },
                             )

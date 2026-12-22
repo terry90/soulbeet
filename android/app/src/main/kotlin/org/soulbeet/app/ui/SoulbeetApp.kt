@@ -49,8 +49,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.rounded.Notifications
@@ -72,6 +70,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -80,6 +79,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -115,13 +115,17 @@ import org.soulbeet.app.ui.components.CompactStarBadge
 import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
 import org.soulbeet.app.ui.components.MultiListenerGuardSheet
 import org.soulbeet.app.ui.components.MiniPlayerMint
+import org.soulbeet.app.ui.components.PlayControlIcon
 import org.soulbeet.app.ui.components.PlaybackDeviceLabel
+import org.soulbeet.app.ui.components.PlaybackNoticeLine
 import org.soulbeet.app.ui.components.PlaybackSeekBar
 import org.soulbeet.app.ui.components.SeamLightBar
 import org.soulbeet.app.ui.components.SoulbeetPixelLogo
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.UndoDropSnackbar
+import org.soulbeet.app.ui.components.hidesSongTools
+import org.soulbeet.app.ui.components.playControl
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.screens.AddToPlaylistSheet
 import org.soulbeet.app.ui.screens.ConnectDevicesSheet
@@ -146,6 +150,7 @@ import org.soulbeet.app.ui.screens.ShareHistorySheet
 import org.soulbeet.app.ui.screens.SharedBatchSheet
 import org.soulbeet.app.ui.screens.TrackSoundSheet
 import org.soulbeet.app.ui.screens.TransfersSheet
+import org.soulbeet.media.FailureAction
 import kotlin.math.abs
 
 @Composable
@@ -409,6 +414,7 @@ private fun MainStudioShell(
                         onExpand = { viewModel.setShowNowPlayingSheet(true) },
                         onOpenConnect = { viewModel.setShowConnectSheet(true) },
                         onTogglePlayPause = viewModel::togglePlayPause,
+                        onRecover = viewModel::recoverPlayback,
                         onSeekTo = viewModel::seekTo,
                         onSkipNext = viewModel::skipNext,
                         onSkipPrevious = viewModel::skipPrevious,
@@ -612,6 +618,7 @@ private fun MainStudioShell(
             artAuthority = viewModel.artAuthority,
             onDismiss = { viewModel.setShowNowPlayingSheet(false) },
             onTogglePlayPause = viewModel::togglePlayPause,
+            onRecover = viewModel::recoverPlayback,
             onSkipNext = viewModel::skipNext,
             onSkipPrevious = viewModel::skipPrevious,
             onSeekTo = viewModel::seekTo,
@@ -1433,13 +1440,30 @@ private fun Modifier.playerFeedback(
 }
 
 @Composable
-private fun MiniPlayerButton(rowActive: Boolean, onClick: () -> Unit, content: @Composable () -> Unit) {
+private fun MiniPlayerButton(
+    rowActive: Boolean,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    content: @Composable () -> Unit,
+) {
     val action = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
-            .size(44.dp)
-            .clickable(interactionSource = action, indication = null, role = Role.Button, onClick = onClick)
-            .padding(2.dp)
+            // 48 dp to touch in a row 44 high: the rest reaches into the space above it.
+            .layout { measurable, constraints ->
+                val button = measurable.measure(constraints)
+                val reach = 4.dp.roundToPx()
+                layout(button.width, button.height - reach) { button.place(0, -reach) }
+            }
+            .size(48.dp)
+            .clickable(
+                interactionSource = action,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 2.dp)
             .playerFeedback(action, rowActive),
         contentAlignment = Alignment.Center,
     ) {
@@ -1457,6 +1481,7 @@ internal fun MiniPlayer(
     onExpand: () -> Unit,
     onOpenConnect: () -> Unit,
     onTogglePlayPause: () -> Unit,
+    onRecover: (FailureAction) -> Unit,
     onSeekTo: (Long) -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
@@ -1471,13 +1496,15 @@ internal fun MiniPlayer(
     val controlledDevice = state.controlledDevice
     val isRemote = controlledDevice != null
     val idle = isRemote && pb.currentTrackId == null
+    val notice = pb.notice.takeUnless { idle }
     val hasConnectOnline = !state.config.offlineOnly && state.connectState?.connected == true
     val hasSiblingDevices = (state.connectState?.devices?.count { it.deviceId != state.config.deviceId } ?: 0) > 0
 
     var playerHeightPx by remember { mutableIntStateOf(0) }
 
     BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag("MiniPlayerCard")) {
-        val showConnect = !state.config.offlineOnly && maxWidth > 300.dp
+        val showConnect = !state.config.offlineOnly && maxWidth > 300.dp &&
+            !(notice.hidesSongTools && maxWidth < 336.dp)
         val compact = maxWidth <= 276.dp
         val trackPadding = if (maxHeight < 480.dp) 6.dp else 8.dp
         val topPadding = if (isRemote && maxHeight >= 480.dp) 12.dp else 6.dp
@@ -1526,7 +1553,7 @@ internal fun MiniPlayer(
                     .clickable(interactionSource = expand, indication = null, role = Role.Button, onClick = onExpand)
                     .padding(start = 2.dp, end = 2.dp, top = topPadding)
                     .playerHighlight(if (rowActive) MiniPlayerHighlightAlpha else 0f, trackPadding)
-                    .padding(end = 4.dp),
+                    .padding(end = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
@@ -1570,47 +1597,57 @@ internal fun MiniPlayer(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        val artistStyle = if (compact) type.bodySm.copy(fontSize = 12.sp, lineHeight = 16.sp) else type.bodySm
+                        PlaybackNoticeLine(
+                            notice = notice,
+                            // The row reads the title already.
+                            song = "",
+                            style = artistStyle,
+                            waitingColor = MiniPlayerSecondary,
+                            announce = !state.showNowPlayingSheet,
                         ) {
-                            Text(
-                                text = if (idle) {
-                                    stringResource(R.string.android_player_pick_track)
-                                } else {
-                                    pb.artist.ifBlank { stringResource(R.string.android_common_unknown_artist) }
-                                },
-                                style = if (compact) type.bodySm.copy(fontSize = 12.sp, lineHeight = 16.sp) else type.bodySm,
-                                color = MiniPlayerSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            if (pb.isPendingDiscovery) {
-                                val previewCd = stringResource(pb.previewHintResource())
-                                Surface(
-                                    color = colors.accentSurface,
-                                    shape = SoulbeetShapes.full,
-                                    border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.4f)),
-                                    modifier = Modifier
-                                        .widthIn(max = 108.dp)
-                                        .semantics {
-                                            contentDescription = previewCd
-                                        },
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.android_player_preview).uppercase(),
-                                        style = type.monoXs,
-                                        color = colors.accentText,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                    )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = if (idle) {
+                                        stringResource(R.string.android_player_pick_track)
+                                    } else {
+                                        pb.artist.ifBlank { stringResource(R.string.android_common_unknown_artist) }
+                                    },
+                                    style = artistStyle,
+                                    color = MiniPlayerSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (pb.isPendingDiscovery) {
+                                    val previewCd = stringResource(pb.previewHintResource())
+                                    Surface(
+                                        color = colors.accentSurface,
+                                        shape = SoulbeetShapes.full,
+                                        border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.4f)),
+                                        modifier = Modifier
+                                            .widthIn(max = 108.dp)
+                                            .semantics {
+                                                contentDescription = previewCd
+                                            },
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.android_player_preview).uppercase(),
+                                            style = type.monoXs,
+                                            color = colors.accentText,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                        )
+                                    }
                                 }
-                            }
-                            if (pb.userRating > 0) {
-                                CompactStarBadge(rating = pb.userRating)
+                                if (pb.userRating > 0) {
+                                    CompactStarBadge(rating = pb.userRating)
+                                }
                             }
                         }
                     }
@@ -1634,7 +1671,7 @@ internal fun MiniPlayer(
                     }
                 }
 
-                if (pb.currentTrackId != null) {
+                if (pb.currentTrackId != null && !notice.hidesSongTools) {
                     key(pb.currentTrackId, controlledDevice?.deviceId, pb.isPendingDiscovery) {
                         MiniPlayerButton(
                             rowActive = rowActive,
@@ -1664,21 +1701,21 @@ internal fun MiniPlayer(
                     }
                 }
 
+                val showPause = pb.isPlaying || (!isRemote && pb.playWhenReady && (pb.isBuffering || pb.isSeekPending))
+                val play = playControl(notice, pb.title, showPause)
                 MiniPlayerButton(
                     rowActive = rowActive,
+                    enabled = play.enabled,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onTogglePlayPause()
+                        play.press(onTogglePlayPause, onRecover)
                     },
                 ) {
-                    val showPause = pb.isPlaying || (!isRemote && pb.playWhenReady && (pb.isBuffering || pb.isSeekPending))
-                    Icon(
-                        imageVector = if (showPause) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = stringResource(
-                            if (showPause) R.string.android_player_pause_cd else R.string.android_player_play_cd,
-                        ),
+                    PlayControlIcon(
+                        control = play,
                         tint = if (idle && pb.queueTrackIds.isEmpty()) MiniPlayerSecondary else MiniPlayerMint,
-                        modifier = Modifier.size(28.dp),
+                        size = 28.dp,
+                        modifier = Modifier.alpha(play.alpha),
                     )
                 }
             }

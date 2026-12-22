@@ -3,7 +3,10 @@ package org.soulbeet.app.widget
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.net.Uri
+import android.util.TypedValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,8 +22,11 @@ import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.Image
 import androidx.glance.ImageProvider
+import androidx.glance.action.Action
 import androidx.glance.action.clickable
+import androidx.glance.appwidget.CircularProgressIndicator
 import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
@@ -40,6 +46,8 @@ import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.size
 import androidx.glance.layout.width
+import androidx.glance.semantics.contentDescription
+import androidx.glance.semantics.semantics
 import androidx.glance.state.GlanceStateDefinition
 import androidx.glance.state.PreferencesGlanceStateDefinition
 import androidx.glance.text.FontWeight
@@ -48,8 +56,16 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import org.soulbeet.app.MainActivity
 import org.soulbeet.app.R
+import org.soulbeet.app.theme.BeetCrimson
+import org.soulbeet.media.FailureAction
 import org.soulbeet.media.LocalizedContext
+import org.soulbeet.media.PlaybackNotice
 import org.soulbeet.media.R as MediaR
+import kotlin.math.ceil
+
+/** The margins, and Next with the gap before it. */
+private const val WIDGET_EDGES_DP = 20
+private const val WIDGET_NEXT_DP = 46
 
 private val WidgetBgSurface = Color(0xFF1C0D2E)
 private val WidgetArtBg = Color(0xFF26133D)
@@ -61,6 +77,8 @@ private val WidgetGold = Color(0xFFFFD166)
 private val WidgetTextPrimary = Color(0xFFF6F2FB)
 private val WidgetTextSecondary = Color(0xFFCBB8E2)
 private val WidgetTextMuted = Color(0xFF9C86B8)
+private val WidgetCrimsonText = BeetCrimson
+private val WidgetLeafInk = Color(0xFF041F13)
 
 /**
  * Compact 4x2 Refined Midnight Studio Glance widget with downsampled artwork, Play/Pause, Next,
@@ -73,10 +91,13 @@ class SoulbeetGlanceWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val localizedContext = LocalizedContext.wrap(context, LocalizedContext.readSavedLocaleTag(context))
+        val widthDp = AppWidgetManager.getInstance(context)
+            .getAppWidgetOptions(GlanceAppWidgetManager(context).getAppWidgetId(id))
+            .getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH)
         provideContent {
             val prefs = currentState<Preferences>()
             val snapshot = SoulbeetWidgetPrefs.readSnapshot(prefs)
-            SoulbeetWidgetContent(context = localizedContext, snapshot = snapshot)
+            SoulbeetWidgetContent(context = localizedContext, snapshot = snapshot, widthDp = widthDp)
         }
     }
 }
@@ -109,9 +130,10 @@ class SoulbeetGlanceWidgetReceiver : GlanceAppWidgetReceiver() {
 }
 
 @Composable
-private fun SoulbeetWidgetContent(
+internal fun SoulbeetWidgetContent(
     context: Context,
     snapshot: WidgetPlaybackSnapshot,
+    widthDp: Int,
 ) {
     val openAppIntent = Intent(context, MainActivity::class.java).apply {
         action = Intent.ACTION_VIEW
@@ -180,7 +202,10 @@ private fun SoulbeetWidgetContent(
             } else {
                 context.getString(R.string.android_widget_ready_to_play)
             }
-            val displaySubtitle = if (hasTrack) {
+            val notice = snapshot.notice
+            val displaySubtitle = if (notice != null) {
+                context.getString(notice.label)
+            } else if (hasTrack) {
                 snapshot.artist.ifBlank { context.getString(R.string.android_widget_your_library) }
             } else {
                 context.getString(R.string.android_widget_tap_play_resume)
@@ -263,10 +288,15 @@ private fun SoulbeetWidgetContent(
                         Text(
                             text = displaySubtitle,
                             style = TextStyle(
-                                color = ColorProvider(WidgetTextSecondary),
+                                color = ColorProvider(
+                                    if (notice is PlaybackNotice.Failed) WidgetCrimsonText else WidgetTextSecondary,
+                                ),
                                 fontSize = 12.sp,
                             ),
                             maxLines = 1,
+                            modifier = GlanceModifier.semantics {
+                                contentDescription = notice?.let { context.getString(it.detail) } ?: displaySubtitle
+                            },
                         )
                     }
                 }
@@ -278,6 +308,7 @@ private fun SoulbeetWidgetContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     // 1-tap Keep (Discovery) or Star/Unstar (Library)
+                    var middleDp = widthDp - WIDGET_EDGES_DP - WIDGET_NEXT_DP
                     if (hasTrack) {
                         val contextIcon = when {
                             snapshot.isPendingDiscovery -> MediaR.drawable.ic_soulbeet_keep
@@ -294,6 +325,7 @@ private fun SoulbeetWidgetContent(
                             snapshot.isStarred -> context.getString(R.string.android_widget_starred)
                             else -> context.getString(R.string.android_widget_star)
                         }
+                        middleDp -= 41 + textWidthDp(context, contextLabel, 12f)
                         Row(
                             modifier = GlanceModifier
                                 .height(38.dp)
@@ -324,27 +356,7 @@ private fun SoulbeetWidgetContent(
 
                     Spacer(GlanceModifier.defaultWeight())
 
-                    // Play / Pause pill
-                    Box(
-                        modifier = GlanceModifier
-                            .size(38.dp)
-                            .cornerRadius(99.dp)
-                            .background(ColorProvider(WidgetLeafSolid))
-                            .clickable(actionRunCallback<WidgetPlayPauseAction>()),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Image(
-                            provider = ImageProvider(
-                                if (snapshot.isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play,
-                            ),
-                            contentDescription = if (snapshot.isPlaying) {
-                                context.getString(R.string.android_player_pause_cd)
-                            } else {
-                                context.getString(R.string.android_player_play_cd)
-                            },
-                            modifier = GlanceModifier.size(20.dp),
-                        )
-                    }
+                    WidgetPlayButton(context, snapshot, middleDp, openAction)
 
                     Spacer(GlanceModifier.width(8.dp))
 
@@ -367,4 +379,98 @@ private fun SoulbeetWidgetContent(
             }
         }
     }
+}
+
+/** Play and Pause, or what helps when the song does not load. It grows to the left only. */
+@Composable
+private fun WidgetPlayButton(
+    context: Context,
+    snapshot: WidgetPlaybackSnapshot,
+    middleDp: Int,
+    openAction: Action,
+) {
+    val notice = snapshot.notice
+    val failure = (notice as? PlaybackNotice.Failed)?.cause
+    val waiting = notice == PlaybackNotice.Retrying
+    val stuck = failure != null && failure.action == null
+    val button = GlanceModifier.height(38.dp).cornerRadius(99.dp)
+        .background(ColorProvider(if (stuck) WidgetLeafSolid.copy(alpha = 0.5f) else WidgetLeafSolid))
+    if (waiting || failure?.action == FailureAction.RETRY) {
+        val word = context.getString(MediaR.string.errors_retry)
+        val pill = 48 + textWidthDp(context, word, 13f) <= middleDp
+        val name = when {
+            waiting -> context.getString(MediaR.string.player_retrying)
+            snapshot.title.isNotBlank() -> context.getString(MediaR.string.player_retry_song, snapshot.title)
+            else -> word
+        }
+        Row(
+            modifier = button
+                .clickable(actionRunCallback<WidgetRetryAction>())
+                .padding(horizontal = if (pill) 12.dp else 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (waiting) {
+                CircularProgressIndicator(
+                    color = ColorProvider(WidgetLeafInk),
+                    modifier = GlanceModifier.size(18.dp).semantics { contentDescription = name },
+                )
+            } else {
+                Image(
+                    provider = ImageProvider(R.drawable.ic_widget_retry),
+                    contentDescription = name,
+                    modifier = GlanceModifier.size(18.dp),
+                )
+            }
+            if (pill) {
+                Spacer(GlanceModifier.width(6.dp))
+                Text(
+                    text = word,
+                    style = TextStyle(
+                        color = ColorProvider(WidgetLeafInk),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    maxLines = 1,
+                )
+            }
+        }
+        return
+    }
+
+    val pause = snapshot.isPlaying || notice == PlaybackNotice.Trying
+    val (icon, name) = when (failure?.action) {
+        FailureAction.GO_ONLINE -> R.drawable.ic_widget_cloud_off to MediaR.string.player_go_online
+        FailureAction.OPEN_SETTINGS -> R.drawable.ic_widget_settings to MediaR.string.search_open_settings
+        else -> if (pause) {
+            R.drawable.ic_widget_pause to R.string.android_player_pause_cd
+        } else {
+            R.drawable.ic_widget_play to R.string.android_player_play_cd
+        }
+    }
+    Box(
+        modifier = button.width(38.dp).run {
+            when {
+                failure == null -> clickable(actionRunCallback<WidgetPlayPauseAction>())
+                stuck -> this
+                // Going online and opening Settings happen in the app.
+                else -> clickable(openAction)
+            }
+        },
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            provider = ImageProvider(icon),
+            contentDescription = context.getString(name),
+            modifier = GlanceModifier.size(20.dp),
+        )
+    }
+}
+
+private fun textWidthDp(context: Context, text: String, sizeSp: Float): Int {
+    val metrics = context.resources.displayMetrics
+    val paint = Paint().apply {
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sizeSp, metrics)
+    }
+    return ceil(paint.measureText(text) / metrics.density).toInt()
 }
