@@ -1594,9 +1594,6 @@
   .shrink-\[999\] {
     flex-shrink: 999;
   }
-  .shrink-\[9999\] {
-    flex-shrink: 9999;
-  }
   .flex-grow {
     flex-grow: 1;
   }
@@ -1850,6 +1847,9 @@
   }
   .justify-items-center {
     justify-items: center;
+  }
+  .justify-items-end {
+    justify-items: end;
   }
   .gap-0\.5 {
     gap: calc(var(--spacing) * 0.5);
@@ -3019,9 +3019,6 @@
   }
   .px-\[14px\] {
     padding-inline: 14px;
-  }
-  .px-\[15px\] {
-    padding-inline: 15px;
   }
   .px-\[16px\] {
     padding-inline: 16px;
@@ -4930,9 +4927,25 @@
       transition-property: none;
     }
   }
+  @media (width < 410px) {
+    .max-\[410px\]\:invisible {
+      visibility: hidden;
+    }
+    .max-\[410px\]\:overflow-visible {
+      overflow: visible;
+    }
+  }
   @media (width < 399px) {
     .max-\[399px\]\:px-2 {
       padding-inline: calc(var(--spacing) * 2);
+    }
+  }
+  @media (width < 360px) {
+    .max-\[360px\]\:invisible {
+      visibility: hidden;
+    }
+    .max-\[360px\]\:overflow-visible {
+      overflow: visible;
     }
   }
   @media (width < 64rem) {
@@ -4950,6 +4963,9 @@
     .max-lg\:w-full {
       width: 100%;
     }
+    .max-lg\:overflow-visible {
+      overflow: visible;
+    }
   }
   @media (width < 40rem) {
     .max-sm\:w-full {
@@ -4959,6 +4975,17 @@
   @media (width >= 380px) {
     .min-\[380px\]\:inline-flex {
       display: inline-flex;
+    }
+  }
+  @media (width >= 1360px) {
+    .min-\[1360px\]\:inline {
+      display: inline;
+    }
+    .min-\[1360px\]\:w-auto {
+      width: auto;
+    }
+    .min-\[1360px\]\:px-\[15px\] {
+      padding-inline: 15px;
     }
   }
   @media (width >= 40rem) {
@@ -5691,6 +5718,9 @@
     }
   }
   @media (width >= 64rem) {
+    .lg\:invisible {
+      visibility: hidden;
+    }
     .lg\:sr-only {
       position: absolute;
       width: 1px;
@@ -5737,6 +5767,9 @@
     }
     .lg\:mx-8 {
       margin-inline: calc(var(--spacing) * 8);
+    }
+    .lg\:block {
+      display: block;
     }
     .lg\:flex {
       display: flex;
@@ -5880,8 +5913,14 @@
       border-bottom-style: var(--tw-border-style);
       border-bottom-width: 0px;
     }
+    .xl\:px-\[15px\] {
+      padding-inline: 15px;
+    }
   }
   @media (width >= 96rem) {
+    .\32 xl\:mr-\[38px\] {
+      margin-right: 38px;
+    }
     .\32 xl\:inline {
       display: inline;
     }

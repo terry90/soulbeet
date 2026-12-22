@@ -18,7 +18,8 @@ use crate::{
 };
 
 use super::playback_failure::{
-    PlayButton, PlaybackActionPill, PlaybackFailureAnnouncer, PlaybackNoticeLine,
+    use_last_attempt, PlayButton, PlaybackActionPill, PlaybackFailureAnnouncer, PlaybackNoticeLine,
+    DOUBLE_CLICK_MS,
 };
 use super::DrawerTab;
 
@@ -1004,20 +1005,40 @@ pub fn StudioPlayerBar(
         }
     });
 
-    // The wide bar takes its Retry away once the song plays: the keyboard goes on to Pause.
+    // The wide bar has Pause and Retry in two places, one at a time. The keyboard goes along.
     let mut wide_play = use_signal(|| None::<Rc<MountedData>>);
+    let mut wide_action = use_signal(|| None::<Rc<MountedData>>);
+    let mut play_focused = use_signal(|| false);
     let mut action_focused = use_signal(|| false);
     use_effect(move || {
-        let waiting = player.state_signal().read().playback_notice().is_some();
-        if waiting || !*action_focused.peek() {
+        let notice = player.state_signal().read().playback_notice();
+        let (mut left, next) = if notice.is_some_and(PlaybackNotice::has_action) {
+            (play_focused, wide_action)
+        } else if notice.is_none() {
+            (action_focused, wide_play)
+        } else {
+            return;
+        };
+        if !left.replace(false) {
             return;
         }
-        action_focused.set(false);
-        if let Some(play) = wide_play.peek().clone() {
+        let next = next.peek().clone();
+        if let Some(next) = next {
             spawn(async move {
-                let _ = play.set_focus(true).await;
+                let _ = next.set_focus(true).await;
             });
         }
+    });
+    let last_attempt = use_last_attempt();
+    // The tools come back where Retry stood, but not under the end of a double click on it.
+    let mut tools_wait = use_signal(|| false);
+    let recover_beside_song = use_callback(move |action: FailureAction| {
+        recover.call(action);
+        tools_wait.set(true);
+        spawn(async move {
+            crate::sleep_ms(DOUBLE_CLICK_MS as u32).await;
+            tools_wait.set(false);
+        });
     });
     let preview_hint = super::i18n::discovery_preview_badge_tooltip(
         t,
@@ -1137,7 +1158,15 @@ pub fn StudioPlayerBar(
                             p { class: "text-[14px] font-semibold text-beet-text-primary truncate leading-tight",
                                 "{track.title}"
                             }
-                            PlaybackNoticeLine { notice, class: "text-[12px] leading-tight",
+                            PlaybackNoticeLine {
+                                notice,
+                                class: if song_tools {
+                                    "text-[12px] leading-tight"
+                                } else if track.is_discovery {
+                                    "text-[12px] leading-tight max-[410px]:overflow-visible"
+                                } else {
+                                    "text-[12px] leading-tight max-[360px]:overflow-visible"
+                                },
                                 div { class: "flex items-center gap-1.5 min-w-0 mt-0.5",
                                     p { class: "text-[12px] text-beet-text-secondary truncate leading-tight min-w-0",
                                         "{track.artist}"
@@ -1181,6 +1210,9 @@ pub fn StudioPlayerBar(
                         } else {
                             "relative min-w-[40px] min-h-[40px] w-10 h-10 rounded-full inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high active:scale-95 transition-colors cursor-pointer"
                         },
+                        // On a narrow phone the message needs this place too.
+                        class: if !song_tools { "max-[360px]:invisible" },
+                        class: if !song_tools && current.as_ref().is_some_and(|track| track.is_discovery) { "max-[410px]:invisible" },
                         onclick: move |_| connect_open.toggle(),
                         if let Some((_, rplatform, _)) = remote_banner_info {
                             DevicePlatformIcon { platform: rplatform, size: 17 }
@@ -1194,13 +1226,20 @@ pub fn StudioPlayerBar(
                         }
                     }
 
-                    if let Some(track) = current.clone().filter(|_| song_tools) {
+                    if let Some(track) = current.clone() {
                         {
                             let t_drop = track.clone();
                             let t_keep = track.clone();
                             let t_star = track.clone();
                             let is_starred = track.starred;
-                            if track.is_discovery {
+                            if !song_tools {
+                                let room = if track.is_discovery { 2 } else { 1 };
+                                rsx! {
+                                    for _ in 0..room {
+                                        span { class: "min-w-[44px] w-11", aria_hidden: "true" }
+                                    }
+                                }
+                            } else if track.is_discovery {
                                 rsx! {
                                     button {
                                         r#type: "button",
@@ -1383,14 +1422,8 @@ pub fn StudioPlayerBar(
                         let rating_open = rating_popover_open();
 
                         rsx! {
-                            // The message claims its width first, the title takes what is there.
-                            div { class: if action_beside_song { "min-w-0 flex-auto" } else { "min-w-0 flex-1" },
-                                div {
-                                    class: if action_beside_song {
-                                        "flex items-center gap-1.5 w-0 min-w-full"
-                                    } else {
-                                        "flex items-center gap-1.5 min-w-0"
-                                    },
+                            div { class: "min-w-0 flex-1",
+                                div { class: "flex items-center gap-1.5 min-w-0",
                                     p { class: "text-[14px] font-semibold text-beet-text-primary truncate leading-tight",
                                         "{track.title}"
                                     }
@@ -1456,7 +1489,13 @@ pub fn StudioPlayerBar(
                                         }
                                     }
                                 }
-                                PlaybackNoticeLine { notice, class: "text-[13px] leading-[18px]",
+                                PlaybackNoticeLine {
+                                    notice,
+                                    class: if song_tools {
+                                        "text-[13px] leading-[18px]"
+                                    } else {
+                                        "text-[13px] leading-[18px] max-lg:overflow-visible"
+                                    },
                                     div { class: "flex items-center gap-1.5 min-w-0 mt-0.5 text-[12px] text-beet-text-secondary",
                                         if let Some(artist_cb) = on_artist_click {
                                             button {
@@ -1508,26 +1547,39 @@ pub fn StudioPlayerBar(
                                 }
                             }
 
+                            div { class: "grid shrink-0 items-center justify-items-end",
                             if let Some(notice) = notice.filter(|_| action_beside_song) {
-                                PlaybackActionPill {
-                                    notice,
-                                    song: track.title.clone(),
-                                    on_action: recover,
-                                    onfocus: move |_| action_focused.set(true),
-                                    onblur: move |_| {
-                                        // The browser also reports the focus of a removed button as lost.
-                                        if player.state_signal().peek().playback_notice().is_some() {
-                                            action_focused.set(false);
-                                        }
+                                div {
+                                    // The last tool of a very wide bar deletes the song: its place stays empty.
+                                    class: if track.is_discovery {
+                                        "col-start-1 row-start-1 z-10 hidden lg:block"
+                                    } else {
+                                        "col-start-1 row-start-1 z-10 hidden lg:block 2xl:mr-[38px]"
                                     },
+                                    PlaybackActionPill {
+                                        notice,
+                                        song: track.title.clone(),
+                                        beside_drop: track.is_discovery,
+                                        last_attempt,
+                                        on_toggle: move |_| player.toggle_play_pause(),
+                                        on_action: recover_beside_song,
+                                        onmounted: move |evt: MountedEvent| wide_action.set(Some(evt.data())),
+                                        onfocus: move |_| action_focused.set(true),
+                                        onblur: move |_| {
+                                            // The browser also reports the focus of a removed button as lost.
+                                            if player.state_signal().peek().playback_notice().is_some() {
+                                                action_focused.set(false);
+                                            }
+                                        },
+                                    }
                                 }
                             }
 
                             // Context-Aware Quick Curation (calm & compact so title never crushes)
                             div {
-                                class: if !song_tools {
-                                    "hidden"
-                                } else if track.is_discovery {
+                                class: "col-start-1 row-start-1",
+                                class: if !song_tools || tools_wait() { "invisible" },
+                                class: if track.is_discovery {
                                     "hidden sm:flex items-center gap-3 shrink-0"
                                 } else {
                                     "hidden sm:flex items-center gap-1.5 shrink-0"
@@ -1594,6 +1646,7 @@ pub fn StudioPlayerBar(
                                     }
                                 }
                             }
+                            }
                         }
                     }
                 } else {
@@ -1635,20 +1688,28 @@ pub fn StudioPlayerBar(
                         IconSkipBack { size: 16 }
                     }
 
-                    // While the action stands beside the song this place stays, empty.
+                    // Below 1024 px this is the action too. Above it stands beside the song, and
+                    // this place stays, empty.
                     PlayButton {
                         status: state.status.clone(),
-                        notice: notice.filter(|_| !action_beside_song),
+                        notice,
                         song: song_title.clone(),
                         icon: 17,
                         tooltip: t.player_play_pause_shortcut(),
                         disabled: !has_track && state.queue.is_empty(),
                         class: if action_beside_song {
-                            "min-w-[40px] min-h-[40px] w-10 h-10 invisible"
+                            "min-w-[40px] min-h-[40px] w-10 h-10 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 cursor-pointer transition-[filter,transform] lg:invisible"
                         } else {
                             "min-w-[40px] min-h-[40px] w-10 h-10 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]"
                         },
                         onmounted: move |evt: MountedEvent| wide_play.set(Some(evt.data())),
+                        onfocus: move |_| play_focused.set(true),
+                        onblur: move |_| {
+                            let notice = player.state_signal().peek().playback_notice();
+                            if !notice.is_some_and(PlaybackNotice::has_action) {
+                                play_focused.set(false);
+                            }
+                        },
                         on_toggle: move |_| player.toggle_play_pause(),
                         on_action: recover,
                     }

@@ -65,7 +65,8 @@ fn action_icon(action: FailureAction, size: u32) -> Element {
 }
 
 impl PlaybackNotice {
-    /// Song tools make room while there is something to press, and until the press has worked.
+    /// The song cannot be rated, kept or dropped until it plays again. Its tools leave their
+    /// place empty.
     pub const fn hides_song_tools(self) -> bool {
         !matches!(self, Self::Trying)
     }
@@ -77,6 +78,27 @@ impl PlaybackNotice {
             Self::Retrying => true,
             Self::Failed(failure) => failure.action().is_some(),
         }
+    }
+}
+
+/// The end of a double click on Retry is no second press.
+pub(super) const DOUBLE_CLICK_MS: i64 = 500;
+
+/// When the listener last asked for another attempt.
+#[derive(Clone, Copy, PartialEq)]
+pub struct LastAttempt(Signal<i64>);
+
+pub(super) fn use_last_attempt() -> LastAttempt {
+    LastAttempt(use_signal(|| 0))
+}
+
+impl LastAttempt {
+    fn press(mut self) {
+        self.0.set(chrono::Utc::now().timestamp_millis());
+    }
+
+    fn is_fresh(self) -> bool {
+        (0..DOUBLE_CLICK_MS).contains(&(chrono::Utc::now().timestamp_millis() - *self.0.peek()))
     }
 }
 
@@ -142,8 +164,11 @@ pub fn PlayButton(
     on_toggle: EventHandler<()>,
     on_action: EventHandler<FailureAction>,
     #[props(default)] onmounted: EventHandler<MountedEvent>,
+    #[props(default)] onfocus: EventHandler<FocusEvent>,
+    #[props(default)] onblur: EventHandler<FocusEvent>,
 ) -> Element {
     let t = use_i18n();
+    let last_attempt = use_last_attempt();
     let action = notice
         .and_then(PlaybackNotice::failure)
         .and_then(PlaybackFailure::action);
@@ -153,11 +178,10 @@ pub fn PlayButton(
     let shows_pause = status.is_playing() || trying;
     let name = match action {
         Some(action) => action_name(t, action, &song),
-        None if retrying => t.player_retrying().to_string(),
-        None if shows_pause => t.player_pause().to_string(),
+        None if status.is_active() => t.player_pause().to_string(),
         None => t.player_play().to_string(),
     };
-    let title = if action.is_some() || retrying {
+    let title = if action.is_some() {
         Some(name.clone())
     } else {
         tooltip.map(String::from)
@@ -168,14 +192,19 @@ pub fn PlayButton(
             r#type: "button",
             aria_label: "{name}",
             aria_busy: retrying.then_some("true"),
-            aria_disabled: retrying.then_some("true"),
+            aria_disabled: stuck.then_some("true"),
             title,
-            disabled: disabled || stuck,
-            class,
+            disabled,
+            class: if stuck { "{class} opacity-50 pointer-events-none" } else { "{class}" },
             onmounted: move |evt| onmounted.call(evt),
+            onfocus: move |evt| onfocus.call(evt),
+            onblur: move |evt| onblur.call(evt),
             onclick: move |_| match action {
-                Some(action) => on_action.call(action),
-                None if retrying => {}
+                _ if stuck || last_attempt.is_fresh() => {}
+                Some(action) => {
+                    last_attempt.press();
+                    on_action.call(action);
+                }
                 None => on_toggle.call(()),
             },
             if let Some(action) = action {
@@ -191,13 +220,18 @@ pub fn PlayButton(
     }
 }
 
-/// The action with its word, for bars with room beside the song. It shrinks to a circle before
-/// the message loses a letter.
+/// The action beside the song, for bars from 1024 px. Its word needs a wider bar. The width of the
+/// message never changes the form, so a press leaves the button as it is.
 #[component]
 pub fn PlaybackActionPill(
     notice: PlaybackNotice,
     song: String,
+    /// Drop stands beside the song, and nothing harmless may stand in its place before it.
+    beside_drop: bool,
+    last_attempt: LastAttempt,
+    on_toggle: EventHandler<()>,
     on_action: EventHandler<FailureAction>,
+    onmounted: EventHandler<MountedEvent>,
     onfocus: EventHandler<FocusEvent>,
     onblur: EventHandler<FocusEvent>,
 ) -> Element {
@@ -214,13 +248,46 @@ pub fn PlaybackActionPill(
         None => *pressed.peek(),
     };
     let name = if waiting {
-        t.player_retrying().to_string()
+        t.player_pause().to_string()
     } else {
         action_name(t, action, &song)
     };
     let label = action_label(t, action);
-    let icon = || {
-        rsx! {
+    let look = button_classes(
+        ButtonVariant::Secondary,
+        ButtonSize::IconLg,
+        ButtonShape::Pill,
+    );
+    let (width, word) = match action {
+        _ if beside_drop => ("", "hidden"),
+        FailureAction::OpenSettings => (
+            "min-[1360px]:w-auto min-[1360px]:px-[15px]",
+            "hidden min-[1360px]:inline",
+        ),
+        _ => ("xl:w-auto xl:px-[15px]", "hidden xl:inline"),
+    };
+
+    rsx! {
+        button {
+            r#type: "button",
+            aria_label: "{name}",
+            aria_busy: waiting.then_some("true"),
+            title: "{name}",
+            class: "{look} gap-[8px] text-[14px] font-semibold whitespace-nowrap cursor-pointer {width}",
+            onmounted: move |evt| onmounted.call(evt),
+            onfocus: move |evt| onfocus.call(evt),
+            onblur: move |evt| onblur.call(evt),
+            onclick: move |_| {
+                if last_attempt.is_fresh() {
+                    return;
+                }
+                if waiting {
+                    on_toggle.call(());
+                } else {
+                    last_attempt.press();
+                    on_action.call(action);
+                }
+            },
             span { class: "grid place-items-center shrink-0 w-[16px] h-[16px]",
                 if waiting {
                     IconLoader { size: 16 }
@@ -228,33 +295,7 @@ pub fn PlaybackActionPill(
                     {action_icon(action, 16)}
                 }
             }
-        }
-    };
-    let look = |size: ButtonSize| button_classes(ButtonVariant::Secondary, size, ButtonShape::Pill);
-
-    rsx! {
-        button {
-            r#type: "button",
-            aria_label: "{name}",
-            aria_busy: waiting.then_some("true"),
-            aria_disabled: waiting.then_some("true"),
-            title: "{name}",
-            class: "hidden sm:flex flex-wrap justify-end min-w-[44px] h-[44px] shrink-[9999] overflow-hidden rounded-full cursor-pointer",
-            onfocus: move |evt| onfocus.call(evt),
-            onblur: move |evt| onblur.call(evt),
-            onclick: move |_| {
-                if !waiting {
-                    on_action.call(action);
-                }
-            },
-            // Without room for the word this is alone on the first line and shows its circle.
-            span { class: "w-0 grow h-[44px] flex justify-end overflow-hidden",
-                span { class: "{look(ButtonSize::IconLg)} shrink-0 w-[44px] h-[44px]", {icon()} }
-            }
-            span { class: "{look(ButtonSize::Lg)} shrink-0 h-[44px] px-[15px] gap-[8px] font-semibold whitespace-nowrap",
-                {icon()}
-                "{label}"
-            }
+            span { class: "{word}", "{label}" }
         }
     }
 }
@@ -345,9 +386,14 @@ mod tests {
         (dom, probe, html)
     }
 
-    /// Presses each button called `name` twice, in a player of its own, and expects them all to do
-    /// the same.
-    fn press(state: PlayerState, name: &str) -> (Vec<PlayerCommand>, usize, String) {
+    /// Presses each of the `buttons` called `name` twice, in a player of its own, and `later` once
+    /// more. Expects them all to do the same.
+    fn press(
+        state: PlayerState,
+        name: &str,
+        buttons: usize,
+        later: bool,
+    ) -> (Vec<PlayerCommand>, usize, String) {
         let player = || {
             let probe = Probe::default();
             let props = BarProps {
@@ -372,13 +418,19 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(targets.len(), 3, "phone, wide and Now Playing have {name}");
+        assert_eq!(targets.len(), buttons, "{name}");
         let mut results: Vec<_> = targets
             .into_iter()
             .map(|target| {
                 let (mut dom, probe, _) = player();
                 click(&mut dom, target);
                 click(&mut dom, target);
+                if later {
+                    std::thread::sleep(std::time::Duration::from_millis(
+                        DOUBLE_CLICK_MS as u64 + 20,
+                    ));
+                    click(&mut dom, target);
+                }
                 let commands = probe.commands.borrow().clone();
                 let settings = *probe.settings.borrow();
                 (commands, settings, dioxus_ssr::render(&dom))
@@ -386,12 +438,14 @@ mod tests {
             .collect();
         let first = results.remove(0);
         for result in results {
-            assert_eq!(result.0, first.0);
-            // Now Playing closes to show the settings, so its second press finds nothing.
-            assert_eq!(result.1 > 0, first.1 > 0);
+            assert_eq!((result.0, result.1), (first.0.clone(), first.1));
         }
         first
     }
+
+    /// The phone bar, the wide bar in both its forms and Now Playing.
+    const WITH_ACTION: usize = 4;
+    const WITHOUT_ACTION: usize = 3;
 
     #[test]
     fn a_failed_song_names_its_cause_and_offers_what_helps() {
@@ -416,18 +470,45 @@ mod tests {
             match button {
                 Some(name) => {
                     let name = format!("aria-label=\"{name}\"");
-                    assert_eq!(html.matches(&name).count(), 3, "{failure:?}: {html}");
+                    assert_eq!(
+                        html.matches(&name).count(),
+                        WITH_ACTION,
+                        "{failure:?}: {html}"
+                    );
                 }
                 None => {
                     assert!(!html.contains("Retry"), "{html}");
                     let play = opening_tag(&html, "aria-label=\"Play\"");
-                    assert!(play.contains("disabled"), "{play}");
+                    assert!(play.contains("aria-disabled=\"true\""), "{play}");
+                    assert!(play.contains("opacity-50"), "{play}");
+                    assert!(!play.contains(" disabled="), "keeps the focus: {play}");
                 }
             }
-            assert!(
-                !html.contains("Start track radio"),
-                "song tools make room: {html}"
+            assert!(html.contains(TOOLS_MAKE_ROOM), "{html}");
+        }
+        let (_, _, html) = bar(state(PlaybackStatus::Playing), true);
+        assert!(!html.contains(TOOLS_MAKE_ROOM), "{html}");
+    }
+
+    const TOOLS_MAKE_ROOM: &str = "row-start-1 invisible hidden sm:flex";
+
+    #[test]
+    fn a_song_on_its_way_offers_pause() {
+        use crate::Recovery::{Automatic, Retry};
+        for (status, buttons) in [
+            (PlaybackStatus::Loading, WITHOUT_ACTION),
+            (PlaybackStatus::Buffering, WITHOUT_ACTION),
+            (PlaybackStatus::Playing, WITHOUT_ACTION),
+            (PlaybackStatus::Recovering(Automatic), WITHOUT_ACTION),
+            (PlaybackStatus::Recovering(Retry), WITH_ACTION),
+        ] {
+            let (_, _, html) = bar(state(status.clone()), true);
+            assert_eq!(
+                html.matches("aria-label=\"Pause\"").count(),
+                buttons,
+                "{status:?}: {html}"
             );
+            assert!(!html.contains("aria-label=\"Play\""), "{status:?}");
         }
     }
 
@@ -450,6 +531,8 @@ mod tests {
         let (commands, _, _) = press(
             state(PlaybackStatus::Recovering(crate::Recovery::Automatic)),
             "Pause",
+            WITHOUT_ACTION,
+            false,
         );
         assert_eq!(commands[0], PlayerCommand::TogglePlayPause);
     }
@@ -457,17 +540,24 @@ mod tests {
     #[test]
     fn pressing_retry_twice_starts_the_song_once() {
         let failed = state(PlaybackStatus::Error(PlaybackFailure::Load));
-        let (commands, _, html) = press(failed, "Retry Wisteria");
+        let (commands, _, html) = press(failed.clone(), "Retry Wisteria", WITH_ACTION, false);
         assert_eq!(commands, vec![PlayerCommand::TogglePlayPause]);
         assert!(html.contains("Retrying…"), "{html}");
         assert!(html.contains("aria-busy=\"true\""), "{html}");
+
+        // A later press is the listener's pause.
+        let (commands, _, html) = press(failed, "Retry Wisteria", WITH_ACTION, true);
+        assert_eq!(commands, vec![PlayerCommand::TogglePlayPause; 2]);
+        assert!(!html.contains("Retrying…"), "{html}");
+        assert!(html.contains("aria-label=\"Play\""), "{html}");
     }
 
     #[test]
     fn going_online_turns_the_switch_off_and_starts_the_song() {
         let mut failed = state(PlaybackStatus::Error(PlaybackFailure::OfflineOnly));
         failed.offline_only = true;
-        let (commands, _, _) = press(failed, "Go online");
+        let (commands, _, html) = press(failed, "Go online", WITH_ACTION, false);
+        assert!(html.contains("Retrying…"), "{html}");
         assert_eq!(
             commands,
             vec![
@@ -480,9 +570,9 @@ mod tests {
     #[test]
     fn a_missing_server_leads_to_settings_without_a_request() {
         let failed = state(PlaybackStatus::Error(PlaybackFailure::NoServer));
-        let (commands, settings, _) = press(failed, "Open Settings");
+        let (commands, settings, _) = press(failed, "Open Settings", WITH_ACTION, false);
         assert_eq!(commands, vec![]);
-        assert_eq!(settings, 2);
+        assert_eq!(settings, 1);
     }
 
     #[test]
