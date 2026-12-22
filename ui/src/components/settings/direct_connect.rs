@@ -13,7 +13,7 @@ use super::panel::{
     LoadError, Messages, SecretInput, FORM_SECONDARY_BUTTON_CLASS, LABEL_CLASS,
     PRIMARY_BUTTON_CLASS,
 };
-use crate::{friendly_error, submitted_text, use_auth, use_i18n, TextInput};
+use crate::{friendly_error, submitted_text, use_auth, use_i18n, ChangingWords, TextInput};
 
 const URL: &str = "airdcpp_url";
 const USERNAME: &str = "airdcpp_username";
@@ -93,6 +93,9 @@ fn DirectConnectForm(stored: SidecarSettings, save: Saver, check: Checker) -> El
         });
     };
     let run_check = move |_| {
+        if *checking.peek() {
+            return;
+        }
         error.set(String::new());
         checking.set(true);
         spawn(async move {
@@ -160,15 +163,25 @@ fn DirectConnectForm(stored: SidecarSettings, save: Saver, check: Checker) -> El
                         button {
                             class: PRIMARY_BUTTON_CLASS,
                             r#type: "submit",
-                            disabled: saving(),
-                            if saving() { "{t.settings_common_saving()}" } else { "{t.settings_dc_save_btn()}" }
+                            aria_busy: saving(),
+                            aria_disabled: saving(),
+                            ChangingWords {
+                                words: vec![t.settings_dc_save_btn().into()],
+                                working: t.settings_common_saving(),
+                                showing: if saving() { t.settings_common_saving() } else { t.settings_dc_save_btn() },
+                            }
                         }
                         button {
                             class: FORM_SECONDARY_BUTTON_CLASS,
                             r#type: "button",
-                            disabled: checking(),
+                            aria_busy: checking(),
+                            aria_disabled: checking(),
                             onclick: run_check,
-                            if checking() { "{t.settings_status_checking_dots()}" } else { "{t.settings_dc_check_btn()}" }
+                            ChangingWords {
+                                words: vec![t.settings_dc_check_btn().into()],
+                                working: t.settings_status_checking_dots(),
+                                showing: if checking() { t.settings_status_checking_dots() } else { t.settings_dc_check_btn() },
+                            }
                         }
                     }
                 }
@@ -400,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn a_save_in_flight_ignores_duplicate_submits_and_disables_the_button() {
+    fn a_save_in_flight_ignores_duplicate_submits_and_keeps_the_button_and_its_size() {
         let asked: Asked = Rc::default();
         let mut dom = VirtualDom::new_with_props(
             move |(stored, asked): (SidecarSettings, Asked)| {
@@ -430,8 +443,14 @@ mod tests {
         );
         let html = dioxus_ssr::render(&dom);
         let submit_button = crate::opening_tag(&html, "type=\"submit\"");
-        assert!(submit_button.contains("disabled=true"), "{submit_button}");
-        assert!(html.contains("Saving..."), "{html}");
+        assert!(submit_button.contains("aria-busy=true"), "{submit_button}");
+        assert!(submit_button.contains("aria-disabled=true"), "{submit_button}");
+        assert!(!submit_button.contains(" disabled="), "{submit_button}");
+        assert!(html.contains("Saving...</span>"), "{html}");
+        assert!(
+            html.contains("aria-hidden=\"true\">Save Direct Connect</span>"),
+            "{html}"
+        );
 
         // A second submit while the first save is still pending must be ignored.
         crate::submit_form(

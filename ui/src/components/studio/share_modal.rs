@@ -8,7 +8,8 @@ use dioxus::prelude::*;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 
 use crate::{
-    friendly_error, use_auth, IconCheck, IconDisc3, IconLoader, IconMusic, IconShare2, Modal,
+    friendly_error, use_auth, ChangingWords, IconCheck, IconDisc3, IconLoader, IconMusic,
+    IconShare2, Modal,
 };
 
 /// What the user is sharing from the Studio UI.
@@ -350,20 +351,12 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                 }
                 button {
                     r#type: "button",
-                    disabled: !can_share,
+                    disabled: !can_share && !sharing(),
+                    aria_busy: sharing(),
+                    aria_disabled: sharing(),
                     class: "inline-flex items-center justify-center gap-1.5 min-h-[40px] h-10 px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[filter,opacity] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
                     onclick: run_share,
-                    if sharing() {
-                        IconLoader { size: 14 }
-                        span { "{t.share_sharing()}" }
-                    } else {
-                        IconShare2 { size: 14 }
-                        if selected_count > 1 {
-                            span { "{t.share_share_with_n(selected_count as u64)}" }
-                        } else {
-                            span { "{t.share_share_btn()}" }
-                        }
-                    }
+                    ShareButtonWords { sharing: sharing(), selected: selected_count, available: available_recipient_ids.len() }
                 }
             }
         }
@@ -700,9 +693,53 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
     }
 }
 
+/// The inside of the Share button, as wide for every number of people it can name.
+#[component]
+pub fn ShareButtonWords(sharing: bool, selected: usize, available: usize) -> Element {
+    let t = use_i18n();
+    let share_with = |people: usize| match people {
+        0 | 1 => t.share_share_btn().to_string(),
+        _ => t.share_share_with_n(people as u64),
+    };
+    let mut words: Vec<String> = (1..=available.max(1)).map(share_with).collect();
+    words.push(t.share_sharing().into());
+    rsx! {
+        if sharing {
+            IconLoader { size: 14 }
+        } else {
+            IconShare2 { size: 14 }
+        }
+        ChangingWords {
+            words,
+            showing: if sharing { t.share_sharing().to_string() } else { share_with(selected) },
+            align: "items-center justify-items-start",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_share_button_keeps_room_for_every_number_of_people() {
+        let words = |sharing: bool, selected: usize| {
+            let props = ShareButtonWordsProps { sharing, selected, available: 3 };
+            let mut dom = VirtualDom::new_with_props(ShareButtonWords, props);
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+        let some = words(false, 2);
+        assert!(some.contains(">Share with 2 users</span>"), "{some}");
+        for kept in ["Share", "Share with 3 users", "Sharing..."] {
+            assert!(some.contains(&format!("aria-hidden=\"true\">{kept}</span>")), "{kept} in {some}");
+        }
+        assert!(!some.contains("animate-spin"), "{some}");
+        let sending = words(true, 2);
+        assert!(sending.contains("animate-spin"), "{sending}");
+        assert!(sending.contains(">Sharing...</span>"), "{sending}");
+        assert!(sending.contains("aria-hidden=\"true\">Share with 2 users</span>"), "{sending}");
+    }
 
     fn sample_entry(
         recipient: &str,
