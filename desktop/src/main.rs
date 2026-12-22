@@ -38,11 +38,13 @@ use ui::{
 use crate::assets::StudioAssets;
 use crate::audio_mpv::ensure_c_numeric_locale;
 use crate::desktop_state::{
-    fail_closed_guard_preview, use_desktop_studio, DesktopConfig, DesktopStudioProvider,
+    fail_closed_guard_preview, use_desktop_studio, DesktopConfig, DesktopLibraryTab,
+    DesktopStudioProvider,
 };
 use crate::views::settings::{settings_commands, SettingsTarget};
 use crate::views::{
-    ActivityView, DiscoverView, HomeView, LibraryView, SearchView, SettingsView, SetupView,
+    care_command, ActivityView, DiscoverView, HomeView, LibraryView, SearchView, SettingsView,
+    SetupView,
 };
 use crate::window_chrome::DesktopWindowFrame;
 
@@ -220,6 +222,11 @@ fn DesktopShell() -> Element {
         has_server,
         has_server && studio.discovery_history.read().is_some(),
     ));
+
+    if has_server && !offline_only {
+        let after = palette_commands.iter().position(|c| c.id == "nav.library");
+        palette_commands.insert(after.map_or(0, |at| at + 1), care_command(t));
+    }
 
     // Clean up window keyboard listener when DesktopShell unmounts (e.g. on Disconnect).
     use_drop(move || {
@@ -783,6 +790,7 @@ fn DesktopShell() -> Element {
                         }
                         "nav.search" => studio.active_section.set(StudioNavSection::Search),
                         "nav.library" => studio.active_section.set(StudioNavSection::Library),
+                        "nav.library_care" => studio.open_library_tab(DesktopLibraryTab::Care),
                         "nav.activity" => studio.active_section.set(StudioNavSection::Activity),
                         "nav.settings" => {
                             settings_target.set(None);

@@ -409,6 +409,7 @@ pub fn LibraryView() -> Element {
                         (LibraryTab::Albums, "albums", t.library_albums()),
                         (LibraryTab::Artists, "artists", t.library_artists()),
                         (LibraryTab::Starred, "starred", t.library_tab_starred()),
+                        (LibraryTab::Care, "care", t.care_tab_short()),
                     ] {
                         {
                             let active = active_tab() == tab;
@@ -1833,6 +1834,9 @@ pub fn LibraryView() -> Element {
                             }
                         }
                     }
+                },
+                LibraryTab::Care => rsx! {
+                    LibraryCareView { offline: offline_only }
                 },
                 LibraryTab::Starred => {
                     let starred_opt = starred_res.read().clone().flatten();

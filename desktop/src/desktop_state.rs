@@ -2548,6 +2548,7 @@ pub enum DesktopLibraryTab {
     Albums,
     Artists,
     Starred,
+    Care,
 }
 
 /// Shared Dioxus context controlling the entire Desktop Studio app.
@@ -2981,10 +2982,14 @@ impl DesktopStudio {
     }
 
     pub fn open_starred_library(&mut self) {
+        self.open_library_tab(DesktopLibraryTab::Starred);
+    }
+
+    pub fn open_library_tab(&mut self, tab: DesktopLibraryTab) {
         self.selected_playlist_id.set(None);
         self.selected_album_id.set(None);
         self.selected_artist_id.set(None);
-        self.requested_library_tab.set(Some(DesktopLibraryTab::Starred));
+        self.requested_library_tab.set(Some(tab));
         self.active_section.set(StudioNavSection::Library);
     }
 
