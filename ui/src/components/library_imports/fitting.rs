@@ -99,6 +99,13 @@ fn Sayings(
     }
 }
 
+/// How wide the measured element is. The desktop app hands its size on to what is around it, which
+/// would take it for its own.
+pub(super) fn own_width(e: &Event<ResizeData>) -> Option<f64> {
+    e.stop_propagation();
+    e.get_border_box_size().ok().map(|size| size.width)
+}
+
 /// How wide such a button is with its words. Measured, and never shown.
 #[component]
 pub(super) fn MeasuredButton(
@@ -112,8 +119,8 @@ pub(super) fn MeasuredButton(
         span {
             class: "{look} w-max font-semibold whitespace-nowrap",
             onresize: move |e: Event<ResizeData>| {
-                if let Ok(size) = e.get_border_box_size() {
-                    on_width.call(size.width);
+                if let Some(width) = own_width(&e) {
+                    on_width.call(width);
                 }
             },
             Sayings { words, showing: "", busy: false, icon }

@@ -18,7 +18,7 @@ mod open_songs;
 #[cfg(test)]
 mod tests;
 mod words;
-use fitting::{FittingButton, MeasuredButton};
+use fitting::{own_width, FittingButton, MeasuredButton};
 use menu::ImportMenu;
 use open_songs::{Loading, OpenHead, OpenSong};
 pub use words::{
@@ -96,10 +96,9 @@ pub fn LibraryImports(
             // Not seen before it is known how wide it is.
             class: if width().is_none() { "invisible" },
             onresize: move |e: Event<ResizeData>| {
-                if let Ok(size) = e.get_border_box_size() {
-                    if *width.peek() != Some(size.width) {
-                        width.set(Some(size.width));
-                    }
+                let own = own_width(&e);
+                if own.is_some() && own != *width.peek() {
+                    width.set(own);
                 }
             },
             div { class: "absolute inset-x-0 top-0 h-0 overflow-hidden invisible", aria_hidden: "true",
@@ -108,8 +107,8 @@ pub fn LibraryImports(
                 span {
                     class: "{HEADING} inline-block w-max whitespace-nowrap",
                     onresize: move |e: Event<ResizeData>| {
-                        if let Ok(size) = e.get_border_box_size() {
-                            heading.set(size.width);
+                        if let Some(width) = own_width(&e) {
+                            heading.set(width);
                         }
                     },
                     "{t.activity_library_imports()}"

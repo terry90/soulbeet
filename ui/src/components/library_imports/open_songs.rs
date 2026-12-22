@@ -9,6 +9,7 @@ use shared::import_card::{ImportRefusal, ImportSong, OpenKind, OpenSongs, Sent};
 use shared::transfers::{TransferAction, TransferSection};
 use soulbeet_i18n::use_i18n;
 
+use super::fitting::own_width;
 use super::words::{import_reason_text, import_refusal_text, kind_label, song_line};
 use super::{AgainButton, ImportHandlers};
 use crate::components::downloads::focus;
@@ -151,7 +152,6 @@ fn KindSwitch(
     let mut small = use_signal(|| 0.0);
     let fit = use_memo(move || Fit::that_fits(room(), full(), small()));
     let mut sides = use_signal(HashMap::<OpenKind, Rc<MountedData>>::new);
-    let width = |e: &Event<ResizeData>| e.get_border_box_size().map(|size| size.width);
     let measured = |shape: Fit| {
         rsx! {
             for (kind, label, count) in kinds {
@@ -165,7 +165,7 @@ fn KindSwitch(
         div {
             class: "relative",
             onresize: move |e: Event<ResizeData>| {
-                if let Ok(width) = width(&e) {
+                if let Some(width) = own_width(&e) {
                     room.set(width);
                 }
             },
@@ -174,7 +174,7 @@ fn KindSwitch(
                 div {
                     class: "{BAR} {Fit::Full.columns()} w-max border-transparent",
                     onresize: move |e: Event<ResizeData>| {
-                        if let Ok(width) = width(&e) {
+                        if let Some(width) = own_width(&e) {
                             full.set(width);
                         }
                     },
@@ -183,7 +183,7 @@ fn KindSwitch(
                 div {
                     class: "{BAR} {Fit::Small.columns()} w-max border-transparent",
                     onresize: move |e: Event<ResizeData>| {
-                        if let Ok(width) = width(&e) {
+                        if let Some(width) = own_width(&e) {
                             small.set(width);
                         }
                     },

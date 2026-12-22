@@ -356,6 +356,22 @@ fn one_kind_is_a_heading_and_two_are_a_switch_with_their_numbers() {
 }
 
 #[test]
+fn the_width_of_the_page_is_not_mistaken_for_the_size_of_what_is_in_it() {
+    let imports = || view(vec![with_failed(1, 3)]);
+    let count = crate::listeners(&mut page(imports()), "resize").len();
+    assert!(count > 1);
+    // The page is seen once it knows how wide it is.
+    let is_seen_after = |nth: usize| {
+        let mut dom = page(imports());
+        let measured = crate::listeners(&mut dom, "resize")[nth];
+        crate::resize(&mut dom, measured, 90.0);
+        let html = dioxus_ssr::render(&dom);
+        !crate::opening_tag(&html, "aria-label=\"Library imports\"").contains("invisible")
+    };
+    assert_eq!((0..count).filter(|&nth| is_seen_after(nth)).count(), 1);
+}
+
+#[test]
 fn a_long_list_starts_with_the_newest_and_all_that_is_not_over() {
     let mut batches: Vec<_> = (0..40)
         .map(|nth| batch(&format!("import-{nth}"), Status::Completed))
