@@ -248,6 +248,12 @@ pub struct VibePreset {
     pub filter: VibeFilter,
 }
 
+/// The four moods to start from. The Android app reads the same file.
+pub fn quick_moods() -> Vec<VibePreset> {
+    serde_json::from_str(include_str!("../resources/quick_moods.json"))
+        .expect("a test reads this file")
+}
+
 /// Style or genre chip backed by real tracks in the user's library.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StyleFacet {
@@ -468,6 +474,14 @@ pub struct YourSoundPortrait {
 mod tests {
     use super::*;
     use crate::recommendation::{MixSelectionRules, MixSortOrder};
+
+    #[test]
+    fn the_moods_to_start_from_can_be_read_and_each_asks_for_something() {
+        let moods = quick_moods();
+        let ids: Vec<&str> = moods.iter().map(|mood| mood.id.as_str()).collect();
+        assert_eq!(ids, ["late_night_calm", "upbeat_sunny", "focus_instrumental", "deep_cuts"]);
+        assert!(moods.iter().all(|mood| !mood.filter.is_empty()));
+    }
 
     #[test]
     fn mix_selection_rules_backward_compat_without_vibe_field() {

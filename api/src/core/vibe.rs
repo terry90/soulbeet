@@ -15,11 +15,11 @@ use shared::recommendation::{
     MixSelectionRules, UpsertContextualMixRequest,
 };
 use shared::vibe::{
-    AudioAnalysisTier, SaveVibeMixRequest, SimilarLibraryTrack, TrackSoundProfile,
+    quick_moods, AudioAnalysisTier, SaveVibeMixRequest, SimilarLibraryTrack, TrackSoundProfile,
     VibeCapabilities, VibeFilter, VibePreviewRequest, VibePreviewResponse, YourSoundPortrait,
 };
 use soulbeet::engine::vibe_filter::{
-    build_vibe_facets, compute_your_sound_portrait, curated_vibe_presets, determine_audio_tier,
+    build_vibe_facets, compute_your_sound_portrait, determine_audio_tier,
     evaluate_vibe_candidates, fallback_library_neighbors, human_similarity_reason,
     select_and_order_vibe_tracks, translate_track_sound_profile, VibeTrackInput,
     MIN_FULL_AUDIO_TRACKS,
@@ -48,6 +48,7 @@ const DEFAULT_PREVIEW_LIMIT: usize = 6;
 const MAX_PREVIEW_LIMIT: usize = 50;
 const DEFAULT_SIMILAR_LIMIT: usize = 8;
 const MAX_SIMILAR_LIMIT: usize = 20;
+const LIBRARY_UNREADABLE: &str = "Your library could not be read. Try again in a moment.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct YourSoundCacheKey {
@@ -219,7 +220,7 @@ pub(crate) async fn vibe_capabilities_in(
     navidrome: &dyn NavidromeOf,
     ctx: &UserCtx,
 ) -> Result<VibeCapabilities, Failure> {
-    let catalog = load_optional_catalog(navidrome, ctx).await;
+    let catalog = load_catalog(navidrome, ctx).await?;
     let sonic_status = SONIC.status();
     let indexing_active = matches!(
         sonic_status.state,
@@ -238,7 +239,7 @@ pub(crate) async fn vibe_capabilities_in(
             ),
             available_styles: Vec::new(),
             available_decades: Vec::new(),
-            presets: curated_vibe_presets(),
+            presets: quick_moods(),
         });
     };
 
@@ -289,7 +290,7 @@ pub(crate) async fn vibe_capabilities_in(
         status_note,
         available_styles,
         available_decades,
-        presets: curated_vibe_presets(),
+        presets: quick_moods(),
     })
 }
 
@@ -308,7 +309,7 @@ pub(crate) async fn preview_vibe_mix_in(
     let summary_tags = filter.summary_tags();
     let generated_title = filter.suggested_title();
 
-    let Some(cat) = load_optional_catalog(navidrome, ctx).await else {
+    let Some(cat) = load_catalog(navidrome, ctx).await? else {
         return Ok(VibePreviewResponse {
             matching_count: 0,
             eligible_total: 0,
@@ -388,7 +389,7 @@ pub(crate) async fn save_vibe_as_living_mix_in(
     req: SaveVibeMixRequest,
 ) -> Result<ContextualMixDefinition, Failure> {
     let title = req.title.trim().to_string();
-    if title.is_empty() || title.len() > 80 {
+    if title.is_empty() || title.chars().count() > 80 {
         return Err(invalid_input("Mix title must be between 1 and 80 characters"));
     }
     let subtitle = req
@@ -396,7 +397,7 @@ pub(crate) async fn save_vibe_as_living_mix_in(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     if let Some(ref sub) = subtitle {
-        if sub.len() > 160 {
+        if sub.chars().count() > 160 {
             return Err(invalid_input("Mix subtitle must be at most 160 characters"));
         }
     }
@@ -703,30 +704,40 @@ fn not_found(msg: impl Into<String>) -> Failure {
     )
 }
 
-async fn load_optional_catalog(
+/// The songs of the user, or `None` when they have linked no library. One that cannot be read is
+/// a failure, as an empty answer would say that nothing matches.
+async fn load_catalog(
     navidrome: &dyn NavidromeOf,
     ctx: &UserCtx,
-) -> Option<Arc<UserCatalog>> {
-    match navidrome.navidrome_of(&ctx.id()).await {
-        Ok(navi) => match fetch_user_catalog_cached(&ctx.user_id, &navi).await {
-            Ok(cat) => Some(cat),
-            Err(e) => {
-                warn!(
-                    "Could not fetch Navidrome catalog for user '{}' in vibe service: {}",
-                    ctx.user_id, e
-                );
-                None
-            }
-        },
-        Err(NavidromeLookupError::NotLinked | NavidromeLookupError::NoServer) => None,
+) -> Result<Option<Arc<UserCatalog>>, Failure> {
+    let navi = match navidrome.navidrome_of(&ctx.id()).await {
+        Ok(navi) => navi,
+        Err(NavidromeLookupError::NotLinked | NavidromeLookupError::NoServer) => return Ok(None),
         Err(e) => {
             warn!(
                 "Could not resolve Navidrome client for user '{}' in vibe service: {}",
                 ctx.user_id, e
             );
-            None
+            return Err(e.failure(Stage::LibraryCheck, LIBRARY_UNREADABLE));
+        }
+    };
+    match fetch_user_catalog_cached(&ctx.user_id, &navi).await {
+        Ok(cat) => Ok(Some(cat)),
+        Err(e) => {
+            warn!(
+                "Could not fetch Navidrome catalog for user '{}' in vibe service: {}",
+                ctx.user_id, e
+            );
+            Err(e.failure(Stage::LibraryCheck, LIBRARY_UNREADABLE))
         }
     }
+}
+
+async fn load_optional_catalog(
+    navidrome: &dyn NavidromeOf,
+    ctx: &UserCtx,
+) -> Option<Arc<UserCatalog>> {
+    load_catalog(navidrome, ctx).await.ok().flatten()
 }
 
 async fn load_exclusions(
@@ -888,8 +899,11 @@ mod tests {
     use crate::core::sonic::ANALYZER_VERSION;
     use crate::models::track_audio_features::TrackAudioFeatureRow;
     use crate::db::test_db;
+    use crate::server_fns::{failure_error, REFUSAL_CODE};
+    use crate::test_navidrome::{NavidromeFor, NavidromeStub};
     use async_trait::async_trait;
     use chrono::TimeZone;
+    use dioxus::prelude::ServerFnError;
     use shared::recommendation::SetMixEnabledRequest;
     use shared::vibe::{VibeFeel, VibeRotation};
     use soulbeet::navidrome::NavidromeClient;
@@ -1041,6 +1055,72 @@ mod tests {
             obj["playDate"] = serde_json::Value::String(pd.to_string());
         }
         obj
+    }
+
+    fn listener() -> UserCtx {
+        let uid = format!("vibe-{}", uuid::Uuid::new_v4());
+        UserCtx { user_id: uid.clone(), username: uid, role: Role::User }
+    }
+
+    fn any_mood() -> VibePreviewRequest {
+        VibePreviewRequest { filter: VibeFilter::default(), limit: Some(6), shuffle_seed: None }
+    }
+
+    #[tokio::test]
+    async fn a_library_that_cannot_be_read_is_a_failure_and_not_a_mood_without_songs() {
+        let db = test_db::migrated().await;
+        let (ctx, now) = (listener(), Utc::now());
+        let broken = NavidromeStub::start();
+        broken.answer_with_status("/api/song", &[(500, "Internal Server Error")]);
+        let locked = || NavidromeLookupError::Database("database is locked".to_string());
+        for navidrome in [NavidromeFor(Ok(broken.client())), NavidromeFor(Err(locked))] {
+            let lists = vibe_capabilities_in(&db, &navidrome, &ctx).await.unwrap_err();
+            let preview = preview_vibe_mix_in(&db, &navidrome, &ctx, any_mood(), now).await;
+            for failure in [lists, preview.unwrap_err()] {
+                assert_eq!(failure.retry, RetryAdvice::SameSourceLater);
+                // Apps from before this answer offer Retry for whatever is not a success.
+                let ServerFnError::ServerError { code, message, .. } = failure_error(failure) else {
+                    panic!("a failure is an answer of the server");
+                };
+                assert_eq!((code, message.as_str()), (REFUSAL_CODE, LIBRARY_UNREADABLE));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_empty_library_and_one_that_is_not_linked_answer_with_no_songs() {
+        let db = test_db::migrated().await;
+        let (ctx, now) = (listener(), Utc::now());
+        let empty = NavidromeStub::start();
+        empty.answer("/api/song", &["[]"]);
+        let not_linked = || NavidromeLookupError::NotLinked;
+        for navidrome in [NavidromeFor(Ok(empty.client())), NavidromeFor(Err(not_linked))] {
+            let lists = vibe_capabilities_in(&db, &navidrome, &ctx).await.unwrap();
+            assert_eq!((lists.total_tracks, lists.presets), (0, quick_moods()));
+            let preview = preview_vibe_mix_in(&db, &navidrome, &ctx, any_mood(), now).await;
+            let preview = preview.unwrap();
+            assert_eq!((preview.matching_count, preview.eligible_total), (0, 0));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_name_and_the_note_of_a_mix_are_counted_in_letters() {
+        let db = test_db::migrated().await;
+        let ctx = listener();
+        folder_of(&db, &ctx.user_id).await;
+        let save = |title: &str, note: &str| SaveVibeMixRequest {
+            title: title.to_string(),
+            subtitle: Some(note.to_string()),
+            ..serde_json::from_value(serde_json::json!({ "title": "", "filter": {} })).unwrap()
+        };
+        let (name, note) = ("я".repeat(80), "ю".repeat(160));
+        let saved = save_vibe_as_living_mix_in(&db, &ctx, save(&name, &note)).await.unwrap();
+        assert_eq!(saved.custom_name.as_deref(), Some(name.as_str()));
+        assert_eq!(saved.custom_description.as_deref(), Some(note.as_str()));
+        for (name, note) in [("я".repeat(81), note), (name, "ю".repeat(161))] {
+            let refused = save_vibe_as_living_mix_in(&db, &ctx, save(&name, &note)).await;
+            assert_eq!(refused.unwrap_err().code, FailureCode::InvalidInput);
+        }
     }
 
     #[tokio::test]
