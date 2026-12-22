@@ -69,6 +69,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -2388,9 +2389,9 @@ private fun TasteAndWeatherDialog(
         return
     }
 
-    var country by remember(profile.homeCountry) { mutableStateOf(profile.homeCountry ?: "") }
-    var weatherCity by remember(profile.weatherCity) { mutableStateOf(profile.weatherCity ?: "") }
-    var ratio by remember(profile.localCultureRatio) {
+    var country by rememberSaveable(profile.homeCountry) { mutableStateOf(profile.homeCountry ?: "") }
+    var weatherCity by rememberSaveable(profile.weatherCity) { mutableStateOf(profile.weatherCity ?: "") }
+    var ratio by rememberSaveable(profile.localCultureRatio) {
         mutableFloatStateOf(profile.localCultureRatio)
     }
     val weights = profile.inferredAreaWeights

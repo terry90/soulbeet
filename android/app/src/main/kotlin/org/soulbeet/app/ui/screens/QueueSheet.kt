@@ -294,7 +294,7 @@ private fun QueueList(
     val edge = with(LocalDensity.current) { 32.dp.toPx() }
     LaunchedEffect(drag.row) { drag.scrollAtEdges(edge) }
 
-    var asked by remember { mutableStateOf<String?>(null) }
+    var asked by rememberSaveable { mutableStateOf<String?>(null) }
     var spoken by remember { mutableStateOf("") }
     val placeWords = stringResource(R.string.player_song_place)
 

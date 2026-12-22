@@ -50,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -476,22 +477,22 @@ fun SaveLivingMixSheet(
 
     val isDuplicateDraft = editingMix != null && editingMix.slug.isBlank()
 
-    var title by remember(editingMix, defaultTitle) {
+    var title by rememberSaveable(editingMix, defaultTitle) {
         mutableStateOf(editingMix?.displayTitle ?: defaultTitle)
     }
-    var subtitle by remember(editingMix) {
+    var subtitle by rememberSaveable(editingMix) {
         mutableStateOf(editingMix?.customDescription.orEmpty())
     }
-    var selectedAccent by remember(editingMix) {
+    var selectedAccent by rememberSaveable(editingMix) {
         mutableStateOf(editingMix?.selectionRules?.accent ?: "leaf")
     }
-    var selectedHourWindow by remember(editingMix) {
+    var selectedHourWindow by rememberSaveable(editingMix) {
         mutableStateOf(editingMix?.hourWindow)
     }
-    var selectedDays by remember(editingMix) {
+    var selectedDays by rememberSaveable(editingMix) {
         mutableStateOf(editingMix?.daysOfWeek?.toSet() ?: emptySet())
     }
-    var selectedWeather by remember(editingMix) {
+    var selectedWeather by rememberSaveable(editingMix) {
         mutableStateOf(editingMix?.weatherConditions?.toSet() ?: emptySet())
     }
     val hasInitialScheduleOrWeather = remember(editingMix) {
@@ -501,7 +502,7 @@ fun SaveLivingMixSheet(
                 editingMix.weatherConditions.isNotEmpty()
             )
     }
-    var scheduleExpanded by remember(editingMix) {
+    var scheduleExpanded by rememberSaveable(editingMix) {
         mutableStateOf(hasInitialScheduleOrWeather)
     }
 

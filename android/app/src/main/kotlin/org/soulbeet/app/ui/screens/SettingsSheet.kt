@@ -874,7 +874,7 @@ internal fun VolumeSettings(state: AppUiState, onSelect: (String) -> Unit, onAdj
         onCommit = onAdjust,
     )
     if (mode != ReplayGainMode.TRACK || adjustment != 0f) {
-        var confirm by remember(mode, adjustment) { mutableStateOf(false) }
+        var confirm by rememberSaveable(mode, adjustment) { mutableStateOf(false) }
         SettingsButton(R.string.settings_advanced_reset) { confirm = true }
         if (confirm) {
             ConfirmSettings(
@@ -1023,7 +1023,7 @@ internal fun QueueSettings(
         pb.endlessIncludeDiscovery, onPreviews,
     )
     if (pb.endlessBatchSize != DEFAULT_ENDLESS_BATCH_SIZE || pb.endlessTriggerRemaining != DEFAULT_ENDLESS_TRIGGER_REMAINING) {
-        var confirm by remember(pb.endlessBatchSize, pb.endlessTriggerRemaining) { mutableStateOf(false) }
+        var confirm by rememberSaveable(pb.endlessBatchSize, pb.endlessTriggerRemaining) { mutableStateOf(false) }
         SettingsButton(R.string.settings_advanced_reset) { confirm = true }
         if (confirm) {
             ConfirmSettings(

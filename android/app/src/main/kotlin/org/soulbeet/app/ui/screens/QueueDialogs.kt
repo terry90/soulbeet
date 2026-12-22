@@ -170,6 +170,7 @@ internal fun SaveQueueDialog(dialog: SaveQueueUi, onSave: (name: String) -> Unit
     val proposed = stringResource(R.string.playlists_queue_playlist_default)
     var name by rememberSaveable { mutableStateOf(proposed) }
     val field = remember { FocusRequester() }
+    var hadFocus by rememberSaveable { mutableStateOf(false) }
     val ready = dialog.blocked == null && name.isNotBlank()
     val save = { if (ready && !dialog.saving) onSave(name) }
     val close = { if (!dialog.saving) onClose() }
@@ -206,7 +207,11 @@ internal fun SaveQueueDialog(dialog: SaveQueueUi, onSave: (name: String) -> Unit
                         .focusRequester(field)
                         .semantics { contentDescription = label },
                 )
-                LaunchedEffect(Unit) { field.requestFocus() }
+                // Not again after the phone was turned.
+                LaunchedEffect(Unit) {
+                    if (!hadFocus) field.requestFocus()
+                    hadFocus = true
+                }
                 val problem = dialog.error ?: dialog.blocked?.let { stringResource(it) }
                 if (problem != null) {
                     Text(

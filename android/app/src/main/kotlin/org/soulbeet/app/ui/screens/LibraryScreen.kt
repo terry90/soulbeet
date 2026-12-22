@@ -66,6 +66,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -182,7 +183,7 @@ fun LibraryScreen(
         ?: (4L * 1024L * 1024L * 1024L)
     val budgetFrac = FormattingUtils.cacheBudgetFraction(usedBytes, maxBytes)
     val isLibraryReady = state.hasLoadedLibrarySnapshot && !state.isCompletingInitialSync
-    var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var showCreatePlaylistDialog by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val currentState by rememberUpdatedState(state)
     val currentLoadMore by rememberUpdatedState(onLoadMoreLibraryTracks)
@@ -1207,8 +1208,8 @@ internal fun ContainerDetailSheet(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var showRenameDialog by remember(detail.id) { mutableStateOf(false) }
-    var showDeleteConfirm by remember(detail.id) { mutableStateOf(false) }
+    var showRenameDialog by rememberSaveable(detail.id) { mutableStateOf(false) }
+    var showDeleteConfirm by rememberSaveable(detail.id) { mutableStateOf(false) }
     var showAllArtistTracks by remember(detail.id) { mutableStateOf(false) }
     var pendingDelete by remember(detail.id) { mutableStateOf(false) }
     var sawDeleteInFlight by remember(detail.id) { mutableStateOf(false) }

@@ -35,6 +35,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,9 +111,9 @@ internal fun TvPairingContent(
     onEdited: () -> Unit,
     onLink: (String, String) -> Unit,
 ) {
-    var address by remember { mutableStateOf("") }
-    var enteringCode by remember { mutableStateOf(false) }
-    var attempted by remember { mutableStateOf(false) }
+    var address by rememberSaveable { mutableStateOf("") }
+    var enteringCode by rememberSaveable { mutableStateOf(false) }
+    var attempted by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = enteringCode && !busy) {
         attempted = false
         enteringCode = false
@@ -315,7 +316,7 @@ private fun TvPairingKeypad(
     onEdit: () -> Unit,
     onSubmit: (String) -> Unit,
 ) {
-    var code by remember { mutableStateOf("") }
+    var code by rememberSaveable { mutableStateOf("") }
     val first = remember { FocusRequester() }
     val link = remember { FocusRequester() }
     val colors = LocalSoulbeetColors.current

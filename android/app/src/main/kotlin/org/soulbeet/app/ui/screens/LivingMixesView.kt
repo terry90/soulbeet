@@ -40,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,7 +81,7 @@ fun LivingMixesView(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    var pendingDeleteMix by remember { mutableStateOf<ContextualMixDefinitionUi?>(null) }
+    var pendingDelete by rememberSaveable { mutableStateOf<String?>(null) }
 
     val customMixes = remember(vibeState.mixDefinitions) {
         vibeState.mixDefinitions.filter { it.isPersonalCustom }
@@ -305,7 +306,7 @@ fun LivingMixesView(
                                 onDuplicate = { onDuplicateMix(mix) },
                                 onEdit = { onEditMix(mix) },
                                 onTune = { onTuneMix(mix) },
-                                onRequestDelete = { pendingDeleteMix = mix },
+                                onRequestDelete = { pendingDelete = mix.slug },
                             )
                         }
                     }
@@ -337,7 +338,7 @@ fun LivingMixesView(
                             onDuplicate = { onDuplicateMix(mix) },
                             onEdit = { onEditMix(mix) },
                             onTune = { onTuneMix(mix) },
-                            onRequestDelete = { pendingDeleteMix = mix },
+                            onRequestDelete = { pendingDelete = mix.slug },
                         )
                     }
                 }
@@ -345,9 +346,9 @@ fun LivingMixesView(
         }
     }
 
-    pendingDeleteMix?.let { mix ->
+    vibeState.mixDefinitions.firstOrNull { it.slug == pendingDelete }?.let { mix ->
         AlertDialog(
-            onDismissRequest = { pendingDeleteMix = null },
+            onDismissRequest = { pendingDelete = null },
             containerColor = colors.surfaceHigh,
             titleContentColor = colors.textPrimary,
             textContentColor = colors.textSecondary,
@@ -367,7 +368,7 @@ fun LivingMixesView(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        pendingDeleteMix = null
+                        pendingDelete = null
                         onDeleteMix(mix)
                     },
                 ) {
@@ -379,7 +380,7 @@ fun LivingMixesView(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteMix = null }) {
+                TextButton(onClick = { pendingDelete = null }) {
                     Text(
                         text = stringResource(R.string.android_common_cancel),
                         style = type.bodySm,
