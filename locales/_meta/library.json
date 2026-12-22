@@ -561,6 +561,12 @@
       "ListenBrainz"
     ]
   },
+  "activity.err_load_shares": {
+    "slot": "status",
+    "max_chars": 60,
+    "context": "Title in place of the shares list when it did not load, the reason stands below",
+    "android": "app"
+  },
   "activity.archival_title": {
     "protected_terms": [
       "FLAC"

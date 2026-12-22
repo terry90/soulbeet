@@ -32,6 +32,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueuePlayNext
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material3.Button
@@ -92,6 +94,7 @@ import org.soulbeet.app.ui.components.ArtworkFallbackKind
 import org.soulbeet.app.ui.components.ChangingWords
 import org.soulbeet.app.ui.components.EqualWidthActions
 import org.soulbeet.app.ui.components.FloatingNotice
+import org.soulbeet.app.ui.components.ListMessage
 import org.soulbeet.app.ui.components.SheetContent
 import org.soulbeet.app.ui.components.SheetList
 import org.soulbeet.app.ui.components.TrackArtwork
@@ -1003,83 +1006,29 @@ internal fun ShareHistorySheet(
             }
 
             when {
-                historyState.isLoading && historyState.entries.isEmpty() -> sheetSection {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 28.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(
-                            color = colors.leafSolid,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = stringResource(R.string.android_share_loading_history),
-                            style = type.bodySm,
-                            color = colors.textSecondary,
-                        )
-                    }
-                }
-
-                historyState.error != null -> sheetSection {
-                    Surface(
-                        color = colors.crimsonSurface,
-                        shape = SoulbeetShapes.md,
-                        border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                text = historyState.error,
-                                style = type.bodySm,
-                                color = colors.crimsonText,
-                            )
-                            OutlinedButton(
-                                onClick = onRefresh,
-                                shape = SoulbeetShapes.full,
-                                border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.45f)),
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.android_common_retry),
-                                    style = type.bodySm,
-                                    color = colors.textPrimary,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                historyState.entries.isEmpty() -> sheetSection {
-                    val emptyText = stringResource(
-                        when (historyState.direction) {
-                            FfiShareDirection.ALL -> R.string.android_share_empty_all
-                            FfiShareDirection.INCOMING -> R.string.android_share_empty_received
-                            FfiShareDirection.OUTGOING -> R.string.android_share_empty_sent
-                        },
+                historyState.error != null || historyState.entries.isEmpty() -> sheetSection {
+                    val failed = historyState.error != null
+                    ListMessage(
+                        icon = if (failed) Icons.Outlined.WarningAmber else Icons.Outlined.Share,
+                        title = stringResource(
+                            when {
+                                failed -> R.string.activity_err_load_shares
+                                historyState.isLoading -> R.string.android_share_loading_history
+                                else -> when (historyState.direction) {
+                                    FfiShareDirection.ALL -> R.string.android_share_empty_all
+                                    FfiShareDirection.INCOMING -> R.string.android_share_empty_received
+                                    FfiShareDirection.OUTGOING -> R.string.android_share_empty_sent
+                                }
+                            },
+                        ),
+                        // The sheet stands on the lower edge: with room for the button its heading never moves.
+                        modifier = Modifier.heightIn(min = 264.dp),
+                        line = historyState.error,
+                        action = if (failed) stringResource(R.string.android_common_retry) else null,
+                        onAction = onRefresh,
+                        busy = historyState.isLoading,
+                        failed = failed,
                     )
-                    Surface(
-                        color = colors.surface,
-                        shape = SoulbeetShapes.md,
-                        border = BorderStroke(1.dp, colors.borderSubtle),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = emptyText,
-                            style = type.bodySm,
-                            color = colors.textSecondary,
-                            modifier = Modifier.padding(16.dp),
-                        )
-                    }
                 }
 
                 else -> {
