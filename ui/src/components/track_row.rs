@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dioxus::prelude::*;
 use shared::download::AcquireAndPlayStage;
-use shared::transfers::TransferProblem;
+use shared::transfers::{SongStatus, TransferProblem};
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 
 use crate::{
@@ -44,9 +44,36 @@ pub enum AcquireStageBadge {
     Indexing,
     NeedsManualChoice { message: Option<String> },
     Failed { message: Option<String> },
+    /// Its file is there, and what is left to do with it is on the Transfers list.
+    NeedsAttention,
+    /// Imported, by a server that does not say whether the library shows it.
+    Imported,
+    InLibrary,
 }
 
 impl AcquireStageBadge {
+    /// The badge of a song that is on the Transfers list. None for one that has to be asked for
+    /// again.
+    pub fn of_listed(status: SongStatus) -> Option<Self> {
+        match status {
+            SongStatus::Queued | SongStatus::Downloading(_) => {
+                Some(Self::Acquiring { label: None })
+            }
+            SongStatus::Waiting | SongStatus::Organizing => Some(Self::Importing),
+            SongStatus::Adding => Some(Self::Indexing),
+            SongStatus::NeedsAttention | SongStatus::NeedsMatch => Some(Self::NeedsAttention),
+            SongStatus::Imported => Some(Self::Imported),
+            SongStatus::InLibrary | SongStatus::AlreadyInLibrary => Some(Self::InLibrary),
+            SongStatus::Failed | SongStatus::Cancelled => None,
+        }
+    }
+
+    /// Whether the song is there already as far as is known, so that asking for it again would
+    /// download it a second time.
+    pub fn opens_transfers(&self) -> bool {
+        matches!(self, Self::NeedsAttention | Self::Imported)
+    }
+
     /// Maps a backend WebSocket [`AcquireAndPlayStage`] event into a row badge.
     /// Returns `None` once the track reaches `Ready` (the row should transition to `Owned`).
     pub fn from_stage(stage: &AcquireAndPlayStage) -> Option<Self> {
@@ -97,6 +124,9 @@ impl AcquireStageBadge {
             Self::Indexing => "INDEXING…".to_string(),
             Self::NeedsManualChoice { .. } => "PICK SOURCE".to_string(),
             Self::Failed { .. } => "RETRY".to_string(),
+            Self::NeedsAttention => "NEEDS ATTENTION".to_string(),
+            Self::Imported => "IMPORTED".to_string(),
+            Self::InLibrary => "IN LIBRARY".to_string(),
         }
     }
 
@@ -110,6 +140,9 @@ impl AcquireStageBadge {
             Self::Indexing => t.track_row_indexing().to_string(),
             Self::NeedsManualChoice { .. } => t.track_row_pick_source_upper().to_string(),
             Self::Failed { .. } => t.track_row_retry_upper().to_string(),
+            Self::NeedsAttention => t.activity_badge_attention().to_string(),
+            Self::Imported => t.downloads_state_imported().to_string(),
+            Self::InLibrary => t.downloads_state_in_library().to_string(),
         }
     }
 }
@@ -159,7 +192,9 @@ pub fn is_primary_action_enabled(
         TrackRowState::UnownedCatalog { acquiring_stage } => match acquiring_stage {
             Some(stage) if stage.is_in_flight() => false,
             Some(AcquireStageBadge::NeedsManualChoice { .. }) => has_pick_source,
-            None | Some(AcquireStageBadge::Failed { .. }) => has_acquire,
+            None | Some(AcquireStageBadge::Failed { .. } | AcquireStageBadge::InLibrary) => {
+                has_acquire
+            }
             Some(_) => false,
         },
         TrackRowState::Owned { .. } | TrackRowState::PendingDiscovery { .. } => has_play,
@@ -300,6 +335,9 @@ pub fn TrackRow(
     #[props(default)] on_rate: Option<EventHandler<u8>>,
     #[props(default)] on_acquire: Option<EventHandler<()>>,
     #[props(default)] on_pick_source: Option<EventHandler<()>>,
+    /// Shows the Transfers list, for a song that only it can help.
+    #[props(default)]
+    on_show_transfers: Option<EventHandler<()>>,
     #[props(default)] on_share: Option<EventHandler<()>>,
     #[props(default)] on_inspect: Option<EventHandler<()>>,
     #[props(default)] on_artist_click: Option<EventHandler<String>>,
@@ -381,12 +419,16 @@ pub fn TrackRow(
         }
     );
 
+    let opens_transfers = matches!(
+        &state,
+        TrackRowState::UnownedCatalog { acquiring_stage: Some(stage) } if stage.opens_transfers()
+    );
     let can_primary_click = is_primary_action_enabled(
         &state,
         on_play.is_some(),
         on_acquire.is_some(),
         on_pick_source.is_some(),
-    );
+    ) || (opens_transfers && on_show_transfers.is_some());
 
     // Put `border-transparent` exclusively in non-playing branches so Tailwind cascade never
     // overrides `border-beet-leaf-solid/25` on the playing row.
@@ -439,6 +481,11 @@ pub fn TrackRow(
         TrackRowState::UnownedCatalog {
             acquiring_stage: Some(AcquireStageBadge::NeedsManualChoice { .. }),
         } => t.track_row_pick_source_aria(&title, &artist),
+        TrackRowState::UnownedCatalog {
+            acquiring_stage: Some(stage),
+        } if stage.opens_transfers() => {
+            format!("{title}, {artist}: {}", stage.badge_label_localized(t))
+        }
         TrackRowState::UnownedCatalog { .. } => {
             t.track_row_acquire_play_artist_aria(&title, &artist)
         }
@@ -459,7 +506,12 @@ pub fn TrackRow(
                         handler.call(());
                     }
                 }
-                None | Some(AcquireStageBadge::Failed { .. }) => {
+                Some(stage) if stage.opens_transfers() => {
+                    if let Some(handler) = &on_show_transfers {
+                        handler.call(());
+                    }
+                }
+                None | Some(AcquireStageBadge::Failed { .. } | AcquireStageBadge::InLibrary) => {
                     if let Some(handler) = &on_acquire {
                         handler.call(());
                     }
@@ -809,6 +861,30 @@ pub fn TrackRow(
                                     }
                                 }
                             }
+                            Some(stage) if stage.opens_transfers() => rsx! {
+                                button {
+                                    r#type: "button",
+                                    class: "inline-flex items-center min-h-[36px] sm:min-h-[32px] px-3 rounded-full border text-[12px] font-medium whitespace-nowrap hover:brightness-110 transition-[filter] duration-150 cursor-pointer",
+                                    class: if *stage == AcquireStageBadge::Imported {
+                                        "bg-beet-surface-high border-beet-border-default text-beet-text-secondary"
+                                    } else {
+                                        "bg-beet-gold-surface border-beet-gold/40 text-beet-gold"
+                                    },
+                                    onclick: move |evt| {
+                                        evt.stop_propagation();
+                                        if let Some(show) = &on_show_transfers {
+                                            show.call(());
+                                        }
+                                    },
+                                    "{stage.badge_label_localized(t)}"
+                                }
+                            },
+                            Some(stage @ AcquireStageBadge::InLibrary) => rsx! {
+                                span { class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] px-2 text-beet-leaf-text text-[12px] font-medium whitespace-nowrap",
+                                    IconCheck { size: 14 }
+                                    "{stage.badge_label_localized(t)}"
+                                }
+                            },
                             _ => {
                                 rsx! {
                                     if let Some(acquire_cb) = on_acquire {

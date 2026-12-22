@@ -13,6 +13,7 @@ use client_core::models::{
 };
 use client_core::SoulbeetCore;
 use dioxus::prelude::*;
+use shared::transfers::ListedSongs;
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
     use_player, AcquireStageBadge, DownloadOptions, IconCheck, IconChevronLeft, IconChevronRight,
@@ -23,7 +24,7 @@ use ui::{
 use crate::desktop_state::{
     desktop_cover_art_url, load_artist_detail, load_cached_track_ids, load_pending_discovery_map,
     local_track_to_player_track, remote_album_download_key, remote_track_acquire_key,
-    use_desktop_studio, RemoteAlbumDownloadState,
+    use_desktop_studio, DesktopStudio, RemoteAlbumDownloadState,
 };
 use crate::local_album::{play_local_album, LocalAlbumCard, LocalAlbumDetail};
 use crate::source_picks::SourcePicks;
@@ -121,6 +122,29 @@ const ALBUM_BUTTON: &str =
 struct SearchPlace {
     query: Signal<String>,
     details: Signal<Vec<CatalogDetailView>>,
+}
+
+/// The songs on the Transfers list.
+fn use_listed_songs(studio: DesktopStudio) -> Memo<ListedSongs> {
+    use_memo(move || {
+        let snapshot = studio.transfers_snapshot.read();
+        ListedSongs::of(snapshot.cards.iter().flat_map(|card| &card.rows))
+    })
+}
+
+/// Where a catalog song stands: on the Transfers list, else in what was asked for here.
+fn song_stage(
+    listed: &ListedSongs,
+    asked: Option<&AcquireStageBadge>,
+    song: &RemoteCatalogTrack,
+) -> Option<AcquireStageBadge> {
+    let album = Some(song.album.trim()).filter(|album| !album.is_empty());
+    let status = listed.status(&song.artist, &song.title, album);
+    match (status.and_then(AcquireStageBadge::of_listed), asked) {
+        (Some(stage), None | Some(AcquireStageBadge::Failed { .. })) => Some(stage),
+        (Some(stage), _) if stage.opens_transfers() => Some(stage),
+        (_, asked) => asked.cloned(),
+    }
 }
 
 /// Belongs to the shell, as Download options does.
@@ -391,6 +415,7 @@ pub fn SearchView() -> Element {
         .cloned()
         .unwrap_or(CatalogDetailView::None);
     let acquiring_map = studio.acquiring_tracks.read().clone();
+    let listed = use_listed_songs(studio);
     let downloading_albums = studio.downloading_albums.read().clone();
     let current_id = player.current_track().map(|t| t.id);
     let is_playing = player.is_playing();
@@ -1116,7 +1141,7 @@ pub fn SearchView() -> Element {
                                                         {
                                                             let remote_clone = remote.clone();
                                                             let row_key = remote_track_acquire_key(remote);
-                                                            let stage = acquiring_map.get(&row_key).cloned();
+                                                            let stage = song_stage(&listed.read(), acquiring_map.get(&row_key), remote);
                                                             let badge = format_remote_track_badge(remote);
                                                             let album_opt = (!remote.album.trim().is_empty())
                                                                 .then(|| remote.album.clone());
@@ -1132,6 +1157,7 @@ pub fn SearchView() -> Element {
                                                                     duration_secs: duration_opt,
                                                                     codec_badge: badge,
                                                                     state: TrackRowState::UnownedCatalog { acquiring_stage: stage },
+                                                                    on_show_transfers: move |()| picks.view_transfers(),
                                                                     on_acquire: move |_| {
                                                                         studio.acquire_and_play_remote(player, remote_clone.clone());
                                                                     },
@@ -1632,7 +1658,13 @@ fn RemoteAlbumDetailPanel(
     let mut studio = use_desktop_studio();
     let player = use_player();
     let picks: SourcePicks = use_context();
+    let listed = use_listed_songs(studio);
     let album = detail.album.clone();
+    let needs_attention = listed.read().misses_songs_of(
+        &album.artist,
+        &album.title,
+        (detail.tracks.iter()).map(|track| (track.artist.as_str(), track.title.as_str())),
+    );
     let album_key = remote_album_download_key(&album);
     let download_state = downloading_albums.get(&album_key).cloned();
     let track_count = album
@@ -1715,6 +1747,8 @@ fn RemoteAlbumDetailPanel(
 
                     AlbumDownloadButtons {
                         state: download_state,
+                        needs_attention,
+                        on_show_transfers: move |()| picks.view_transfers(),
                         on_download: move |()| studio.download_remote_album(album_for_download.clone()),
                         on_options: move |()| {
                             if player.offline_only() {
@@ -1748,7 +1782,11 @@ fn RemoteAlbumDetailPanel(
                                     track_for_acquire.cover_url = album.cover_url.clone();
                                 }
                                 let row_key = remote_track_acquire_key(&track_for_acquire);
-                                let stage = acquiring_map.get(&row_key).cloned();
+                                let stage = song_stage(
+                                    &listed.read(),
+                                    acquiring_map.get(&row_key),
+                                    &track_for_acquire,
+                                );
                                 let badge = format_remote_track_badge(&track_for_acquire);
                                 let duration_opt = (track_for_acquire.duration_secs > 0)
                                     .then_some(track_for_acquire.duration_secs);
@@ -1765,6 +1803,7 @@ fn RemoteAlbumDetailPanel(
                                         duration_secs: duration_opt,
                                         codec_badge: badge,
                                         state: TrackRowState::UnownedCatalog { acquiring_stage: stage },
+                                        on_show_transfers: move |()| picks.view_transfers(),
                                         on_acquire: move |_| {
                                             studio.acquire_and_play_remote(player, track_for_acquire.clone());
                                         },
@@ -1779,14 +1818,30 @@ fn RemoteAlbumDetailPanel(
     }
 }
 
-/// The two ways to download an album, side by side. What went wrong stands below them.
+/// The two ways to download an album, side by side. What went wrong stands below them. While songs
+/// of it need attention there is only the way to the Transfers list, since another download would
+/// bring them a second time.
 #[component]
 fn AlbumDownloadButtons(
     state: Option<RemoteAlbumDownloadState>,
+    needs_attention: bool,
+    on_show_transfers: EventHandler,
     on_download: EventHandler,
     on_options: EventHandler,
 ) -> Element {
     let t = use_i18n();
+    if needs_attention {
+        return rsx! {
+            div { class: "flex pt-1",
+                button {
+                    r#type: "button",
+                    class: "{ALBUM_BUTTON} bg-beet-gold-surface border border-beet-gold/40 text-beet-gold hover:brightness-110 cursor-pointer transition-[filter]",
+                    onclick: move |_| on_show_transfers.call(()),
+                    "{t.activity_badge_attention()}"
+                }
+            }
+        };
+    }
     rsx! {
         div { class: "flex flex-wrap items-center gap-[8px] pt-1",
             match &state {
@@ -1847,6 +1902,8 @@ fn RemoteArtistDetailPanel(
     let t = use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
+    let picks: SourcePicks = use_context();
+    let listed = use_listed_songs(studio);
     let mut disc_filter = use_signal(|| DiscographyFilter::All);
     let artist_id_key = detail.artist.id.clone();
     use_effect(use_reactive(&artist_id_key, move |_| {
@@ -1969,7 +2026,7 @@ fn RemoteArtistDetailPanel(
                             {
                                 let track_clone = track.clone();
                                 let row_key = remote_track_acquire_key(track);
-                                let stage = acquiring_map.get(&row_key).cloned();
+                                let stage = song_stage(&listed.read(), acquiring_map.get(&row_key), track);
                                 let badge = format_remote_track_badge(track);
                                 let duration_opt = (track.duration_secs > 0)
                                     .then_some(track.duration_secs);
@@ -1986,6 +2043,7 @@ fn RemoteArtistDetailPanel(
                                         duration_secs: duration_opt,
                                         codec_badge: badge,
                                         state: TrackRowState::UnownedCatalog { acquiring_stage: stage },
+                                        on_show_transfers: move |()| picks.view_transfers(),
                                         on_acquire: move |_| {
                                             studio.acquire_and_play_remote(player, track_clone.clone());
                                         },
@@ -2267,18 +2325,7 @@ mod tests {
 
     #[test]
     fn an_album_offers_its_sources_whatever_its_own_download_does() {
-        let page = |state: Option<RemoteAlbumDownloadState>| {
-            let mut dom = VirtualDom::new_with_props(
-                |state: Option<RemoteAlbumDownloadState>| {
-                    rsx! {
-                        AlbumDownloadButtons { state, on_download: |()| {}, on_options: |()| {} }
-                    }
-                },
-                state,
-            );
-            dom.rebuild_in_place();
-            dioxus_ssr::render(&dom)
-        };
+        let page = |state: Option<RemoteAlbumDownloadState>| album_buttons(state, false);
         use RemoteAlbumDownloadState::{Downloading, Failed, Queued};
         let since = std::time::Instant::now();
         for (state, own) in [
@@ -2295,6 +2342,88 @@ mod tests {
         }
     }
 
+    fn album_buttons(state: Option<RemoteAlbumDownloadState>, needs_attention: bool) -> String {
+        let mut dom = VirtualDom::new_with_props(
+            |(state, needs_attention): (Option<RemoteAlbumDownloadState>, bool)| {
+                rsx! {
+                    AlbumDownloadButtons {
+                        state,
+                        needs_attention,
+                        on_show_transfers: |()| {},
+                        on_download: |()| {},
+                        on_options: |()| {},
+                    }
+                }
+            },
+            (state, needs_attention),
+        );
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn an_album_with_songs_the_library_does_not_show_offers_no_second_download() {
+        let html = album_buttons(None, true);
+        assert!(html.contains(">Needs attention</button>"), "{html}");
+        assert_eq!(html.matches("<button").count(), 1, "{html}");
+    }
+
+    #[test]
+    fn a_catalog_song_says_what_the_transfers_list_says_of_it() {
+        use shared::download::{DownloadProgress, DownloadState, IndexState};
+        use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
+        use AcquireStageBadge::{Failed, Importing, InLibrary, Indexing, NeedsAttention};
+        let song = remote_track("Night Swim", "Mira Vale");
+        let listed = |index| {
+            let mut row = DownloadProgress::queued(
+                "a".into(),
+                "peer".into(),
+                "Mira Vale - Night Swim.flac".into(),
+                1,
+            )
+            .with_state(DownloadState::Imported);
+            row.index = Some(index);
+            ListedSongs::of([&row])
+        };
+        let missed = listed(IndexState::Failed(Failure::new(
+            FailureCode::IndexNotFoundAfterScan,
+            Stage::Index,
+            RetryAdvice::SameSourceLater,
+            "x",
+        )));
+        let shown = listed(IndexState::Listed);
+        let failed = || Failed { message: None };
+        for (listed, asked, stage) in [
+            (&missed, None, Some(NeedsAttention)),
+            (&missed, Some(failed()), Some(NeedsAttention)),
+            (&missed, Some(Indexing), Some(NeedsAttention)),
+            (&shown, Some(failed()), Some(InLibrary)),
+            (&shown, Some(Importing), Some(Importing)),
+            (&ListedSongs::default(), Some(failed()), Some(failed())),
+            (&ListedSongs::default(), None, None),
+        ] {
+            assert_eq!(song_stage(listed, asked.as_ref(), &song), stage);
+        }
+    }
+
+    fn remote_track(title: &str, artist: &str) -> RemoteCatalogTrack {
+        RemoteCatalogTrack {
+            id: "deezer:track:1".into(),
+            mbid: String::new(),
+            release_mbid: None,
+            title: title.into(),
+            artist: artist.into(),
+            artist_id: None,
+            album: "Album".into(),
+            album_id: None,
+            duration_secs: 200,
+            year: Some(2020),
+            cover_url: None,
+            variant_label: None,
+            provider: "deezer".into(),
+        }
+    }
+
     #[test]
     fn formats_fan_counts_and_artist_initials() {
         assert_eq!(format_fan_count(1), "1 fan");
@@ -2308,19 +2437,8 @@ mod tests {
     #[test]
     fn formats_remote_track_badges_with_variant_and_provider() {
         let mut track = RemoteCatalogTrack {
-            id: "deezer:track:1".into(),
-            mbid: String::new(),
-            release_mbid: None,
-            title: "Song (Live)".into(),
-            artist: "Artist".into(),
-            artist_id: None,
-            album: "Album".into(),
-            album_id: None,
-            duration_secs: 200,
-            year: Some(2020),
-            cover_url: None,
             variant_label: Some("Live".into()),
-            provider: "deezer".into(),
+            ..remote_track("Song (Live)", "Artist")
         };
         assert_eq!(
             format_remote_track_badge(&track).as_deref(),

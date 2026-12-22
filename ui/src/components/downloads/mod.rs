@@ -117,6 +117,10 @@ pub fn use_hosted_list(
             };
             if let Some(handler) = handler {
                 handler.call(item.key.clone());
+                // The download behind it goes too, or it would come forward in its place.
+                if let Some(card) = item.listed(&cards.peek()) {
+                    requests.dismiss.call(card.removable());
+                }
             }
             return;
         }
@@ -306,16 +310,9 @@ fn TransfersBody(
 ) -> Element {
     let t = use_i18n();
     let cards = hosted.cards;
-    let shown = cards.read();
-    let songs = || shown.iter().flat_map(|card| &card.rows);
-    let mut rows: Vec<ListRow> = (hosted.acquire_items.iter())
-        .filter(|item| !item.is_downloading_as_one_of(songs()))
-        .map(|item| rows::acquire_row(t, item))
-        .collect();
-    rows.extend(shown.iter().map(|card| transfer_row(t, card)));
     rsx! {
         TransferList {
-            rows,
+            rows: rows::list_rows(t, &hosted.acquire_items, &cards.read()),
             empty: Some(empty),
             is_shown,
             handlers: hosted.handlers,
@@ -679,7 +676,7 @@ mod tests {
     use super::*;
     use dioxus::core::ElementId;
     use dioxus::fullstack::RequestError;
-    use shared::download::ImportRefusal;
+    use shared::download::{ImportRefusal, IndexState, LibraryCheck};
     use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 
     const T: Translator = Translator(soulbeet_i18n::Locale::En);
@@ -841,6 +838,41 @@ mod tests {
         assert!(at("No matching source found.") < at("Try again"), "{html}");
     }
 
+    #[test]
+    fn an_instant_play_song_the_library_does_not_show_is_not_offered_for_another_download() {
+        let job_id = Some("j1".to_string());
+        let missed = DownloadProgress {
+            job_id: job_id.clone(),
+            index: Some(IndexState::Failed(Failure::new(
+                FailureCode::IndexNotFoundAfterScan,
+                Stage::Index,
+                RetryAdvice::SameSourceLater,
+                "x",
+            ))),
+            library_check: Some(LibraryCheck::Missed { at: None }),
+            ..row("Night Swim.flac", DownloadState::Imported)
+        };
+        let html = drawer(Shown {
+            open: true,
+            rows: vec![missed],
+            requests: vec![AcquireTransferRow {
+                key: "k1".into(),
+                title: "Night Swim".into(),
+                artist: "Mira Vale".into(),
+                stage: AcquireStage::Failed {
+                    reason: "Could not be added to your library".into(),
+                    told: None,
+                    can_pick_source: false,
+                },
+                service: None,
+                job_id,
+            }],
+        });
+        assert!(html.contains("Check library again"), "{html}");
+        assert!(!html.contains("Try again"), "{html}");
+        assert!(!html.contains("Could not be added"), "{html}");
+    }
+
     /// A refusal as the client gets it: built by the server's helper and
     /// sent through JSON.
     fn refused(code: FailureCode, message: &str, kept: KeptImport) -> ServerFnError {
@@ -990,7 +1022,7 @@ mod tests {
             row.with_batch("b1".into(), "Hollow Pines - Night Garden".into())
         };
         let listed = |item| DownloadProgress {
-            index: Some(shared::download::IndexState::Listed),
+            index: Some(IndexState::Listed),
             ..row(item, Imported)
         };
         let missed = Failure::new(
@@ -1008,7 +1040,7 @@ mod tests {
                 ..kept("owned copy kept")
             },
             DownloadProgress {
-                index: Some(shared::download::IndexState::Failed(missed)),
+                index: Some(IndexState::Failed(missed)),
                 ..row("scan missed", Imported)
             },
             row("downloading", InProgress),

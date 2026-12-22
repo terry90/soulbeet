@@ -1,7 +1,8 @@
 use dioxus::prelude::*;
+use shared::transfers::SongStatus;
 use soulbeet_i18n::use_i18n;
 
-use crate::IconSlidersHorizontal;
+use crate::{IconCheck, IconSlidersHorizontal};
 
 #[derive(Clone, PartialEq, Debug, Default)]
 pub enum DownloadRowState {
@@ -12,6 +13,35 @@ pub enum DownloadRowState {
     Done,
     Failed(String),
     Disabled,
+    /// Its file is there, and what is left to do with it is on the Transfers list.
+    NeedsAttention,
+    /// Imported, by a server that does not say whether the library shows it.
+    Imported,
+    InLibrary,
+}
+
+impl DownloadRowState {
+    /// The state of a song that is on the Transfers list. None for one that has to be asked for
+    /// again.
+    pub fn of_listed(status: SongStatus) -> Option<Self> {
+        match status {
+            SongStatus::Queued
+            | SongStatus::Downloading(_)
+            | SongStatus::Waiting
+            | SongStatus::Organizing
+            | SongStatus::Adding => Some(Self::Downloading),
+            SongStatus::NeedsAttention | SongStatus::NeedsMatch => Some(Self::NeedsAttention),
+            SongStatus::Imported => Some(Self::Imported),
+            SongStatus::InLibrary | SongStatus::AlreadyInLibrary => Some(Self::InLibrary),
+            SongStatus::Failed | SongStatus::Cancelled => None,
+        }
+    }
+
+    /// Whether the song is there already as far as is known, so that asking for it again would
+    /// download it a second time.
+    pub fn opens_transfers(&self) -> bool {
+        matches!(self, Self::NeedsAttention | Self::Imported)
+    }
 }
 
 #[derive(Props, PartialEq, Clone)]
@@ -21,6 +51,9 @@ pub struct DownloadIconProps {
     pub on_download: EventHandler<()>,
     #[props(default)]
     pub on_pick_source: Option<EventHandler<()>>,
+    /// Shows the Transfers list, for a song that only it can help.
+    #[props(default)]
+    pub on_show_transfers: Option<EventHandler<()>>,
 }
 
 #[component]
@@ -29,6 +62,7 @@ pub fn DownloadIcon(props: DownloadIconProps) -> Element {
     let state = &props.state;
     let on_download = props.on_download;
     let on_pick_source = props.on_pick_source;
+    let on_show_transfers = props.on_show_transfers;
     let is_interactive = matches!(state, DownloadRowState::Idle | DownloadRowState::Failed(_));
 
     match state {
@@ -101,6 +135,34 @@ pub fn DownloadIcon(props: DownloadIconProps) -> Element {
                 }
             }
         },
+        DownloadRowState::NeedsAttention | DownloadRowState::Imported => rsx! {
+            button {
+                r#type: "button",
+                class: "inline-flex items-center min-h-[36px] py-1.5 px-3 rounded-full border text-[12px] font-medium whitespace-nowrap shrink-0 hover:brightness-110 transition-[filter] cursor-pointer",
+                class: if *state == DownloadRowState::Imported {
+                    "bg-beet-surface-high border-beet-border-default text-beet-text-secondary"
+                } else {
+                    "bg-beet-gold-surface border-beet-gold/40 text-beet-gold"
+                },
+                onclick: move |evt: MouseEvent| {
+                    evt.stop_propagation();
+                    if let Some(show) = on_show_transfers {
+                        show.call(());
+                    }
+                },
+                if *state == DownloadRowState::Imported {
+                    "{t.downloads_state_imported()}"
+                } else {
+                    "{t.activity_badge_attention()}"
+                }
+            }
+        },
+        DownloadRowState::InLibrary => rsx! {
+            span { class: "inline-flex items-center gap-1 min-h-[36px] px-2 text-beet-leaf-text text-[12px] font-medium whitespace-nowrap shrink-0",
+                IconCheck { size: 14 }
+                "{t.downloads_state_in_library()}"
+            }
+        },
         _ => rsx! {
             div { class: "relative shrink-0",
                 button {
@@ -153,7 +215,7 @@ pub fn DownloadIcon(props: DownloadIconProps) -> Element {
                                 }
                             }
                         },
-                        DownloadRowState::Done | DownloadRowState::Failed(_) => unreachable!(),
+                        _ => rsx! {},
                     }
                 }
             }

@@ -43,6 +43,7 @@ use shared::navidrome::{DiscoveryProgress, GenerationStatus, ProfilePhase};
 use shared::recommendation::{
     ContextualMixKind, ContextualMixSummary, CultureSteering, SteerSeasonalPackRequest,
 };
+use shared::transfers::misses_in_library;
 use tokio::sync::{broadcast, mpsc, watch};
 use ui::{
     classify_guard_mode, classify_local_playlist_category, discovery_days_remaining,
@@ -9011,6 +9012,11 @@ async fn handle_desktop_acquire_event(
                 "\"{}\" needs attention in Activity",
                 remote.title
             ));
+        }
+        // Its download is on the list, and says the rest.
+        AcquireAndPlayStage::Failed { ref failure } if misses_in_library(failure) => {
+            (studio.active_acquire_requests.write()).remove(&event.request_id);
+            studio.acquiring_tracks.write().remove(&row_key);
         }
         ref stage => {
             if matches!(stage, AcquireAndPlayStage::Failed { .. }) {

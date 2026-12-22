@@ -19,6 +19,7 @@ use shared::download::{
 use shared::events::StateDomain;
 #[cfg(feature = "web")]
 use shared::navidrome::{GenerationStatus, ProfilePhase};
+use shared::transfers::misses_in_library;
 use ui::AcquireStageBadge;
 #[cfg(feature = "web")]
 use ui::{Auth, PlayerContext};
@@ -179,6 +180,11 @@ fn apply_acquire_stage(
                 message: Some("Choose the version you want to download.".to_string()),
             };
             state.manual_choice = Some((search_id, results));
+            None
+        }
+        // Its download is on the Transfers list, which is the only way on from here.
+        AcquireAndPlayStage::Failed { failure } if misses_in_library(&failure) => {
+            states.remove(key);
             None
         }
         other => {

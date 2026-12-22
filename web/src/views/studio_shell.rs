@@ -47,11 +47,8 @@ pub(crate) fn acquire_transfer_rows(
 ) -> Vec<AcquireTransferRow> {
     let spoken = |text: &Option<String>| text.clone().filter(|text| !text.trim().is_empty());
     let mut rows: Vec<AcquireTransferRow> = (states.iter())
-        .map(|(key, item)| AcquireTransferRow {
-            key: key.clone(),
-            title: item.request.title.clone(),
-            artist: item.request.artist.clone(),
-            stage: match &item.badge {
+        .filter_map(|(key, item)| {
+            let stage = match &item.badge {
                 AcquireStageBadge::Acquiring { .. } => AcquireStage::Downloading,
                 AcquireStageBadge::Importing | AcquireStageBadge::Indexing => AcquireStage::Adding,
                 AcquireStageBadge::NeedsManualChoice { .. } => AcquireStage::NeedsSource,
@@ -63,12 +60,22 @@ pub(crate) fn acquire_transfer_rows(
                     told: (item.failure.as_ref()).map(|failure| failure.message.clone()),
                     can_pick_source: item.manual_choice.is_some(),
                 },
-            },
-            service: match &item.badge {
-                AcquireStageBadge::Acquiring { label } => spoken(label),
-                _ => None,
-            },
-            job_id: item.job_id.clone(),
+                // Its download is on the list.
+                AcquireStageBadge::NeedsAttention
+                | AcquireStageBadge::Imported
+                | AcquireStageBadge::InLibrary => return None,
+            };
+            Some(AcquireTransferRow {
+                key: key.clone(),
+                title: item.request.title.clone(),
+                artist: item.request.artist.clone(),
+                stage,
+                service: match &item.badge {
+                    AcquireStageBadge::Acquiring { label } => spoken(label),
+                    _ => None,
+                },
+                job_id: item.job_id.clone(),
+            })
         })
         .collect();
     // The map has no order, and rows must not trade places while they are read.
@@ -2109,7 +2116,8 @@ mod tests {
 
         let cards = shared::transfers::transfer_cards(downloads.values());
         let dl_count = shared::transfers::attention_count(&cards);
-        let extra_count = crate::web_player::count_acquire_needs_attention(acquires.values());
+        let extra_count =
+            crate::web_player::count_acquire_needs_attention(acquires.values(), &downloads);
         let shell_count = count_needs_attention(&downloads, &acquires);
 
         assert_eq!(dl_count, 2);

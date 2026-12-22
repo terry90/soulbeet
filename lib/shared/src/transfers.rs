@@ -11,6 +11,7 @@ use crate::download::{
     LibraryCheck, SkipKind,
 };
 use crate::failure::{Failure, FailureCode, Stage};
+use crate::search_norm::{canonical_artist_key, canonical_title_key, fold_search_text};
 
 /// The sections of the list, in its order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -137,6 +138,11 @@ impl TransferProblem {
             _ => Self::DownloadFailed,
         }
     }
+}
+
+/// Whether this is why the library does not show a song that was imported.
+pub fn misses_in_library(failure: &Failure) -> bool {
+    failure.stage == Stage::Index
 }
 
 /// Why the server refused what was asked of a download, for clients to say in their own words.
@@ -866,13 +872,118 @@ pub fn history_items(cards: &[TransferCard]) -> Vec<String> {
         .collect()
 }
 
+/// The songs on the list, to find those a catalog names.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ListedSongs(Vec<ListedSong>);
+
+#[derive(Debug, Clone, PartialEq)]
+struct ListedSong {
+    status: SongStatus,
+    /// What its title can be, since a file name can say more than the title.
+    titles: Vec<String>,
+    artist: String,
+    albums: Vec<String>,
+    /// All its names, for an artist that stands somewhere in them.
+    named: String,
+}
+
+impl ListedSongs {
+    pub fn of<'a>(rows: impl IntoIterator<Item = &'a DownloadProgress>) -> Self {
+        Self(rows.into_iter().map(ListedSong::of).collect())
+    }
+
+    /// Where the download of a song stands. One that was imported and does not show comes first,
+    /// since asking for it once more would download it a second time.
+    pub fn status(&self, artist: &str, title: &str, album: Option<&str>) -> Option<SongStatus> {
+        use SongStatus as Song;
+        let rank = |status: &SongStatus| match status {
+            Song::NeedsAttention => 0,
+            Song::NeedsMatch => 1,
+            Song::Queued
+            | Song::Downloading(_)
+            | Song::Waiting
+            | Song::Organizing
+            | Song::Adding => 2,
+            Song::InLibrary | Song::AlreadyInLibrary => 3,
+            Song::Imported => 4,
+            Song::Failed | Song::Cancelled => 5,
+        };
+        let artist = canonical_artist_key(artist);
+        let title = canonical_title_key(title);
+        // An album called like its song does not tell whose song it is.
+        let album = (album.map(canonical_title_key)).filter(|album| *album != title);
+        (self.0.iter())
+            .filter(|song| !title.is_empty() && song.titles.contains(&title))
+            .filter(|song| {
+                song.is_by(&artist) || album.as_ref().is_some_and(|album| song.is_of(album))
+            })
+            .map(|song| song.status)
+            .min_by_key(rank)
+    }
+
+    /// Whether songs of an album were imported and do not show. `songs` are the artists and titles
+    /// of its songs, as far as they are known.
+    pub fn misses_songs_of<'s>(
+        &self,
+        artist: &str,
+        album: &str,
+        songs: impl IntoIterator<Item = (&'s str, &'s str)>,
+    ) -> bool {
+        let by = canonical_artist_key(artist);
+        let called = canonical_title_key(album);
+        let missed = SongStatus::NeedsAttention;
+        (self.0.iter()).any(|song| song.status == missed && song.is_of(&called) && song.is_by(&by))
+            || (songs.into_iter())
+                .any(|(artist, title)| self.status(artist, title, Some(album)) == Some(missed))
+    }
+}
+
+impl ListedSong {
+    fn of(row: &DownloadProgress) -> Self {
+        let (artist, title) = song_name(row, true);
+        let last = (title.rsplit_once(" - ")).map(|(_, last)| strip_track_number(last, true));
+        let by_itself = song_name(row, false).1;
+        let titles = ([Some(title.as_str()), Some(&by_itself), last]
+            .into_iter()
+            .flatten())
+        .map(canonical_title_key)
+        .collect();
+        let label = row.batch_label.as_deref().unwrap_or_default();
+        Self {
+            status: song_status(row),
+            titles,
+            artist: canonical_artist_key(&artist),
+            albums: ([Some(batch_album(label).to_string()), album_folder(row)].into_iter())
+                .flatten()
+                .map(|album| canonical_title_key(&album))
+                .collect(),
+            named: fold_search_text(&format!("{} {label}", row.item.replace('\\', "/"))),
+        }
+    }
+
+    /// Whether it can be by this artist. A song that names nobody is told by its title alone.
+    fn is_by(&self, artist: &str) -> bool {
+        let has = |text: &str, name: &str| {
+            !name.is_empty() && format!(" {text} ").contains(&format!(" {name} "))
+        };
+        self.artist.is_empty() || has(&self.named, artist) || has(artist, &self.artist)
+    }
+
+    fn is_of(&self, album: &String) -> bool {
+        !album.is_empty() && self.albums.contains(album)
+    }
+}
+
 fn album_title(rows: &[DownloadProgress]) -> Option<String> {
     let label = |row: &DownloadProgress| {
         let album = batch_album(row.batch_label.as_deref()?);
         (!album.is_empty()).then(|| album.to_string())
     };
-    let folder = || path_parts(&rows[0].item).into_iter().rev().nth(1);
-    rows.iter().find_map(label).or_else(folder)
+    (rows.iter().find_map(label)).or_else(|| album_folder(&rows[0]))
+}
+
+fn album_folder(row: &DownloadProgress) -> Option<String> {
+    path_parts(&row.item).into_iter().rev().nth(1)
 }
 
 fn path_parts(item: &str) -> Vec<String> {
@@ -1030,6 +1141,99 @@ mod tests {
         let notes = card.notes();
         assert!(notes.len() < 2, "{notes:?}");
         (card.section(), notes.first().copied())
+    }
+
+    #[test]
+    fn a_song_a_catalog_names_is_found_among_the_downloads() {
+        let status = |rows: &[DownloadProgress], artist: &str, title: &str, album| {
+            ListedSongs::of(rows).status(artist, title, album)
+        };
+        let imported = |item: &str| missed(song(item, State::Imported));
+        let is_missed = Some(SongStatus::NeedsAttention);
+        for item in [
+            r"music\Hollow Pines\Night Garden\07 - Tin Roof.flac",
+            r"Hollow Pines\Night Garden (Deluxe)\Hollow Pines - Night Garden - 07 - Tin Roof.mp3",
+            r"shared\Hollow Pines - Tin Roof (Remastered 2009).flac",
+            r"Night Garden\07. Tin Roof.flac",
+            "Tin Roof.flac",
+        ] {
+            let rows = [imported(item)];
+            let album = Some("Night Garden");
+            assert_eq!(
+                status(&rows, "Hollow Pines", "Tin Roof", album),
+                is_missed,
+                "{item}"
+            );
+            assert_eq!(status(&rows, "Hollow Pines", "Roof", album), None, "{item}");
+            assert_eq!(
+                status(&rows, "Hollow Pines", "Tin Roof (Live)", album),
+                None,
+                "{item}"
+            );
+        }
+        // Neither the artist nor the album fits, and an album called like the song tells nothing.
+        let other = [imported("Fen Orchard/Early Demos/07 - Tin Roof.flac")];
+        assert_eq!(status(&other, "Hollow Pines", "Tin Roof", None), None);
+        let single = [DownloadProgress {
+            batch_label: Some("Tin Roof".into()),
+            ..imported("Fen Orchard/Early Demos/07 - Tin Roof.flac")
+        }];
+        assert_eq!(
+            status(&single, "Hollow Pines", "Tin Roof", Some("Tin Roof")),
+            None
+        );
+        assert_eq!(status(&single, "Hollow Pines", "", None), None);
+    }
+
+    #[test]
+    fn a_song_that_does_not_show_counts_before_every_other_copy_of_it() {
+        let names = ("Hollow Pines", "Tin Roof");
+        let status =
+            |rows: &[DownloadProgress]| ListedSongs::of(rows).status(names.0, names.1, None);
+        let copy =
+            |folder: &str, state| song(&format!("Hollow Pines/{folder}/Tin Roof.flac"), state);
+        let shown = DownloadProgress {
+            index: Some(IndexState::Listed),
+            ..copy("b", State::Imported)
+        };
+        let mut rows = vec![copy("a", State::Failed("no".into()))];
+        for (row, expected) in [
+            (copy("c", State::Imported), SongStatus::Imported),
+            (shown, SongStatus::InLibrary),
+            (copy("d", State::Importing), SongStatus::Organizing),
+            (
+                missed(copy("e", State::Imported)),
+                SongStatus::NeedsAttention,
+            ),
+        ] {
+            rows.push(row);
+            assert_eq!(status(&rows), Some(expected));
+        }
+    }
+
+    #[test]
+    fn an_album_misses_the_songs_that_do_not_show() {
+        let misses =
+            |rows: &[DownloadProgress], artist: &str, album: &str, songs: &[(&str, &str)]| {
+                ListedSongs::of(rows).misses_songs_of(artist, album, songs.iter().copied())
+            };
+        let rows = [
+            track("x/01 - Night Swim.flac", State::Imported),
+            missed(track("x/02 - Tin Roof.flac", State::Imported)),
+        ];
+        assert!(misses(&rows, "Hollow Pines", "Night Garden (Deluxe)", &[]));
+        assert!(!misses(&rows[..1], "Hollow Pines", "Night Garden", &[]));
+        assert!(!misses(&rows, "Hollow Pines", "Day Garden", &[]));
+        // The song came by itself, and the album it stands on would bring it a second time.
+        let alone = [missed(song("p/Tin Roof.flac", State::Imported))
+            .with_batch("b2".into(), "Hollow Pines - Tin Roof".into())];
+        assert!(!misses(&alone, "Hollow Pines", "Day Garden", &[]));
+        assert!(misses(
+            &alone,
+            "Hollow Pines",
+            "Day Garden",
+            &[("Hollow Pines", "Tin Roof")]
+        ));
     }
 
     #[test]
