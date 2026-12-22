@@ -39,6 +39,16 @@ const TEXT_BUTTON: &str = "min-h-[44px] shrink-0 inline-flex items-center text-[
 const LINE: &str =
     "w-full min-h-[44px] py-[8px] text-left text-[13px] leading-[20px] text-beet-text-secondary";
 
+/// What gets the focus when the head of the page is another one.
+#[derive(Clone, PartialEq)]
+enum NextFocus {
+    Title,
+    /// The row of a song, by its key.
+    Song(String),
+    /// Nobody asked for the head, an answer took the other source away.
+    Result,
+}
+
 /// Why nothing can be searched for or sent now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickHeld {
@@ -81,8 +91,7 @@ pub fn DownloadOptions(
     let mut wide = use_signal(|| false);
     let mut unavailable_open = use_signal(|| false);
     let mut details = use_signal(|| None::<RowDetails>);
-    // The song to go back to with the page, else its title.
-    let mut return_to = use_signal(|| None::<String>);
+    let mut next_focus = use_hook(|| CopyValue::new(NextFocus::Title));
 
     use_hook(|| pick.came_into_sight());
     use_drop(move || pick.went_out_of_sight());
@@ -107,7 +116,7 @@ pub fn DownloadOptions(
             let song = pick.leave_other_source();
             match song {
                 Some(song) if embedded => focus::on_song(&song),
-                song => return_to.set(song),
+                song => next_focus.set(song.map_or(NextFocus::Title, NextFocus::Song)),
             }
         }
         false => pick.go_back(),
@@ -136,9 +145,17 @@ pub fn DownloadOptions(
             if !embedded || is_other {
                 Head { key: "{title}", title,
                     on_back: back,
-                    on_shown: move |()| match return_to.take() {
-                        Some(song) => focus::on_song(&song),
-                        None => focus::on_id(TITLE_ID),
+                    on_shown: move |()| {
+                        let next = match is_other {
+                            true => NextFocus::Title,
+                            false => next_focus.peek().clone(),
+                        };
+                        match next {
+                            NextFocus::Title => focus::on_id(TITLE_ID),
+                            NextFocus::Song(song) => focus::on_song(&song),
+                            NextFocus::Result => focus::on_id(RESULT_ID),
+                        }
+                        next_focus.set(NextFocus::Result);
                     },
                     if has_filters && !is_wide {
                         FilterButton { pick, filters: view.filters.clone(), title }

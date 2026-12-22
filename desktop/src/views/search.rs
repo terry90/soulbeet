@@ -413,6 +413,7 @@ pub fn SearchView() -> Element {
             div { class: "flex items-center gap-3 px-4 h-12 rounded-[12px] bg-beet-surface border border-beet-border-default focus-within:border-beet-leaf-solid transition-colors",
                 IconSearch { size: 18, class: "text-beet-text-tertiary shrink-0".to_string() }
                 input {
+                    id: "search-query",
                     r#type: "text",
                     value: "{query}",
                     placeholder: if offline_only {
