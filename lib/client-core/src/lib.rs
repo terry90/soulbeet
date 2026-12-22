@@ -16,6 +16,7 @@ pub mod notifications;
 pub mod outbox;
 pub mod search;
 pub mod share;
+pub mod source_pick;
 pub mod sources;
 pub mod subsonic;
 pub mod sync;

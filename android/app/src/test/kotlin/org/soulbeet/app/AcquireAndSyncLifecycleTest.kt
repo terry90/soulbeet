@@ -28,12 +28,7 @@ import org.robolectric.annotation.Config
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.data.PersistedAppConfig
-import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
-import org.soulbeet.app.ui.screens.formatFriendlySourceLabel
-import org.soulbeet.app.ui.screens.isLosslessQuality
-import org.soulbeet.app.ui.screens.normalizeQualityBadge
-import org.json.JSONObject
 import org.soulbeet.media.PlaybackContinuation
 import org.soulbeet.core.FfiAcquireAndPlayEvent
 import org.soulbeet.core.FfiAcquireAndPlayStage
@@ -47,6 +42,7 @@ import org.soulbeet.core.FfiDomainRevisions
 import org.soulbeet.core.FfiManualReason
 import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.core.FfiOnlineTrackMatch
+import org.soulbeet.core.FfiPickTarget
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.FfiSearchResults
 import org.soulbeet.core.FfiTrack
@@ -72,6 +68,20 @@ class AcquireAndSyncLifecycleTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
+    }
+
+    private fun MainViewModel.signIn() = updateUiStateForTest { st ->
+        st.copy(
+            config = PersistedAppConfig(
+                serverUrl = "https://soulbeet.example",
+                authKind = StoredAuthKind.COOKIE,
+                authToken = "tok",
+                username = "listener",
+                deviceId = "dev-1",
+                deviceName = "Pixel",
+                offlineOnly = false,
+            ),
+        )
     }
 
     private fun sampleTrack(
@@ -580,17 +590,15 @@ class AcquireAndSyncLifecycleTest {
     }
 
     @Test
-    fun viewModelAutoDownloadFallbackOpensManualSourcePicker() = runTest(testDispatcher) {
+    fun downloadOptionsKnowWhatTheAutomaticSearchFound() = runTest(testDispatcher) {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val vm = MainViewModel(app)
         val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
+        vm.signIn()
 
         val album = sampleOnlineAlbum()
-        val key = albumDownloadKey(album)
-        // Seed an in-flight album download state via reflection-free internal event flow check:
-        // Directly verify NeedsManualChoice -> openManualSourcePickerForAlbum sets activeSourcePicker.
         val candidate = FfiAcquireChoiceCandidate(
             source = "peer_a",
             groupId = "grp-1",
@@ -604,31 +612,56 @@ class AcquireAndSyncLifecycleTest {
             score = 0.65,
             rawItemsJson = listOf("""{"id":"01.flac","backend":"slskd","source":"peer_a"}"""),
         )
-        vm.openManualSourcePickerForAlbum(
-            key = key,
-            state = AlbumDownloadState.NeedsManualChoice(
-                batchId = "b-1",
-                searchId = "s-1",
-                candidates = listOf(candidate),
-                reason = FfiManualReason.IncompleteAlbum(found = 10u, expected = 14u),
-                albumTitle = "Discovery",
-                artist = "Daft Punk",
-                albumId = album.id,
-            ),
-        )
-        val picker = vm.uiState.value.activeSourcePicker
-        assertNotNull(picker)
-        assertEquals("Discovery", picker!!.title)
-        assertTrue(picker.reasonMessage.contains("10 of 14"))
-        assertEquals(1, picker.previewCandidates.size)
-        // Server candidates with rawItemsJson immediately populate selectableGroups with no extra search
-        assertEquals(1, picker.selectableGroups.size)
-        assertFalse(picker.isLoadingSources)
-        assertEquals("s-1", picker.selectableGroups.first().searchId)
-        assertEquals(1, picker.selectableGroups.first().rawItemsJson.size)
+        val incomplete = FfiManualReason.IncompleteAlbum(found = 10u, expected = 14u)
+        vm.updateUiStateForTest { st ->
+            st.copy(
+                albumDownloadStates = mapOf(
+                    albumDownloadKey(album) to AlbumDownloadState.NeedsManualChoice(
+                        batchId = "b-1",
+                        searchId = "s-1",
+                        candidates = listOf(candidate),
+                        reason = incomplete,
+                        albumTitle = "Discovery",
+                        artist = "Daft Punk",
+                        albumId = album.id,
+                    ),
+                ),
+            )
+        }
+        vm.downloadRemoteAlbum(album)
+        advanceUntilIdle()
+        val shown = vm.sourcePicks.shown.value
+        assertEquals(incomplete, shown?.of?.reason)
+        val page = core.picks.opened.single()
+        assertEquals(FfiPickTarget.Album(album.id, "Discovery", "Daft Punk"), page.target)
+        assertEquals("s-1", page.found?.searchId)
+        assertEquals(listOf(candidate), page.found?.candidates)
 
-        vm.dismissManualSourcePicker()
-        assertNull(vm.uiState.value.activeSourcePicker)
+        // Its button says that the songs are on their way once they all are.
+        page.answers(pickView(), allQueued)
+        advanceUntilIdle()
+        assertNull(vm.sourcePicks.shown.value)
+        val state = vm.uiState.value.albumDownloadStates[albumDownloadKey(album)]
+        assertEquals(setOf("t1", "t2", "t3"), (state as AlbumDownloadState.InFlight).trackedTransferKeys)
+    }
+
+    @Test
+    fun downloadOptionsNeedAConnection() = runTest(testDispatcher) {
+        val vm = MainViewModel(ApplicationProvider.getApplicationContext<Application>())
+        val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
+        vm.coreClientProvider = { core }
+        vm.ioDispatcher = testDispatcher
+        vm.signIn()
+        vm.openDownloadOptions(sampleOnlineAlbum())
+        assertNotNull(vm.sourcePicks.shown.value)
+
+        vm.toggleOfflineOnly()
+        advanceUntilIdle()
+        assertNull(vm.sourcePicks.shown.value)
+        assertTrue(core.picks.opened.single().isClosed)
+        vm.openDownloadOptions(sampleOnlineAlbum())
+        assertNull(vm.sourcePicks.shown.value)
+        assertEquals("Connect online to download", vm.uiState.value.notice?.message)
     }
 
     @Test
@@ -669,7 +702,7 @@ class AcquireAndSyncLifecycleTest {
                 ),
             ),
         )
-        assertNull(vm.uiState.value.activeSourcePicker)
+        assertNull(vm.sourcePicks.shown.value)
         assertTrue(vm.uiState.value.trackAcquireStates.isEmpty())
 
         vm.onAcquireAndPlayEvent(
@@ -703,7 +736,7 @@ class AcquireAndSyncLifecycleTest {
         advanceUntilIdle()
         assertTrue(vm.uiState.value.ownedRemoteTrackIds.containsValue(track.id))
         assertNull(vm.uiState.value.notice)
-        assertNull(vm.uiState.value.activeSourcePicker)
+        assertNull(vm.sourcePicks.shown.value)
     }
 
     @Test
@@ -959,6 +992,7 @@ class AcquireAndSyncLifecycleTest {
         val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
+        vm.signIn()
 
         val album = sampleOnlineAlbum()
         val key = albumDownloadKey(album)
@@ -992,7 +1026,7 @@ class AcquireAndSyncLifecycleTest {
             ),
             nowMs = 10_500L,
         )
-        assertNull(vm.uiState.value.activeSourcePicker)
+        assertNull(vm.sourcePicks.shown.value)
 
         // Now HTTP returns batchId and attaches it to the InFlight album entry
         vm.updateUiStateForTest { st ->
@@ -1011,9 +1045,8 @@ class AcquireAndSyncLifecycleTest {
         vm.replayBufferedAutoDownloadEvents("batch-race", nowMs = 11_000L)
 
         assertTrue(vm.uiState.value.albumDownloadStates[key] is AlbumDownloadState.NeedsManualChoice)
-        assertNotNull(vm.uiState.value.activeSourcePicker)
-        assertEquals(1, vm.uiState.value.activeSourcePicker!!.selectableGroups.size)
-        assertFalse(vm.uiState.value.activeSourcePicker!!.isLoadingSources)
+        assertEquals(FfiManualReason.NoConfidentMatch, vm.sourcePicks.shown.value?.of?.reason)
+        assertEquals(listOf(candidate), core.picks.opened.single().found?.candidates)
     }
 
     @Test
@@ -1066,80 +1099,11 @@ class AcquireAndSyncLifecycleTest {
     }
 
     @Test
-    fun parseManualQueueResponseAndDownloadSearchPayloadHandleServerFormats() {
-        val mixedJson = """
-            [
-              {"id":"t1","source":"peer","item":"01.flac","size":100,"status":"Enqueued"},
-              {"id":"t2","source":"peer","item":"02.flac","size":100,"status":"AlreadyRunning"},
-              {"id":"t3","source":"peer","item":"03.flac","size":100,"status":{"AlreadyInFlight":{"service":"slskd","status":409,"raw":"dup"}}},
-              {"id":"t4","source":"peer","item":"04.flac","size":100,"status":{"Failed":{"message":"Peer offline"}}}
-            ]
-        """.trimIndent()
-        val mixed = SoulbeetApiClient.parseManualQueueResponse(mixedJson)
-        assertEquals(1, mixed.enqueuedCount)
-        assertEquals(2, mixed.alreadyRunningCount)
-        assertEquals(1, mixed.failedCount)
-        assertEquals(3, mixed.acceptedCount)
-        assertEquals("Peer offline", mixed.failedReason)
-        assertTrue("t1" in mixed.transferKeys && "01.flac" in mixed.transferKeys)
-        assertTrue("t2" in mixed.transferKeys && "t3" in mixed.transferKeys)
-        assertFalse("t4" in mixed.transferKeys)
-
-        val allFailedJson = """
-            [{"id":"t9","source":"peer","item":"09.flac","size":100,"status":{"Failed":{"message":"No free slots"}}}]
-        """.trimIndent()
-        val allFailed = SoulbeetApiClient.parseManualQueueResponse(allFailedJson)
-        assertEquals(0, allFailed.acceptedCount)
-        assertEquals("No free slots", allFailed.failedReason)
-
-        // Album retry payload: valid deezer/MBID uses album; missing/fake ID uses DirectSearch folders
-        val deezerPayload = JSONObject(
-            SoulbeetApiClient.buildDownloadSearchPayload(
-                artist = "Daft Punk",
-                title = "Discovery",
-                album = "Discovery",
-                isAlbum = true,
-                albumId = "deezer:album:302127",
-            ),
-        ).getJSONObject("data")
-        assertFalse(deezerPayload.isNull("album"))
-        assertTrue(deezerPayload.isNull("direct"))
-
-        val directPayload = JSONObject(
-            SoulbeetApiClient.buildDownloadSearchPayload(
-                artist = "Daft Punk",
-                title = "Discovery",
-                album = "Discovery",
-                isAlbum = true,
-                albumId = "",
-            ),
-        ).getJSONObject("data")
-        assertTrue(directPayload.isNull("album"))
-        val directObj = directPayload.getJSONObject("direct")
-        assertEquals("Daft Punk Discovery", directObj.getString("query"))
-        assertEquals("folders", directObj.getString("scope"))
-    }
-
-    @Test
-    fun friendlyCopyAndQualityFormattingStripTechnicalJargon() {
+    fun friendlyCopyStripsTechnicalJargon() {
         assertEquals("Couldn't reach the server right now. Try again.", friendlyAcquireFailureMessage("Search start HTTP 502"))
         assertEquals("Couldn't start this download right now. Try again.", friendlyAcquireFailureMessage("Queue download HTTP 500"))
         assertEquals("Couldn't start this download right now. Try again.", friendlyAcquireFailureMessage("slskd connection dropped"))
         assertEquals("Timed out waiting for a source. Try again.", friendlyAcquireFailureMessage("SocketTimeoutException"))
         assertFalse(friendlyAcquireFailureMessage("ytdlp failed").contains("ytdlp", ignoreCase = true))
-
-        assertEquals("YouTube Music", formatFriendlySourceLabel("ytm:abc123", "ytdlp"))
-        assertEquals("Internet Archive", formatFriendlySourceLabel("archive:item", "archive"))
-        assertEquals("NetEase", formatFriendlySourceLabel("gdstudio:1", "gdstudio"))
-        assertEquals("DC++", formatFriendlySourceLabel("hub_user", "airdcpp"))
-        assertEquals("audiophile_peer", formatFriendlySourceLabel("slskd:audiophile_peer", "slskd"))
-
-        assertEquals("FLAC", normalizeQualityBadge("flac"))
-        assertNull(normalizeQualityBadge("unknown"))
-        assertNull(normalizeQualityBadge("   "))
-        assertTrue(isLosslessQuality("FLAC 24-bit"))
-        assertTrue(isLosslessQuality("ALAC"))
-        assertFalse(isLosslessQuality("320KBPS MP3"))
-        assertFalse(isLosslessQuality("OPUS"))
     }
 }

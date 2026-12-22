@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -78,6 +79,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -87,22 +89,20 @@ import coil.request.ImageRequest
 import org.soulbeet.app.AlbumDownloadState
 import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
-import org.soulbeet.app.ManualSourcePickerUiState
 import org.soulbeet.app.R
 import org.soulbeet.app.RemoteAlbumDetailUi
 import org.soulbeet.app.RemoteArtistDetailUi
 import org.soulbeet.app.SearchFilter
 import org.soulbeet.app.TrackAcquireState
-import org.soulbeet.app.UiNotice
 import org.soulbeet.app.acquireTrackKey
 import org.soulbeet.app.data.FormattingUtils
-import org.soulbeet.app.data.ManualSourceGroupUi
 import org.soulbeet.app.formatFanCount
 import org.soulbeet.app.formatReleaseYear
 import org.soulbeet.app.formatRemoteAlbumMeta
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.EqualWidthActions
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.SheetList
 import org.soulbeet.app.ui.components.sheetSection
@@ -1373,7 +1373,9 @@ internal fun RemoteAlbumDetailSheet(
     onOpenArtist: (FfiOnlineArtistMatch) -> Unit,
     onSearchArtist: ((String) -> Unit)? = null,
     onDownloadAlbum: () -> Unit,
+    onDownloadOptions: () -> Unit,
     onAcquireTrack: (FfiOnlineTrackMatch) -> Unit,
+    pickNotice: @Composable () -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -1405,6 +1407,7 @@ internal fun RemoteAlbumDetailSheet(
         scrimColor = colors.scrim,
     ) {
         FloatingNotice(visibleNotice, onDismissNotice)
+        pickNotice()
         SheetList(rowSpacing = 2.dp, contentKey = album.provider to album.id) {
             sheetSection(spacing = 14.dp) {
                 if (onBackToArtist != null && detail.returnToArtist != null) {
@@ -1544,80 +1547,24 @@ internal fun RemoteAlbumDetailSheet(
                         albumDownloadState is AlbumDownloadState.Failed -> BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.45f))
                         else -> null
                     }
-                    Button(
-                        onClick = onDownloadAlbum,
-                        enabled = !isInFlight,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = ctaContainer,
-                            contentColor = ctaContent,
-                            disabledContainerColor = colors.accentSurface,
-                            disabledContentColor = colors.accentText,
-                        ),
-                        border = ctaBorder,
-                        shape = SoulbeetShapes.full,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp),
-                    ) {
-                        when (albumDownloadState) {
-                            is AlbumDownloadState.InFlight -> {
-                                CircularProgressIndicator(
-                                    color = colors.accentText,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = albumDownloadState.stageLabel,
-                                    style = type.body,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            is AlbumDownloadState.InLibrary -> {
-                                Icon(
-                                    imageVector = Icons.Filled.CheckCircle,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = stringResource(R.string.android_common_in_library),
-                                    style = type.body,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            is AlbumDownloadState.NeedsManualChoice -> {
-                                Icon(
-                                    imageVector = Icons.Filled.Tune,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = stringResource(R.string.android_search_pick_source),
-                                    style = type.body,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            is AlbumDownloadState.Failed -> {
-                                Icon(
-                                    imageVector = Icons.Filled.Refresh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = stringResource(R.string.android_search_retry_download),
-                                    style = type.body,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            null -> {
-                                if (detail.isDownloading) {
+                    val buttonText = type.body.copy(fontWeight = FontWeight.SemiBold)
+                    EqualWidthActions(fillWidth = true) {
+                        Button(
+                            onClick = onDownloadAlbum,
+                            enabled = !isInFlight,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ctaContainer,
+                                contentColor = ctaContent,
+                                disabledContainerColor = colors.accentSurface,
+                                disabledContentColor = colors.accentText,
+                            ),
+                            border = ctaBorder,
+                            shape = SoulbeetShapes.full,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            when (albumDownloadState) {
+                                is AlbumDownloadState.InFlight -> {
                                     CircularProgressIndicator(
                                         color = colors.accentText,
                                         strokeWidth = 2.dp,
@@ -1625,25 +1572,98 @@ internal fun RemoteAlbumDetailSheet(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = stringResource(R.string.android_common_starting),
-                                        style = type.body,
+                                        text = albumDownloadState.stageLabel,
+                                        style = buttonText,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                } else {
+                                }
+                                is AlbumDownloadState.InLibrary -> {
                                     Icon(
-                                        imageVector = Icons.Filled.CloudDownload,
+                                        imageVector = Icons.Filled.CheckCircle,
                                         contentDescription = null,
                                         modifier = Modifier.size(18.dp),
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = stringResource(R.string.android_search_download_album),
-                                        style = type.body,
+                                        text = stringResource(R.string.android_common_in_library),
+                                        style = buttonText,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
+                                is AlbumDownloadState.NeedsManualChoice -> {
+                                    Icon(
+                                        imageVector = Icons.Filled.Tune,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = stringResource(R.string.search_download_options),
+                                        style = buttonText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                is AlbumDownloadState.Failed -> {
+                                    Icon(
+                                        imageVector = Icons.Filled.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = stringResource(R.string.android_search_retry_download),
+                                        style = buttonText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                null -> {
+                                    if (detail.isDownloading) {
+                                        CircularProgressIndicator(
+                                            color = colors.accentText,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = stringResource(R.string.android_common_starting),
+                                            style = buttonText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Download,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = stringResource(R.string.android_search_download_album),
+                                            style = buttonText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (albumDownloadState !is AlbumDownloadState.NeedsManualChoice) {
+                            Button(
+                                onClick = onDownloadOptions,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.surfaceHigh,
+                                    contentColor = colors.textPrimary,
+                                ),
+                                border = BorderStroke(1.dp, colors.borderDefault),
+                                shape = SoulbeetShapes.full,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(stringResource(R.string.search_download_options), style = buttonText)
                             }
                         }
                     }
@@ -1757,6 +1777,7 @@ internal fun RemoteArtistDetailSheet(
     onSelectDisambiguationArtist: (FfiOnlineArtistMatch) -> Unit,
     onAcquireTrack: (FfiOnlineTrackMatch) -> Unit,
     onOpenAlbum: (FfiOnlineAlbumMatch) -> Unit,
+    pickNotice: @Composable () -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -1777,6 +1798,7 @@ internal fun RemoteArtistDetailSheet(
         scrimColor = colors.scrim,
     ) {
         FloatingNotice(state.notice, onDismissNotice)
+        pickNotice()
         SheetList(rowSpacing = 12.dp, contentKey = artist.provider to artist.id) {
             sheetSection(spacing = 14.dp) {
                 Row(
@@ -2006,435 +2028,5 @@ internal fun RemoteArtistDetailSheet(
                 }
             }
         }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun ManualSourcePickerSheet(
-    picker: ManualSourcePickerUiState,
-    notice: UiNotice? = null,
-    onDismissNotice: () -> Unit = {},
-    onDismiss: () -> Unit,
-    onSelectGroup: (ManualSourceGroupUi) -> Unit,
-    onRetrySearch: () -> Unit,
-) {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val hasBottomRetryCta = !picker.isLoadingSources && picker.selectableGroups.isEmpty()
-
-    val visibleNotice = notice?.takeUnless { n ->
-        !picker.error.isNullOrBlank() && n.message.trim() == picker.error.trim()
-    }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = colors.surfaceLow,
-        contentColor = colors.textPrimary,
-        scrimColor = colors.scrim,
-    ) {
-        FloatingNotice(visibleNotice, onDismissNotice)
-        SheetList(contentKey = picker.targetKey to picker.error) {
-            sheetSection {
-                if (picker.error != null) {
-                    Surface(
-                        color = colors.crimsonSurface,
-                        shape = SoulbeetShapes.md,
-                        border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.4f)),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = picker.error,
-                                style = type.bodySm,
-                                color = colors.crimsonText,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (!hasBottomRetryCta) {
-                                TextButton(
-                                    onClick = onRetrySearch,
-                                    enabled = !picker.isLoadingSources && !picker.isSubmitting,
-                                ) {
-                                    Text(stringResource(R.string.android_search_search_again), style = type.bodySm, color = colors.crimsonText)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.android_search_pick_a_source),
-                            style = type.titleMd,
-                            color = colors.textPrimary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (!picker.isLoadingSources && picker.selectableGroups.isNotEmpty() && picker.error == null) {
-                            TextButton(
-                                onClick = onRetrySearch,
-                                enabled = !picker.isSubmitting,
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.android_search_search_again),
-                                    style = type.bodySm,
-                                    color = colors.leafText,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
-                    }
-                    Text(
-                        text = buildString {
-                            append(picker.title)
-                            if (picker.artist.isNotBlank()) {
-                                append(" · ")
-                                append(picker.artist)
-                            }
-                        },
-                        style = type.body,
-                        color = colors.textSecondary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (picker.reasonMessage.isNotBlank()) {
-                        Text(
-                            text = picker.reasonMessage,
-                            style = type.bodySm,
-                            color = colors.textMuted,
-                        )
-                    }
-                }
-
-                if (picker.isLoadingSources) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        CircularProgressIndicator(
-                            color = colors.leafSolid,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = stringResource(R.string.android_search_finding_sources),
-                            style = type.bodySm,
-                            color = colors.textSecondary,
-                        )
-                    }
-                }
-
-                HorizontalDivider(color = colors.borderSubtle)
-            }
-
-            when {
-                picker.selectableGroups.isNotEmpty() -> {
-                    itemsIndexed(
-                        picker.selectableGroups,
-                        key = { idx, g -> "msp_${idx}_${g.source}_${g.groupId}" },
-                    ) { _, group ->
-                        ManualSourceGroupCard(
-                            group = group,
-                            fallbackTitle = picker.title,
-                            isSubmitting = picker.isSubmitting,
-                            onSelect = { onSelectGroup(group) },
-                        )
-                    }
-                }
-
-                !picker.isLoadingSources && picker.previewCandidates.isNotEmpty() -> {
-                    item {
-                        Text(
-                            text = stringResource(R.string.android_search_previous_matches_upper),
-                            style = type.monoXs,
-                            color = colors.textMuted,
-                        )
-                    }
-                    itemsIndexed(
-                        picker.previewCandidates,
-                        key = { idx, c -> "mspc_${idx}_${c.source}_${c.groupId}" },
-                    ) { _, cand ->
-                        val trackCountText = formatSourceTrackCount(
-                            itemCount = cand.itemCount.toInt(),
-                            expectedCount = cand.expectedCount?.toInt(),
-                        )
-                        val sizeText = formatSourceSize(cand.totalSize.toLong())
-                        val friendlySource = formatFriendlySourceLabel(cand.source, cand.backend)
-                        val meta = listOfNotNull(
-                            normalizeQualityBadge(cand.quality),
-                            trackCountText,
-                            sizeText,
-                            friendlySource,
-                        ).joinToString(" · ")
-                        Surface(
-                            color = colors.surface,
-                            shape = SoulbeetShapes.md,
-                            border = BorderStroke(1.dp, colors.borderSubtle),
-                            modifier = Modifier.alpha(0.75f),
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
-                                Text(
-                                    text = cand.title.ifBlank { picker.title },
-                                    style = type.body,
-                                    color = colors.textPrimary,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (meta.isNotEmpty()) {
-                                    Text(
-                                        text = meta,
-                                        style = type.monoXs,
-                                        color = colors.textMuted,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    item {
-                        OutlinedButton(
-                            onClick = onRetrySearch,
-                            enabled = !picker.isSubmitting,
-                            shape = SoulbeetShapes.full,
-                            border = BorderStroke(1.dp, colors.borderDefault),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 44.dp),
-                        ) {
-                            Text(stringResource(R.string.android_search_search_sources_again), style = type.body, color = colors.textPrimary)
-                        }
-                    }
-                }
-
-                !picker.isLoadingSources -> item {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.android_search_no_sources),
-                            style = type.bodySm,
-                            color = colors.textMuted,
-                            textAlign = TextAlign.Center,
-                        )
-                        OutlinedButton(
-                            onClick = onRetrySearch,
-                            shape = SoulbeetShapes.full,
-                            border = BorderStroke(1.dp, colors.borderDefault),
-                            modifier = Modifier.heightIn(min = 44.dp),
-                        ) {
-                            Text(stringResource(R.string.android_search_search_sources_again), style = type.bodySm, color = colors.textPrimary)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ManualSourceGroupCard(
-    group: ManualSourceGroupUi,
-    fallbackTitle: String,
-    isSubmitting: Boolean,
-    onSelect: () -> Unit,
-) {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    val displayTitle = group.title.trim().ifBlank { fallbackTitle }
-    val trackCountText = formatSourceTrackCount(group.itemCount, group.expectedCount)
-    val sizeText = formatSourceSize(group.totalSize)
-    val friendlySource = formatFriendlySourceLabel(group.source, group.backend)
-    val sourceMeta = listOfNotNull(
-        group.artist?.trim()?.takeIf { it.isNotEmpty() },
-        trackCountText,
-        sizeText,
-        friendlySource,
-    ).joinToString(" · ")
-    val qualityBadge = normalizeQualityBadge(group.quality)
-    val lossless = qualityBadge != null && isLosslessQuality(qualityBadge)
-
-    Surface(
-        onClick = onSelect,
-        enabled = !isSubmitting,
-        color = colors.surface,
-        shape = SoulbeetShapes.md,
-        border = BorderStroke(1.dp, colors.borderSubtle),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 68.dp)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Text(
-                    text = displayTitle,
-                    style = type.body,
-                    color = colors.textPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (qualityBadge != null) {
-                        Surface(
-                            color = if (lossless) colors.leafSurface else colors.surfaceHigh,
-                            shape = SoulbeetShapes.full,
-                            border = BorderStroke(
-                                1.dp,
-                                if (lossless) colors.leafText.copy(alpha = 0.35f) else colors.borderDefault,
-                            ),
-                        ) {
-                            Text(
-                                text = qualityBadge,
-                                style = type.monoXs,
-                                color = if (lossless) colors.leafText else colors.textSecondary,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .widthIn(max = 96.dp)
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                    if (sourceMeta.isNotEmpty()) {
-                        Text(
-                            text = sourceMeta,
-                            style = type.bodySm,
-                            color = colors.textSecondary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                    }
-                }
-            }
-
-            Surface(
-                modifier = Modifier.height(36.dp),
-                color = colors.leafSolid,
-                shape = SoulbeetShapes.full,
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    if (isSubmitting) {
-                        CircularProgressIndicator(
-                            color = colors.leafInk,
-                            strokeWidth = 1.8.dp,
-                            modifier = Modifier.size(13.dp),
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Filled.CloudDownload,
-                            contentDescription = null,
-                            tint = colors.leafInk,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                    Text(
-                        text = stringResource(R.string.android_common_get),
-                        style = type.bodySm,
-                        color = colors.leafInk,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-            }
-        }
-    }
-}
-
-internal fun formatFriendlySourceLabel(source: String, backend: String?): String? {
-    val trimmed = source.trim()
-    val normBackend = backend?.trim()?.lowercase(Locale.ROOT).orEmpty()
-    return when {
-        trimmed.startsWith("ytm:", ignoreCase = true) || normBackend == "ytdlp" -> "YouTube Music"
-        normBackend == "archive" || trimmed.startsWith("archive:", ignoreCase = true) -> "Internet Archive"
-        normBackend == "gdstudio" || trimmed.startsWith("gdstudio:", ignoreCase = true) -> "NetEase"
-        normBackend == "airdcpp" || trimmed.startsWith("airdcpp:", ignoreCase = true) -> "DC++"
-        trimmed.isEmpty() -> null
-        else -> trimmed
-            .removePrefix("slskd:")
-            .removePrefix("soulseek:")
-            .trim()
-            .take(32)
-            .takeIf { it.isNotEmpty() }
-    }
-}
-
-internal fun normalizeQualityBadge(raw: String): String? {
-    val normalized = raw.trim().uppercase(Locale.ROOT)
-    return normalized.takeIf { it.isNotEmpty() && it != "UNKNOWN" && it != "N/A" }
-}
-
-internal fun isLosslessQuality(normalizedQuality: String): Boolean {
-    val upper = normalizedQuality.uppercase(Locale.ROOT)
-    return "FLAC" in upper ||
-        "ALAC" in upper ||
-        "WAV" in upper ||
-        "APE" in upper ||
-        "AIFF" in upper ||
-        "DSD" in upper ||
-        "LOSSLESS" in upper
-}
-
-@Composable
-private fun formatSourceTrackCount(itemCount: Int, expectedCount: Int?): String? {
-    if (itemCount <= 0) return null
-    return when {
-        expectedCount != null && expectedCount > 1 -> stringResource(
-            R.string.android_search_tracks_of_expected,
-            itemCount.toString(),
-            expectedCount.toString(),
-        )
-        else -> pluralStringResource(R.plurals.android_plural_tracks, itemCount, itemCount)
-    }
-}
-
-private fun formatSourceSize(bytes: Long): String? {
-    if (bytes <= 0L) return null
-    val mb = bytes.toDouble() / (1024.0 * 1024.0)
-    return if (mb >= 1024.0) {
-        String.format(Locale.getDefault(), "%.1f GB", mb / 1024.0)
-    } else if (mb >= 1.0) {
-        String.format(Locale.getDefault(), "%.0f MB", mb)
-    } else {
-        val kb = (bytes / 1024L).coerceAtLeast(1L)
-        "$kb KB"
     }
 }

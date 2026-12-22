@@ -38,6 +38,8 @@ import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiOutboxRow
 import org.soulbeet.core.FfiOutboxSummary
 import org.soulbeet.core.FfiPersistedPlaybackSession
+import org.soulbeet.core.FfiPickFound
+import org.soulbeet.core.FfiPickTarget
 import org.soulbeet.core.FfiPinState
 import org.soulbeet.core.FfiPinTarget
 import org.soulbeet.core.FfiPlaybackSnapshot
@@ -63,6 +65,8 @@ import org.soulbeet.core.FfiTrackPage
 import org.soulbeet.core.FfiTrackSort
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiVoiceMatchResult
+import org.soulbeet.core.SourcePickHandle
+import org.soulbeet.core.SourcePickListener
 import org.soulbeet.core.TransferEventListener
 import org.soulbeet.corebindings.CoreClient
 import java.text.Normalizer
@@ -445,6 +449,12 @@ open class FakeCoreClient : CoreClient {
         val stripped = COMBINING_MARKS_REGEX.replace(decomposed, "").lowercase(Locale.ROOT)
         return NON_ALNUM_REGEX.split(stripped).filter { it.isNotEmpty() }.take(16)
     }
+    override fun openSourcePick(
+        target: FfiPickTarget,
+        found: FfiPickFound?,
+        listener: SourcePickListener,
+    ): SourcePickHandle = throw UnsupportedOperationException()
+
     override suspend fun outboxSummary(): FfiOutboxSummary = FfiOutboxSummary(0uL, 0uL, null, null)
     override suspend fun pendingOutbox(): List<FfiOutboxRow> = emptyList()
     override suspend fun pin(target: FfiPinTarget): List<String> = emptyList()

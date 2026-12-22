@@ -656,7 +656,7 @@ private fun noteText(note: FfiTransferNote): String = when (note) {
 }
 
 @StringRes
-private fun problemText(problem: FfiTransferProblem): Int = when (problem) {
+internal fun problemText(problem: FfiTransferProblem): Int = when (problem) {
     FfiTransferProblem.SOURCE_OFFLINE -> R.string.downloads_problem_source_offline
     FfiTransferProblem.SOURCE_REFUSED -> R.string.downloads_problem_source_refused
     FfiTransferProblem.TOOK_TOO_LONG -> R.string.downloads_problem_too_long

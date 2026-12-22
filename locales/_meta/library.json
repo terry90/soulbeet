@@ -50,11 +50,13 @@
   },
   "modal.cancel": {
     "slot": "button",
-    "max_chars": 20
+    "max_chars": 20,
+    "android": "app"
   },
   "modal.close": {
     "slot": "button",
-    "max_chars": 20
+    "max_chars": 20,
+    "android": "app"
   },
   "modal.done": {
     "slot": "button",
@@ -74,7 +76,8 @@
   },
   "modal.back": {
     "slot": "button",
-    "max_chars": 20
+    "max_chars": 20,
+    "android": "app"
   },
   "modal.save": {
     "slot": "button",
@@ -510,6 +513,146 @@
   },
   "search.filters_active": {
     "context": "Read aloud for the Filters button while the order is changed or one source is chosen",
+    "android": "app"
+  },
+  "search.download_options": {
+    "context": "Name of the page that lists the sources of an album or song, and of the buttons that open it",
+    "android": "app"
+  },
+  "search.best_match": {
+    "context": "Mark behind the title of the recommended source",
+    "android": "app"
+  },
+  "search.download_n": {
+    "context": "Button that sends the ticked songs. {count} is how many",
+    "android": "app"
+  },
+  "search.download_aria": {
+    "context": "The same button while no song is ticked",
+    "android": "app"
+  },
+  "search.coverage_of_tracks": {
+    "context": "How many of the songs asked for a source has",
+    "android": "app"
+  },
+  "search.filter_all": {
+    "context": "Shows the sources of every service",
+    "android": "app"
+  },
+  "search.sort_label": {
+    "context": "Heading above the orders of the list",
+    "android": "app"
+  },
+  "search.sort_recommended": {
+    "context": "Order of the list: best source first",
+    "android": "app"
+  },
+  "search.sort_fastest": {
+    "context": "Order of the list: fastest source first",
+    "android": "app"
+  },
+  "search.sort_most_tracks": {
+    "context": "Order of the list: most complete source first",
+    "android": "app"
+  },
+  "search.sort_free_slot": {
+    "context": "Order of the list: sources that start at once first",
+    "android": "app"
+  },
+  "search.n_sources": {
+    "context": "How many sources a search found",
+    "android": "app"
+  },
+  "search.free_slot": {
+    "context": "The source starts the download at once",
+    "android": "app"
+  },
+  "search.queue_pos": {
+    "context": "Place in the queue of the source",
+    "android": "app"
+  },
+  "search.source_page": {
+    "context": "Link to the page of a source on its own site",
+    "android": "app"
+  },
+  "search.lossy_from": {
+    "context": "Heading above the sources of a service that has lossy files only",
+    "android": "app"
+  },
+  "search.view_transfers": {
+    "context": "Opens Transfers",
+    "android": "app"
+  },
+  "search.queued_album_download": {
+    "context": "Message once songs of one album are queued",
+    "android": "app"
+  },
+  "search.queued_n_download": {
+    "context": "Message once songs are queued",
+    "android": "app"
+  },
+  "search.already_downloading": {
+    "context": "Some of the songs were on their way before",
+    "android": "app"
+  },
+  "search.dismiss_notice": {
+    "context": "Read aloud for the cross of a message",
+    "android": "app"
+  },
+  "search.no_folder_download": {
+    "context": "Why nothing can be downloaded yet",
+    "android": "app"
+  },
+  "search.no_results_found": {
+    "context": "No source has the album or song",
+    "android": "app"
+  },
+  "search.sources_prefix": {
+    "context": "Second line of a message: the services the songs come from",
+    "android": "app"
+  },
+  "search.lossy_hidden_note": {
+    "context": "Below the sources, when a setting hides some",
+    "android": "app"
+  },
+  "search.no_direct_source": {
+    "context": "No service that is on can search for a text",
+    "android": "app"
+  },
+  "search.searching_sources": {
+    "context": "Stands where the number of sources will be",
+    "android": "app"
+  },
+  "downloads.try_again": {
+    "context": "Asks a service again that did not answer",
+    "android": "app"
+  },
+  "downloads.diag_details": {
+    "context": "Button that opens the details of a source or download",
+    "android": "app"
+  },
+  "downloads.details_for": {
+    "context": "Title of the details, read aloud for the button",
+    "android": "app"
+  },
+  "downloads.label_service": {
+    "context": "Row of the details: Soulseek, Internet Archive and so on",
+    "android": "app"
+  },
+  "downloads.label_source": {
+    "context": "Row of the details: who shares the files",
+    "android": "app"
+  },
+  "downloads.label_size": {
+    "context": "Row of the details",
+    "android": "app"
+  },
+  "downloads.label_speed": {
+    "context": "Row of the details",
+    "android": "app"
+  },
+  "modal.select_all": {
+    "context": "Ticks every song of a source",
     "android": "app"
   },
   "search.sources_unavailable": {

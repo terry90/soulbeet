@@ -21,7 +21,6 @@
     <string name="android_common_download">Télécharger</string>
     <string name="android_common_downloaded">Téléchargé</string>
     <string name="android_common_edit">Modifier</string>
-    <string name="android_common_get">Prendre</string>
     <string name="android_common_in_library">En bibliothèque</string>
     <string name="android_common_in_library_upper">EN BIBLIOTHÈQUE</string>
     <string name="android_common_in_your_library">Dans votre bibliothèque</string>
@@ -631,26 +630,28 @@
     <string name="android_search_discography">Discographie</string>
     <string name="android_search_download_album">Télécharger l\'album</string>
     <string name="android_search_filter_all">Tout</string>
-    <string name="android_search_finding_sources">Recherche des sources disponibles...</string>
     <string name="android_search_loading_artist">Chargement du catalogue de l\'artiste...</string>
     <string name="android_search_loading_tracklist">Chargement des titres...</string>
+    <string name="android_search_no_auto_match">Aucune correspondance automatique. Choisissez une source à télécharger.</string>
     <string name="android_search_no_matches">Aucun résultat pour « %1$s »</string>
-    <string name="android_search_no_sources">Aucune source prête pour le moment.</string>
     <string name="android_search_no_tracks_release">Aucun titre listé pour cette sortie.</string>
+    <string name="android_search_only_lossy">Seules des copies compressées ont été trouvées. Choisissez une source pour télécharger quand même.</string>
+    <plurals name="android_search_only_part_found">
+        <item quantity="one">%2$s titre sur %1$d trouvé automatiquement. Choisissez une source ci-dessous.</item>
+        <item quantity="other">%2$s titres sur %1$d trouvés automatiquement. Choisissez une source ci-dessous.</item>
+    </plurals>
     <string name="android_search_open_album_cd">Ouvrir l\'album</string>
     <string name="android_search_open_artist_cd">Ouvrir l\'artiste</string>
     <string name="android_search_other_artists_upper">AUTRES ARTISTES</string>
-    <string name="android_search_pick_a_source">Choisir une source</string>
     <string name="android_search_pick_source">Choisir source</string>
     <string name="android_search_placeholder_offline">Rechercher hors ligne...</string>
     <string name="android_search_placeholder_online">Rechercher bibliothèque et catalogue...</string>
     <string name="android_search_playlists_upper">PLAYLISTS</string>
-    <string name="android_search_previous_matches_upper">RÉSULTATS PRÉCÉDENTS (INDISPONIBLES)</string>
+    <string name="android_search_previous_matches">Résultats précédents, indisponibles pour le moment</string>
     <string name="android_search_quick_moods">Ambiances et genres</string>
     <string name="android_search_recent">Recherches récentes</string>
     <string name="android_search_retry_download">Réessayer le téléchargement</string>
     <string name="android_search_search_again">Relancer</string>
-    <string name="android_search_search_sources_again">Rechercher à nouveau</string>
     <string name="android_search_searching">Recherche...</string>
     <string name="android_search_searching_catalog">Recherche dans le catalogue...</string>
     <string name="android_search_searching_library">Recherche dans la bibliothèque...</string>
@@ -658,7 +659,6 @@
     <string name="android_search_telemetry_offline">%1$sMS · %2$s BIBLIO · HORS LIGNE</string>
     <string name="android_search_telemetry_searching">%1$sMS · %2$s BIBLIO · RECHERCHE CATALOGUE...</string>
     <string name="android_search_top_tracks">Titres populaires</string>
-    <string name="android_search_tracks_of_expected">%1$s sur %2$s titres</string>
     <string name="android_search_tracks_upper">TITRES</string>
     <string name="android_settings_accept_shares">Recevoir la musique partagée</string>
     <string name="android_settings_accept_shares_offline">Passez en ligne pour gérer les réglages de partage</string>
@@ -970,6 +970,8 @@
     <string name="downloads_clear_history_hint">Effacer l\'historique ne retire aucune musique de votre bibliothèque.</string>
     <string name="downloads_current_tags">Importer avec les tags actuels</string>
     <string name="downloads_current_tags_hint">Garde les noms déjà présents dans les fichiers.</string>
+    <string name="downloads_details_for">Détails de %1$s</string>
+    <string name="downloads_diag_details">Détails</string>
     <string name="downloads_discard_changed">Ces fichiers ont changé entre-temps. Vérifiez à nouveau la liste.</string>
     <string name="downloads_discard_check_again">Vérifier à nouveau</string>
     <string name="downloads_discard_checking">Vérification des fichiers téléchargés…</string>
@@ -1009,6 +1011,10 @@
     <string name="downloads_downloading_pct">Téléchargement, %1$s %%</string>
     <string name="downloads_finding_matches">Recherche des éditions…</string>
     <string name="downloads_hide_matches">Masquer les éditions</string>
+    <string name="downloads_label_service">Service</string>
+    <string name="downloads_label_size">Taille</string>
+    <string name="downloads_label_source">Source</string>
+    <string name="downloads_label_speed">Vitesse</string>
     <string name="downloads_needs_match_hint">Choisissez la bonne édition pour ajouter ces titres à votre bibliothèque.</string>
     <string name="downloads_percent">%1$s %%</string>
     <string name="downloads_problem_added_with_problem">Ajouté à votre bibliothèque, mais tout n\'a pas fonctionné</string>
@@ -1039,6 +1045,23 @@
     <string name="downloads_state_waiting">En attente</string>
     <string name="downloads_state_waiting_ahead">En attente de la bibliothèque (%1$s avant)</string>
     <string name="downloads_still_downloading">%1$d encore en téléchargement</string>
+    <string name="downloads_try_again">Réessayer</string>
+    <string name="errors_code_already_in_flight_other_folder">Cette sortie est déjà en cours de téléchargement dans un autre dossier.</string>
+    <string name="errors_code_already_in_flight_other_user">Un autre membre du foyer télécharge déjà cette sortie.</string>
+    <string name="errors_code_backend_not_configured">Le backend de téléchargement n\'est pas configuré.</string>
+    <string name="errors_code_backend_response_unreadable">Le backend de téléchargement a renvoyé une réponse inattendue.</string>
+    <string name="errors_code_backend_unreachable">Impossible de joindre le backend de téléchargement.</string>
+    <string name="errors_code_enqueue_failed">Impossible de mettre le téléchargement en file d\'attente.</string>
+    <string name="errors_code_expired_handle">Cette référence a expiré. Recommencez l\'action.</string>
+    <string name="errors_code_folder_required">Configurez d\'abord un dossier de bibliothèque musicale.</string>
+    <string name="errors_code_import_target_unwritable">Le dossier de bibliothèque cible n\'est pas accessible en écriture.</string>
+    <string name="errors_code_invalid_input">Saisie invalide.</string>
+    <string name="errors_code_permission_not_granted">L\'autorisation n\'a pas été accordée pour cette action.</string>
+    <string name="errors_code_rate_limited">Trop de requêtes. Patientez un instant puis réessayez.</string>
+    <string name="errors_code_search_lost">La recherche en cours a été perdue côté backend. Relancez la recherche.</string>
+    <string name="errors_code_settings_unreadable">Soulbeet n\'a pas pu lire sa base de paramètres.</string>
+    <string name="errors_code_slskd_too_old">Votre version de slskd est trop ancienne. Veuillez mettre à jour slskd.</string>
+    <string name="errors_code_unknown_handle">La référence demandée est inconnue.</string>
     <string name="errors_server_unreachable">Impossible de joindre le serveur. Vérifiez votre connexion.</string>
     <string name="errors_session_expired">Session expirée. Veuillez vous reconnecter.</string>
     <string name="errors_try_again">Une erreur est survenue. Réessayez.</string>
@@ -1051,7 +1074,26 @@
     <string name="library_added_to_playlist_toast">Ajouté à « %1$s »</string>
     <string name="library_created_playlist_toast">Playlist « %1$s » créée</string>
     <string name="modal_applying">Application...</string>
+    <string name="modal_back">Retour</string>
+    <string name="modal_cancel">Annuler</string>
+    <string name="modal_close">Fermer</string>
+    <string name="modal_select_all">Tout sélectionner</string>
+    <string name="player_lossless">Lossless</string>
+    <plurals name="search_already_downloading">
+        <item quantity="one">Le titre est déjà en cours de téléchargement</item>
+        <item quantity="other">%1$d titres sont déjà en cours de téléchargement</item>
+    </plurals>
+    <string name="search_best_match">Meilleur résultat</string>
     <string name="search_choose_other_source">Choisir une autre source</string>
+    <plurals name="search_coverage_of_tracks">
+        <item quantity="one">%2$s/%1$d titre</item>
+        <item quantity="other">%2$s/%1$d titres</item>
+    </plurals>
+    <string name="search_dismiss_notice">Fermer l\'avis</string>
+    <string name="search_download_aria">Télécharger</string>
+    <string name="search_download_n">Télécharger (%1$d)</string>
+    <string name="search_download_options">Options de téléchargement</string>
+    <string name="search_filter_all">Tout</string>
     <string name="search_filters">Filtres</string>
     <string name="search_filters_active">Filtres actifs : %1$s</string>
     <string name="search_for_song">Pour %1$s</string>
@@ -1059,11 +1101,30 @@
         <item quantity="one">Pour %1$d titre</item>
         <item quantity="other">Pour %1$d titres</item>
     </plurals>
+    <string name="search_free_slot">Slot libre</string>
+    <string name="search_lossy_from">Avec perte, de %1$s</string>
+    <string name="search_lossy_hidden_note">La qualité de téléchargement choisie dans Paramètres &gt; Ma bibliothèque masque les sources qui proposent uniquement la qualité standard.</string>
+    <plurals name="search_n_sources">
+        <item quantity="one">%1$d source</item>
+        <item quantity="other">%1$d sources</item>
+    </plurals>
+    <string name="search_no_direct_source">Aucune source de téléchargement activée ne prend en charge la recherche directe.</string>
+    <string name="search_no_folder_download">Avant de télécharger, choisissez un dossier de musique dans Paramètres &gt; Ma bibliothèque.</string>
     <string name="search_no_other_source_song">Aucune autre source ne propose ce titre</string>
     <string name="search_no_other_source_songs">Aucune autre source ne propose ces titres</string>
+    <string name="search_no_results_found">Aucun résultat trouvé</string>
     <plurals name="search_others_queued">
         <item quantity="one">L\'autre titre est en file.</item>
         <item quantity="other">Les %1$d autres titres sont en file.</item>
+    </plurals>
+    <string name="search_queue_pos">File : %1$s</string>
+    <plurals name="search_queued_album_download">
+        <item quantity="one">« %2$s » (%1$d titre) ajouté aux téléchargements</item>
+        <item quantity="other">« %2$s » (%1$d titres) ajouté aux téléchargements</item>
+    </plurals>
+    <plurals name="search_queued_n_download">
+        <item quantity="one">%1$d titre ajouté à la file de téléchargement</item>
+        <item quantity="other">%1$d titres ajoutés à la file de téléchargement</item>
     </plurals>
     <string name="search_reason_busy">La source de %1$s est occupée.</string>
     <plurals name="search_reason_busy_n">
@@ -1124,7 +1185,15 @@
         <item quantity="other">%1$d titres non envoyés</item>
     </plurals>
     <string name="search_retry_n">Réessayer (%1$s)</string>
+    <string name="search_searching_sources">Recherche dans les sources…</string>
+    <string name="search_sort_fastest">Plus rapide</string>
+    <string name="search_sort_free_slot">Slot libre</string>
+    <string name="search_sort_label">Trier</string>
+    <string name="search_sort_most_tracks">Plus de titres</string>
+    <string name="search_sort_recommended">Recommandé</string>
     <string name="search_source_no_answer">N\'a pas répondu</string>
+    <string name="search_source_page">Page source</string>
+    <string name="search_sources_prefix">Sources : %1$s</string>
     <plurals name="search_sources_unavailable">
         <item quantity="one">%1$s est indisponible</item>
         <item quantity="other">%1$s sont indisponibles</item>
@@ -1134,6 +1203,7 @@
     <string name="search_state_not_confirmed">Non confirmé</string>
     <string name="search_state_not_sent">Non envoyé</string>
     <string name="search_state_not_shared">Plus partagé</string>
+    <string name="search_view_transfers">Voir les transferts</string>
     <string name="settings_advanced_changed">Afficher les paramètres modifiés</string>
     <string name="settings_advanced_mixes">Mix Découverte</string>
     <string name="settings_advanced_queue">File d\'attente et radio</string>
