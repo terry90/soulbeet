@@ -122,7 +122,7 @@
   "auth.music_server_no_answer": "Tu servidor de música no responde. Comprueba la dirección e inténtalo de nuevo.",
   "auth.local_files_failed": "Soulbeet no puede abrir sus archivos en este dispositivo. Reinicia la aplicación e inténtalo de nuevo.",
   "auth.boot_unreachable_title": "No se pudo conectar con Soulbeet",
-  "auth.boot_unreachable_body": "El servidor no respondió. Tu cola de reproducción y sesión siguen intactas hasta recuperar la conexión.",
+  "auth.boot_unreachable_body": "El servidor no responde. Tu cola y tu sesión se conservan.",
   "auth.choose_password_title": "Elegir contraseña · Soulbeet",
   "setup.title": "Conecta tu biblioteca musical",
   "setup.subtitle": "Inicia sesión con tu cuenta en el navegador o con un código de enlace rápido.",

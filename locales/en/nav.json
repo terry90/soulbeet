@@ -122,7 +122,7 @@
   "auth.music_server_no_answer": "Your music server isn’t answering. Check its address and try again.",
   "auth.local_files_failed": "Soulbeet couldn’t open its files on this device. Restart the app and try again.",
   "auth.boot_unreachable_title": "Could not reach Soulbeet",
-  "auth.boot_unreachable_body": "The server did not respond. Your playback queue and session are intact until connection is restored.",
+  "auth.boot_unreachable_body": "The server isn’t answering. Your queue and sign-in are kept.",
   "auth.choose_password_title": "Choose Password · Soulbeet",
   "setup.title": "Connect to your music library",
   "setup.subtitle": "Sign in with your household browser account or a quick pairing code.",

@@ -122,7 +122,7 @@
   "auth.music_server_no_answer": "Dein Musikserver antwortet nicht. Prüfe die Adresse und versuch es erneut.",
   "auth.local_files_failed": "Soulbeet kann seine Dateien auf diesem Gerät nicht öffnen. Starte die App neu und versuch es erneut.",
   "auth.boot_unreachable_title": "Soulbeet nicht erreichbar",
-  "auth.boot_unreachable_body": "Der Server hat nicht geantwortet. Deine Warteschlange und Sitzung bleiben erhalten, bis die Verbindung wieder steht.",
+  "auth.boot_unreachable_body": "Der Server antwortet nicht. Deine Warteschlange und Anmeldung bleiben erhalten.",
   "auth.choose_password_title": "Passwort wählen · Soulbeet",
   "setup.title": "Mit deiner Mediathek verbinden",
   "setup.subtitle": "Melde dich über dein Browser-Konto oder mit einem schnellen Kopplungscode an.",

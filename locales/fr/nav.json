@@ -122,7 +122,7 @@
   "auth.music_server_no_answer": "Votre serveur musical ne répond pas. Vérifiez son adresse et réessayez.",
   "auth.local_files_failed": "Soulbeet ne parvient pas à ouvrir ses fichiers sur cet appareil. Relancez l'application et réessayez.",
   "auth.boot_unreachable_title": "Impossible de joindre Soulbeet",
-  "auth.boot_unreachable_body": "Le serveur n'a pas répondu. Votre file d'attente et votre session restent intactes jusqu'au retour de la connexion.",
+  "auth.boot_unreachable_body": "Le serveur ne répond pas. Votre file d'attente et votre session sont conservées.",
   "auth.choose_password_title": "Choisir un mot de passe · Soulbeet",
   "setup.title": "Connectez votre bibliothèque musicale",
   "setup.subtitle": "Connectez-vous depuis votre navigateur ou à l'aide d'un code d'association rapide.",

@@ -24,7 +24,7 @@ pub fn SignInCard(
                     h1 { class: "text-[22px] leading-[28px] md:text-[24px] font-bold tracking-tight text-beet-text-primary",
                         "{title}"
                     }
-                    p { class: "mt-[4px] text-[13px] leading-[18px] text-beet-text-secondary", "{text}" }
+                    p { class: "mt-[4px] text-[13px] leading-[18px] text-balance text-beet-text-secondary", "{text}" }
                 }
                 {children}
             }
