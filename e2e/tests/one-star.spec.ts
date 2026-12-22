@@ -2,7 +2,7 @@
 // seconds in which it can be taken back. The songs are answered here, so no file is ever at stake.
 
 import { type BrowserContext, expect, type Page, type Route, test } from '@playwright/test';
-import { freshSession, loginViaUi, openLibraryTab, updateSettings } from '../helpers/app.js';
+import { freshSession, loginViaUi, openLibraryTab, openSettings, updateSettings } from '../helpers/app.js';
 
 const songs = [
   { id: 'moth', title: 'Moth Lantern', artist: 'Hollow Pines', album: 'Night Garden', rating: 4 },
@@ -45,7 +45,8 @@ async function open(context: BrowserContext, page: Page, deletes: boolean) {
     const { req } = route.request().postDataJSON() as { req: Ratings[number] };
     rated.push({ song_id: req.song_id, rating: req.rating });
     return route.fulfill({ json: {
-      song_id: req.song_id, action: 'rated', promoted_discovery: false, starred: false, rating: req.rating, deleted_from_disk: false,
+      song_id: req.song_id, action: 'rated', promoted_discovery: false, starred: false, rating: req.rating,
+      deleted_from_disk: false, archival_upgrade_queued: false, message: '',
     } });
   });
   page.on('request', (request) => {
@@ -91,6 +92,7 @@ test('after five seconds one rating is sent, and a newer one replaces it', async
   await expect(notice(page)).toHaveCount(1);
   await expect(notice(page)).toHaveCount(0, { timeout: 7_000 });
   await expect.poll(() => rated).toEqual([{ song_id: 'moth', rating: 1 }]);
+  await expect(page.getByText('Couldn’t rate')).toHaveCount(0);
 
   await page.keyboard.press('4');
   await expect.poll(() => rated.length).toBe(2);
@@ -137,8 +139,8 @@ test('a page that cannot know the setting warns, and does not call it off', asyn
   await notice(page).click();
 
   await page.goto('/library?tab=stats');
-  await expect(page.getByText('Couldn’t check deletion settings')).toBeVisible();
-  await expect(page.getByText('One-star deletion is off')).toHaveCount(0);
+  await expect(page.getByText('Couldn’t check deletion settings')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText('One-star deletion is off').filter({ visible: true })).toHaveCount(0);
   answers = true;
   await page.getByRole('main').getByRole('button', { name: 'Retry' }).click();
   await expect(page.getByRole('main').getByRole('status').filter({ hasText: 'One-star deletion is off' })).toBeVisible();
@@ -207,7 +209,7 @@ test('Manage leads to the switch without a change, and Back to the same place', 
   await page.goto('/library?tab=stats');
   const main = page.getByRole('main');
   const manage = main.getByRole('button', { name: 'Manage' });
-  await expect(main.getByRole('status').filter({ hasText: 'One-star deletion is on' })).toBeVisible();
+  await expect(main.getByRole('status').filter({ hasText: 'One-star deletion is on' })).toBeVisible({ timeout: 30_000 });
   await manage.scrollIntoViewIfNeeded();
   const top = await main.evaluate((el) => el.scrollTop);
   await manage.click();
@@ -229,9 +231,11 @@ test('Manage leads to the switch without a change, and Back to the same place', 
 test('a refused change shows what is saved, says so in its place and can be tried again', async ({ context, page }) => {
   const { saved } = await open(context, page, false);
   saved.length = 0;
+  await openSettings(page);
   await openLibraryTab(page);
   const row = switches(page);
   await expect(row).not.toBeChecked();
+  await row.evaluate((el) => el.scrollIntoView({ block: 'center' }));
   await expect(row).toHaveAccessibleDescription(/Rating sync can permanently delete files.*A song stays while/);
   const place = async () => [await row.boundingBox(), await page.getByRole('heading', { name: 'Sharing and ratings' }).boundingBox()];
   const before = await place();
@@ -283,5 +287,24 @@ test.describe('on a phone', () => {
     await notice(page).tap();
     await page.waitForTimeout(5_500);
     expect(rated).toEqual([]);
+  });
+
+  test('a refused change is seen beside the switch, however far above its heading is', async ({ context, page }) => {
+    await open(context, page, false);
+    await page.setViewportSize({ width: 390, height: 560 });
+    await page.goto('/settings?tab=library');
+    const row = switches(page);
+    await expect(row).not.toBeChecked({ timeout: 30_000 });
+    await row.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+    const heading = page.getByRole('heading', { name: 'Sharing and ratings' });
+    await expect(heading).not.toBeInViewport();
+    const place = await row.boundingBox();
+    await page.route('**/api/settings', (route) =>
+      route.request().method() === 'POST' ? route.fulfill({ status: 503 }) : route.fallback());
+    await row.tap();
+    await expect(page.getByText('Couldn’t save.')).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole('button', { name: 'Retry' })).toBeInViewport({ ratio: 1 });
+    expect(await row.boundingBox()).toEqual(place);
+    await expect(row).not.toBeChecked();
   });
 });

@@ -241,7 +241,6 @@ fn StudioShellContent() -> Element {
         }
     }));
 
-    crate::views::stats_place::use_stats_place();
     let open_one_star = use_callback(move |()| {
         // Away and back again, so that what lies over the page closes and the switch gets the
         // focus also when the setting was open already.

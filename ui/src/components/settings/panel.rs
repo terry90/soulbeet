@@ -80,17 +80,22 @@ pub fn SettingsSection(
     title: String,
     #[props(default)] subtitle: Option<String>,
     #[props(default)] header_right: Option<Element>,
-    /// Lies in what is left of the heading line, whatever it says.
+    /// Lies in what is left of the heading line, whatever it says. While it shows something the
+    /// line stays in view over a section longer than the screen.
     #[props(default)]
     status: Option<Element>,
     children: Element,
 ) -> Element {
-    let wrap = if status.is_some() { "" } else { "flex-wrap" };
+    let (wrap, in_view) = if status.is_some() {
+        ("", "z-10 -mt-[8px] mb-[4px] py-[8px] bg-beet-canvas has-[[data-status]]:sticky has-[[data-status]]:top-0")
+    } else {
+        ("flex-wrap", "")
+    };
     rsx! {
         section {
             aria_label: "{title}",
             class: "min-w-0 space-y-3",
-            div { class: "space-y-1",
+            div { class: "space-y-1 {in_view}",
                 div { class: "flex {wrap} items-center justify-between gap-x-3 gap-y-2 min-h-[24px]",
                     h2 { class: "min-w-0 text-[16px] font-semibold tracking-[-0.015em] leading-[1.3] text-beet-text-primary font-display [overflow-wrap:anywhere]",
                         "{title}"

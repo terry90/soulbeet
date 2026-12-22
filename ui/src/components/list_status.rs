@@ -56,7 +56,7 @@ impl From<&str> for ListStatusText {
     }
 }
 
-fn shorten(word: &str, letters: usize) -> String {
+pub(super) fn shorten(word: &str, letters: usize) -> String {
     if word.chars().count() <= letters {
         return word.to_string();
     }

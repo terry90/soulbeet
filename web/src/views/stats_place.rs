@@ -18,6 +18,8 @@ pub(crate) struct StatsPlace {
     came_back: Signal<bool>,
 }
 
+/// Belongs above the router. A window calls its listeners in the order they came, and the router
+/// shows the page before the next one hears of Back.
 pub(crate) fn use_stats_place() -> StatsPlace {
     let kept = use_signal(|| None);
     let came_back = use_signal(|| false);
@@ -62,7 +64,7 @@ fn page() -> Option<web_sys::Element> {
     web_sys::window()?.document()?.query_selector("main").ok()?
 }
 
-/// Back and Forward, before the router hears of them.
+/// Back and Forward.
 #[cfg(feature = "web")]
 fn use_back(mut came_back: Signal<bool>) {
     use wasm_bindgen::{closure::Closure, JsCast};
@@ -71,10 +73,9 @@ fn use_back(mut came_back: Signal<bool>) {
     impl Drop for Listener {
         fn drop(&mut self) {
             if let Some(window) = web_sys::window() {
-                let _ = window.remove_event_listener_with_callback_and_bool(
+                let _ = window.remove_event_listener_with_callback(
                     "popstate",
                     self.0.as_ref().unchecked_ref(),
-                    true,
                 );
             }
         }
@@ -86,10 +87,9 @@ fn use_back(mut came_back: Signal<bool>) {
             runtime.in_scope(scope, || came_back.set(true));
         });
         if let Some(window) = web_sys::window() {
-            let _ = window.add_event_listener_with_callback_and_bool(
+            let _ = window.add_event_listener_with_callback(
                 "popstate",
                 callback.as_ref().unchecked_ref(),
-                true,
             );
         }
         std::rc::Rc::new(Listener(callback))

@@ -23,9 +23,12 @@ pub fn SettingStatus(
     #[props(default = "justify-end")] align: &'static str,
 ) -> Element {
     let t = use_i18n();
+    let shown = saving || problem.is_some();
     rsx! {
         div { class: "@container min-w-0",
-            div { class: "flex h-[24px] items-center gap-[8px] text-[13px] leading-[18px] {align}",
+            div {
+                "data-status": shown.then_some("shown"),
+                class: "flex h-[24px] items-center gap-[8px] text-[13px] leading-[18px] {align}",
                 span { role: "status", class: "sr-only",
                     if saving {
                         "{t.settings_common_saving()}"
@@ -43,7 +46,7 @@ pub fn SettingStatus(
                 } else if let Some(problem) = problem {
                     div { role: "alert", title: "{reason}", class: "flex min-w-0 items-center gap-[6px] text-beet-crimson-text",
                         IconAlertCircle { size: 16, class: "shrink-0" }
-                        span { class: "min-w-0 truncate @max-[210px]:sr-only", "{problem}" }
+                        span { class: "min-w-0 truncate @max-[190px]:sr-only", "{problem}" }
                         span { class: "min-w-0 truncate text-beet-text-secondary @max-[400px]:sr-only", "{reason}" }
                     }
                     if let Some(retry) = on_retry {

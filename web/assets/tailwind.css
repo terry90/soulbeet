@@ -1608,9 +1608,6 @@
   .max-w-\[45\%\] {
     max-width: 45%;
   }
-  .max-w-\[52\%\] {
-    max-width: 52%;
-  }
   .max-w-\[55\%\] {
     max-width: 55%;
   }
@@ -3809,9 +3806,6 @@
   .align-\[calc\(0\.35em-8px\)\] {
     vertical-align: calc(0.35em - 8px);
   }
-  .align-bottom {
-    vertical-align: bottom;
-  }
   .align-top {
     vertical-align: top;
   }
@@ -5580,6 +5574,12 @@
   .has-\[\:focus-visible\]\:outline-beet-leaf-solid:has(:is(:focus-visible)) {
     outline-color: var(--color-beet-leaf-solid);
   }
+  .has-\[\[data-status\]\]\:sticky:has(:is([data-status])) {
+    position: sticky;
+  }
+  .has-\[\[data-status\]\]\:top-0:has(:is([data-status])) {
+    top: 0px;
+  }
   .aria-busy\:pointer-events-none[aria-busy="true"] {
     pointer-events: none;
   }
@@ -6669,8 +6669,8 @@
       font-size: 13px;
     }
   }
-  @container (width < 210px) {
-    .\@max-\[210px\]\:sr-only {
+  @container (width < 190px) {
+    .\@max-\[190px\]\:sr-only {
       position: absolute;
       width: 1px;
       height: 1px;

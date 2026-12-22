@@ -3,7 +3,11 @@
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
+use super::list_status::shorten;
 use crate::{IconChevronRight, UndoNotice, UndoWarning, UNDO_MS};
+
+/// Letters of a title with which the sentence keeps to its lines on a phone.
+const TITLE_LETTERS: usize = 20;
 
 /// Opens the setting for one-star deletion. Provided by each client, above its notices.
 #[derive(Clone, Copy, PartialEq)]
@@ -19,18 +23,25 @@ pub(super) fn WarningSnackbar(
 ) -> Element {
     let t = use_i18n();
     let open = try_use_context::<OpenOneStarDeletion>();
+    let title = shorten(&warning.title, TITLE_LETTERS);
+    let shortened = title != warning.title;
+    // The dots of a shortened title stand for the full stop after it too.
+    let after = match warning.after.strip_prefix('.') {
+        Some(rest) if shortened => rest,
+        _ => &warning.after,
+    };
 
     rsx! {
         div { class: "beet-undo-in pointer-events-auto relative overflow-hidden rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-lg",
-            p { class: "min-h-[52px] px-[14px] pt-[12px] break-words text-[14px] leading-[20px] font-medium text-beet-text-primary",
+            p {
+                aria_hidden: shortened.then_some("true"),
+                class: "min-h-[52px] px-[14px] pt-[12px] break-words text-[14px] leading-[20px] font-medium text-beet-text-primary",
                 "{warning.before}"
-                span {
-                    "data-undo-title": "true",
-                    class: "inline-block max-w-[52%] truncate align-bottom",
-                    title: "{warning.title}",
-                    "{warning.title}"
-                }
-                "{warning.after}"
+                span { "data-undo-title": "true", title: "{warning.title}", "{title}" }
+                "{after}"
+            }
+            if shortened {
+                p { class: "sr-only", "{warning.before}{warning.title}{warning.after}" }
             }
             div { class: "flex items-stretch justify-between min-h-[44px] pl-[14px]",
                 if let Some(OpenOneStarDeletion(open)) = open {
@@ -39,7 +50,7 @@ pub(super) fn WarningSnackbar(
                         class: "inline-flex items-center gap-[4px] min-w-0 text-left text-[13px] leading-[18px] font-semibold text-beet-text-secondary hover:text-beet-text-primary transition-colors duration-150 cursor-pointer",
                         onclick: move |_| open.call(()),
                         span { class: "min-w-0 break-words", "{warning.link}" }
-                        IconChevronRight { size: 16, class: "shrink-0".to_string() }
+                        IconChevronRight { size: 16 }
                     }
                 } else {
                     span {}
@@ -95,14 +106,18 @@ mod tests {
     #[tokio::test]
     async fn only_the_title_is_shortened_and_it_is_read_in_full() {
         let long = "The Very Long Name of a Song That Never Seems to End";
-        let html = html(long, true);
-        let sentence = html.split("<p").nth(1).unwrap().split("</p>").next().unwrap();
-        let (before, rest) = sentence.split_once("<span").unwrap();
-        let (span, after) = rest.split_once("</span>").unwrap();
-        assert!(before.ends_with("One star for "), "{sentence}");
-        assert!(span.contains("truncate") && span.ends_with(long), "{sentence}");
-        assert!(after.contains(". Gone soon."), "{sentence}");
-        assert!(!sentence.split('>').next().unwrap().contains("truncate"));
+        let shortened = html(long, true);
+        let texts: Vec<_> = shortened.split("<p").skip(1).collect();
+        assert!(texts[0].contains("aria-hidden=\"true\""), "{shortened}");
+        assert!(texts[0].contains("One star for "), "{shortened}");
+        assert!(texts[0].contains(">The Very Long Name o…<"), "{shortened}");
+        assert!(texts[0].contains(" Gone soon.") && !texts[0].contains(". Gone"), "{shortened}");
+        assert!(texts[1].contains("sr-only"), "{shortened}");
+        assert!(texts[1].contains(&format!("One star for {long}. Gone soon.")), "{shortened}");
+
+        let whole = html("Song", true);
+        assert_eq!(whole.matches("</p>").count(), 1, "{whole}");
+        assert!(whole.contains(">Song<") && whole.contains(". Gone soon."), "{whole}");
     }
 
     #[tokio::test]

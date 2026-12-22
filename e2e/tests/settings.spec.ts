@@ -508,7 +508,8 @@ test('an older server cannot offer an unsupported preview history switch', async
   await expect(page.getByRole('switch', { name: 'Discovery mixes' })).toBeDisabled();
   await expect(page.getByRole('button', { name: historyLabel })).toHaveCount(0);
   await openLibraryTab(page);
-  await expect(page.getByRole('switch', { name: 'Delete library songs I rate one star' })).toBeDisabled();
+  // It is neither on nor off, so it is no switch yet.
+  await expect(page.getByRole('button', { name: 'Delete library songs I rate one star' })).toBeDisabled();
   expect(writes).toHaveLength(0);
 });
 
