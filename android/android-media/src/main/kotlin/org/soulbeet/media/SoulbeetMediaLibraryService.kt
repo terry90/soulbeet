@@ -1463,8 +1463,6 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     private var trackRefreshJob: Job? = null
     private var transientRetryJob: Job? = null
     private val automaticAttempts = AutomaticAttempts()
-    // Songs left for a saved one since the last sound, so a queue of broken files comes to an end.
-    private val leftWithoutSound = mutableSetOf<String>()
     private var streamBaseOffsetMs: Long = 0L
     private var isReloadingForTimeOffset: Boolean = false
     private var currentTrackContext: TrackActionContext? = null
@@ -2681,7 +2679,6 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             if (isPlaying) {
                 if (untouchedPhoneQueue != null) maybeTriggerEndlessRefill(currentPlayer, autoResumeIfEnded = false)
                 pendingAutoResumeOnEndlessAppend = false
-                leftWithoutSound.clear()
                 repository.setNotice(null)
                 startProgressPolling()
             } else {
@@ -4239,8 +4236,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 extractQueueTrackIds(currentPlayer) != queueIds
             ) return@launch
             val left = currentPlayer.currentMediaItem
-            left?.let(AutoBrowseTree::resolveTrackId)?.let(leftWithoutSound::add)
-            val next = ShuffleOrderHelper.nextCachedIndex(currentPlayer, offlineIds - leftWithoutSound)
+            val next = ShuffleOrderHelper.nextCachedIndex(currentPlayer, offlineIds)
             if (next == null) {
                 failPlayback(currentPlayer, failure)
                 return@launch

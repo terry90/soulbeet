@@ -236,7 +236,10 @@ class PlaybackRecoveryTest {
         }
         playing("a", "b", "c") { player ->
             player.repeatMode = Player.REPEAT_MODE_ALL
-            assertTrue(waitFor(200_000L) { notice is PlaybackNotice.Failed })
+            assertTrue(waitFor { player.currentMediaItem?.mediaId == "c" && notice is PlaybackNotice.Failed })
+            waitFor(20_000L) { false }
+            assertEquals("repeat does not start it over", "c", player.currentMediaItem?.mediaId)
+            assertTrue(notice is PlaybackNotice.Failed)
         }
     }
 
