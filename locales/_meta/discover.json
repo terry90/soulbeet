@@ -259,31 +259,38 @@
       "YouTube Music",
       "Deezer",
       "ListenBrainz"
-    ]
+    ],
+    "android": "app"
   },
   "home.onboarding.tab_playlist_title": {
     "slot": "heading",
-    "context": "First way to get songs, also its button in an empty library"
+    "context": "First way to get songs, also its button in an empty library",
+    "android": "app"
   },
   "home.onboarding.playlist_preview_btn": {
     "slot": "button",
-    "context": "Shows the songs of the pasted playlist before anything is added"
+    "context": "Shows the songs of the pasted playlist before anything is added",
+    "android": "app"
   },
   "home.onboarding.playlist_url_placeholder": {
     "slot": "placeholder",
-    "context": "Example of a playlist link"
+    "context": "Example of a playlist link",
+    "android": "app"
   },
   "home.onboarding.open_settings": {
     "slot": "button",
-    "context": "Leads to the page of Settings that mends what stands in the way"
+    "context": "Leads to the page of Settings that mends what stands in the way",
+    "android": "app"
   },
   "home.onboarding.warming_view_activity": {
     "slot": "button",
-    "context": "Opens the downloads and imports"
+    "context": "Opens the downloads and imports",
+    "android": "app"
   },
   "home.open_library": {
     "slot": "button",
-    "context": "Opens the library from Home"
+    "context": "Opens the library from Home",
+    "android": "app"
   },
   "home.onboarding.playlist_services": {
     "slot": "hint",
@@ -293,7 +300,8 @@
       "YouTube Music",
       "Deezer",
       "ListenBrainz"
-    ]
+    ],
+    "android": "app"
   },
   "home.onboarding.playlist_limits": {
     "slot": "hint",
@@ -302,21 +310,24 @@
       "500",
       "100",
       "Spotify"
-    ]
+    ],
+    "android": "app"
   },
   "home.onboarding.playlist_navidrome_notice": {
     "slot": "banner",
     "context": "Notice prompting user to link Navidrome before saving imported playlists",
     "protected_terms": [
       "Navidrome"
-    ]
+    ],
+    "android": "app"
   },
   "home.onboarding.playlist_unconfigured_notice": {
     "slot": "banner",
     "context": "Listener guidance for a server without Navidrome",
     "protected_terms": [
       "Navidrome"
-    ]
+    ],
+    "android": "app"
   },
   "home.onboarding.disk_mode_inplace_desc": {
     "slot": "body",
@@ -437,26 +448,31 @@
     "protected_terms": [
       "Navidrome",
       "Soulbeet"
-    ]
+    ],
+    "android": "app"
   },
   "home.onboarding.playlist_offline_notice": {
     "slot": "body",
     "context": "Navidrome temporarily unavailable",
     "protected_terms": [
       "Navidrome"
-    ]
+    ],
+    "android": "app"
   },
   "home.onboarding.no_folder_notice": {
     "slot": "hint",
-    "context": "A listener can preview a playlist, but has nowhere to put songs yet"
+    "context": "A listener can preview a playlist, but has nowhere to put songs yet",
+    "android": "app"
   },
   "home.onboarding.no_folder_admin_notice": {
     "slot": "hint",
-    "context": "The same for the person who runs the server"
+    "context": "The same for the person who runs the server",
+    "android": "app"
   },
   "home.onboarding.playlist_link": {
     "slot": "label",
-    "context": "Label of the link field in the guide on Home"
+    "context": "Label of the link field in the guide on Home",
+    "android": "app"
   },
   "home.onboarding.mcp_list_lead": {
     "slot": "body",
@@ -1016,11 +1032,13 @@
   },
   "home.onboarding.first_songs": {
     "slot": "heading",
-    "context": "Title of the guide on Home while the library has no songs"
+    "context": "Title of the guide on Home while the library has no songs",
+    "android": "app"
   },
   "home.onboarding.songs_arriving": {
     "slot": "status",
-    "context": "Stands in place of the title of the guide while the first songs are on their way"
+    "context": "Stands in place of the title of the guide while the first songs are on their way",
+    "android": "app"
   },
   "home.onboarding.folder_arriving": {
     "slot": "status",
@@ -1028,7 +1046,8 @@
   },
   "home.onboarding.playlist_sentence": {
     "slot": "hint",
-    "context": "Sentence under Import a playlist in the guide on Home"
+    "context": "Sentence under Import a playlist in the guide on Home",
+    "android": "app"
   },
   "home.onboarding.more_ways": {
     "slot": "heading",
@@ -1036,7 +1055,8 @@
   },
   "home.onboarding.find_song": {
     "slot": "button",
-    "context": "Opens Search"
+    "context": "Opens Search",
+    "android": "app"
   },
   "home.onboarding.opens_website": {
     "slot": "tooltip",
@@ -1044,14 +1064,17 @@
   },
   "home.onboarding.website_unopened": {
     "slot": "toast",
-    "context": "The desktop app could not open the browser itself"
+    "context": "The desktop app could not open the browser itself",
+    "android": "app"
   },
   "home.onboarding.unread": {
     "slot": "status",
-    "context": "The library could not be read, so nobody knows whether it has songs"
+    "context": "The library could not be read, so nobody knows whether it has songs",
+    "android": "app"
   },
   "home.onboarding.unread_offline": {
     "slot": "status",
-    "context": "The app may not ask the server, so nobody knows whether the library has songs"
+    "context": "The app may not ask the server, so nobody knows whether the library has songs",
+    "android": "app"
   }
 }

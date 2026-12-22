@@ -136,6 +136,7 @@ import org.soulbeet.core.FfiEndlessSettings
 import org.soulbeet.core.FfiEndlessSync
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiImportChoice
+import org.soulbeet.core.FfiLibraryStats
 import org.soulbeet.core.FfiManualReason
 import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiOnlineAlbumMatch
@@ -674,6 +675,12 @@ data class AppUiState(
     val hasLoadedDiscoveryMeta: Boolean = false,
     val hasLoadedCultureProfile: Boolean = false,
     val isCompletingInitialSync: Boolean = false,
+    /** Null when the library could not be asked. */
+    val libraryStats: FfiLibraryStats? = null,
+    /** The playlist link typed into the guide on Home. */
+    val firstSongsLink: String = "",
+    /** Null while the server did not say. */
+    val hasMusicFolder: Boolean? = null,
     val config: PersistedAppConfig = PersistedAppConfig(),
     val liveWeatherLocationEnabled: Boolean = false,
     /** The button whose sign-in is being set up. */
@@ -1391,6 +1398,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val shareCaptureController = ShareCaptureController(apiClient = apiClient)
     val shareCaptureState: StateFlow<ShareCaptureUiState> = shareCaptureController.state
+    internal val firstSongs = FirstSongsController(
+        viewModelScope,
+        dispatcher = { ioDispatcher },
+        coreProvider = { coreClientProvider() },
+        api = { apiClient },
+        state = _uiState,
+        sharing = shareCaptureController,
+        sync = ::triggerManualSync,
+    )
 
     private val vibeStudioController = VibeStudioController(
         apiClient = apiClient,
@@ -1993,7 +2009,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             discoveryMixEditor.reset()
             stopDiscoveryProgressPolling()
             lastHandledTerminalProgressKey = null
-            _uiState.update { it.copy(isCompletingInitialSync = true) }
+            _uiState.update {
+                it.copy(isCompletingInitialSync = true, libraryStats = null, firstSongsLink = "", hasMusicFolder = null)
+            }
             var sessionSaved = false
             try {
                 try {
@@ -4976,12 +4994,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openPlaylistImport() = shareCaptureController.openImport()
 
+    /** Songs are read as soon as the listener is back online. */
+    fun goOnlineForSongs() {
+        if (!_uiState.value.config.offlineOnly) return
+        viewModelScope.launch {
+            toggleOfflineOnly().join()
+            if (!_uiState.value.config.offlineOnly) triggerManualSync()
+        }
+    }
+
+    /** The device has no browser that could open [address]. */
+    fun showWebsiteAddress(address: String) {
+        val resources = LocalizedContext.wrapSaved(appContext).resources
+        showNotice(resources.getString(R.string.home_onboarding_website_unopened, address))
+    }
+
     private fun importReviewedPlaylist() {
         val session = sessionGen.get()
+        val link = shareCaptureState.value.rawText
         viewModelScope.launch {
             val end = shareCaptureController.importSongs(_uiState.value.config) ?: return@launch
             if (sessionGen.get() != session) return@launch
-            if (end.answer.isSuccess) triggerManualSync(forceFull = false)
+            if (end.answer.isSuccess) {
+                firstSongs.imported(link)
+                triggerManualSync(forceFull = false)
+            }
             if (end.unseen) {
                 val resources = LocalizedContext.wrapSaved(appContext).resources
                 showNotice(end.notice(resources), isError = end.answer.isFailure)
@@ -10183,6 +10220,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val pins = runCatching { core.listPinnedTargets() }.getOrDefault(emptyList())
             val cacheStats = runCatching { core.cacheStats() }.getOrNull()
             val outboxSummary = runCatching { core.outboxSummary() }.getOrNull()
+            val libraryStats = runCatching { core.libraryStats() }.getOrNull()
 
             val triageSongIds = discovery
                 .filterNot { it.isSeasonalDiscoveryTrack() }
@@ -10545,6 +10583,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     },
                     cacheStats = cacheStats,
                     outboxSummary = outboxSummary,
+                    libraryStats = libraryStats,
                     recentTracks = recent,
                 )
             }

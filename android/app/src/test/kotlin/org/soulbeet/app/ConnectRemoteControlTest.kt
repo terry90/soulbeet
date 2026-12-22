@@ -1688,7 +1688,8 @@ class ConnectRemoteControlTest {
         override suspend fun getRemoteArtist(artistId: String, name: String?): FfiRemoteArtistDetail? = null
         override suspend fun getShareHistory(direction: FfiShareDirection, limit: UInt?, offset: UInt?): FfiShareHistoryPage = throw UnsupportedOperationException()
         override fun isOfflineOnly(): Boolean = false
-        override suspend fun libraryStats(): FfiLibraryStats = throw UnsupportedOperationException()
+        var stats: FfiLibraryStats? = null
+        override suspend fun libraryStats(): FfiLibraryStats = stats ?: throw UnsupportedOperationException()
         override suspend fun listAlbums(artistId: String?): List<FfiAlbum> = emptyList()
         override suspend fun listArtists(): List<FfiArtist> = emptyList()
         override suspend fun listDiscoveryTriage(pendingOnly: Boolean): List<FfiDiscoveryTrack> = emptyList()

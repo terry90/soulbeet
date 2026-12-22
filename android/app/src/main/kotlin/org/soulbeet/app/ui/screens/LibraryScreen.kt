@@ -85,6 +85,7 @@ import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ContainerDetailUi
 import org.soulbeet.app.ContainerKind
 import org.soulbeet.app.LibraryCategory
+import org.soulbeet.app.LibrarySongs
 import org.soulbeet.app.LibraryTracksQueue
 import org.soulbeet.app.PinDownloadProgress
 import org.soulbeet.app.R
@@ -93,6 +94,7 @@ import org.soulbeet.app.ui.components.roomForSongs
 import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.FormattingUtils
+import org.soulbeet.app.librarySongs
 import org.soulbeet.app.libraryTracksSettled
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
@@ -155,6 +157,7 @@ fun LibraryScreen(
     onGoToTrackArtist: ((FfiTrack) -> Unit)? = null,
     onCreatePlaylist: (name: String, comment: String?) -> Unit,
     onImportPlaylist: () -> Unit = {},
+    onFindSong: () -> Unit = {},
     onKeepDiscovery: (FfiDiscoveryTrack) -> Unit,
     onDropDiscovery: (FfiDiscoveryTrack) -> Unit,
     onLibraryTrackQueryChange: (String) -> Unit,
@@ -530,7 +533,10 @@ fun LibraryScreen(
                 }
             }
 
-            LibraryCategory.TRACKS -> {
+            // Nothing to filter, sort or play, and the ways to start come into sight.
+            LibraryCategory.TRACKS -> if (state.librarySongs == LibrarySongs.NONE) {
+                item(key = "empty_tracks") { EmptyLibraryNotice(stringResource(R.string.android_library_no_tracks_synced)) }
+            } else {
                 libraryTracks(
                     state = state,
                     ready = isLibraryReady,
@@ -795,6 +801,12 @@ fun LibraryScreen(
                     }
                 }
             }
+        }
+
+        // The playlists have the import beside their title.
+        val songLists = listOf(LibraryCategory.TRACKS, LibraryCategory.ARTISTS, LibraryCategory.ALBUMS)
+        if (state.librarySongs == LibrarySongs.NONE && state.libraryCategory in songLists) {
+            item(key = "ways_to_start") { WaysToStart(onImportPlaylist, onFindSong) }
         }
     }
     }
