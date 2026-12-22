@@ -149,7 +149,6 @@
   "setup.pairing_submit": "Enlazar este equipo",
   "setup.pairing_submitting": "Enlazando equipo...",
   "setup.pairing_hint": "Puedes escribir el código de 8 caracteres arriba o pegar directamente un enlace completo.",
-  "setup.password_missing_fields": "Introduce la dirección del servidor, el usuario y la contraseña.",
   "setup.password_submit": "Iniciar sesión y sincronizar",
   "setup.password_submitting": "Iniciando sesión...",
   "setup.advanced_toggle": "Avanzado: servidor musical directo",
@@ -178,14 +177,5 @@
   "setup.handoff_close_tab_detail": "Puedes cerrar esta pestaña y volver a Soulbeet Desktop.",
   "setup.handoff_success_heading": "Sesión iniciada en Soulbeet",
   "setup.handoff_incomplete_heading": "Acceso incompleto",
-  "setup.handoff_incomplete_detail": "Puedes cerrar esta pestaña y volver a Soulbeet Desktop para intentarlo de nuevo.",
-  "setup.handoff_timeout": "Se agotó el tiempo de espera del navegador. Haz clic en Acceder en el navegador para intentarlo de nuevo.",
-  "setup.handoff_cancelled": "Acceso por navegador cancelado.",
-  "setup.handoff_no_code": "El servidor no devolvió ningún código de acceso. Vuelve a intentarlo.",
-  "setup.handoff_err_denied": "El proveedor de tu cuenta canceló o rechazó el acceso por navegador.",
-  "setup.handoff_err_not_registered": "No hay ninguna cuenta de Soulbeet vinculada a este acceso por navegador. Inicia sesión primero con tu contraseña y vincula tu cuenta en Ajustes web.",
-  "setup.handoff_err_account_exists": "Ya existe una cuenta de Soulbeet con este usuario. Inicia sesión primero con tu contraseña y vincula el acceso por navegador en Ajustes web.",
-  "setup.handoff_err_conflict": "Este usuario ya está vinculado a otra identidad de acceso.",
-  "setup.handoff_err_disabled": "El acceso por navegador no está configurado en este servidor.",
-  "setup.handoff_err_generic": "No se pudo completar el acceso por navegador. Comprueba tu servidor e inténtalo de nuevo."
+  "setup.handoff_incomplete_detail": "Puedes cerrar esta pestaña y volver a Soulbeet Desktop para intentarlo de nuevo."
 }

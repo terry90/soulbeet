@@ -966,10 +966,13 @@
     <string name="auth_code_refused">This code no longer works. Get a new one and try again.</string>
     <string name="auth_code_unreadable">That isn’t a Soulbeet pairing code.</string>
     <string name="auth_key_refused">Soulbeet didn’t accept this key. Check it and try again.</string>
+    <string name="auth_loading_options">Loading sign-in options...</string>
+    <string name="auth_needs_https">Open Soulbeet with https:// in the address, then sign in there.</string>
     <string name="auth_no_answer">Soulbeet isn’t answering at this address. Check it and try again.</string>
     <string name="auth_options_failed">Other sign-in options couldn’t load</string>
     <string name="auth_refused">Soulbeet can’t sign you in here. Ask the person who runs this server.</string>
     <string name="auth_retry_options">Retry options</string>
+    <string name="auth_signing_in">Signing in...</string>
     <string name="auth_sso_conflict">This username is linked to another single sign-on identity.</string>
     <string name="auth_sso_denied">The sign-in was cancelled or refused by the provider.</string>
     <string name="auth_sso_disabled">Single sign-on is not configured on this server.</string>

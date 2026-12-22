@@ -85,7 +85,7 @@ pub fn LoginReturnPage(return_to: ReturnTo) -> Element {
 /// `/login/error/<code>`: where the server sends a failed single sign-on.
 #[component]
 pub fn LoginErrorPage(code: String) -> Element {
-    let failure = Some(SignInFailure::Sso(SsoError::from_code(&code)));
+    let failure = Some(SignInFailure::of_sso_code(&code));
     rsx! {
         LoginView { failure, return_to: None }
     }
@@ -97,7 +97,7 @@ pub fn LoginErrorPage(code: String) -> Element {
 /// the route.
 #[component]
 pub fn LoginErrorReturnPage(code: String, return_to: ReturnTo) -> Element {
-    let failure = Some(SignInFailure::Sso(SsoError::from_code(&code)));
+    let failure = Some(SignInFailure::of_sso_code(&code));
     let return_to = return_to.accepted().map(str::to_owned);
     rsx! {
         LoginView { failure, return_to }

@@ -149,7 +149,6 @@
   "setup.pairing_submit": "Pair This Computer",
   "setup.pairing_submitting": "Pairing Computer...",
   "setup.pairing_hint": "You can enter the 8-character code above or paste a full pairing link directly.",
-  "setup.password_missing_fields": "Enter your server address, username, and password.",
   "setup.password_submit": "Sign In & Sync Library",
   "setup.password_submitting": "Signing In...",
   "setup.advanced_toggle": "Advanced: Direct music server override",
@@ -178,14 +177,5 @@
   "setup.handoff_close_tab_detail": "You can close this tab and return to Soulbeet Desktop.",
   "setup.handoff_success_heading": "You're signed in to Soulbeet",
   "setup.handoff_incomplete_heading": "Sign-in was incomplete",
-  "setup.handoff_incomplete_detail": "You can close this tab and return to Soulbeet Desktop to try again.",
-  "setup.handoff_timeout": "Timed out waiting for browser sign-in. Click Sign in with Browser to try again.",
-  "setup.handoff_cancelled": "Browser sign-in cancelled.",
-  "setup.handoff_no_code": "The server did not return a sign-in code. Try signing in again.",
-  "setup.handoff_err_denied": "Browser sign-in was cancelled or refused by your account provider.",
-  "setup.handoff_err_not_registered": "No Soulbeet account is linked to this browser sign-in. Sign in with your password first, then link your account in Web Settings.",
-  "setup.handoff_err_account_exists": "A Soulbeet account with this username already exists. Sign in with its password first, then link browser sign-in in Web Settings.",
-  "setup.handoff_err_conflict": "This username is already linked to another sign-in identity.",
-  "setup.handoff_err_disabled": "Browser sign-in is not configured on this server.",
-  "setup.handoff_err_generic": "Browser sign-in could not be completed. Check your server and try again."
+  "setup.handoff_incomplete_detail": "You can close this tab and return to Soulbeet Desktop to try again."
 }

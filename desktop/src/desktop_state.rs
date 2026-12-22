@@ -48,13 +48,16 @@ use ui::{
     classify_guard_mode, classify_local_playlist_category, discovery_days_remaining,
     percent_encode_param, AcquireStageBadge, DrawerTab, GuardModalMode, PendingDropItem,
     PendingDropQueue, PlaybackStatus, PlayerCommand, PlayerContext, PlayerState, PlayerTrack,
-    RepeatMode, ShareModalTarget, SidebarPlaylistItem, StudioNavSection,
+    RepeatMode, ShareModalTarget, SidebarPlaylistItem, SignInFailure, StudioNavSection,
 };
 use uuid::Uuid;
 
 use crate::audio_mpv::{
     ensure_c_numeric_locale, AudioTelemetry, MpvCommand, MpvEngine, MpvEvent, MpvPlaybackSource,
     MpvPlaybackState, ReplayGainMode,
+};
+use crate::auth_handoff::{
+    normalize_server_url, sign_in_client, turned_down, unanswered, unreadable,
 };
 use crate::media_controls::{
     extract_windows_hwnd, MediaControlsBridge, MediaKeyAction, MediaTrackMeta, OsMediaCommand,
@@ -108,13 +111,6 @@ pub fn extract_auth_cookie_from_header(set_cookie: &str) -> Option<String> {
     }
 }
 
-/// Result of authenticating with `POST {base}/api/auth/login`.
-#[derive(Debug, Clone)]
-pub struct PasswordLoginResult {
-    pub session_cookie: String,
-    pub password_change_required: bool,
-}
-
 /// Builds a configured HTTP client with strict connect (10s) and request (20s) timeouts
 /// so unreachable hosts never hang desktop interactions indefinitely.
 pub fn try_build_desktop_http_client() -> Result<reqwest::Client, reqwest::Error> {
@@ -144,34 +140,19 @@ pub async fn login_with_password(
     base_url: &str,
     username: &str,
     password: &str,
-) -> Result<PasswordLoginResult, String> {
-    let base = base_url.trim().trim_end_matches('/');
-    if base.is_empty() {
-        return Err("Enter the Soulbeet server URL first.".to_string());
-    }
-    let client =
-        try_build_desktop_http_client().map_err(|e| format!("HTTP client error: {e}"))?;
-
-    let url = format!("{base}/api/auth/login");
-    let resp = client
-        .post(&url)
+) -> Result<String, SignInFailure> {
+    let base = normalize_server_url(base_url)?;
+    let resp = sign_in_client()?
+        .post(format!("{base}/api/auth/login"))
         .json(&serde_json::json!({
             "username": username.trim(),
             "password": password,
         }))
         .send()
         .await
-        .map_err(|e| format!("Could not reach Soulbeet server: {e}"))?;
-
-    let status = resp.status();
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        let detail = body.trim();
-        return Err(if detail.is_empty() {
-            format!("Sign-in failed (HTTP {})", status.as_u16())
-        } else {
-            format!("Sign-in failed (HTTP {}): {detail}", status.as_u16())
-        });
+        .map_err(unanswered)?;
+    if !resp.status().is_success() {
+        return Err(turned_down(resp).await);
     }
 
     let cookie = resp
@@ -181,61 +162,47 @@ pub async fn login_with_password(
         .filter_map(|v| v.to_str().ok())
         .find_map(extract_auth_cookie_from_header)
         .ok_or_else(|| {
-            "Server succeeded but did not issue an auth_token session cookie.".to_string()
+            tracing::warn!("The server at this address did not issue a session cookie");
+            SignInFailure::Unavailable
         })?;
 
-    #[derive(Deserialize)]
+    #[derive(Default, Deserialize)]
     struct LoginBody {
         #[serde(default)]
         password_change_required: bool,
     }
-    let body: LoginBody = resp.json().await.unwrap_or(LoginBody {
-        password_change_required: false,
-    });
-
-    Ok(PasswordLoginResult {
-        session_cookie: cookie,
-        password_change_required: body.password_change_required,
-    })
+    let body: LoginBody = resp.json().await.unwrap_or_default();
+    if body.password_change_required {
+        return Err(SignInFailure::DefaultPassword);
+    }
+    Ok(cookie)
 }
 
 /// Verifies a candidate [`DesktopConfig`] against Soulbeet (`/api/client/bootstrap`) and/or
 /// Navidrome (`/rest/ping`) BEFORE persisting `config.json`.
 pub async fn verify_desktop_config(
     cfg: &DesktopConfig,
-) -> Result<Option<ClientBootstrap>, String> {
-    let client =
-        try_build_desktop_http_client().map_err(|e| format!("HTTP client error: {e}"))?;
-
+) -> Result<Option<ClientBootstrap>, SignInFailure> {
     if let Some(base) = cfg
         .soulbeet_base_url
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let url = format!("{}/api/client/bootstrap", base.trim_end_matches('/'));
-        let mut req = client.get(&url);
+        let url = format!("{}/api/client/bootstrap", normalize_server_url(base)?);
+        let mut req = sign_in_client()?.get(&url);
         if let Some(auth) = cfg.soulbeet_auth() {
             let (k, v) = auth.header_name_and_value();
             req = req.header(k, v);
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| format!("Could not reach Soulbeet server: {e}"))?;
-        let status = resp.status();
-        if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            return Err(format!(
-                "Soulbeet rejected credentials (HTTP {}): {}",
-                status.as_u16(),
-                body.trim()
-            ));
+        let resp = req.send().await.map_err(unanswered)?;
+        if !resp.status().is_success() {
+            return Err(match resp.status().as_u16() {
+                401 | 403 => SignInFailure::Key,
+                _ => turned_down(resp).await,
+            });
         }
-        let mut bootstrap: ClientBootstrap = resp.json().await.map_err(|e| {
-            tracing::warn!("Invalid bootstrap response from Soulbeet: {e}");
-            "Received an unexpected response from your Soulbeet server.".to_string()
-        })?;
+        let mut bootstrap: ClientBootstrap = resp.json().await.map_err(unreadable)?;
         if let Some(ref mut nav) = bootstrap.navidrome {
             nav.base_url =
                 client_core::models::resolve_navidrome_base_url(&nav.base_url, Some(base));
@@ -247,7 +214,7 @@ pub async fn verify_desktop_config(
         let mut url = url::Url::parse(&format!("{}/rest/ping", nav.normalized_base_url()))
             .map_err(|e| {
                 tracing::warn!("Invalid music server URL: {e}");
-                "Please enter a valid music server URL.".to_string()
+                SignInFailure::MusicServerNoAnswer
             })?;
         url.query_pairs_mut()
             .append_pair("u", &nav.username)
@@ -256,22 +223,22 @@ pub async fn verify_desktop_config(
             .append_pair("v", &nav.api_version)
             .append_pair("c", &nav.client_name)
             .append_pair("f", "json");
-        let client = client_core::subsonic::build_http_client(None)
-            .map_err(|e| format!("HTTP client error: {e}"))?;
+        let client = client_core::subsonic::build_http_client(None).map_err(|e| {
+            tracing::warn!("Cannot build the HTTP client: {e}");
+            SignInFailure::Unavailable
+        })?;
         let resp = client.get(url).send().await.map_err(|e| {
             tracing::warn!("Could not reach music server: {}", e.without_url());
-            "Could not reach your music server.".to_string()
+            SignInFailure::MusicServerNoAnswer
         })?;
         if !resp.status().is_success() {
             let code = resp.status().as_u16();
             tracing::warn!("Music server returned HTTP {code}");
-            return Err(
-                "Could not connect to your music server. Check the URL and try again.".to_string(),
-            );
+            return Err(SignInFailure::MusicServerNoAnswer);
         }
         let val: serde_json::Value = resp.json().await.map_err(|e| {
-            tracing::warn!("Invalid music server ping JSON: {e}");
-            "Received an unexpected response from your music server.".to_string()
+            tracing::warn!("Invalid music server ping JSON: {}", e.without_url());
+            SignInFailure::MusicServerNoAnswer
         })?;
         let ok = val
             .pointer("/subsonic-response/status")
@@ -281,16 +248,14 @@ pub async fn verify_desktop_config(
             let msg = val
                 .pointer("/subsonic-response/error/message")
                 .and_then(|v| v.as_str())
-                .unwrap_or("Music server sign-in failed. Check your username and credentials.");
+                .unwrap_or("no reason given");
             tracing::warn!("Music server rejected credentials: {msg}");
-            return Err(
-                "Music server sign-in failed. Check your username and credentials.".to_string(),
-            );
+            return Err(SignInFailure::MusicServerRefused);
         }
         return Ok(None);
     }
 
-    Err("Enter your Soulbeet server or direct music server details.".to_string())
+    Err(SignInFailure::DetailsMissing)
 }
 
 /// Persistent desktop preferences & server credentials stored in platform config dir
@@ -2558,7 +2523,8 @@ pub struct DesktopStudio {
     pub bootstrap: Signal<Option<ClientBootstrap>>,
     pub core: Signal<Option<Arc<SoulbeetCore>>>,
     account_tasks: Signal<AccountTasks>,
-    pub core_error: Signal<Option<String>>,
+    /// This device could not save the sign-in or open its music cache.
+    pub local_files_failed: Signal<bool>,
     pub http_client: Signal<reqwest::Client>,
     pub active_section: Signal<StudioNavSection>,
     pub requested_library_tab: Signal<Option<DesktopLibraryTab>>,
@@ -8160,7 +8126,8 @@ impl DesktopStudio {
         player: PlayerContext,
     ) {
         if let Err(err) = next_config.save_to_disk() {
-            self.core_error.set(Some(err));
+            tracing::warn!("Could not save the sign-in: {err}");
+            self.local_files_failed.set(true);
             return;
         }
         self.prefetch_cancel.peek().store(true, Ordering::SeqCst);
@@ -8179,7 +8146,7 @@ impl DesktopStudio {
         if initial_bootstrap.is_some() {
             self.bootstrap.set(initial_bootstrap);
         }
-        self.core_error.set(None);
+        self.local_files_failed.set(false);
         self.acquiring_tracks.write().clear();
         self.downloading_albums.write().clear();
         let mut studio = *self;
@@ -8296,9 +8263,8 @@ impl DesktopStudio {
                     }
                 }
                 Err(err) => {
-                    studio
-                        .core_error
-                        .set(Some(format!("Could not open local music cache: {err}")));
+                    tracing::warn!("Could not open local music cache: {err}");
+                    studio.local_files_failed.set(true);
                 }
             }
         });
@@ -9901,7 +9867,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let bootstrap = use_signal(|| None::<ClientBootstrap>);
     let core = use_signal(|| None::<Arc<SoulbeetCore>>);
     let account_tasks = use_signal(AccountTasks::default);
-    let core_error = use_signal(|| None::<String>);
+    let local_files_failed = use_signal(|| false);
     let http_client = use_signal(build_desktop_http_client);
     let active_section = use_signal(|| StudioNavSection::Home);
     let requested_library_tab = use_signal(|| None::<DesktopLibraryTab>);
@@ -10077,7 +10043,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         bootstrap,
         core,
         account_tasks,
-        core_error,
+        local_files_failed,
         http_client,
         active_section,
         requested_library_tab,

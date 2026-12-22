@@ -13,7 +13,7 @@ mod card;
 mod failure;
 mod message_place;
 
-pub use card::{SignInCard, SIGN_IN_BUTTON_CLASS};
+pub use card::{SignInButton, SignInCard};
 pub use failure::SignInFailure;
 pub use message_place::{SignInMessage, SignInMessagePlace};
 
@@ -218,21 +218,16 @@ pub fn Login(props: Props) -> Element {
             pending: is_submitting().then(|| t.auth_signing_in().to_string()),
           }
 
-          button {
+          SignInButton {
             id: SUBMIT_ID,
-            class: SIGN_IN_BUTTON_CLASS,
-            "type": "submit",
+            label: t.auth_sign_in(),
+            working_label: t.auth_signing_in(),
+            working: is_submitting(),
+            failed: password_failed(),
             disabled: proxy_busy,
-            aria_busy: if is_submitting() { "true" } else { "false" },
-            if is_submitting() {
-              IconLoader { size: 16 }
-              span { "{t.auth_signing_in()}" }
-            } else if password_failed() {
-              span { "{t.auth_try_again()}" }
-            } else {
-              span { "{t.auth_sign_in()}" }
+            trailing: Some(rsx! {
               IconArrowRight { size: 16, class: "group-hover:translate-x-0.5 transition-transform" }
-            }
+            }),
           }
         }
 
@@ -729,15 +724,15 @@ mod tests {
         assert!(failed.contains(FAILED), "{failed}");
         assert!(failed.contains("Retry options"), "{failed}");
         assert!(alerts(&failed).is_empty(), "{failed}");
-        assert_eq!(clicks.len(), 2);
+        let retry = *clicks.last().unwrap();
 
-        crate::click(&mut dom, clicks[1]);
+        crate::click(&mut dom, retry);
         assert_eq!(OPTION_CALLS.get(), 1);
         assert!(SENT.take().is_empty());
 
         let again = show_other_ways(&mut dom, OtherWays::Loading);
         assert!(again.contains("Loading sign-in options..."), "{again}");
-        crate::click(&mut dom, clicks[1]);
+        crate::click(&mut dom, retry);
         assert_eq!(OPTION_CALLS.get(), 1, "one question for one press");
 
         // No other way after all: the rows keep their place.
@@ -751,8 +746,9 @@ mod tests {
     #[test]
     fn password_visibility_toggle_preserves_uncontrolled_input_and_flips_type() {
         let mut dom = open(page());
-        let clicks = crate::listeners(&mut dom, "click");
-        assert_eq!(clicks.len(), 1);
+        let [_submit, eye] = crate::listeners(&mut dom, "click")[..] else {
+            panic!("the form has more or fewer buttons than these two");
+        };
 
         let before = dioxus_ssr::render(&dom);
         assert!(before.contains("aria-label=\"Show password\""), "{before}");
@@ -761,7 +757,7 @@ mod tests {
         assert!(pw_before.contains("type=\"password\""), "{pw_before}");
         assert!(!before.contains("value="), "{before}");
 
-        crate::click(&mut dom, clicks[0]);
+        crate::click(&mut dom, eye);
         let after = dioxus_ssr::render(&dom);
         assert!(after.contains("aria-label=\"Show password\""), "{after}");
         assert!(after.contains("aria-pressed=\"true\""), "{after}");

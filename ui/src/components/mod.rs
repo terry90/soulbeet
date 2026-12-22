@@ -41,8 +41,8 @@ pub use glow::{BackgroundGlows, GlowColor, GlowSpread};
 pub use icons::*;
 pub use library_care::*;
 pub use login::{
-    Login, OtherWays, PasswordEye, SignInCard, SignInFailure, SignInMessage, SignInMessagePlace,
-    SIGN_IN_BUTTON_CLASS,
+    Login, OtherWays, PasswordEye, SignInButton, SignInCard, SignInFailure, SignInMessage,
+    SignInMessagePlace,
 };
 pub use logo::{Logo, LOGO};
 pub use lossy_chip::LossyChip;

@@ -117,7 +117,7 @@
   "auth.code_refused": "Dieser Code gilt nicht mehr. Hol dir einen neuen und versuch es erneut.",
   "auth.code_unreadable": "Das ist kein Kopplungscode von Soulbeet.",
   "auth.key_refused": "Soulbeet akzeptiert diesen Schlüssel nicht. Prüfe ihn und versuch es erneut.",
-  "auth.browser_stopped": "Die Anmeldung im Browser wurde unterbrochen oder hat zu lange gedauert. Starte sie noch einmal.",
+  "auth.browser_stopped": "Die Anmeldung im Browser brach ab oder dauerte zu lange. Starte sie neu.",
   "auth.music_server_refused": "Dein Musikserver akzeptiert diese Angaben nicht. Prüfe sie und versuch es erneut.",
   "auth.music_server_no_answer": "Dein Musikserver antwortet nicht. Prüfe die Adresse und versuch es erneut.",
   "auth.local_files_failed": "Soulbeet kann seine Dateien auf diesem Gerät nicht öffnen. Starte die App neu und versuch es erneut.",
@@ -149,7 +149,6 @@
   "setup.pairing_submit": "Diesen Computer koppeln",
   "setup.pairing_submitting": "Computer wird gekoppelt...",
   "setup.pairing_hint": "Gib den 8-stelligen Code oben ein oder füge direkt einen vollständigen Kopplungslink ein.",
-  "setup.password_missing_fields": "Gib Serveradresse, Benutzername und Passwort ein.",
   "setup.password_submit": "Anmelden & Mediathek syncen",
   "setup.password_submitting": "Anmeldung...",
   "setup.advanced_toggle": "Erweitert: Direkter Musikserver",
@@ -178,14 +177,5 @@
   "setup.handoff_close_tab_detail": "Du kannst diesen Tab schließen und zu Soulbeet Desktop zurückkehren.",
   "setup.handoff_success_heading": "Bei Soulbeet angemeldet",
   "setup.handoff_incomplete_heading": "Anmeldung unvollständig",
-  "setup.handoff_incomplete_detail": "Du kannst diesen Tab schließen und es in Soulbeet Desktop erneut versuchen.",
-  "setup.handoff_timeout": "Zeitüberschreitung bei der Browser-Anmeldung. Klicke auf Im Browser anmelden, um es erneut zu versuchen.",
-  "setup.handoff_cancelled": "Browser-Anmeldung abgebrochen.",
-  "setup.handoff_no_code": "Der Server hat keinen Anmeldecode zurückgegeben. Versuche es erneut.",
-  "setup.handoff_err_denied": "Die Browser-Anmeldung wurde abgebrochen oder vom Anbieter abgelehnt.",
-  "setup.handoff_err_not_registered": "Kein Soulbeet-Konto ist mit diesem Browser-Login verknüpft. Melde dich zuerst per Passwort an und verknüpfe dein Konto in den Web-Einstellungen.",
-  "setup.handoff_err_account_exists": "Ein Soulbeet-Konto mit diesem Benutzernamen existiert bereits. Melde dich zuerst per Passwort an und verknüpfe den Browser-Login in den Web-Einstellungen.",
-  "setup.handoff_err_conflict": "Dieser Benutzername ist bereits mit einer anderen Anmeldeidentität verknüpft.",
-  "setup.handoff_err_disabled": "Browser-Anmeldung ist auf diesem Server nicht eingerichtet.",
-  "setup.handoff_err_generic": "Browser-Anmeldung konnte nicht abgeschlossen werden. Prüfe deinen Server und versuche es erneut."
+  "setup.handoff_incomplete_detail": "Du kannst diesen Tab schließen und es in Soulbeet Desktop erneut versuchen."
 }

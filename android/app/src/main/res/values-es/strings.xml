@@ -966,10 +966,13 @@
     <string name="auth_code_refused">Este código ya no funciona. Genera uno nuevo e inténtalo de nuevo.</string>
     <string name="auth_code_unreadable">No es un código de enlace de Soulbeet.</string>
     <string name="auth_key_refused">Soulbeet no acepta esta clave. Compruébala e inténtalo de nuevo.</string>
+    <string name="auth_loading_options">Cargando opciones de acceso...</string>
+    <string name="auth_needs_https">Abre Soulbeet con https:// en la dirección e inicia sesión allí.</string>
     <string name="auth_no_answer">Soulbeet no responde en esta dirección. Compruébala e inténtalo de nuevo.</string>
     <string name="auth_options_failed">No se pudieron cargar las otras opciones de acceso</string>
     <string name="auth_refused">Soulbeet no puede iniciar tu sesión aquí. Habla con quien administra este servidor.</string>
     <string name="auth_retry_options">Volver a cargar</string>
+    <string name="auth_signing_in">Iniciando sesión...</string>
     <string name="auth_sso_conflict">Este usuario está vinculado a otra identidad de inicio de sesión único.</string>
     <string name="auth_sso_denied">El inicio de sesión se canceló o el proveedor lo rechazó.</string>
     <string name="auth_sso_disabled">El inicio de sesión único no está configurado en este servidor.</string>

@@ -161,7 +161,6 @@
   "setup.pairing_submit": "Привязать этот компьютер",
   "setup.pairing_submitting": "Привязка компьютера...",
   "setup.pairing_hint": "Введите 8-значный код выше или вставьте полную ссылку для привязки.",
-  "setup.password_missing_fields": "Введите адрес сервера, имя пользователя и пароль.",
   "setup.password_submit": "Войти и синхронизировать",
   "setup.password_submitting": "Вход...",
   "setup.advanced_toggle": "Дополнительно: прямое подключение к музыкальному серверу",
@@ -190,14 +189,5 @@
   "setup.handoff_close_tab_detail": "Эту вкладку можно закрыть и вернуться в Soulbeet Desktop.",
   "setup.handoff_success_heading": "Вы вошли в Soulbeet",
   "setup.handoff_incomplete_heading": "Вход не завершён",
-  "setup.handoff_incomplete_detail": "Эту вкладку можно закрыть и вернуться в Soulbeet Desktop, чтобы попробовать снова.",
-  "setup.handoff_timeout": "Время ожидания входа в браузере истекло. Нажмите «Войти через браузер», чтобы попробовать снова.",
-  "setup.handoff_cancelled": "Вход через браузер отменён.",
-  "setup.handoff_no_code": "Сервер не вернул код входа. Попробуйте войти ещё раз.",
-  "setup.handoff_err_denied": "Вход через браузер был отменён или отклонён провайдером аккаунта.",
-  "setup.handoff_err_not_registered": "К этому способу входа не привязан аккаунт Soulbeet. Сначала войдите с паролем и привяжите аккаунт в веб-настройках.",
-  "setup.handoff_err_account_exists": "Аккаунт Soulbeet с таким именем уже существует. Сначала войдите с его паролем, затем привяжите вход через браузер в веб-настройках.",
-  "setup.handoff_err_conflict": "Это имя пользователя уже привязано к другой учётной записи.",
-  "setup.handoff_err_disabled": "Вход через браузер не настроен на этом сервере.",
-  "setup.handoff_err_generic": "Не удалось завершить вход через браузер. Проверьте сервер и попробуйте снова."
+  "setup.handoff_incomplete_detail": "Эту вкладку можно закрыть и вернуться в Soulbeet Desktop, чтобы попробовать снова."
 }

@@ -559,8 +559,8 @@
   .my-\[8px\] {
     margin-block: 8px;
   }
-  .my-auto {
-    margin-block: auto;
+  .my-\[16px\] {
+    margin-block: 16px;
   }
   .-mt-1 {
     margin-top: calc(var(--spacing) * -1);
@@ -672,6 +672,9 @@
   }
   .mb-\[4px\] {
     margin-bottom: 4px;
+  }
+  .mb-\[8px\] {
+    margin-bottom: 8px;
   }
   .mb-\[12px\] {
     margin-bottom: 12px;
@@ -1423,6 +1426,9 @@
   .max-w-\[560px\] {
     max-width: 560px;
   }
+  .max-w-\[576px\] {
+    max-width: 576px;
+  }
   .max-w-\[740px\] {
     max-width: 740px;
   }
@@ -1860,11 +1866,17 @@
   .gap-\[4px\] {
     gap: 4px;
   }
+  .gap-\[6px\] {
+    gap: 6px;
+  }
   .gap-\[8px\] {
     gap: 8px;
   }
   .gap-\[12px\] {
     gap: 12px;
+  }
+  .gap-\[16px\] {
+    gap: 16px;
   }
   :where(.space-y-0 > :not(:last-child)) {
     --tw-space-y-reverse: 0;
@@ -2950,8 +2962,14 @@
   .p-\[10px\] {
     padding: 10px;
   }
+  .p-\[15px\] {
+    padding: 15px;
+  }
   .p-\[24px\] {
     padding: 24px;
+  }
+  .p-\[31px\] {
+    padding: 31px;
   }
   .px-0 {
     padding-inline: 0px;
@@ -2992,6 +3010,9 @@
   .px-\[8px\] {
     padding-inline: 8px;
   }
+  .px-\[10px\] {
+    padding-inline: 10px;
+  }
   .px-\[11px\] {
     padding-inline: 11px;
   }
@@ -3001,8 +3022,14 @@
   .px-\[14px\] {
     padding-inline: 14px;
   }
+  .px-\[15px\] {
+    padding-inline: 15px;
+  }
   .px-\[16px\] {
     padding-inline: 16px;
+  }
+  .px-\[24px\] {
+    padding-inline: 24px;
   }
   .py-0\.5 {
     padding-block: calc(var(--spacing) * 0.5);
@@ -3091,14 +3118,14 @@
   .pt-3 {
     padding-top: calc(var(--spacing) * 3);
   }
-  .pt-3\.5 {
-    padding-top: calc(var(--spacing) * 3.5);
-  }
   .pt-4 {
     padding-top: calc(var(--spacing) * 4);
   }
   .pt-\[5px\] {
     padding-top: 5px;
+  }
+  .pt-\[12px\] {
+    padding-top: 12px;
   }
   .pt-\[14px\] {
     padding-top: 14px;
@@ -3115,8 +3142,11 @@
   .pt-\[max\(12dvh\,calc\(1rem\+env\(safe-area-inset-top\,0px\)\)\)\] {
     padding-top: max(12dvh, calc(1rem + env(safe-area-inset-top,0px)));
   }
-  .pt-\[max\(calc\(28px\+env\(safe-area-inset-top\,0px\)\)\,calc\(50svh-247px\)\)\] {
-    padding-top: max(calc(28px + env(safe-area-inset-top,0px)), calc(50svh - 247px));
+  .pt-\[max\(24px\,calc\(50svh-308px\)\)\] {
+    padding-top: max(24px, calc(50svh - 308px));
+  }
+  .pt-\[max\(calc\(28px\+env\(safe-area-inset-top\,0px\)\)\,calc\(50svh-296px\)\)\] {
+    padding-top: max(calc(28px + env(safe-area-inset-top,0px)), calc(50svh - 296px));
   }
   .safe-top {
     padding-top: env(safe-area-inset-top, 0px);
@@ -3211,6 +3241,9 @@
   }
   .pb-12 {
     padding-bottom: calc(var(--spacing) * 12);
+  }
+  .pb-\[24px\] {
+    padding-bottom: 24px;
   }
   .pb-\[calc\(1rem\+env\(safe-area-inset-bottom\,0px\)\)\] {
     padding-bottom: calc(1rem + env(safe-area-inset-bottom,0px));
@@ -5369,9 +5402,6 @@
     }
     .sm\:p-7 {
       padding: calc(var(--spacing) * 7);
-    }
-    .sm\:p-8 {
-      padding: calc(var(--spacing) * 8);
     }
     .sm\:p-10 {
       padding: calc(var(--spacing) * 10);

@@ -117,7 +117,7 @@
   "auth.code_refused": "Ce code n'est plus valable. Générez-en un nouveau et réessayez.",
   "auth.code_unreadable": "Ce n'est pas un code d'association Soulbeet.",
   "auth.key_refused": "Soulbeet n'accepte pas cette clé. Vérifiez-la et réessayez.",
-  "auth.browser_stopped": "La connexion dans le navigateur a été interrompue ou a pris trop de temps. Recommencez.",
+  "auth.browser_stopped": "La connexion dans le navigateur a été interrompue ou a expiré. Recommencez.",
   "auth.music_server_refused": "Votre serveur musical n'accepte pas ces informations. Vérifiez-les et réessayez.",
   "auth.music_server_no_answer": "Votre serveur musical ne répond pas. Vérifiez son adresse et réessayez.",
   "auth.local_files_failed": "Soulbeet ne parvient pas à ouvrir ses fichiers sur cet appareil. Relancez l'application et réessayez.",
@@ -149,7 +149,6 @@
   "setup.pairing_submit": "Associer cet ordinateur",
   "setup.pairing_submitting": "Association en cours...",
   "setup.pairing_hint": "Saisissez le code à 8 caractères ci-dessus ou collez directement un lien d'association complet.",
-  "setup.password_missing_fields": "Saisissez l'adresse du serveur, le nom d'utilisateur et le mot de passe.",
   "setup.password_submit": "Se connecter et synchroniser",
   "setup.password_submitting": "Connexion...",
   "setup.advanced_toggle": "Avancé : serveur musical direct",
@@ -178,14 +177,5 @@
   "setup.handoff_close_tab_detail": "Vous pouvez fermer cet onglet et revenir dans Soulbeet Desktop.",
   "setup.handoff_success_heading": "Vous êtes connecté à Soulbeet",
   "setup.handoff_incomplete_heading": "Connexion incomplète",
-  "setup.handoff_incomplete_detail": "Vous pouvez fermer cet onglet et revenir dans Soulbeet Desktop pour réessayer.",
-  "setup.handoff_timeout": "Délai d'attente dépassé pour la connexion navigateur. Cliquez sur Connexion navigateur pour réessayer.",
-  "setup.handoff_cancelled": "Connexion navigateur annulée.",
-  "setup.handoff_no_code": "Le serveur n'a pas renvoyé de code de connexion. Réessayez de vous connecter.",
-  "setup.handoff_err_denied": "La connexion navigateur a été annulée ou refusée par votre fournisseur de compte.",
-  "setup.handoff_err_not_registered": "Aucun compte Soulbeet n'est lié à cette connexion navigateur. Connectez-vous d'abord par mot de passe, puis liez votre compte dans les paramètres Web.",
-  "setup.handoff_err_account_exists": "Un compte Soulbeet avec ce nom d'utilisateur existe déjà. Connectez-vous d'abord par mot de passe, puis liez la connexion navigateur dans les paramètres Web.",
-  "setup.handoff_err_conflict": "Ce nom d'utilisateur est déjà lié à une autre identité de connexion.",
-  "setup.handoff_err_disabled": "La connexion navigateur n'est pas configurée sur ce serveur.",
-  "setup.handoff_err_generic": "Impossible de finaliser la connexion navigateur. Vérifiez votre serveur et réessayez."
+  "setup.handoff_incomplete_detail": "Vous pouvez fermer cet onglet et revenir dans Soulbeet Desktop pour réessayer."
 }

@@ -31,6 +31,8 @@ pub enum SignInFailure {
     CodeUnreadable,
     /// The access token or session cookie was turned down.
     Key,
+    /// Neither a key nor the music server's details are filled in.
+    DetailsMissing,
     MusicServerRefused,
     MusicServerNoAnswer,
     Sso(SsoError),
@@ -63,9 +65,9 @@ impl SignInFailure {
         }
     }
 
-    /// The failure an HTTP status and the error's `data` stand for.
-    pub fn of_status(status: u16, data: Option<&serde_json::Value>) -> Self {
-        let refusal = data.and_then(|data| serde_json::from_value(data.clone()).ok());
+    /// The failure an HTTP status and the server error's `details` stand for.
+    pub fn of_status(status: u16, details: Option<&serde_json::Value>) -> Self {
+        let refusal = details.and_then(|details| serde_json::from_value(details.clone()).ok());
         match (status, refusal) {
             (401, _) => Self::Credentials,
             (api::RATE_LIMITED_CODE, Some(SignInRefusal::Wait { seconds })) => {
@@ -76,6 +78,11 @@ impl SignInFailure {
             (api::REFUSAL_CODE | api::FORBIDDEN_CODE, _) => Self::Refused,
             _ => Self::Unavailable,
         }
+    }
+
+    /// The failure a single sign-on came back with, by the server's code for it.
+    pub fn of_sso_code(code: &str) -> Self {
+        Self::Sso(SsoError::from_code(code.trim()))
     }
 
     /// A reverse proxy vouches for the listener, so no password was wrong.
@@ -109,6 +116,7 @@ impl SignInFailure {
             Self::CodeRefused => t.auth_code_refused(),
             Self::CodeUnreadable => t.auth_code_unreadable(),
             Self::Key => t.auth_key_refused(),
+            Self::DetailsMissing => t.setup_advanced_missing_fields(),
             Self::MusicServerRefused => t.auth_music_server_refused(),
             Self::MusicServerNoAnswer => t.auth_music_server_no_answer(),
             Self::Sso(SsoError::Failed) => t.errors_sso_failed(),

@@ -185,6 +185,18 @@
     "context": "Browser document title for forced password change screen",
     "protected_terms": ["Soulbeet"]
   },
+  "auth.signing_in": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Main sign-in button beside a spinner while the sign-in runs",
+    "android": "app"
+  },
+  "auth.loading_options": {
+    "slot": "sign_in_message",
+    "max_chars": 48,
+    "context": "Beside a spinner while Soulbeet asks the server for the other ways to sign in",
+    "android": "app"
+  },
   "auth.try_again": {
     "slot": "button",
     "max_chars": 32,
@@ -229,7 +241,8 @@
   "auth.needs_https": {
     "slot": "sign_in_message",
     "max_chars": 80,
-    "context": "The server only accepts sign-ins over a secure address"
+    "context": "The server only accepts sign-ins over a secure address",
+    "android": "app"
   },
   "auth.refused": {
     "slot": "sign_in_message",

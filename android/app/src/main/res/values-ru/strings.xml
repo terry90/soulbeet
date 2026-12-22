@@ -1004,10 +1004,13 @@
     <string name="auth_code_refused">Этот код больше не действует. Получите новый и попробуйте ещё раз.</string>
     <string name="auth_code_unreadable">Это не код привязки Soulbeet.</string>
     <string name="auth_key_refused">Soulbeet не принимает этот ключ. Проверьте его и попробуйте ещё раз.</string>
+    <string name="auth_loading_options">Загрузка способов входа...</string>
+    <string name="auth_needs_https">Откройте Soulbeet по адресу с https:// и войдите там.</string>
     <string name="auth_no_answer">По этому адресу Soulbeet не отвечает. Проверьте его и попробуйте ещё раз.</string>
     <string name="auth_options_failed">Не удалось загрузить другие способы входа</string>
     <string name="auth_refused">Войти здесь не получится. Обратитесь к тому, кто управляет этим сервером.</string>
     <string name="auth_retry_options">Загрузить снова</string>
+    <string name="auth_signing_in">Вход...</string>
     <string name="auth_sso_conflict">Это имя пользователя связано с другой учётной записью единого входа.</string>
     <string name="auth_sso_denied">Вход отменён или отклонён провайдером.</string>
     <string name="auth_sso_disabled">Единый вход на этом сервере не настроен.</string>

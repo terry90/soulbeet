@@ -1,6 +1,6 @@
 use api::auth::AuthResponse;
 use dioxus::prelude::*;
-use ui::{Auth, ChoosePassword, IconLoader, IconRefreshCw, SignInCard, SIGN_IN_BUTTON_CLASS};
+use ui::{Auth, ChoosePassword, IconRefreshCw, SignInButton, SignInCard};
 
 pub fn use_auth() -> Auth {
     use_context::<Auth>()
@@ -13,22 +13,14 @@ fn BootRetryScreen(checking: bool, on_retry: EventHandler<()>) -> Element {
         SignInCard {
             title: t.auth_boot_unreachable_title(),
             text: t.auth_boot_unreachable_body(),
-            button {
-                r#type: "button",
-                class: SIGN_IN_BUTTON_CLASS,
-                aria_busy: if checking { "true" } else { "false" },
-                onclick: move |_| {
-                    if !checking {
-                        on_retry.call(());
-                    }
-                },
-                if checking {
-                    IconLoader { size: 16 }
-                    span { "{t.auth_checking()}" }
-                } else {
+            SignInButton {
+                label: t.errors_retry(),
+                working_label: t.auth_checking(),
+                working: checking,
+                leading: Some(rsx! {
                     IconRefreshCw { size: 16 }
-                    span { "{t.errors_retry()}" }
-                }
+                }),
+                onclick: move |_| on_retry.call(()),
             }
         }
     }
