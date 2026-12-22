@@ -4004,6 +4004,12 @@
     "context": "No camera hardware message in QR scanner",
     "android": "app"
   },
+  "android_qr_already_signed_in": {
+    "slot": "android_toast",
+    "max_chars": 128,
+    "context": "Message after opening a pairing link in an app that is signed in; nothing else happens",
+    "android": "app"
+  },
   "android_qr_enter_code_instead": {
     "slot": "android_button",
     "max_chars": 32,

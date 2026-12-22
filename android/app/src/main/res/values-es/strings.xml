@@ -595,6 +595,7 @@
         <item quantity="other">%1$d CANCIONES</item>
     </plurals>
     <string name="android_qr_allow_camera">Permitir cámara</string>
+    <string name="android_qr_already_signed_in">Ya has iniciado sesión como %1$s. Para usar un código, desconéctate antes del servidor.</string>
     <string name="android_qr_camera_permission">Se necesita acceso a la cámara para escanear tu código QR de Soulbeet. También puedes escribir el código.</string>
     <string name="android_qr_code_label">Código de vinculación</string>
     <string name="android_qr_connecting">Conectando tu teléfono...</string>
@@ -1063,6 +1064,7 @@
     <string name="settings_advanced_volume">Volumen</string>
     <string name="settings_common_copied">Copiado</string>
     <string name="settings_common_copy">Copiar</string>
+    <string name="settings_desktop_offline">Desactiva «Solo sin conexión» para hacer cambios en tu cuenta.</string>
     <string name="settings_discovery_expires_after_label">Días para revisar</string>
     <string name="settings_discovery_invalid_name">Escribe un nombre de entre 1 y 255 caracteres para la playlist.</string>
     <string name="settings_discovery_last_mix">Para detener todos los mixes, desactiva «Mixes de Descubrimiento».</string>
@@ -1091,6 +1093,7 @@
     <string name="settings_link_device_check_again">Comprobar de nuevo</string>
     <string name="settings_link_device_check_failed">No se pudo comprobar.</string>
     <string name="settings_link_device_choose_password">Elige primero tu propia contraseña. Después podrás vincular un dispositivo.</string>
+    <string name="settings_link_device_code_rules">Sirve una vez y hasta que crees otro.</string>
     <string name="settings_link_device_connected_generic">Conectado a tu nuevo dispositivo</string>
     <string name="settings_link_device_connected_to">Conectado a %1$s</string>
     <string name="settings_link_device_copy_failed">Selecciona el código y cópialo a mano.</string>
@@ -1108,11 +1111,13 @@
     <string name="settings_link_device_link_another">Vincular otro dispositivo</string>
     <string name="settings_link_device_linked_desc">El dispositivo ha iniciado sesión como &lt;strong&gt;%1$s&lt;/strong&gt;. Este código no se puede volver a usar.</string>
     <string name="settings_link_device_linked_title">Dispositivo vinculado</string>
-    <string name="settings_link_device_manual_code_hint">¿Sin cámara? Escribe este código. Solo sirve una vez.</string>
+    <string name="settings_link_device_loopback">Esta dirección solo funciona en el ordenador donde se ejecuta Soulbeet. Otros dispositivos no pueden abrirla.</string>
+    <string name="settings_link_device_manual_code_hint">¿Sin cámara? Escribe este código.</string>
     <string name="settings_link_device_modal_subtitle">Abre Soulbeet en un móvil, ordenador o televisor y escanea o escribe este código para iniciar sesión como &lt;strong&gt;%1$s&lt;/strong&gt;.</string>
     <string name="settings_link_device_modal_subtitle_type">Abre Soulbeet en un móvil, ordenador o televisor y escribe este código para iniciar sesión como &lt;strong&gt;%1$s&lt;/strong&gt;.</string>
     <string name="settings_link_device_qr_alt">Código QR de vinculación de dispositivo</string>
     <string name="settings_link_device_qr_fallback">Usa el código de 8 caracteres en su lugar.</string>
+    <string name="settings_link_device_ready">Código listo</string>
     <string name="settings_link_device_revoked_desc">Este código ya no funciona. Genera uno nuevo para iniciar sesión como &lt;strong&gt;%1$s&lt;/strong&gt; en otro dispositivo.</string>
     <string name="settings_link_device_revoked_title">Código cancelado</string>
     <string name="settings_link_device_row_desc">Inicia sesión como %1$s en un móvil, ordenador o televisor con un código de un solo uso.</string>

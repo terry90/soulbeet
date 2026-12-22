@@ -15,6 +15,9 @@ const QUIET_MISSES: u32 = 2;
 /// The server counts whole seconds, so a code can end up to one second early.
 const ROUNDING_MS: i64 = 1_000;
 const CLOCK_JUMP_MS: i64 = 2_000;
+pub(super) const LAST_SECS: u64 = 30;
+/// Later than this, 30 seconds would not be true any longer.
+const LAST_SECS_SAID_UNTIL: u64 = 28;
 
 /// The time by two clocks: the one on the wall can be set, the other stands still while some
 /// computers sleep.
@@ -71,6 +74,20 @@ pub(super) enum Phase {
     Failed(PairingFailure),
 }
 
+/// The last news, which a screen reader hears by itself. None of it comes twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum News {
+    Creating,
+    Ready,
+    LastSeconds,
+    Unchecked,
+    Copied,
+    NotCopied,
+    /// The code ended or never came. What became of it is in the phase.
+    Over,
+    Nothing,
+}
+
 /// What the dialog shows now.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct View {
@@ -84,6 +101,7 @@ pub(super) struct View {
     pub unchecked: bool,
     /// The listener asked for that check.
     pub asking: bool,
+    pub news: News,
 }
 
 pub(super) struct Session {
@@ -94,15 +112,19 @@ pub(super) struct Session {
     from: Reading,
     lasts_ms: i64,
     lasts_secs: u64,
+    /// When something happened last. Everything shown is from then.
+    now: Reading,
     ticked: Reading,
     asked: Option<Reading>,
     heard: Reading,
     misses: u32,
     by_hand: bool,
+    news: News,
+    last_secs_said: bool,
 }
 
 impl Session {
-    fn new(phase: Phase, now: Reading) -> Self {
+    fn new(phase: Phase, news: News, now: Reading) -> Self {
         Self {
             phase,
             code: None,
@@ -110,16 +132,19 @@ impl Session {
             from: now,
             lasts_ms: 0,
             lasts_secs: 0,
+            now,
             ticked: now,
             asked: None,
             heard: now,
             misses: 0,
             by_hand: false,
+            news,
+            last_secs_said: false,
         }
     }
 
     pub fn creating(now: Reading) -> Self {
-        Self::new(Phase::Creating, now)
+        Self::new(Phase::Creating, News::Creating, now)
     }
 
     pub fn failed(failure: PairingFailure, now: Reading) -> Self {
@@ -129,7 +154,7 @@ impl Session {
         };
         Self {
             lasts_ms: wait * 1_000,
-            ..Self::new(Phase::Failed(failure), now)
+            ..Self::new(Phase::Failed(failure), News::Over, now)
         }
     }
 
@@ -143,7 +168,7 @@ impl Session {
             ticked: sent,
             heard: now,
             code: Some(Rc::new(code)),
-            ..Self::new(Phase::Live, now)
+            ..Self::new(Phase::Live, News::Ready, now)
         }
     }
 
@@ -152,58 +177,103 @@ impl Session {
     }
 
     /// Whether time or the server can still change something.
-    pub fn runs(&self, now: Reading) -> bool {
-        self.open.is_some() || self.left_ms(now) > 0
+    pub fn runs(&self) -> bool {
+        self.open.is_some() || self.left_ms() > 0
     }
 
-    fn left_ms(&self, now: Reading) -> i64 {
-        (self.lasts_ms - now.since(self.from)).max(0)
+    fn left_ms(&self) -> i64 {
+        (self.lasts_ms - self.now.since(self.from)).max(0)
     }
 
-    pub fn view(&self, now: Reading) -> View {
-        let unchecked = match self.phase {
+    fn left_secs(&self) -> u64 {
+        self.left_ms().unsigned_abs().div_ceil(1_000)
+    }
+
+    fn is_unchecked(&self) -> bool {
+        match self.phase {
             Phase::Live => self.misses > QUIET_MISSES,
             Phase::Checking => self.misses > 0,
             _ => false,
-        };
-        let left_ms = match self.phase {
-            Phase::Live | Phase::Failed(_) => self.left_ms(now),
-            _ => 0,
-        };
+        }
+    }
+
+    pub fn view(&self) -> View {
+        let unchecked = self.is_unchecked();
         View {
             code: (self.phase == Phase::Live)
                 .then(|| self.code.clone())
                 .flatten(),
             phase: self.phase.clone(),
-            left_secs: left_ms.unsigned_abs().div_ceil(1_000),
+            left_secs: match self.phase {
+                Phase::Live | Phase::Failed(_) => self.left_secs(),
+                _ => 0,
+            },
             lasts_secs: self.lasts_secs,
             unchecked,
             asking: unchecked && self.by_hand,
+            news: self.news,
         }
+    }
+
+    /// Whether the code was copied when the listener asked for it.
+    pub fn copied(&mut self, is_copied: bool) {
+        self.news = if is_copied { News::Copied } else { News::NotCopied };
+    }
+
+    /// The words about that are gone again.
+    pub fn copied_over(&mut self) {
+        self.forget(News::Copied);
+    }
+
+    fn forget(&mut self, news: News) {
+        if self.news == news {
+            self.news = News::Nothing;
+        }
+    }
+
+    fn missed(&mut self) {
+        let was_unchecked = self.is_unchecked();
+        self.misses += 1;
+        self.by_hand = false;
+        if self.is_unchecked() && !was_unchecked {
+            self.news = News::Unchecked;
+        }
+    }
+
+    fn heard_again(&mut self) {
+        self.misses = 0;
+        self.by_hand = false;
+        self.forget(News::Unchecked);
     }
 
     /// Lets time pass. Says whether the server must be asked about the code now.
     pub fn tick(&mut self, now: Reading) -> bool {
         let jumped = now.jumped_since(self.ticked);
         self.ticked = now;
+        self.now = now;
         if jumped && matches!(self.phase, Phase::Live | Phase::Checking) {
             self.phase = Phase::Checking;
-            self.misses = 0;
+            self.heard_again();
             return self.ask(now);
         }
         if self.asked.is_some_and(|at| now.since(at) >= ANSWER_WAIT_MS) {
             self.asked = None;
             self.heard = now;
-            self.misses += 1;
-            self.by_hand = false;
+            self.missed();
         }
-        let over = self.left_ms(now) == 0;
+        let left_secs = self.left_secs();
         match self.phase {
-            Phase::Live if over => {
+            Phase::Live if left_secs == 0 => {
                 self.end(Phase::Expired);
                 return self.ask(now);
             }
-            Phase::Checking if over && self.misses > 0 => self.end(Phase::Expired),
+            Phase::Live if left_secs <= LAST_SECS && !self.last_secs_said => {
+                self.last_secs_said = true;
+                if left_secs >= LAST_SECS_SAID_UNTIL {
+                    self.news = News::LastSeconds;
+                }
+            }
+            Phase::Checking if left_secs == 0 && self.misses > 0 => self.end(Phase::Expired),
             _ => {}
         }
         self.asked.is_none() && now.since(self.heard) >= POLL_MS && self.ask(now)
@@ -211,6 +281,7 @@ impl Session {
 
     /// The listener wants to know now.
     pub fn check_again(&mut self, now: Reading) -> bool {
+        self.now = now;
         self.by_hand = true;
         self.ask(now)
     }
@@ -224,6 +295,9 @@ impl Session {
     }
 
     fn end(&mut self, phase: Phase) {
+        if self.phase != phase {
+            self.news = News::Over;
+        }
         self.phase = phase;
         self.code = None;
         self.misses = 0;
@@ -247,6 +321,7 @@ impl Session {
         if self.open.is_none() {
             return false;
         }
+        self.now = now;
         let latest = self.asked == Some(sent);
         if latest {
             self.asked = None;
@@ -261,7 +336,7 @@ impl Session {
                 PairingState::Revoked => self.settle(Phase::Cancelled),
                 PairingState::Pending if expired => return true,
                 PairingState::Pending if latest => {
-                    self.still_works(sent, status.expires_in_secs, now);
+                    self.still_works(sent, status.expires_in_secs);
                 }
                 // From before the last question, so it knows nothing about a jump since then.
                 PairingState::Pending => {}
@@ -269,13 +344,12 @@ impl Session {
             Err(PairingFailure::SignedOut) => {
                 self.settle(Phase::Failed(PairingFailure::SignedOut));
             }
-            Err(PairingFailure::Gone) if expired || self.left_ms(now) == 0 => {
+            Err(PairingFailure::Gone) if expired || self.left_ms() == 0 => {
                 self.settle(Phase::Expired);
             }
             Err(PairingFailure::Gone) => self.settle(Phase::Cancelled),
             Err(_) if latest => {
-                self.misses += 1;
-                self.by_hand = false;
+                self.missed();
                 if expired && self.misses > QUIET_MISSES {
                     self.open = None;
                     return true;
@@ -286,18 +360,17 @@ impl Session {
         false
     }
 
-    fn still_works(&mut self, sent: Reading, expires_in_secs: Option<u64>, now: Reading) {
-        self.misses = 0;
-        self.by_hand = false;
+    fn still_works(&mut self, sent: Reading, expires_in_secs: Option<u64>) {
+        self.heard_again();
         if let Some(secs) = expires_in_secs {
             let lasts_ms = lifetime_ms(secs);
-            let sooner = lasts_ms - now.since(sent) < self.left_ms(now);
+            let sooner = lasts_ms - self.now.since(sent) < self.left_ms();
             if self.phase == Phase::Checking || sooner {
                 self.from = sent;
                 self.lasts_ms = lasts_ms;
             }
         }
-        if self.phase == Phase::Checking && self.left_ms(now) > 0 {
+        if self.phase == Phase::Checking && self.left_ms() > 0 {
             self.phase = Phase::Live;
         }
     }
@@ -313,21 +386,10 @@ fn lifetime_ms(secs: u64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
-    const HOUR: i64 = 3_600_000;
-
-    /// Both clocks after `ms`.
-    fn at(ms: i64) -> Reading {
-        set(ms, 0)
-    }
-
-    /// The same moment on a wall clock that is `off`.
-    fn set(ms: i64, off: i64) -> Reading {
-        Reading {
-            wall_ms: 1_800_000_000_000 + ms + off,
-            steady_ms: 500 + ms,
-        }
-    }
+    /// The Android app runs against the same cases.
+    const CASES: &str = include_str!("../../../../../lib/shared/tests/link_device_session.json");
 
     fn code() -> CreatePairingResponse {
         CreatePairingResponse {
@@ -342,215 +404,175 @@ mod tests {
         }
     }
 
-    fn live() -> Session {
-        Session::created(code(), at(0), at(100))
+    /// One case and the clocks it runs by. The one on the wall can be `wall` off.
+    struct Case<'a> {
+        name: &'a str,
+        session: Session,
+        ms: i64,
+        wall: i64,
+        questions: Vec<Reading>,
     }
 
-    fn says(
-        state: PairingState,
-        expires_in_secs: Option<u64>,
-    ) -> Result<PairingStatusResponse, PairingFailure> {
-        Ok(PairingStatusResponse {
-            state,
-            redeemed_device_name: (state == PairingState::Redeemed).then(|| "Pixel 8".into()),
-            expires_in_secs,
-        })
-    }
+    impl<'a> Case<'a> {
+        fn new(case: &'a Value) -> Self {
+            let sent = reading(0, 0);
+            let ms = case["arrives_at"].as_i64().unwrap_or(100);
+            let session = match case["refused_for"].as_u64() {
+                Some(seconds) => Session::failed(
+                    PairingFailure::TooMany { seconds: seconds as u32 },
+                    sent,
+                ),
+                None => Session::created(code(), sent, reading(ms, 0)),
+            };
+            let name = case["name"].as_str().unwrap();
+            Self { name, session, ms, wall: 0, questions: Vec::new() }
+        }
 
-    /// Lets time pass as the dialog does, with a server that is never heard.
-    fn run(session: &mut Session, from: i64, to: i64) {
-        for ms in (from..=to).step_by(250) {
-            session.tick(at(ms));
+        fn now(&self) -> Reading {
+            reading(self.ms, self.wall)
+        }
+
+        /// Says whether the server had to be asked, as the cases write it.
+        fn asks(&mut self, must_ask: bool) -> &'static str {
+            if must_ask {
+                self.questions.push(self.now());
+                "asks"
+            } else {
+                ""
+            }
+        }
+
+        fn tick(&mut self) -> &'static str {
+            let must_ask = self.session.tick(self.now());
+            self.asks(must_ask)
+        }
+
+        fn answer(&mut self, step: &Value) -> &'static str {
+            let pending = |state| {
+                Ok(PairingStatusResponse {
+                    state,
+                    redeemed_device_name: (state == PairingState::Redeemed).then(|| "Pixel 8".into()),
+                    expires_in_secs: step["expires_in"].as_u64(),
+                })
+            };
+            let word = step["answer"].as_str().or(step["answers"].as_str()).unwrap();
+            let answer = match word {
+                "pending" => pending(PairingState::Pending),
+                "redeemed" => pending(PairingState::Redeemed),
+                "expired" => pending(PairingState::Expired),
+                "revoked" => pending(PairingState::Revoked),
+                "gone" => Err(PairingFailure::Gone),
+                "signed_out" => Err(PairingFailure::SignedOut),
+                "unreachable" => Err(PairingFailure::Unreachable),
+                other => panic!("{other}"),
+            };
+            let nth = step["to"].as_u64().map_or(self.questions.len(), |nth| nth as usize);
+            let sent = self.questions[nth - 1];
+            let must_revoke = self.session.answered(sent, self.now(), answer);
+            if must_revoke { "revoke" } else { "" }
+        }
+
+        fn run(&mut self, step: &Value) {
+            let name = format!("{}: {step}", self.name);
+            self.ms = step["at"].as_i64().unwrap_or(self.ms);
+            self.wall = step["wall"].as_i64().unwrap_or(self.wall);
+            if let Some(end) = step["pass_to"].as_i64() {
+                while self.ms / 250 < end / 250 {
+                    self.ms = (self.ms / 250 + 1) * 250;
+                    if self.tick() == "asks" && step["answers"].is_string() {
+                        self.answer(step);
+                    }
+                }
+            }
+            if let Some(expected) = step["tick"].as_str() {
+                assert_eq!(self.tick(), expected, "{name}");
+            }
+            if let Some(expected) = step["check_again"].as_str() {
+                let must_ask = self.session.check_again(self.now());
+                assert_eq!(self.asks(must_ask), expected, "{name}");
+            }
+            if step["answer"].is_string() {
+                let then = step["then"].as_str().unwrap_or_default();
+                assert_eq!(self.answer(step), then, "{name}");
+            }
+            for (what, expected) in step["see"].as_object().into_iter().flatten() {
+                assert_eq!(&self.sees(what), expected, "{name}, {what}");
+            }
+        }
+
+        fn sees(&self, what: &str) -> Value {
+            let view = self.session.view();
+            let phase = match &view.phase {
+                Phase::Creating => "creating",
+                Phase::Live => "live",
+                Phase::Checking => "checking",
+                Phase::Linked(_) => "linked",
+                Phase::Expired => "expired",
+                Phase::Cancelled => "cancelled",
+                Phase::Failed(PairingFailure::TooMany { .. }) => "too_many",
+                Phase::Failed(PairingFailure::SignedOut) => "signed_out",
+                Phase::Failed(_) => "failed",
+            };
+            assert_eq!(view.code.is_some(), phase == "live", "{}", self.name);
+            match what {
+                "phase" => phase.into(),
+                "device" => match view.phase {
+                    Phase::Linked(device) => device.into(),
+                    _ => Value::Null,
+                },
+                "left" => view.left_secs.into(),
+                "unchecked" => view.unchecked.into(),
+                "asking" => view.asking.into(),
+                "runs" => self.session.runs().into(),
+                "said" => match view.news {
+                    News::Creating => "creating",
+                    News::Ready => "ready",
+                    News::LastSeconds => "soon",
+                    News::Unchecked => "unchecked",
+                    News::Copied => "copied",
+                    News::NotCopied => "not_copied",
+                    News::Over => "over",
+                    News::Nothing => "nothing",
+                }
+                .into(),
+                other => panic!("{other}"),
+            }
         }
     }
 
-    fn assert_hidden(session: &Session, now: Reading, phase: Phase) {
-        let view = session.view(now);
-        assert_eq!(view.phase, phase);
-        assert!(view.code.is_none());
-    }
-
-    #[test]
-    fn a_code_ends_before_it_does_on_the_server() {
-        let mut session = live();
-        assert_eq!(session.view(at(100)).left_secs, 89);
-        run(&mut session, 250, 88_750);
-        assert_eq!(session.view(at(88_750)).left_secs, 1);
-        assert!(session.view(at(88_750)).code.is_some());
-        assert!(session.tick(at(89_000)), "asks for the last word at once");
-        assert_hidden(&session, at(89_000), Phase::Expired);
-    }
-
-    #[test]
-    fn a_device_linked_in_the_last_second_still_counts() {
-        let mut session = live();
-        session.tick(at(500));
-        run(&mut session, 750, 89_000);
-        let sent = session.asked.unwrap();
-        assert!(!session.answered(sent, at(89_200), says(PairingState::Redeemed, None)));
-        assert_hidden(&session, at(89_200), Phase::Linked(Some("Pixel 8".into())));
-        assert!(!session.runs(at(89_200)));
-    }
-
-    #[test]
-    fn a_code_nobody_sees_any_longer_is_revoked() {
-        let mut session = live();
-        run(&mut session, 250, 89_000);
-        let sent = session.asked.unwrap();
-        assert!(session.answered(sent, at(89_200), says(PairingState::Pending, Some(1))));
-        assert!(session.tick(at(91_250)), "looks once more after revoking");
-        let sent = session.asked.unwrap();
-        assert!(!session.answered(sent, at(91_300), says(PairingState::Revoked, None)));
-        assert_hidden(&session, at(91_300), Phase::Expired);
-        assert!(!session.runs(at(91_300)));
-    }
-
-    #[test]
-    fn after_sleep_the_code_is_hidden_until_the_server_was_asked() {
-        let mut session = live();
-        session.tick(at(1_000));
-        // Ten minutes that only the clock on the wall counted.
-        let woken = set(1_250, 600_000);
-        assert!(session.tick(woken));
-        assert_hidden(&session, woken, Phase::Checking);
-        assert!(!session.answered(woken, set(1_400, 600_000), says(PairingState::Expired, None)));
-        assert_hidden(&session, set(1_400, 600_000), Phase::Expired);
-    }
-
-    #[test]
-    fn a_code_that_cannot_be_checked_after_sleep_does_not_come_back() {
-        let mut session = live();
-        session.tick(at(1_000));
-        let woken = set(1_250, 600_000);
-        session.tick(woken);
-        session.answered(woken, set(1_300, 600_000), Err(PairingFailure::Unreachable));
-        session.tick(set(1_500, 600_000));
-        assert_hidden(&session, set(1_500, 600_000), Phase::Expired);
-    }
-
-    #[test]
-    fn a_clock_that_was_set_neither_ends_a_code_nor_makes_it_last_longer() {
-        for off in [-HOUR, HOUR] {
-            let mut session = live();
-            session.tick(at(30_000));
-            let changed = set(30_250, off);
-            assert!(session.tick(changed));
-            assert_hidden(&session, changed, Phase::Checking);
-            session.answered(changed, set(30_400, off), says(PairingState::Pending, Some(60)));
-            let view = session.view(set(30_400, off));
-            assert_eq!(view.phase, Phase::Live);
-            assert!(view.code.is_some());
-            assert_eq!(view.left_secs, 59);
-            // Later answers do not make the time jump either.
-            assert!(!session.tick(set(30_500, off)));
-            session.tick(set(89_000, off));
-            session.tick(set(89_300, off));
-            assert_hidden(&session, set(89_300, off), Phase::Expired);
+    fn reading(ms: i64, wall: i64) -> Reading {
+        Reading {
+            wall_ms: 1_800_000_000_000 + ms + wall,
+            steady_ms: 500 + ms,
         }
     }
 
     #[test]
-    fn a_clock_set_back_does_not_help_with_a_server_that_names_no_time() {
-        let mut session = live();
-        session.tick(at(60_000));
-        let changed = set(60_250, -HOUR);
-        session.tick(changed);
-        session.answered(changed, set(60_300, -HOUR), says(PairingState::Pending, None));
-        assert_eq!(session.view(set(60_300, -HOUR)).left_secs, 29);
-    }
-
-    #[test]
-    fn an_answer_from_before_a_jump_does_not_show_the_code_again() {
-        let mut session = live();
-        let before = at(2_100);
-        assert!(session.tick(before));
-        let woken = set(2_350, 45_000);
-        assert!(session.tick(woken));
-        session.answered(before, woken, says(PairingState::Pending, Some(88)));
-        assert_hidden(&session, woken, Phase::Checking);
-        // What cannot change any more counts whenever it was asked.
-        session.answered(before, woken, says(PairingState::Redeemed, None));
-        assert_hidden(&session, woken, Phase::Linked(Some("Pixel 8".into())));
-    }
-
-    #[test]
-    fn a_server_that_cannot_be_reached_is_named_and_the_code_stays_open() {
-        let mut session = live();
-        for nth in 1..=6 {
-            let now = at(nth * 2_250);
-            assert!(session.tick(now), "{nth}");
-            assert!(!session.answered(now, now, Err(PairingFailure::Unreachable)));
-            let view = session.view(now);
-            assert_eq!(view.unchecked, nth > 2, "{nth}");
-            assert!(view.code.is_some(), "its time is not over");
-            assert_eq!(session.open().map(String::as_str), Some("pair-1"));
+    fn a_code_lives_and_ends_as_every_client_agrees() {
+        let cases: Vec<Value> = serde_json::from_str(CASES).unwrap();
+        assert!(!cases.is_empty());
+        for case in &cases {
+            let mut run = Case::new(case);
+            for step in case["steps"].as_array().unwrap() {
+                run.run(step);
+            }
         }
-        assert!(session.check_again(at(14_000)));
-        assert!(session.view(at(14_000)).asking);
-        session.answered(at(14_000), at(14_100), says(PairingState::Pending, Some(76)));
-        let view = session.view(at(14_100));
-        assert!(!view.unchecked && !view.asking);
-        assert_eq!(view.left_secs, 75);
     }
 
     #[test]
-    fn a_question_without_an_answer_is_asked_again() {
-        let mut session = live();
-        assert!(session.tick(at(2_100)));
-        assert!(!session.tick(at(4_300)));
-        assert!(!session.tick(at(7_100)), "waited long enough");
-        assert!(session.tick(at(9_100)));
-        assert!(!session.tick(at(14_100)));
-        assert!(session.tick(at(16_100)));
-        session.tick(at(21_100));
-        assert!(session.view(at(21_100)).unchecked);
-    }
-
-    #[test]
-    fn a_code_the_server_does_not_know_is_cancelled_or_expired() {
-        let mut session = live();
-        session.tick(at(2_100));
-        session.answered(at(2_100), at(2_200), Err(PairingFailure::Gone));
-        assert_hidden(&session, at(2_200), Phase::Cancelled);
-
-        let mut session = live();
-        session.tick(at(1_000));
-        let woken = set(1_250, 3 * HOUR);
-        session.tick(woken);
-        session.answered(woken, woken, Err(PairingFailure::Gone));
-        assert_hidden(&session, woken, Phase::Expired);
-    }
-
-    #[test]
-    fn the_end_of_the_session_takes_the_code_away() {
-        let mut session = live();
-        session.tick(at(2_100));
-        session.answered(at(2_100), at(2_200), Err(PairingFailure::SignedOut));
-        assert_hidden(&session, at(2_200), Phase::Failed(PairingFailure::SignedOut));
-        assert!(session.open().is_none());
-    }
-
-    #[test]
-    fn a_code_that_arrives_after_its_time_is_never_shown() {
-        let mut session = Session::created(code(), at(0), at(95_000));
-        session.tick(at(95_000));
-        assert_hidden(&session, at(95_000), Phase::Expired);
-        assert_eq!(session.open().map(String::as_str), Some("pair-1"));
-
-        let woken = set(300, 600_000);
-        let mut session = Session::created(code(), at(0), woken);
-        assert!(session.tick(woken));
-        assert_hidden(&session, woken, Phase::Checking);
-    }
-
-    #[test]
-    fn too_many_codes_count_down_to_the_next_try() {
-        let mut session = Session::failed(PairingFailure::TooMany { seconds: 42 }, at(0));
-        assert_eq!(session.view(at(0)).left_secs, 42);
-        assert!(session.runs(at(41_500)));
-        assert!(!session.tick(at(42_000)));
-        assert_eq!(session.view(at(42_000)).left_secs, 0);
-        assert!(!session.runs(at(42_000)));
-        assert!(!Session::failed(PairingFailure::Other, at(0)).runs(at(0)));
+    fn copying_is_said_once_and_does_not_bring_back_what_was_said_before() {
+        let mut session = Session::created(code(), reading(0, 0), reading(100, 0));
+        session.tick(reading(59_000, 0));
+        assert_eq!(session.view().news, News::LastSeconds);
+        session.copied(true);
+        assert_eq!(session.view().news, News::Copied);
+        session.copied_over();
+        session.tick(reading(60_000, 0));
+        assert_eq!(session.view().news, News::Nothing);
+        session.copied(false);
+        session.tick(reading(89_000, 0));
+        assert_eq!(session.view().news, News::Over);
+        session.copied_over();
+        assert_eq!(session.view().news, News::Over);
     }
 }

@@ -358,6 +358,9 @@
   .top-\[35px\] {
     top: 35px;
   }
+  .top-\[50\%\] {
+    top: 50%;
+  }
   .top-\[calc\(60px\+0\.75rem\+env\(safe-area-inset-top\,0px\)\)\] {
     top: calc(60px + 0.75rem + env(safe-area-inset-top,0px));
   }
@@ -3637,9 +3640,6 @@
   .whitespace-pre-wrap {
     white-space: pre-wrap;
   }
-  .text-\[\#0F0518\] {
-    color: #0F0518;
-  }
   .text-beet-accent-text {
     color: var(--color-beet-accent-text);
   }
@@ -5915,6 +5915,11 @@
       padding-inline: calc(var(--spacing) * 3);
     }
   }
+  @container (width < 340px) {
+    .\@max-\[340px\]\:px-\[14px\] {
+      padding-inline: 14px;
+    }
+  }
   @container (width < 310px) {
     .\@max-\[310px\]\:px-\[12px\] {
       padding-inline: 12px;
@@ -6315,6 +6320,9 @@
   }
   .studio-scrollbar::-webkit-scrollbar-thumb:hover {
     background-color: rgba(158, 142, 179, 0.42);
+  }
+  .studio-scrollbar:has([data-link-ended]) {
+    overflow: hidden;
   }
   .no-scrollbar::-webkit-scrollbar {
     display: none;

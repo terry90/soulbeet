@@ -733,6 +733,7 @@
   "android_qr_tab_scan": "Scanner QR",
   "android_qr_tab_code": "Saisir code",
   "android_qr_no_camera": "Aucune caméra détectée sur cet appareil. Passez à Saisir code pour taper le code à 8 caractères.",
+  "android_qr_already_signed_in": "Vous êtes déjà connecté en tant que {username}. Pour utiliser un code, déconnectez-vous d'abord du serveur.",
   "android_qr_enter_code_instead": "Saisir le code à la place",
   "android_qr_camera_permission": "L'accès à la caméra est requis pour scanner le code QR Soulbeet. Vous pouvez aussi saisir le code à 8 caractères.",
   "android_qr_allow_camera": "Autoriser la caméra",

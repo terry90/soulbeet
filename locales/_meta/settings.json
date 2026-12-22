@@ -257,6 +257,11 @@
     "context": "Button, row and dialog title for signing in on another device with a one-time code",
     "android": "app"
   },
+  "settings.link_device.section": {
+    "slot": "setting_label",
+    "max_chars": 24,
+    "context": "Heading over the button Link a Device in Settings; the devices somebody signs in on, not the ones that play"
+  },
   "settings.link_device.row_desc": {
     "slot": "setting_description",
     "max_chars": 128,
@@ -284,7 +289,7 @@
   "settings.link_device.link_another": {
     "slot": "android_button",
     "max_chars": 28,
-    "context": "Left button after a device was linked",
+    "context": "Right button after a device was linked",
     "android": "app"
   },
   "settings.link_device.generate_new": {
@@ -299,6 +304,12 @@
     "context": "Read aloud while the first code is on its way",
     "android": "app"
   },
+  "settings.link_device.ready": {
+    "slot": "android_status",
+    "max_chars": 32,
+    "context": "Read aloud once when the code is there",
+    "android": "app"
+  },
   "settings.link_device.http_warning": {
     "slot": "android_banner",
     "max_chars": 176,
@@ -306,6 +317,15 @@
     "protected_terms": [
       "HTTP",
       "HTTPS"
+    ],
+    "android": "app"
+  },
+  "settings.link_device.loopback": {
+    "slot": "android_banner",
+    "max_chars": 176,
+    "context": "In the place of the HTTP warning when the server address is localhost",
+    "protected_terms": [
+      "Soulbeet"
     ],
     "android": "app"
   },
@@ -318,7 +338,7 @@
   "settings.link_device.countdown_remaining": {
     "slot": "android_status",
     "max_chars": 20,
-    "context": "How much longer the code works, for example 01:25 remaining",
+    "context": "How much longer the code works, for example 1:25 remaining",
     "android": "app"
   },
   "settings.link_device.waiting": {
@@ -348,7 +368,13 @@
   "settings.link_device.manual_code_hint": {
     "slot": "android_hint",
     "max_chars": 64,
-    "context": "Above the code; it works for one device only",
+    "context": "Above the code, before the sentence how long it works",
+    "android": "app"
+  },
+  "settings.link_device.code_rules": {
+    "slot": "android_hint",
+    "max_chars": 72,
+    "context": "After the hint above the code: it signs one device in, and a new code ends it",
     "android": "app"
   },
   "settings.link_device.copy_failed": {
@@ -556,7 +582,8 @@
   "settings.desktop.offline": {
     "slot": "setting_description",
     "max_chars": 96,
-    "context": "Desktop device preferences"
+    "context": "Under account settings that need the server, while Offline Only is on",
+    "android": "app"
   },
   "settings.desktop.storage_full": {
     "slot": "setting_description",

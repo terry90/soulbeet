@@ -7,24 +7,26 @@ use dioxus::prelude::*;
 use shared::handoff::CreatePairingResponse;
 use soulbeet_i18n::{RichSegment, Translator};
 
-use super::session::{Phase, View};
+use super::session::{News, Phase, View, LAST_SECS};
 use super::{
-    countdown_stroke_offset, display_manual_code, encode_svg_data_uri, format_countdown,
-    is_safe_pairing_svg, CopyState, PairingFailure, Place, RING_CIRCUMFERENCE,
+    countdown_stroke_offset, display_manual_code, encode_svg_data_uri, is_safe_pairing_svg,
+    minutes, CopyState, PairingFailure, Place, RING_CIRCUMFERENCE, RING_RADIUS,
 };
 use crate::components::simple::{ChangingWords, FOCUS_RING};
 use crate::{
-    use_i18n, IconAlertTriangle, IconCheck, IconClock, IconCopy, IconLoader, IconRefreshCw, IconX,
-    Modal,
+    use_i18n, IconAlertTriangle, IconCheck, IconClock, IconCopy, IconLinkOff, IconLoader,
+    IconQrCode, IconRefreshCw, Modal,
 };
 
 /// How long a code lasts, for the words of a dialog that has not had one yet.
 const USUAL_SECS: u64 = 90;
-const LAST_SECS: u64 = 30;
 /// As long to read as a time to wait gets, 0:48.
 const WIDE_SECS: u64 = 48;
 /// Longer words leave no room for the code on the narrowest phones.
 const LONG_COPY_CHARS: usize = 9;
+
+const QUIET: &str = "bg-beet-surface-high border-beet-border-default text-beet-text-primary";
+const NEXT: &str = "bg-beet-leaf-solid border-transparent text-beet-leaf-ink";
 
 /// The two lines at the top.
 #[derive(Clone, PartialEq)]
@@ -35,9 +37,9 @@ struct Head {
 
 fn failure_text(t: Translator, failure: PairingFailure, left_secs: u64) -> String {
     match failure {
-        PairingFailure::TooMany { .. } if left_secs > 0 => t.settings_link_device_too_many_wait(
-            format!("{}:{:02}", left_secs / 60, left_secs % 60),
-        ),
+        PairingFailure::TooMany { .. } if left_secs > 0 => {
+            t.settings_link_device_too_many_wait(minutes(left_secs))
+        }
         PairingFailure::TooMany { .. } => t.settings_link_device_too_many().to_string(),
         PairingFailure::ChoosePassword => t.settings_link_device_choose_password().to_string(),
         PairingFailure::OtherAccount => t.settings_link_device_other_account().to_string(),
@@ -117,19 +119,24 @@ fn qr_source(code: &CreatePairingResponse) -> Option<String> {
     is_safe_pairing_svg(&code.qr_svg).then(|| encode_svg_data_uri(&code.qr_svg))
 }
 
-/// What a screen reader hears by itself, once each.
-fn spoken(t: Translator, view: &View, copy: CopyState) -> String {
+/// What a screen reader hears by itself.
+fn spoken(t: Translator, view: &View) -> String {
+    let news = match view.news {
+        News::Creating => t.settings_link_device_generating(),
+        News::Ready => t.settings_link_device_ready(),
+        News::LastSeconds => t.settings_link_device_expires_soon(),
+        News::Unchecked => t.settings_link_device_check_failed(),
+        News::Copied => t.settings_common_copied(),
+        News::NotCopied => t.settings_link_device_copy_failed(),
+        News::Nothing => "",
+        News::Over => return outcome_words(t, view),
+    };
+    news.to_string()
+}
+
+fn outcome_words(t: Translator, view: &View) -> String {
     match &view.phase {
-        Phase::Creating => t.settings_link_device_generating().to_string(),
-        Phase::Live if copy == CopyState::Copied => t.settings_common_copied().to_string(),
-        Phase::Live if copy == CopyState::Failed => t.settings_link_device_copy_failed().to_string(),
-        Phase::Live | Phase::Checking if view.unchecked => {
-            t.settings_link_device_check_failed().to_string()
-        }
-        Phase::Live if view.left_secs <= LAST_SECS => {
-            t.settings_link_device_expires_soon().to_string()
-        }
-        Phase::Live | Phase::Checking => String::new(),
+        Phase::Creating | Phase::Live | Phase::Checking => String::new(),
         Phase::Linked(device) => linked_to(t, device.as_deref()),
         Phase::Expired => t.settings_link_device_expired_title().to_string(),
         Phase::Cancelled => t.settings_link_device_revoked_title().to_string(),
@@ -161,7 +168,6 @@ pub(super) fn LinkDeviceView(
     copy: CopyState,
     on_close: EventHandler<()>,
     on_again: EventHandler<()>,
-    on_done: EventHandler<()>,
     on_check: EventHandler<()>,
     on_copy: EventHandler<String>,
 ) -> Element {
@@ -183,9 +189,9 @@ pub(super) fn LinkDeviceView(
                 }
             },
             footer: Some(rsx! {
-                Actions { view: view.clone(), on_close, on_again, on_done }
+                Actions { view: view.clone(), on_close, on_again }
             }),
-            p { class: "sr-only", role: "status", aria_live: "polite", "{spoken(t, &view, copy)}" }
+            p { class: "sr-only", role: "status", aria_live: "polite", "{spoken(t, &view)}" }
             div { class: "grid min-w-0",
                 CodeLayout {
                     view: view.clone(),
@@ -210,7 +216,10 @@ fn HeadLines(head: Head, #[props(default)] hidden: bool) -> Element {
             class: "col-start-1 row-start-1 min-w-0",
             class: if hidden { "invisible" },
             aria_hidden: hidden.then_some("true"),
-            h2 { class: "text-[18px] leading-[24px] font-semibold tracking-[-0.02em] text-beet-text-primary font-display [overflow-wrap:anywhere]",
+            h2 {
+                tabindex: (!hidden).then_some("-1"),
+                "data-link-heading": (!hidden).then_some(""),
+                class: "outline-none text-[18px] leading-[24px] font-semibold tracking-[-0.02em] text-beet-text-primary font-display [overflow-wrap:anywhere]",
                 "{head.title}"
             }
             p { class: "mt-[4px] text-[13px] leading-[1.5] text-beet-text-secondary [overflow-wrap:anywhere]",
@@ -226,7 +235,7 @@ fn HeadLines(head: Head, #[props(default)] hidden: bool) -> Element {
     }
 }
 
-/// What became of the code, in the middle of the room it left.
+/// What became of the code, in the middle of what can be seen of the room it left.
 #[component]
 fn Outcome(phase: Phase) -> Element {
     let t = use_i18n();
@@ -244,14 +253,15 @@ fn Outcome(phase: Phase) -> Element {
             "bg-beet-gold-surface border-beet-gold/35 text-beet-gold",
         ),
         _ => (
-            rsx! { IconX { size: 26 } },
+            rsx! { IconLinkOff { size: 26 } },
             "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
         ),
     };
     rsx! {
         div {
-            class: "col-start-1 row-start-1 min-w-0 flex flex-col items-center justify-center gap-[12px] text-center",
+            class: "col-start-1 row-start-1 min-w-0 self-start sticky top-[50%] -translate-y-1/2 flex flex-col items-center gap-[12px] text-center",
             "data-testid": "link-device-outcome",
+            "data-link-ended": "",
             div { class: "size-[56px] rounded-full border flex items-center justify-center {look}", {icon} }
             if let Phase::Linked(device) = &phase {
                 p { class: "text-[16px] leading-[1.4] font-semibold text-beet-text-primary [overflow-wrap:anywhere]",
@@ -282,12 +292,10 @@ fn CodeLayout(
             aria_hidden: hidden.then_some("true"),
             // Before the code, so that no phone is too small to show it.
             if place.is_open {
-                div {
-                    role: "alert",
-                    class: "mb-[16px] flex items-start gap-[10px] p-[12px] rounded-[10px] bg-beet-gold-surface border border-beet-gold/35 text-beet-gold text-[13px] leading-[1.5]",
-                    IconAlertTriangle { size: 17, class: "mt-px".to_string() }
-                    span { "{t.settings_link_device_http_warning()}" }
-                }
+                Warning { text: t.settings_link_device_http_warning() }
+            }
+            if place.is_loopback {
+                Warning { text: t.settings_link_device_loopback() }
             }
             div { class: "grid grid-cols-1 sm:grid-cols-[208px_minmax(0,1fr)] gap-[16px] sm:gap-[20px] items-start",
                 QrTile { code: code.clone(), waiting: !hidden }
@@ -306,29 +314,43 @@ fn CodeLayout(
     }
 }
 
+#[component]
+fn Warning(text: &'static str) -> Element {
+    rsx! {
+        div {
+            role: "alert",
+            class: "mb-[16px] flex items-start gap-[10px] p-[12px] rounded-[10px] bg-beet-gold-surface border border-beet-gold/35 text-beet-gold text-[13px] leading-[1.5]",
+            IconAlertTriangle { size: 17, class: "mt-px".to_string() }
+            span { "{text}" }
+        }
+    }
+}
+
 /// Light around the squares, so that cameras find them at once.
 #[component]
 fn QrTile(code: Option<Rc<CreatePairingResponse>>, waiting: bool) -> Element {
     let t = use_i18n();
-    let look = if code.is_some() {
-        "bg-[#F6F2FB] text-[#0F0518]"
+    let is_waiting = waiting && code.is_none();
+    let source = code.as_deref().and_then(qr_source);
+    let look = if source.is_some() {
+        "bg-[#F6F2FB]"
     } else {
         "bg-beet-sunken text-beet-leaf-text"
     };
     rsx! {
         div { class: "mx-auto sm:mx-0 size-[168px] sm:size-[208px] rounded-[14px] flex items-center justify-center {look}",
-            if let Some(code) = code {
-                if let Some(source) = qr_source(&code) {
-                    img {
-                        src: "{source}",
-                        alt: t.settings_link_device_qr_alt(),
-                        class: "size-[144px] sm:size-[180px] block rounded-[4px]",
-                    }
-                } else {
-                    span { class: "px-[16px] text-[13px] leading-[1.5] text-center", "{t.settings_link_device_qr_fallback()}" }
+            if let Some(source) = source {
+                img {
+                    src: "{source}",
+                    alt: t.settings_link_device_qr_alt(),
+                    class: "size-[144px] sm:size-[180px] block rounded-[4px]",
                 }
-            } else if waiting {
+            } else if is_waiting {
                 IconLoader { size: 20 }
+            } else if code.is_some() {
+                span { class: "px-[16px] text-[13px] leading-[1.5] text-center text-beet-text-secondary",
+                    "{t.settings_link_device_qr_fallback()}"
+                }
             }
         }
     }
@@ -343,10 +365,11 @@ fn Countdown(view: View, on_check: EventHandler<()>) -> Element {
     } else {
         "text-beet-gold"
     };
+    let lines = [t.settings_link_device_waiting(), t.settings_link_device_check_failed()];
     let line = match view.phase {
-        Phase::Live | Phase::Checking if view.unchecked => t.settings_link_device_check_failed(),
-        Phase::Live => t.settings_link_device_waiting(),
-        _ => "",
+        Phase::Live | Phase::Checking if view.unchecked => Some(lines[1]),
+        Phase::Live => Some(lines[0]),
+        _ => None,
     };
     rsx! {
         div { class: "flex items-center gap-[12px] {color}",
@@ -356,12 +379,12 @@ fn Countdown(view: View, on_check: EventHandler<()>) -> Element {
                 view_box: "0 0 40 40",
                 class: "shrink-0",
                 "aria-hidden": "true",
-                circle { cx: "20", cy: "20", r: "16", fill: "none", stroke: "rgba(216,194,245,0.14)", stroke_width: "3.2" }
+                circle { cx: "20", cy: "20", r: "{RING_RADIUS}", fill: "none", stroke: "rgba(216,194,245,0.14)", stroke_width: "3.2" }
                 if runs {
                     circle {
                         cx: "20",
                         cy: "20",
-                        r: "16",
+                        r: "{RING_RADIUS}",
                         fill: "none",
                         stroke: "currentColor",
                         stroke_width: "3.2",
@@ -372,20 +395,20 @@ fn Countdown(view: View, on_check: EventHandler<()>) -> Element {
                     }
                 }
             }
-            div { class: "min-w-0 flex-1",
-                p { class: "h-[20px] text-[14px] leading-[20px] font-semibold tabular-nums-mono",
-                    if runs {
-                        "{format_countdown(view.left_secs)}"
-                    }
-                }
-                p { class: "text-[13px] leading-[18px] text-beet-text-tertiary",
-                    ChangingWords {
-                        words: vec![
-                            t.settings_link_device_waiting().to_string(),
-                            t.settings_link_device_check_failed().to_string(),
-                        ],
-                        showing: line,
-                        align: "justify-items-start",
+            // Time and line are one block, so that its middle is that of the ring.
+            div { class: "grid min-w-0 flex-1 items-center",
+                for text in lines {
+                    div {
+                        key: "{text}",
+                        class: "col-start-1 row-start-1 min-w-0",
+                        class: if line != Some(text) { "invisible" },
+                        aria_hidden: (line != Some(text)).then_some("true"),
+                        p { class: "h-[20px] text-[14px] leading-[20px] font-semibold tabular-nums-mono",
+                            if runs {
+                                "{t.settings_link_device_countdown_remaining(minutes(view.left_secs))}"
+                            }
+                        }
+                        p { class: "text-[13px] leading-[18px] text-beet-text-tertiary", "{text}" }
                     }
                 }
             }
@@ -415,8 +438,17 @@ fn CodeBox(
     on_copy: EventHandler<String>,
 ) -> Element {
     let t = use_i18n();
-    let hint = t.settings_link_device_manual_code_hint();
-    let failed = t.settings_link_device_copy_failed();
+    let rules = t.settings_link_device_code_rules();
+    let hints = [
+        format!("{} {rules}", t.settings_link_device_manual_code_hint()),
+        rules.to_string(),
+        t.settings_link_device_copy_failed().to_string(),
+    ];
+    let hint = if copy == CopyState::Failed {
+        2
+    } else {
+        usize::from(code.as_deref().is_some_and(|code| qr_source(code).is_none()))
+    };
     let words = [t.settings_common_copy(), t.settings_common_copied()];
     let copied = copy == CopyState::Copied;
     let word = words[usize::from(copied)];
@@ -428,9 +460,9 @@ fn CodeBox(
                 class: "text-[13px] leading-[1.5]",
                 class: if copy == CopyState::Failed { "text-beet-gold" } else { "text-beet-text-secondary" },
                 ChangingWords {
-                    words: vec![hint.to_string(), failed.to_string()],
-                    showing: if copy == CopyState::Failed { failed } else { hint },
-                    align: "justify-items-start",
+                    showing: hints[hint].clone(),
+                    words: hints.to_vec(),
+                    align: "justify-items-start items-end",
                 }
             }
             div { class: "mt-[4px] h-[52px] pl-[12px] pr-[4px] flex items-center justify-between gap-[8px] rounded-[10px] bg-beet-sunken border border-beet-border-default",
@@ -443,9 +475,11 @@ fn CodeBox(
                             rsx! { IconCopy { size: 16 } }
                         };
                         rsx! {
+                            span { class: "sr-only", "{apart(&text)}" }
                             span {
                                 class: "tabular-nums-mono text-[20px] font-bold tracking-[0.08em] text-beet-text-primary select-all whitespace-nowrap",
                                 "data-testid": "link-device-code",
+                                aria_hidden: "true",
                                 "{text}"
                             }
                             button {
@@ -460,6 +494,7 @@ fn CodeBox(
                                         words: words.map(str::to_string).to_vec(),
                                         showing: word,
                                         icon: icon.clone(),
+                                        align: "place-items-center justify-items-start",
                                     }
                                 }
                                 if is_long {
@@ -474,28 +509,43 @@ fn CodeBox(
     }
 }
 
-/// Leaving on the left, the one next step on the right, whatever happened.
+/// Read character by character, not as a word.
+fn apart(code: &str) -> String {
+    let characters: Vec<String> = code
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(String::from)
+        .collect();
+    characters.join(" ")
+}
+
+/// The left button always leaves and the right one always makes a code, so a press on its way when
+/// a device links or a code ends does what it was meant to.
 #[component]
-fn Actions(
-    view: View,
-    on_close: EventHandler<()>,
-    on_again: EventHandler<()>,
-    on_done: EventHandler<()>,
-) -> Element {
+fn Actions(view: View, on_close: EventHandler<()>, on_again: EventHandler<()>) -> Element {
     let t = use_i18n();
     let is_linked = matches!(view.phase, Phase::Linked(_));
     let is_failed = matches!(view.phase, Phase::Failed(_));
     let blocked = view.phase == Phase::Creating || (is_failed && view.left_secs > 0);
-    let is_next = !matches!(view.phase, Phase::Creating | Phase::Live | Phase::Checking);
-    let generate = t.settings_link_device_generate_new();
-    let retry = t.downloads_try_again();
-    let tone = if is_next {
-        "bg-beet-leaf-solid border-transparent text-beet-leaf-ink"
+    let leave = [t.settings_cancel(), t.settings_common_done()];
+    let make = [
+        t.settings_link_device_generate_new(),
+        t.downloads_try_again(),
+        t.settings_link_device_link_another(),
+    ];
+    let (makes, tone) = match view.phase {
+        Phase::Creating | Phase::Live | Phase::Checking => (make[0], QUIET),
+        Phase::Linked(_) => (make[2], QUIET),
+        Phase::Expired | Phase::Cancelled => (make[0], NEXT),
+        Phase::Failed(_) => (make[1], NEXT),
+    };
+    let icon = if is_linked {
+        rsx! { IconQrCode { size: 16 } }
     } else {
-        "bg-beet-surface-high border-beet-border-default text-beet-text-primary"
+        rsx! { IconRefreshCw { size: 16 } }
     };
     let press = if blocked {
-        "opacity-60 cursor-default"
+        "opacity-50 cursor-default"
     } else {
         "cursor-pointer hover:brightness-110"
     };
@@ -505,32 +555,23 @@ fn Actions(
             div { class: "flex items-center justify-between gap-[8px] text-[14px] @max-[310px]:text-[13px] font-semibold",
                 button {
                     r#type: "button",
-                    class: "-ml-[12px] min-w-0 min-h-[44px] px-[12px] rounded-full text-left text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer {FOCUS_RING}",
-                    onclick: move |_| if is_linked { on_again.call(()) } else { on_close.call(()) },
-                    if is_linked {
-                        "{t.settings_link_device_link_another()}"
-                    } else {
-                        "{t.settings_cancel()}"
+                    class: "-ml-[12px] shrink-0 min-h-[44px] px-[12px] rounded-full text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer {FOCUS_RING}",
+                    onclick: move |_| on_close.call(()),
+                    ChangingWords {
+                        words: leave.map(str::to_string).to_vec(),
+                        showing: leave[usize::from(is_linked)],
+                        align: "justify-items-start",
                     }
                 }
                 button {
                     r#type: "button",
-                    "data-link-next": "",
-                    class: "min-w-min [overflow-wrap:normal] min-h-[44px] px-[16px] @max-[310px]:px-[12px] @max-[310px]:[&_.inline-grid]:hidden inline-flex items-center justify-center rounded-full border transition-[color,background-color,border-color,filter] {tone} {press} {FOCUS_RING}",
+                    class: "min-w-min [overflow-wrap:normal] min-h-[44px] px-[16px] @max-[340px]:px-[14px] @max-[310px]:px-[12px] @max-[310px]:[&_.inline-grid]:hidden inline-flex items-center justify-center rounded-full border transition-[color,background-color,border-color,filter] {tone} {press} {FOCUS_RING}",
                     aria_disabled: blocked.then_some("true"),
-                    onclick: move |_| match (blocked, is_linked) {
-                        (true, _) => {}
-                        (_, true) => on_done.call(()),
-                        _ => on_again.call(()),
-                    },
-                    if is_linked {
-                        "{t.settings_common_done()}"
-                    } else {
-                        ChangingWords {
-                            words: vec![generate.to_string(), retry.to_string()],
-                            showing: if is_failed { retry } else { generate },
-                            icon: rsx! { IconRefreshCw { size: 16 } },
-                        }
+                    onclick: move |_| if !blocked { on_again.call(()) },
+                    ChangingWords {
+                        words: make.map(str::to_string).to_vec(),
+                        showing: makes,
+                        icon,
                     }
                 }
             }

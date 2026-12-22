@@ -733,6 +733,7 @@
   "android_qr_tab_scan": "QR scannen",
   "android_qr_tab_code": "Code eingeben",
   "android_qr_no_camera": "Keine Kamera auf diesem Gerät erkannt. Wechsle zu Code eingeben für den 8-stelligen Code.",
+  "android_qr_already_signed_in": "Du bist schon als {username} angemeldet. Um einen Code zu nutzen, trenne die App erst vom Server.",
   "android_qr_enter_code_instead": "Stattdessen Code eingeben",
   "android_qr_camera_permission": "Kamerazugriff wird benötigt, um deinen Soulbeet-QR-Code zu scannen. Du kannst den Code auch manuell eingeben.",
   "android_qr_allow_camera": "Kamera erlauben",

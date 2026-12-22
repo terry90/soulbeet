@@ -46,7 +46,7 @@ impl PairingRequests for CorePairing {
 fn failure(error: CoreError) -> PairingFailure {
     match error {
         CoreError::ServerHttp { status, body } => {
-            PairingFailure::from_status(status, error_details(&body).as_ref())
+            PairingFailure::from_answer(status, error_details(&body).as_ref(), &body)
         }
         CoreError::Http(_) | CoreError::Offline(_) => PairingFailure::Unreachable,
         _ => PairingFailure::Other,
@@ -73,6 +73,7 @@ pub(super) fn LinkDeviceRow(offline: bool) -> Element {
                     let core = studio.core.peek().clone();
                     server.set(Some(PairingServer::new(CorePairing(core))));
                 },
+                ui::IconQrCode { size: 20, class: "text-beet-text-secondary" }
                 span { class: "min-w-0 flex-1 space-y-1",
                     span { class: "block {LABEL}", "{t.settings_link_device_title()}" }
                     span { class: "block {DETAIL} [overflow-wrap:anywhere]",
@@ -111,7 +112,9 @@ mod tests {
         let wait = r#"{"message":"Too many","data":{"ServerError":{"message":"Too many",
             "code":429,"details":{"reason":"wait","seconds":42}}}}"#;
         assert_eq!(refused(429, wait), PairingFailure::TooMany { seconds: 42 });
-        assert_eq!(refused(403, "Change it"), PairingFailure::ChoosePassword);
+        let old = "This account still has the default password. Choose a new one first.";
+        assert_eq!(refused(403, old), PairingFailure::ChoosePassword);
+        assert_eq!(refused(403, "<html>"), PairingFailure::Other);
         assert_eq!(refused(401, ""), PairingFailure::SignedOut);
         assert_eq!(refused(409, "no such code"), PairingFailure::Gone);
         assert_eq!(refused(502, "<html>"), PairingFailure::Other);

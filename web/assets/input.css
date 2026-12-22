@@ -334,6 +334,11 @@
         background-color: rgba(158, 142, 179, 0.42);
     }
 
+    /* When a pairing code has ended, only its outcome is left to see. */
+    .studio-scrollbar:has([data-link-ended]) {
+        overflow: hidden;
+    }
+
     .no-scrollbar::-webkit-scrollbar {
         display: none;
     }
