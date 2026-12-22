@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use client_core::models::{LocalAlbum, PinTarget};
 use dioxus::prelude::*;
+use soulbeet_i18n::Translator;
 use ui::{
     format_duration, use_i18n, use_player, ArtFallbackKind, CollectionActions, CoverImage,
     IconDisc3, IconListMusic, IconListPlus, IconPlay, IconShare2, IconTrash2, MenuTone,
@@ -116,8 +117,19 @@ impl AlbumMenuState {
     }
 }
 
-const HEADER: &str = "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-[24px] flex flex-col sm:flex-row items-start sm:items-center gap-5";
-const HEADER_COVER: &str = "w-32 h-32 rounded-[10px] overflow-hidden bg-beet-surface-high border border-beet-border-subtle shrink-0 flex items-center justify-center";
+/// Why nothing that needs the server can be done now.
+pub fn no_server_reason(t: Translator, has_server: bool, offline_only: bool) -> Option<&'static str> {
+    if !has_server {
+        Some(t.discover_connect_server_first())
+    } else {
+        offline_only.then(|| t.discover_offline_only_active())
+    }
+}
+
+/// The card above the songs of an album, a playlist or a mix.
+pub const HEADER_CARD: &str = "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-[24px]";
+pub const HEADER_ROW: &str = "flex flex-col sm:flex-row items-start sm:items-center gap-5";
+pub const HEADER_COVER: &str = "w-32 h-32 rounded-[10px] overflow-hidden bg-beet-surface-high border border-beet-border-subtle shrink-0 flex items-center justify-center";
 
 /// The album header before its songs are read. Its buttons stand where they stay.
 #[component]
@@ -125,7 +137,7 @@ fn AlbumLoading() -> Element {
     let t = use_i18n();
     let hidden = "w-max rounded-[4px] bg-beet-surface-high text-transparent select-none";
     rsx! {
-        div { role: "status", aria_label: t.search_desktop_loading_album(), class: HEADER,
+        div { role: "status", aria_label: t.search_desktop_loading_album(), class: "{HEADER_CARD} {HEADER_ROW}",
             div { class: HEADER_COVER }
             div { class: "flex-1 min-w-0 space-y-2.5",
                 div { class: "space-y-1", aria_hidden: "true",
@@ -200,15 +212,9 @@ pub fn LocalAlbumDetail(
         let art = desktop_cover_art_url(album.cover_art_id.as_deref());
         let owned_track_count = album_tracks.iter().filter(|t| !t.is_discovery).count();
         let can = AlbumMenuState::new(&album_tracks, has_server, offline_only);
-        let share_block = if !has_server {
-            Some(t.library_desktop_connect_share_alb())
-        } else if offline_only {
-            Some(t.library_desktop_offline_share_alb())
-        } else if !can.share {
-            Some(t.library_desktop_keep_before_share())
-        } else {
-            None
-        };
+        let no_server = no_server_reason(t, has_server, offline_only);
+        let no_songs = album_tracks.is_empty().then(|| t.library_desktop_no_alb_tracks());
+        let hint = |can: bool, reason: Option<&'static str>| reason.filter(|_| !can).map(str::to_string);
         let saved = album_tracks.iter().filter(|t| t.is_offline_cached).count();
         let song_ids: Vec<String> = album_tracks
             .iter()
@@ -225,14 +231,18 @@ pub fn LocalAlbumDetail(
         let to_editions = album.id.clone();
         let to_delete = album.clone();
         let total_secs: u32 = album_tracks.iter().filter_map(|t| t.duration_secs).sum();
-        let year_label = album.year.filter(|y| *y > 0).map(|y| y.to_string());
+        let facts = [
+            album.year.filter(|y| *y > 0).map(|y| y.to_string()),
+            Some(t.library_track_count_upper(album_tracks.len() as u64)),
+            (total_secs > 0).then(|| format_duration(total_secs)),
+        ];
         let artist_id_opt = album.artist_id.clone().filter(|s| !s.trim().is_empty());
         let artist_name_open = album.artist_name.clone();
 
         rsx! {
             div { class: "space-y-5",
                 // Album Header Card
-                div { class: HEADER,
+                div { class: "{HEADER_CARD} {HEADER_ROW}",
                     div { class: HEADER_COVER,
                         CoverImage {
                             src: art,
@@ -260,12 +270,11 @@ pub fn LocalAlbumDetail(
                                 } else {
                                     span { class: "font-medium text-beet-text-primary", "{album.artist_name}" }
                                 }
-                                if let Some(yr) = year_label {
-                                    span { "· {yr}" }
-                                }
-                                span { "· {t.player_track_count(album_tracks.len() as u64)}" }
-                                if total_secs > 0 {
-                                    span { "· {format_duration(total_secs)}" }
+                                for fact in facts.into_iter().flatten() {
+                                    span { class: "inline-flex gap-2 tabular-nums-mono text-[12px] text-beet-text-tertiary",
+                                        span { "·" }
+                                        span { "{fact}" }
+                                    }
                                 }
                             }
                         }
@@ -290,12 +299,14 @@ pub fn LocalAlbumDetail(
                                 StudioMenuItem {
                                     icon: rsx! { IconListMusic { size: 16 } },
                                     label: t.player_add_to_queue(),
+                                    hint: hint(can.queue, no_songs.or(no_server)),
                                     disabled: !can.queue,
                                     on_pick: move |()| studio.queue_collection(player, queue_tracks.as_ref().clone()),
                                 }
                                 StudioMenuItem {
                                     icon: rsx! { IconListPlus { size: 16 } },
                                     label: t.track_row_add_to_playlist(),
+                                    hint: hint(can.playlist, no_songs),
                                     disabled: !can.playlist,
                                     on_pick: move |()| {
                                         studio.add_songs_to_playlist(
@@ -308,7 +319,7 @@ pub fn LocalAlbumDetail(
                                 StudioMenuItem {
                                     icon: rsx! { IconShare2 { size: 16 } },
                                     label: t.share_title_album(),
-                                    hint: share_block.map(str::to_string),
+                                    hint: hint(can.share, no_server.or(no_songs).or(Some(t.library_desktop_keep_before_share()))),
                                     disabled: !can.share,
                                     on_pick: move |()| {
                                         studio.open_share_modal(ShareModalTarget::Album {
@@ -322,6 +333,7 @@ pub fn LocalAlbumDetail(
                                 StudioMenuItem {
                                     icon: rsx! { IconDisc3 { size: 16 } },
                                     label: t.search_editions_btn(),
+                                    hint: hint(can.editions, no_server),
                                     tone: MenuTone::Accent,
                                     disabled: !can.editions,
                                     on_pick: move |()| editions_of.set(Some(to_editions.clone())),
@@ -330,6 +342,7 @@ pub fn LocalAlbumDetail(
                                 StudioMenuItem {
                                     icon: rsx! { IconTrash2 { size: 16 } },
                                     label: t.guard_delete_album_btn(),
+                                    hint: hint(can.delete, no_server.or(no_songs)),
                                     tone: MenuTone::Danger,
                                     disabled: !can.delete,
                                     on_pick: move |()| studio.ask_album_deletion(&to_delete),
