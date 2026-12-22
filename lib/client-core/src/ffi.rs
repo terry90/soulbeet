@@ -10,6 +10,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::connect::ConnectState;
+use crate::diagnosis::FfiDiagnosis;
 use crate::endless::{EndlessSettings, FfiEndlessSync};
 use crate::error::CoreError;
 pub use crate::mixes::{FfiDiscoveryMix, FfiDiscoveryMixSettings};
@@ -40,8 +41,8 @@ use shared::download::{
 };
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessResponse, EndlessTrack};
 use shared::transfers::{
-    history_items, problem, SongResult, TransferAction, TransferCard, TransferNote,
-    TransferProblem, TransferRefusal, TransferSection,
+    history_items, SongResult, TransferAction, TransferCard, TransferNote, TransferProblem,
+    TransferRefusal, TransferSection,
 };
 
 // ============================================================================
@@ -2555,21 +2556,19 @@ pub struct FfiTransferDetails {
     pub kept_in: Option<String>,
     /// What the importer wrote.
     pub output: Option<String>,
+    /// What the server recorded is asked for by it.
+    pub job_id: Option<String>,
 }
 
 impl From<&TransferCard> for FfiTransferDetails {
     fn from(card: &TransferCard) -> Self {
-        let results = card.results(|row, result| {
-            let problem = |said: &str| FfiSongResult::Problem {
-                problem: problem(row).into(),
+        let results = card.results(|result| match result {
+            SongResult::Problem { problem, said } => FfiSongResult::Problem {
+                problem: problem.into(),
                 said: said.to_string(),
-            };
-            match result {
-                SongResult::Failure(failure) => problem(&failure.message),
-                SongResult::Said(said) => problem(said),
-                SongResult::InLibrary => FfiSongResult::InLibrary,
-                SongResult::Cancelled => FfiSongResult::Cancelled,
-            }
+            },
+            SongResult::InLibrary => FfiSongResult::InLibrary,
+            SongResult::Cancelled => FfiSongResult::Cancelled,
         });
         let known = card.details();
         Self {
@@ -2583,6 +2582,7 @@ impl From<&TransferCard> for FfiTransferDetails {
             file: known.file,
             kept_in: known.kept_in,
             output: known.output,
+            job_id: known.job_id,
         }
     }
 }
@@ -5409,6 +5409,18 @@ impl SoulbeetCoreHandle {
         let core = self.core.clone();
         self.run_async(async move { Ok(core.dismiss_transfers(&items).await) })
             .await
+    }
+
+    /// What the server recorded about a download.
+    pub async fn job_diagnosis(&self, job_id: String) -> Result<FfiDiagnosis, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move {
+            core.job_diagnostics(&job_id)
+                .await
+                .map(Into::into)
+                .map_err(FfiError::from)
+        })
+        .await
     }
 
     /// What discarding the download kept for `item` would delete.

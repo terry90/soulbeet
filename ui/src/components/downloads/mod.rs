@@ -1171,6 +1171,63 @@ mod tests {
     }
 
     #[test]
+    fn details_say_in_the_language_of_the_listener_what_the_server_said_in_its_own() {
+        let failed = |item: &str, said: &str| {
+            let failure = Failure::new(
+                FailureCode::PeerOffline,
+                Stage::Transfer,
+                RetryAdvice::OtherSource,
+                said,
+            );
+            DownloadProgress {
+                failure: Some(failure),
+                batch_id: Some("b".into()),
+                batch_label: Some("Hollow Pines - Night Garden".into()),
+                backend: Some("ytdlp".into()),
+                ..row(item, DownloadState::Failed(said.into()))
+            }
+        };
+        let offline = "Die Quelle ist offline gegangen";
+        for (rows, results) in [
+            (
+                vec![failed("Night Garden/01 Cold Frame.flac", "User offline")],
+                vec![offline, "User offline"],
+            ),
+            (
+                vec![
+                    failed("Night Garden/01 Cold Frame.flac", "User offline"),
+                    failed("Night Garden/02 Wisteria.flac", "Peer left"),
+                ],
+                vec![
+                    "Cold Frame: Die Quelle ist offline gegangen",
+                    "User offline",
+                    "Wisteria: Die Quelle ist offline gegangen",
+                    "Peer left",
+                ],
+            ),
+        ] {
+            let cards = transfer_cards(&rows);
+            let details =
+                details::transfer_details(Translator(soulbeet_i18n::Locale::De), &cards[0]);
+            assert_eq!(details.results, results);
+            let mut dom = VirtualDom::new_with_props(
+                |details: RowDetails| {
+                    use_context_provider(|| Signal::new(soulbeet_i18n::Locale::De));
+                    rsx! { DetailsDialog { details, on_close: |()| {} } }
+                },
+                details,
+            );
+            dom.rebuild_in_place();
+            let html = dioxus_ssr::render(&dom);
+            let at = |text: &str| html.find(text).unwrap_or_else(|| panic!("{text}: {html}"));
+            assert!(at(offline) < at("User offline"));
+            // Which service it came from, and that it is a lossy one.
+            assert!(at("Dienst") < at("YouTube Music"));
+            assert!(html.to_uppercase().contains("LOSSY"), "{html}");
+        }
+    }
+
+    #[test]
     fn details_stay_until_they_are_closed_while_their_row_comes_and_goes() {
         let song = || {
             row(

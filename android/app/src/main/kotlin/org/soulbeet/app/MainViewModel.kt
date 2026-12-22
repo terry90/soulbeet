@@ -114,6 +114,7 @@ import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiCurationPatch
+import org.soulbeet.core.FfiDiagnosis
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDomainRevisions
 import org.soulbeet.core.FfiEndlessSettings
@@ -2992,6 +2993,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun closeMatchPicker() = transferImportController.close()
 
     fun resolveImportChoice(item: String, choice: FfiImportChoice) = transferImportController.import(item, choice)
+
+    /** What the server recorded about a download. */
+    suspend fun diagnoseTransfer(jobId: String): Result<FfiDiagnosis> = withContext(Dispatchers.IO) {
+        runCatching { (SoulbeetCoreProvider.getOrNull() ?: throw FfiException.Offline("")).jobDiagnosis(jobId) }
+    }
 
     fun stopTransfers(items: List<FfiTransferItem>) = transferCleanupController.stop(items)
 

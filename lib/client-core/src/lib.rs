@@ -3,6 +3,7 @@ pub mod auto_browse;
 pub mod cache;
 pub mod connect;
 pub mod db;
+mod diagnosis;
 mod discovery_play;
 pub mod endless;
 pub mod error;

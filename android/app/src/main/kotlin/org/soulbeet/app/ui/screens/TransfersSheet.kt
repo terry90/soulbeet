@@ -54,6 +54,7 @@ import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.SheetContent
 import org.soulbeet.app.UiNotice
+import org.soulbeet.core.FfiDiagnosis
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiMatchCandidate
 import org.soulbeet.core.FfiMatchChoices
@@ -76,6 +77,7 @@ fun TransfersSheet(
     onFindMatches: (item: String) -> Unit,
     onCloseMatchPicker: () -> Unit,
     onResolveImportChoice: (item: String, choice: FfiImportChoice) -> Unit,
+    onDiagnose: suspend (jobId: String) -> Result<FfiDiagnosis>,
     onReconnect: () -> Unit = {},
     notice: UiNotice? = state.notice,
     onDismissNotice: () -> Unit = {},
@@ -229,7 +231,7 @@ fun TransfersSheet(
         }
     }
 
-    detailed?.let { TransferDetailsDialog(it, onClose = { detailedId = null }) }
+    detailed?.let { TransferDetailsDialog(it, onDiagnose, onClose = { detailedId = null }) }
 
     state.discardReview?.let { review ->
         DiscardReviewDialog(

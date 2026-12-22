@@ -78,13 +78,10 @@ fn retry_advice_label(t: Translator, advice: RetryAdvice) -> &'static str {
     }
 }
 
-fn format_duration_span(started: Option<i64>, ended: Option<i64>) -> Option<String> {
-    let (s, e) = (started?, ended?);
-    let secs = (e - s).max(0);
-    if secs >= 60 {
-        Some(format!("{}m {:02}s", secs / 60, secs % 60))
-    } else {
-        Some(format!("{secs}s"))
+fn format_duration_span(seconds: u64) -> String {
+    match seconds / 60 {
+        0 => format!("{seconds}s"),
+        minutes => format!("{minutes}m {:02}s", seconds % 60),
     }
 }
 
@@ -105,27 +102,8 @@ fn outcome_badge_class(outcome: &str) -> &'static str {
 }
 
 fn compact_event_detail(t: Translator, ev: &DiagnosticEvent) -> Option<String> {
-    let mut parts = Vec::new();
-    if let Some(src) = ev.facts.get("source").and_then(|v| v.as_str()) {
-        parts.push(src.to_string());
-    }
-    if let Some(code) = ev.facts.get("code").and_then(|v| v.as_str()) {
-        parts.push(code.to_string());
-    }
-    if let Some(msg) = ev.facts.get("message").and_then(|v| v.as_str()) {
-        parts.push(msg.to_string());
-    }
-    if ev.event == "search_diagnostics" {
-        let responses = ev
-            .facts
-            .get("response_count")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let files = ev
-            .facts
-            .get("file_count")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
+    let mut parts: Vec<String> = ev.told().into_iter().map(String::from).collect();
+    if let Some((responses, files)) = ev.found() {
         parts.push(format!(
             "{}, {}",
             t.downloads_diag_responses(responses),
@@ -403,7 +381,7 @@ fn AttemptsSection(attempts: Vec<DiagnosticAttempt>) -> Element {
                             .source
                             .as_deref()
                             .unwrap_or_else(|| t.downloads_diag_unknown_source());
-                        let span = format_duration_span(att.started_at, att.ended_at);
+                        let span = att.seconds().map(format_duration_span);
                         rsx! {
                             div {
                                 key: "att-{att.slot}-{att.attempt}",

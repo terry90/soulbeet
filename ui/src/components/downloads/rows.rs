@@ -205,7 +205,8 @@ impl AcquireTransferRow {
             title: self.title.clone(),
             results: match &self.stage {
                 AcquireStage::Failed { reason, told, .. } => {
-                    vec![told.as_ref().unwrap_or(reason).clone()]
+                    let told = told.clone().filter(|told| told != reason);
+                    [Some(reason.clone()), told].into_iter().flatten().collect()
                 }
                 _ => vec![],
             },
@@ -405,10 +406,13 @@ mod tests {
             let row = acquire_row(T, &request(stage));
             assert_eq!((row.section, row.main, row.menu), (section, main, menu));
         }
-        // What the server said is for the details.
+        // What the server said is for the details, after the same words as on the row.
         let failed = request(failed(false));
         assert_eq!(acquire_row(T, &failed).note, ["No source has this song"]);
-        assert_eq!(failed.details().results, ["No peer answered"]);
+        assert_eq!(
+            failed.details().results,
+            ["No source has this song", "No peer answered"]
+        );
     }
 
     #[test]

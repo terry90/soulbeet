@@ -128,7 +128,7 @@ async function skippedRow(
   const waiting = transferRow(page, share!.remotePath, 'needs-match');
   await expect(waiting).toBeVisible({ timeout: 120_000 });
   const details = await openRowDetails(waiting);
-  await expect(detail(details, /^No close match/)).toBeVisible();
+  await expect(detail(details, /^Could not be added to your library.*No close match/)).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(details).toHaveCount(0);
   return { folder, row: transferRow(page, share!.remotePath) };
@@ -563,5 +563,5 @@ test('a lookup outage is reported as a failure, not a skip', async ({ context, p
   await expect(row).toBeVisible({ timeout: 150_000 });
   await expect(row.getByText('Could not be added to your library')).toBeVisible();
   const details = await openRowDetails(row);
-  await expect(detail(details, /^Lookup failed in MusicBrainz/)).toBeVisible();
+  await expect(detail(details, /Lookup failed in MusicBrainz/)).toBeVisible();
 });

@@ -38,6 +38,7 @@ import org.soulbeet.core.FfiConnectQueueItem
 import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.core.FfiDiagnosis
 import org.soulbeet.core.FfiDiscardReply
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDownloadOutcome
@@ -1614,6 +1615,7 @@ class ConnectRemoteControlTest {
         override suspend fun discardDownloads(item: String, scope: String): FfiDiscardReply =
             throw UnsupportedOperationException()
         override suspend fun dismissTransfers(items: List<String>): UInt = 0u
+        override suspend fun jobDiagnosis(jobId: String): FfiDiagnosis = throw UnsupportedOperationException()
         override suspend fun previewDiscard(item: String): FfiDiscardReply = throw UnsupportedOperationException()
         override suspend fun disconnectTransfersWs() = Unit
         override suspend fun disconnectWs() = Unit

@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
@@ -57,11 +58,20 @@ import org.soulbeet.app.data.TransferRefusal
 import org.soulbeet.app.data.TransferRequest
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.TransfersSheet
+import org.soulbeet.core.FfiDiagnosis
+import org.soulbeet.core.FfiDiagnosisAttempt
+import org.soulbeet.core.FfiDiagnosisEvent
+import org.soulbeet.core.FfiDiagnosisFailure
+import org.soulbeet.core.FfiDiagnosisSearch
+import org.soulbeet.core.FfiDiagnosisStage
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiMatchCandidate
 import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiMatchKind
+import org.soulbeet.core.FfiRejectedFile
+import org.soulbeet.core.FfiRejectedFor
+import org.soulbeet.core.FfiRetryAdvice
 import org.soulbeet.core.FfiSongResult
 import org.soulbeet.core.FfiTrackFit
 import org.soulbeet.core.FfiTransferAction
@@ -81,7 +91,7 @@ import java.time.Duration
 
 internal val noTransferDetails = FfiTransferDetails(
     results = emptyList(), service = null, sources = emptyList(), sizeBytes = 0uL, speedBps = 0.0,
-    file = null, keptIn = null, output = null,
+    file = null, keptIn = null, output = null, jobId = null,
 )
 
 /** SOULBEET_SCREENSHOT_DIR saves the sheet and its review. */
@@ -94,6 +104,7 @@ class TransfersSheetTest {
     private val state = mutableStateOf(AppUiState())
     private val asked = mutableListOf<String>()
     private var imports: TransferImportController? = null
+    private val diagnosis = CompletableDeferred<Result<FfiDiagnosis>>()
     private val names = listOf("Cold Frame", "Greenhouse Radio", "Moth Lantern", "Wisteria")
     private val files = names.mapIndexed { nth, name -> "0${nth + 1} $name.flac" }
 
@@ -223,6 +234,10 @@ class TransfersSheetTest {
                 onResolveImportChoice = { item, choice ->
                     asked += "import $item $choice"
                     imports?.import(item, choice)
+                },
+                onDiagnose = { jobId ->
+                    asked += "diagnose $jobId"
+                    diagnosis.await()
                 },
             )
         }
@@ -673,7 +688,7 @@ class TransfersSheetTest {
                     FfiTransferResult(FfiSongResult.InLibrary, listOf(names[1])),
                 ),
                 service = "Soulseek", sources = listOf("vinyl_attic"), sizeBytes = 64_000_000uL, speedBps = 0.0,
-                file = null, keptIn = "/downloads/Night Garden", output = "Skipping.",
+                file = null, keptIn = "/downloads/Night Garden", output = "Skipping.", jobId = null,
             ),
         )
         show(failed)
@@ -697,6 +712,92 @@ class TransfersSheetTest {
         compose.onNodeWithText("File").assertDoesNotExist()
         compose.onNodeWithText("Close").assertHeightIsAtLeast(48.dp).performClick()
         compose.onNodeWithText("Details for Night Garden").assertDoesNotExist()
+    }
+
+    private val unmatched = "No file is close enough"
+    private val hollowLake = group(
+        "Hollow Lake", FfiTransferSection.FAILED, item("Hollow Lake", "Tidal Glass", FfiTransferState.FAILED),
+        note = FfiTransferNote.Problem(FfiTransferProblem.NOT_FOUND), lossyService = "YouTube Music",
+        details = noTransferDetails.copy(
+            results = listOf(
+                FfiTransferResult(FfiSongResult.Problem(FfiTransferProblem.NOT_FOUND, unmatched), listOf("Hollow Lake")),
+            ),
+            service = "YouTube Music", jobId = "j1",
+        ),
+    )
+
+    private fun showDetails(of: FfiTransferGroup) {
+        show(of)
+        compose.onNodeWithContentDescription("More options for ${of.title}").performClick()
+        compose.focusSheet()
+        compose.onNodeWithText("Details").performClick()
+        compose.focusSheet()
+    }
+
+    @Test
+    fun theDetailsSayWhatTheServerRecordedAboutASearch() {
+        val searched = FfiDiagnosis(
+            failure = FfiDiagnosisFailure(
+                stage = FfiDiagnosisStage.SOURCE_SEARCH, code = "search_all_filtered", said = unmatched,
+                advice = FfiRetryAdvice.OTHER_QUERY, action = "Allow lossy files", actionPlace = "Settings",
+            ),
+            attempts = listOf(
+                FfiDiagnosisAttempt(
+                    attempt = 1u, source = "vinyl_attic", service = "Soulseek", seconds = 125u,
+                    outcome = "failed", said = "Remote file error",
+                ),
+            ),
+            search = FfiDiagnosisSearch(
+                query = "tidal glass hollow lake", responses = 1u, files = 9u, locked = 2u, belowFloor = 0u,
+                notAudio = 3u, rejected = listOf(FfiRejectedFor("version_veto", 4u)),
+                closest = listOf(FfiRejectedFile("Hollow Lake (live).mp3", "tapehead", "duration_delta")),
+            ),
+            timeline = listOf(
+                FfiDiagnosisEvent(
+                    FfiDiagnosisStage.SOURCE_SEARCH, "search_diagnostics", told = listOf("slskd"),
+                    responses = 1uL, files = 9uL,
+                ),
+            ),
+        )
+        showDetails(hollowLake)
+        // On the row, and beside the service.
+        compose.onAllNodesWithText("LOSSY · YOUTUBE MUSIC").assertCountEquals(2)
+        compose.onNodeWithText("Loading diagnostics...").assertExists()
+        compose.runOnIdle { assertEquals(listOf("diagnose j1"), asked) }
+        diagnosis.complete(Result.success(searched))
+        compose.focusSheet()
+        save("details-search")
+        for (text in listOf(
+            "Source search · Try another search query", "search_all_filtered", "Action: Allow lossy files (Settings)",
+            "Tried sources (1)", "#1 vinyl_attic · Soulseek", "Failed · 2m 05s", "Remote file error",
+            "Search diagnostics", "1 response, 9 files · 2 locked · 3 non-audio", "Query: tidal glass hollow lake",
+            "Different version (live/remix): 4", "Closest skipped results", "Hollow Lake (live).mp3",
+            "Duration mismatch · tapehead",
+        )) {
+            compose.onNodeWithText(text).assertExists()
+        }
+        // The result above it says that already.
+        compose.onAllNodesWithText(unmatched).assertCountEquals(1)
+        val steps = "Source search · search_diagnostics · slskd · 1 response, 9 files"
+        compose.onNodeWithText(steps).assertDoesNotExist()
+        compose.onNodeWithText("stage timeline (1)").performScrollTo().performClick()
+        compose.onNodeWithText(steps).assertExists()
+    }
+
+    @Test
+    fun theDetailsSayWhenTheServerDoesNotAnswer() {
+        diagnosis.complete(Result.failure(FfiException.Http("no route to music.example")))
+        showDetails(hollowLake)
+        compose.onNodeWithText("Could not reach the server", substring = true).assertExists()
+        compose.onNodeWithText("music.example", substring = true).assertDoesNotExist()
+        compose.onNodeWithText(unmatched).assertExists()
+    }
+
+    @Test
+    fun theDetailsSayWhenTheServerRecordedNothing() {
+        diagnosis.complete(Result.success(FfiDiagnosis(null, emptyList(), null, emptyList())))
+        showDetails(hollowLake)
+        compose.onNodeWithText("No additional diagnostics recorded for this job.").assertExists()
     }
 
     @Test

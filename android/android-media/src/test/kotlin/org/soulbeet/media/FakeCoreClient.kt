@@ -11,6 +11,7 @@ import org.soulbeet.core.FfiCacheStats
 import org.soulbeet.core.FfiClientBootstrap
 import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiDiagnosis
 import org.soulbeet.core.FfiDiscardReply
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDownloadOutcome
@@ -282,6 +283,7 @@ open class FakeCoreClient : CoreClient {
     override suspend fun discardDownloads(item: String, scope: String): FfiDiscardReply =
         throw UnsupportedOperationException()
     override suspend fun dismissTransfers(items: List<String>): UInt = 0u
+    override suspend fun jobDiagnosis(jobId: String): FfiDiagnosis = throw UnsupportedOperationException()
     override suspend fun previewDiscard(item: String): FfiDiscardReply = throw UnsupportedOperationException()
     override suspend fun disconnectTransfersWs() = Unit
     override suspend fun disconnectWs() = Unit

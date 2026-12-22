@@ -407,7 +407,7 @@ private fun TransferRow(
                         .weight(1f)
                         .then(
                             when {
-                                group.isAlbum -> Modifier.opensSongs(songsOpen) {
+                                group.isAlbum -> Modifier.opensBelow(songsOpen) {
                                     actions.showSongs(group.groupId, it)
                                 }
                                 group.opensDetails -> Modifier
@@ -529,7 +529,7 @@ private fun TextStyle.inLinesOf(height: TextUnit) = copy(
 )
 
 @Composable
-private fun LossyMark(service: String, modifier: Modifier) {
+internal fun LossyMark(service: String, modifier: Modifier = Modifier) {
     val colors = LocalSoulbeetColors.current
     Text(
         text = stringResource(R.string.modal_lossy_chip, service.uppercase(Locale.ROOT)),
@@ -556,7 +556,7 @@ internal fun TransferReason(reason: String, isOld: Boolean, modifier: Modifier =
     )
 }
 
-private fun Modifier.opensSongs(open: Boolean, onChange: (Boolean) -> Unit) = this
+internal fun Modifier.opensBelow(open: Boolean, onChange: (Boolean) -> Unit) = this
     .clip(SoulbeetShapes.sm)
     .clickable(role = Role.Button) { onChange(!open) }
     .semantics {

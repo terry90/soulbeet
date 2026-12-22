@@ -270,9 +270,11 @@ pub fn problem(row: &DownloadProgress) -> TransferProblem {
 /// How a song ended.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SongResult<'a> {
-    Failure(&'a Failure),
-    /// In the words of the server.
-    Said(&'a str),
+    Problem {
+        problem: TransferProblem,
+        /// In the words of the server, for the details only.
+        said: &'a str,
+    },
     InLibrary,
     Cancelled,
 }
@@ -282,15 +284,14 @@ fn song_result(row: &DownloadProgress) -> Option<SongResult<'_>> {
         Some(IndexState::Failed(failure)) => Some(failure),
         _ => row.failure.as_ref(),
     };
-    if let Some(failure) = failure {
-        return Some(SongResult::Failure(failure));
-    }
-    let said = match &row.state {
-        DownloadState::Failed(said) => row.error.as_ref().or(Some(said)),
-        _ => row.error.as_ref().filter(|_| !row.in_flight()),
+    let said = match (failure, &row.state) {
+        (Some(failure), _) => Some(&failure.message),
+        (None, DownloadState::Failed(said)) => row.error.as_ref().or(Some(said)),
+        (None, _) => row.error.as_ref().filter(|_| !row.in_flight()),
     };
     if let Some(said) = said {
-        return Some(SongResult::Said(said));
+        let problem = problem(row);
+        return Some(SongResult::Problem { problem, said });
     }
     match song_status(row) {
         SongStatus::InLibrary => Some(SongResult::InLibrary),
@@ -411,11 +412,11 @@ impl TransferCard {
     /// Every different result as `say` words it, with the songs it is about.
     pub fn results<T: PartialEq>(
         &self,
-        say: impl Fn(&DownloadProgress, SongResult<'_>) -> T,
+        say: impl Fn(SongResult<'_>) -> T,
     ) -> Vec<(T, Vec<String>)> {
         let mut found: Vec<(T, Vec<String>)> = Vec::new();
         for row in &self.rows {
-            let Some(result) = song_result(row).map(|result| say(row, result)) else {
+            let Some(result) = song_result(row).map(&say) else {
                 continue;
             };
             let song = self.song_title(row);

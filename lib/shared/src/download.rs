@@ -342,6 +342,27 @@ pub struct DiagnosticEvent {
     pub facts: serde_json::Map<String, serde_json::Value>,
 }
 
+impl DiagnosticAttempt {
+    pub fn seconds(&self) -> Option<u64> {
+        u64::try_from((self.ended_at? - self.started_at?).max(0)).ok()
+    }
+}
+
+impl DiagnosticEvent {
+    /// Its source and its reason, in the words of the server.
+    pub fn told(&self) -> Vec<&str> {
+        (["source", "code", "message"].iter())
+            .filter_map(|fact| self.facts.get(*fact)?.as_str())
+            .collect()
+    }
+
+    /// How many responses with how many files a search had.
+    pub fn found(&self) -> Option<(u64, u64)> {
+        let count = |fact| self.facts.get(fact).and_then(|n| n.as_u64()).unwrap_or(0);
+        (self.event == "search_diagnostics").then(|| (count("response_count"), count("file_count")))
+    }
+}
+
 /// Full decision audit trail and diagnostics for a single ledger job.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JobDiagnostics {

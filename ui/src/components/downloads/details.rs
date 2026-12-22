@@ -10,10 +10,8 @@ use soulbeet_i18n::format::format_bytes;
 use soulbeet_i18n::{use_i18n, Translator};
 
 use super::diagnostics::{DiagnosticsLoader, JobDiagnosticsSection};
-use crate::{
-    button_classes, friendly_failure_message, ButtonShape, ButtonSize, ButtonVariant, LossyChip,
-    Modal,
-};
+use super::problem_text;
+use crate::{button_classes, ButtonShape, ButtonSize, ButtonVariant, LossyChip, Modal};
 
 /// What is known of a row. The dialog leaves out what is not.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -31,21 +29,21 @@ pub struct RowDetails {
     pub job_id: Option<String>,
 }
 
-/// Every different result, in the words of the server where it gave any, under the names of its
-/// songs when an album has more than one.
+/// Every different result in plain words, then in those of the server, under the names of its songs
+/// when an album has more than one.
 fn results(t: Translator, card: &TransferCard) -> Vec<String> {
-    let found = card.results(|_, result| match result {
-        SongResult::Failure(failure) => friendly_failure_message(failure, t),
-        SongResult::Said(said) => said.to_string(),
-        SongResult::InLibrary => t.downloads_state_in_library().to_string(),
-        SongResult::Cancelled => t.downloads_state_cancelled().to_string(),
+    let found = card.results(|result| match result {
+        SongResult::Problem { problem, said } => (problem_text(t, problem), said.to_string()),
+        SongResult::InLibrary => (t.downloads_state_in_library(), String::new()),
+        SongResult::Cancelled => (t.downloads_state_cancelled(), String::new()),
     });
     let one = found.len() == 1;
     (found.into_iter())
-        .map(|(result, songs)| match one {
-            true => result,
-            false => format!("{}: {result}", songs.join(", ")),
+        .flat_map(|((plain, said), songs)| match one {
+            true => [plain.to_string(), said],
+            false => [format!("{}: {plain}", songs.join(", ")), said],
         })
+        .filter(|line| !line.trim().is_empty())
         .collect()
 }
 
@@ -132,8 +130,8 @@ pub fn DetailsDialog(
                     for (label, values) in lines {
                         dt { key: "{label}", class: "text-beet-text-secondary", "{label}" }
                         dd { class: "space-y-1 font-medium text-beet-text-primary [overflow-wrap:anywhere]",
-                            for value in values {
-                                p { key: "{value}", "{value}" }
+                            for (nth , value) in values.into_iter().enumerate() {
+                                p { key: "{nth}", "{value}" }
                             }
                             if label == t.downloads_label_service() {
                                 if let Some(meta) = details.backend {
