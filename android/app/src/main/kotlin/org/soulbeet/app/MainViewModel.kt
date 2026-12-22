@@ -4227,7 +4227,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (cfg.offlineOnly) {
             _uiState.update { it.copy(isConnectingConnectWs = false) }
-            if (force) showNotice("Disable Offline Only to reconnect")
+            if (force) {
+                showNotice(LocalizedContext.wrapSaved(appContext).getString(R.string.android_connect_offline_msg))
+            }
             return
         }
         val willCheckConnect = force || _uiState.value.connectState?.connected != true

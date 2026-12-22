@@ -338,6 +338,8 @@ class SoulbeetConnectController internal constructor(
     private val volumeReceiverLock = Any()
     private var volumeReceiverRegistered: Boolean = false
 
+    private val networkWatch = appContext?.let { NetworkWatch(it, ::askAgainOverNewNetwork) }
+
     private val volumeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (!attached.get()) return
@@ -622,6 +624,7 @@ class SoulbeetConnectController internal constructor(
     fun attachCore(core: CoreClient) {
         attached.set(true)
         registerVolumeObserver()
+        networkWatch?.start()
         ensureCommandWorkerRunning()
         val alreadyAttached = synchronized(attachedCoreLock) {
             if (attachedCoreRef?.get() === core) {
@@ -771,6 +774,7 @@ class SoulbeetConnectController internal constructor(
             // Drain any stale queued commands from the detached session.
         }
         unregisterVolumeObserver()
+        networkWatch?.stop()
         _connectState.value = null
         _isConnectingConnectWs.value = false
         _transferSnapshot.value = null
@@ -968,7 +972,10 @@ class SoulbeetConnectController internal constructor(
     fun launchTransfersWsDial(core: CoreClient, cfg: PersistedAppConfig): Job? {
         attachCore(core)
         if (core.isOfflineOnly() || cfg.offlineOnly || !cfg.isConfigured) return null
-        connectTransfersWsJob.get()?.takeIf { it.isActive }?.let { return it }
+        connectTransfersWsJob.get()?.takeIf { it.isActive }?.let { running ->
+            askAgainForTransfers(core)
+            return running
+        }
         val job = appScope.launch(start = CoroutineStart.LAZY) {
             runCatching { core.connectTransfersWs() }.onFailure { err ->
                 android.util.Log.w("SoulbeetTransfers", "Failed to connect Transfers WebSocket", err)
@@ -981,6 +988,16 @@ class SoulbeetConnectController internal constructor(
         if (!replaceJobGuarded(connectTransfersWsJob, job, requireAttached = true)) return null
         job.start()
         return job
+    }
+
+    /** The core never dials twice at once. It remembers this until a running attempt is over. */
+    private fun askAgainForTransfers(core: CoreClient) {
+        appScope.launch { runCatching { core.connectTransfersWs() } }
+    }
+
+    private fun askAgainOverNewNetwork() {
+        val core = synchronized(attachedCoreLock) { attachedCoreRef?.get() } ?: return
+        if (connectTransfersWsJob.get() != null && !core.isOfflineOnly()) askAgainForTransfers(core)
     }
 
     fun isConnectDialActive(): Boolean = connectWsJob.get()?.isActive == true
