@@ -150,7 +150,7 @@
   "settings.desktop.activity.subtitle": "Следите за загрузками, офлайн-изменениями и общей музыкой.",
   "settings.desktop.activity.tab_offline": "Офлайн-изменения",
   "settings.desktop.activity.sync_changes": "Синхронизировать",
-  "settings.desktop.activity.sync_unfinished": "Последняя синхронизация не завершилась. Повторите позже.",
+  "settings.desktop.activity.sync_unfinished": "Последняя синхронизация не завершилась.",
   "settings.desktop.activity.connect_transfers_hint": "Подключите сервер Soulbeet в Настройках, чтобы отслеживать загрузки и выбирать релизы.",
   "settings.desktop.activity.offline_transfers_hint": "Включён режим «Только офлайн». Вернитесь в сеть, чтобы видеть загрузки сервера.",
   "settings.desktop.activity.match_picker_title": "Подбор релиза",

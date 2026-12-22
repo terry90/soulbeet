@@ -150,7 +150,7 @@
   "settings.desktop.activity.subtitle": "Follow your downloads, offline changes and shared music.",
   "settings.desktop.activity.tab_offline": "Offline changes",
   "settings.desktop.activity.sync_changes": "Sync changes",
-  "settings.desktop.activity.sync_unfinished": "The last sync did not finish. Try again later.",
+  "settings.desktop.activity.sync_unfinished": "The last sync did not finish.",
   "settings.desktop.activity.connect_transfers_hint": "Connect a Soulbeet server in Settings to track downloads and pick release matches.",
   "settings.desktop.activity.offline_transfers_hint": "Offline Only mode is active. Switch back online to watch server downloads.",
   "settings.desktop.activity.match_picker_title": "Match Picker",

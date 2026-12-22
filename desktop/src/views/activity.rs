@@ -253,14 +253,14 @@ fn ChangeList(
                     p { class: "text-beet-crimson-text",
                         "{t.settings_desktop_activity_sync_unfinished()}"
                     }
-                    if let Some(reason) = problem.text(t) {
-                        p { class: "text-beet-text-secondary", "{reason}" }
-                    }
+                    p { class: "text-beet-text-secondary", {problem.text(t)} }
                 }
             }
             if rows.is_empty() {
-                p { class: "{CARD} p-[20px] {HINT}",
-                    "{t.settings_desktop_activity_pending_offline_empty()}"
+                if sync.problem.is_none() && sync.dead_letter_count == 0 {
+                    p { class: "{CARD} p-[20px] {HINT}",
+                        "{t.settings_desktop_activity_pending_offline_empty()}"
+                    }
                 }
             } else {
                 ul { class: "{CARD} divide-y divide-beet-border-subtle",
@@ -579,6 +579,30 @@ mod tests {
         assert!(html.contains(de.settings_desktop_activity_sync_changes()));
         assert!(html.contains(de.errors_server_unreachable()));
         assert!(!html.contains("502 Bad Gateway"), "{html}");
+    }
+
+    #[test]
+    fn all_is_synced_only_when_nothing_failed() {
+        fn page(sync: SyncUiStatus) -> Element {
+            rsx! { ChangeList { rows: vec![], sync, can_sync: true, on_sync: |()| {} } }
+        }
+        let unfinished = SyncUiStatus {
+            problem: Some(SyncProblem::Unknown),
+            ..waiting(0, 0)
+        };
+        let en = Translator(ui::Locale::En);
+        let is_synced = en.settings_desktop_activity_pending_offline_empty();
+        for (sync, says_so) in [
+            (waiting(0, 0), true),
+            (waiting(0, 1), false),
+            (unfinished, false),
+        ] {
+            let mut dom = VirtualDom::new_with_props(page, sync);
+            dom.rebuild_in_place();
+            let html = dioxus_ssr::render(&dom);
+            assert_eq!(html.contains(is_synced), says_so, "{html}");
+            assert!(html.matches("Try again").count() < 2, "one hint: {html}");
+        }
     }
 
     fn sample_history_entry(sender_id: &str, sender_name: &str) -> ShareHistoryEntry {

@@ -12,7 +12,6 @@ pub enum SyncProblem {
     Unreachable,
     SignedOut,
     NavidromeRefused,
-    Server(u16),
     OwnFiles,
     Unknown,
 }
@@ -23,23 +22,25 @@ impl SyncProblem {
             CoreError::Http(error) if error.is_decode() => Self::Unknown,
             CoreError::Http(_) | CoreError::Offline(_) => Self::Unreachable,
             CoreError::ServerHttp { status: 401, .. } => Self::SignedOut,
-            CoreError::ServerHttp { status, .. } => Self::Server(*status),
+            // A proxy says this for a server that is not there.
+            CoreError::ServerHttp {
+                status: 502..=504, ..
+            } => Self::Unreachable,
             CoreError::Subsonic { code: 40, .. } => Self::NavidromeRefused,
             CoreError::Db(_) | CoreError::Migrate(_) | CoreError::Io(_) => Self::OwnFiles,
             _ => Self::Unknown,
         }
     }
 
-    /// None when there is nothing to say but that it failed.
-    pub fn text(self, t: ui::Translator) -> Option<String> {
-        Some(match self {
-            Self::Unreachable => t.errors_server_unreachable().into(),
-            Self::SignedOut => t.errors_session_expired().into(),
-            Self::NavidromeRefused => t.errors_code_navidrome_auth_failed().into(),
-            Self::Server(status) => t.errors_server_status(status),
-            Self::OwnFiles => t.auth_local_files_failed().into(),
-            Self::Unknown => return None,
-        })
+    /// The reason, with what helps.
+    pub fn text(self, t: ui::Translator) -> &'static str {
+        match self {
+            Self::Unreachable => t.errors_server_unreachable(),
+            Self::SignedOut => t.errors_session_expired(),
+            Self::NavidromeRefused => t.errors_code_navidrome_auth_failed(),
+            Self::OwnFiles => t.auth_local_files_failed(),
+            Self::Unknown => t.errors_try_again(),
+        }
     }
 }
 
@@ -70,6 +71,9 @@ async fn sync_silently(
     is_open: impl Fn() -> bool,
 ) -> bool {
     let synced = AccountTasks::while_signed_in(account, core.sync_now(false)).await;
+    if let Some(Err(error)) = &synced {
+        tracing::warn!("A silent sync did not finish ({})", error.kind());
+    }
     if !matches!(synced, Some(Ok(_))) || !is_open() {
         return false;
     }
@@ -200,7 +204,8 @@ mod tests {
         for (error, problem) in [
             (db, SyncProblem::OwnFiles),
             (server(401), SyncProblem::SignedOut),
-            (server(502), SyncProblem::Server(502)),
+            (server(502), SyncProblem::Unreachable),
+            (server(500), SyncProblem::Unknown),
             (navidrome(40), SyncProblem::NavidromeRefused),
             (navidrome(0), SyncProblem::Unknown),
             (
@@ -211,9 +216,9 @@ mod tests {
             assert_eq!(SyncProblem::of(&error), problem);
             use ui::Locale::{De, En, Es, Fr, Ru};
             for locale in [En, De, Fr, Es, Ru] {
-                let said = problem.text(ui::Translator(locale)).unwrap_or_default();
-                assert_eq!(said.is_empty(), problem == SyncProblem::Unknown);
+                let said = problem.text(ui::Translator(locale));
                 assert!(!said.contains(&error.to_string()), "{said}");
+                assert!(!said.contains(|c: char| c.is_ascii_digit()), "{said}");
             }
         }
     }
