@@ -63,6 +63,7 @@ use crate::mini_player::open_mini_player_window;
 
 mod history;
 pub(crate) mod lyrics;
+mod silent_sync;
 
 use history::ScrobbleTracker;
 
@@ -5259,10 +5260,12 @@ impl DesktopStudio {
                     {
                         return;
                     }
-                    if core_sync.sync_now(false).await.is_ok()
-                        && gen_arc_sync.load(Ordering::SeqCst) == my_gen
-                        && !core_sync.is_offline_only()
-                    {
+                    let current = || {
+                        gen_arc_sync.load(Ordering::SeqCst) == my_gen
+                            && !core_sync.is_offline_only()
+                    };
+                    let status = studio_sync.sync_status;
+                    if silent_sync::sync_silently(&core_sync, status, current).await {
                         studio_sync.adopt_history(&core_sync);
                         studio_sync.sync_locale_from_core(&core_sync, Some(player));
                         studio_sync.refresh_cache_and_playlists().await;

@@ -494,7 +494,7 @@ impl SyncEngine {
                         protected_tracks,
                         Some(aid.clone()),
                     );
-                    let mut tx = self.pool.begin().await?;
+                    let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
                     let empty_protected = HashSet::new();
                     let outcome =
                         store_album_detail_tx(&mut tx, &detail, now, &empty_protected).await?;
@@ -658,7 +658,7 @@ impl SyncEngine {
                 }
                 if !page_details.is_empty() {
                     let mut pruned_ids = Vec::new();
-                    let mut tx = self.pool.begin().await?;
+                    let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
                     let (protected_tracks, _) = self.snapshot_protected_single_song_ids();
                     for detail in &page_details {
                         synced_album_ids.insert(detail.id.clone());
@@ -754,7 +754,7 @@ impl SyncEngine {
                 }
                 if !page_details.is_empty() {
                     let mut pruned_ids = Vec::new();
-                    let mut tx = self.pool.begin().await?;
+                    let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
                     let (protected_tracks, _) = self.snapshot_protected_single_song_ids();
                     for detail in &page_details {
                         refreshed_album_ids.insert(detail.id.clone());
@@ -807,7 +807,7 @@ impl SyncEngine {
                 }
                 if !recent_details.is_empty() {
                     let mut pruned_ids = Vec::new();
-                    let mut tx = self.pool.begin().await?;
+                    let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
                     let (protected_tracks, _) = self.snapshot_protected_single_song_ids();
                     for detail in &recent_details {
                         refreshed_album_ids.insert(detail.id.clone());
@@ -1077,7 +1077,7 @@ impl SyncEngine {
         let starred_artist_ids: HashSet<String> =
             starred.artist.iter().map(|a| a.id.clone()).collect();
         {
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
             for song in starred.song {
                 if full_sync {
                     synced_track_ids.insert(song.id.clone());
@@ -1266,7 +1266,7 @@ impl SyncEngine {
         synced_track_ids: &HashSet<String>,
     ) -> CoreResult<()> {
         let _cache_guard = self.cache.lock_cache().await;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let mut orphan_audio_paths: Vec<String> = Vec::new();
         let mut pins_removed = false;
 
@@ -1486,7 +1486,7 @@ impl SyncEngine {
             return Ok(());
         }
         let _cache_guard = self.cache.lock_cache().await;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let mut orphan_audio_paths: Vec<String> = Vec::new();
         let mut pins_removed = false;
 
@@ -1616,8 +1616,9 @@ impl SyncEngine {
         let mut outcome = DeltaReconcileOutcome::default();
         let mut albums_to_refresh: HashSet<String> = HashSet::new();
 
-        {
-            let mut tx = self.pool.begin().await?;
+        // Saved in pages, and read before the lock, so other writes get a turn in a large library.
+        for songs in remote_songs.chunks(RATING_SYNC_PAGE_SIZE) {
+            let ids: Vec<&str> = songs.iter().map(|song| song.id.as_str()).collect();
             let local_rows: Vec<LocalTrackMeta> = sqlx::query_as(
                 r#"
                 SELECT
@@ -1627,16 +1628,19 @@ impl SyncEngine {
                     is_discovery, user_rating, starred, starred_at, play_count,
                     rg_track_gain, rg_album_gain, rg_track_peak, rg_album_peak
                 FROM tracks
+                WHERE id IN (SELECT value FROM json_each(?))
                 "#,
             )
-            .fetch_all(&mut *tx)
+            .bind(serde_json::to_string(&ids)?)
+            .fetch_all(&self.pool)
             .await?;
             let local_map: HashMap<String, LocalTrackMeta> = local_rows
                 .into_iter()
                 .map(|row| (row.id.clone(), row))
                 .collect();
 
-            for song in &remote_songs {
+            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+            for song in songs {
                 match local_map.get(&song.id) {
                     None => {
                         if is_song_locally_dropped_exec(&mut *tx, &song.id).await? {
@@ -1727,7 +1731,7 @@ impl SyncEngine {
             .await?;
             if !details.is_empty() && !cancelled.load(Ordering::Relaxed) {
                 let mut pruned_ids = Vec::new();
-                let mut tx = self.pool.begin().await?;
+                let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
                 let (protected_tracks, _) = self.snapshot_protected_single_song_ids();
                 for detail in &details {
                     let album_out =
@@ -1848,7 +1852,7 @@ impl SyncEngine {
             }
 
             let _cache_guard = self.cache.lock_cache().await;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
             let mut orphan_audio_paths: Vec<String> = Vec::new();
             let mut pins_removed = false;
             let mut affected_album_ids: HashSet<String> = HashSet::new();
@@ -2477,7 +2481,7 @@ impl SyncEngine {
                 if cancelled.load(Ordering::Relaxed) {
                     break;
                 }
-                let mut tx = self.pool.begin().await?;
+                let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
                 let has_live_outbox: i64 = sqlx::query_scalar(
                     "SELECT EXISTS(SELECT 1 FROM mutation_outbox WHERE song_id = ? AND dead_letter = 0)",
                 )
@@ -3121,7 +3125,7 @@ impl SyncEngine {
                 continue;
             }
 
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
             let mut track_ids = Vec::with_capacity(materialized.tracks.len());
             let mut total_duration_secs: i64 = 0;
 
