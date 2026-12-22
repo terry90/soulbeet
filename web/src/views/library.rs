@@ -10,9 +10,9 @@ use soulbeet_i18n::{use_i18n, Locale, Translator};
 use ui::{
     dashboard::StatsOverview, friendly_error, normalize_mix_slug, resolve_playlist_mix_sleeve_slug,
     use_player, web_cover_art_url, ArtFallbackKind, ConfirmModal, CoverImage, IconFolderInput,
-    IconListMusic, IconListPlus, IconLoader, IconPencil, IconPlay, IconPlus, IconRefreshCw,
-    IconSearch, IconShuffle, IconTrash2, IconX, LibraryCareStudio, LibraryImportModal, MenuTone,
-    PlayerTrack, PlaylistArtwork, PlaylistCategory, PlaylistImportModal, PlaylistLibraryButtons,
+    IconListMusic, IconLoader, IconPencil, IconPlay, IconRefreshCw, IconSearch, IconShuffle,
+    IconTrash2, IconX, LibraryCareStudio, LibraryImportModal, MenuTone, PlayerTrack,
+    PlaylistArtwork, PlaylistCategory, PlaylistImportModal, PlaylistLibraryButtons,
     StudioMenuButton, StudioMenuDivider, StudioMenuItem, TrackRow, TrackRowState,
 };
 

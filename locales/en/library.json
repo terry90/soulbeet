@@ -546,7 +546,6 @@
   "playlists.name_label": "Playlist name",
   "playlists.name_placeholder": "My Playlist",
   "playlists.folder_missing_banner": "Choose a music folder in Settings > My Library before importing.",
-  "playlists.selected_of_total": "{selected} of {total} selected",
   "playlists.badge_download": "Download",
   "playlists.edit_title": "Edit Playlist",
   "playlists.save_as_title": "Save as Playlist",

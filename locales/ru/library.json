@@ -612,7 +612,6 @@
   "playlists.name_label": "Название плейлиста",
   "playlists.name_placeholder": "Мой плейлист",
   "playlists.folder_missing_banner": "Перед импортом выберите папку с музыкой в разделе «Настройки > Моя медиатека».",
-  "playlists.selected_of_total": "Выбрано {selected} из {total}",
   "playlists.badge_download": "Загрузить",
   "playlists.edit_title": "Изменить плейлист",
   "playlists.save_as_title": "Сохранить как плейлист",

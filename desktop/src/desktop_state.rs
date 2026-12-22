@@ -8415,12 +8415,14 @@ impl DesktopStudio {
     }
 
     /// Creates a new static playlist via `POST /api/playlists/create` and syncs the local mirror.
+    #[allow(clippy::too_many_arguments)]
     pub fn create_playlist(
         &mut self,
         name: String,
         comment: Option<String>,
         public: Option<bool>,
         song_ids: Option<Vec<String>>,
+        open_it: bool,
         on_success: Option<EventHandler<()>>,
         // Gets the reason for a failure in place of a notice.
         on_failure: Option<EventHandler<String>>,
@@ -8438,8 +8440,6 @@ impl DesktopStudio {
         };
         let core_opt = self.core.peek().clone();
         self.playlist_mutating.set(true);
-        // Without songs it is opened, to be filled.
-        let open_it = song_ids.is_none();
         let mut studio = *self;
         let failed = move |reason: String| match on_failure {
             Some(on_failure) => on_failure.call(reason),

@@ -802,6 +802,7 @@ pub fn LibraryView() -> Element {
                                                                             Some(song_ids.clone()),
                                                                             true,
                                                                             None,
+                                                                            None,
                                                                         );
                                                                     },
                                                                 }
@@ -1534,6 +1535,7 @@ pub fn LibraryView() -> Element {
                                     comment_opt,
                                     public,
                                     (!song_ids.is_empty()).then_some(song_ids),
+                                    true,
                                     Some(close_editor),
                                     None,
                                 );

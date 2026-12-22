@@ -546,7 +546,6 @@
   "playlists.name_label": "Nom de la playlist",
   "playlists.name_placeholder": "Ma playlist",
   "playlists.folder_missing_banner": "Avant l'importation, choisissez un dossier de musique dans Paramètres > Ma bibliothèque.",
-  "playlists.selected_of_total": "{selected} sur {total} sélectionné(s)",
   "playlists.badge_download": "Télécharger",
   "playlists.edit_title": "Modifier la playlist",
   "playlists.save_as_title": "Enregistrer comme playlist",

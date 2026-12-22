@@ -546,7 +546,6 @@
   "playlists.name_label": "Playlist-Name",
   "playlists.name_placeholder": "Meine Playlist",
   "playlists.folder_missing_banner": "Wähle vor dem Import unter Einstellungen > Meine Mediathek einen Musikordner aus.",
-  "playlists.selected_of_total": "{selected} von {total} ausgewählt",
   "playlists.badge_download": "Download",
   "playlists.edit_title": "Playlist bearbeiten",
   "playlists.save_as_title": "Als Playlist speichern",

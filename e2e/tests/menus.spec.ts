@@ -467,7 +467,8 @@ for (const { what, entry, check, drop, answers } of removals) {
       release();
       await expect(actions).toHaveCount(2);
 
-      // It stays where it is while it works and after it failed.
+      // A song leaves with Undo, see below. An album stays in the dialog while it works and after it failed.
+      if (what === 'a song') return;
       const before = await places();
       let fail = () => {};
       await page.route(`**${drop}`, async (route) => {
@@ -484,3 +485,65 @@ for (const { what, entry, check, drop, answers } of removals) {
     });
   }
 }
+
+test('a song is deleted once, and only after the check, the question and five seconds of Undo', async ({ context, page }) => {
+  await openAlbum(context, page);
+  const main = page.getByRole('main');
+  const dots = main.getByRole('button', { name: 'More actions for Song 1', exact: true });
+  const dialog = page.getByRole('dialog');
+  let release = () => {};
+  await page.route('**/api/curation/guard-preview/s0', async (route) => {
+    await new Promise<void>((resolve) => { release = resolve; });
+    return route.fulfill({ json: { ...nobody, song_id: 's0', can_delete: true, sole_owner: true } });
+  });
+  await page.route('**/api/curation/drop', (route) => route.fulfill({
+    json: {
+      song_id: 's0', action: 'deleted_from_library', promoted_discovery: false, deleted_from_disk: true,
+      archival_upgrade_queued: false, message: 'Deleted from your library',
+    },
+  }));
+  const sent: unknown[] = [];
+  page.on('request', (request) => {
+    if (/\/api\/curation\/(drop|star|rate)/.test(request.url())) sent.push(request.postDataJSON());
+  });
+  const ask = async () => {
+    await dots.click();
+    await page.getByRole('menuitem', { name: 'Delete from Library' }).click();
+    await expect(dialog.getByRole('heading')).toHaveText(/^Checking/);
+  };
+  const answer = async () => {
+    release();
+    await expect(dialog.getByRole('button', { name: 'Delete Permanently' })).toBeVisible();
+  };
+
+  await ask();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toHaveCount(0);
+  release();
+  await ask();
+  await answer();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toHaveCount(0);
+
+  await ask();
+  await answer();
+  await dialog.getByRole('button', { name: 'Delete Permanently' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(dots).toHaveCount(0);
+  await expect(page.getByText('Deleting “Song 1” from Library')).toBeVisible();
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(dots).toBeVisible();
+  await page.waitForTimeout(6_000);
+  expect(sent).toEqual([]);
+
+  await ask();
+  await answer();
+  await dialog.getByRole('button', { name: 'Delete Permanently' }).click();
+  const pressed = Date.now();
+  await expect(dots).toHaveCount(0);
+  await expect.poll(() => sent.length, { intervals: [50] }).toBe(1);
+  expect(Date.now() - pressed).toBeGreaterThan(4_500);
+  await page.waitForTimeout(6_000);
+  expect(sent).toEqual([{ req: expect.objectContaining({ song_id: 's0', confirm_delete: true }) }]);
+  await expect(dots).toHaveCount(0);
+});
