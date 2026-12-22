@@ -1,0 +1,241 @@
+package org.soulbeet.app.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import org.soulbeet.app.R
+import org.soulbeet.app.data.OneStarUi
+import org.soulbeet.app.theme.LocalSoulbeetColors
+import org.soulbeet.app.theme.LocalSoulbeetTypography
+import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.requestFocusIfPresent
+
+/** The tint reaches further out than the text, which stays on the line of the page. */
+private val TintBeyondText = 12.dp
+
+/** A second press on whatever opened the setting may land on the switch. It does not count. */
+private const val SETTLE_MS = 500L
+
+/**
+ * The red switch that lets a rating sync delete the songs the listener rates one star. The warning
+ * is always there, on and off, and only the line of the title can be pressed.
+ */
+@Composable
+internal fun OneStarSetting(
+    ui: OneStarUi,
+    offline: Boolean,
+    onChange: (Boolean) -> Unit,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+    highlight: Boolean = false,
+) {
+    val colors = LocalSoulbeetColors.current
+    val known = ui.enabled.takeUnless { offline }
+    val focus = remember { FocusRequester() }
+    // Turning the phone does not bring the focus back here.
+    var focused by rememberSaveable { mutableStateOf(false) }
+    // A sheet that is still opening has no focus to give.
+    val ready = highlight && known != null && LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(ready) {
+        if (ready && !focused) focused = focus.requestFocusIfPresent()
+    }
+    var settled by remember { mutableStateOf(!highlight) }
+    LaunchedEffect(Unit) {
+        delay(SETTLE_MS)
+        settled = true
+    }
+    Column(
+        modifier = modifier
+            .beyondText(TintBeyondText)
+            .drawBehind {
+                if (!highlight) return@drawBehind
+                val gap = 4.dp.toPx()
+                drawRoundRect(
+                    color = colors.textPrimary,
+                    topLeft = Offset(-gap, -gap),
+                    size = Size(size.width + 2 * gap, size.height + 2 * gap),
+                    cornerRadius = CornerRadius(TintBeyondText.toPx() + gap),
+                    style = Stroke(2.dp.toPx()),
+                )
+            }
+            .background(colors.crimsonSurface, SoulbeetShapes.md)
+            .border(1.dp, colors.crimsonSolid, SoulbeetShapes.md)
+            .padding(TintBeyondText),
+    ) {
+        SettingsToggle(
+            title = stringResource(R.string.settings_sharing_auto_delete_title),
+            subtitle = null,
+            checked = known,
+            onCheckedChange = { if (settled) onChange(it) },
+            modifier = Modifier.focusRequester(focus),
+            enabled = !offline,
+            danger = true,
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            SettingsDetail(stringResource(R.string.settings_sharing_auto_delete_desc))
+            InPlaceOf(
+                sentence = stringResource(R.string.settings_sharing_auto_delete_protected),
+                status = when {
+                    offline -> ({ SettingsDetail(stringResource(R.string.settings_desktop_shares_offline_hint)) })
+                    ui.saving -> ({ SettingStatus(saving = true) })
+                    ui.refused != null -> ({
+                        SettingStatus(stringResource(R.string.settings_common_not_saved)) { onChange(ui.refused) }
+                    })
+                    known == null && ui.loading -> ({
+                        SettingsDetail(stringResource(R.string.dashboard_one_star_checking))
+                    })
+                    known == null -> ({
+                        SettingStatus(stringResource(R.string.dashboard_one_star_unknown), onRetry = onRetry)
+                    })
+                    else -> null
+                },
+            )
+        }
+    }
+}
+
+/** Shown while the button for one star is chosen. It is the last thing on its page. */
+@Composable
+internal fun CarOneStarWarning() {
+    val colors = LocalSoulbeetColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.crimsonSurface, SoulbeetShapes.md)
+            .border(1.dp, colors.crimsonSolid, SoulbeetShapes.md)
+            .padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.WarningAmber,
+            contentDescription = null,
+            tint = colors.crimsonText,
+            modifier = Modifier.size(20.dp),
+        )
+        Text(
+            text = stringResource(R.string.android_settings_auto_one_star_warning) + " " +
+                stringResource(R.string.android_settings_auto_drop_warning),
+            style = LocalSoulbeetTypography.current.bodySm,
+            color = colors.textPrimary,
+        )
+    }
+}
+
+/** What became of a changed setting. One line, so that it fits where a sentence was. */
+@Composable
+internal fun SettingStatus(problem: String = "", saving: Boolean = false, onRetry: (() -> Unit)? = null) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (saving) {
+            CircularProgressIndicator(Modifier.size(16.dp), color = colors.textSecondary, strokeWidth = 2.dp)
+        } else {
+            Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(16.dp), tint = colors.crimsonText)
+        }
+        Text(
+            text = if (saving) stringResource(R.string.android_settings_saving) else problem,
+            style = type.bodySm,
+            color = if (saving) colors.textSecondary else colors.crimsonText,
+            modifier = Modifier.weight(1f, fill = false).semantics { liveRegion = LiveRegionMode.Polite },
+        )
+        if (!saving && onRetry != null) {
+            // 32 high for the eye. The finger still gets 48.
+            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+                OutlinedButton(
+                    onClick = onRetry,
+                    shape = SoulbeetShapes.full,
+                    border = BorderStroke(1.dp, colors.borderDefault),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    modifier = Modifier.height(32.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.android_common_retry),
+                        style = type.bodySm.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** [status] lies where [sentence] was, which keeps its room: nothing moves when it comes or goes. */
+@Composable
+internal fun InPlaceOf(sentence: String, status: (@Composable () -> Unit)?) {
+    Layout(
+        content = {
+            Box(Modifier.alpha(if (status == null) 1f else 0f)) { SettingsDetail(sentence) }
+            Box { status?.invoke() }
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) { (below, above), constraints ->
+        val free = constraints.copy(minWidth = 0, minHeight = 0)
+        val room = below.measure(free)
+        val shown = above.measure(free)
+        layout(constraints.maxWidth, room.height) {
+            room.placeRelative(0, 0)
+            // A sentence of one line is lower than the button beside a status.
+            shown.placeRelative(0, if (shown.height > room.height) (room.height - shown.height) / 2 else 0)
+        }
+    }
+}
+
+private fun Modifier.beyondText(by: Dp): Modifier = layout { measurable, constraints ->
+    val side = by.roundToPx()
+    val placeable = measurable.measure(
+        constraints.copy(
+            minWidth = constraints.minWidth + 2 * side,
+            maxWidth = constraints.maxWidth + 2 * side,
+        ),
+    )
+    layout(placeable.width - 2 * side, placeable.height) { placeable.place(-side, 0) }
+}

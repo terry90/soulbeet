@@ -71,7 +71,22 @@ fun UndoNoticeBar(notice: UndoNotice?, onUndo: (key: String) -> Unit, modifier: 
             shadowElevation = 6.dp,
         ) {
             Box {
-                Row(
+                val undo: @Composable () -> Unit = {
+                    TextButton(
+                        onClick = { onUndo(notice.key) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        shape = SoulbeetShapes.md,
+                        colors = ButtonDefaults.textButtonColors(contentColor = colors.leafText),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.modal_undo),
+                            style = type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                        )
+                    }
+                }
+                if (notice.message is UndoMessage.OneStar) {
+                    OneStarNotice(notice.message, undo)
+                } else Row(
                     modifier = Modifier.heightIn(min = 48.dp).padding(start = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -86,17 +101,7 @@ fun UndoNoticeBar(notice: UndoNotice?, onUndo: (key: String) -> Unit, modifier: 
                             .padding(vertical = 8.dp)
                             .semantics { liveRegion = LiveRegionMode.Polite },
                     )
-                    TextButton(
-                        onClick = { onUndo(notice.key) },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        shape = SoulbeetShapes.md,
-                        colors = ButtonDefaults.textButtonColors(contentColor = colors.leafText),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.modal_undo),
-                            style = type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
-                        )
-                    }
+                    undo()
                 }
                 Box(
                     Modifier
@@ -124,4 +129,5 @@ internal fun Modifier.overContent(top: Dp): Modifier = zIndex(1f).layout { measu
 private fun UndoMessage.text(): String = when (this) {
     is UndoMessage.Text -> stringResource(id, title)
     is UndoMessage.Count -> pluralStringResource(id, count, count)
+    is UndoMessage.OneStar -> stringResource(sentence, title)
 }

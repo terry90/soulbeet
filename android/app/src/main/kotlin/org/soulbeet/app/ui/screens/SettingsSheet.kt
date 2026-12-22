@@ -14,6 +14,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -82,10 +85,13 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -176,6 +182,8 @@ fun SettingsSheet(
     onToggleAcceptShares: (Boolean) -> Unit,
     onRetryAcceptShares: () -> Unit,
     onOpenShareHistory: () -> Unit,
+    onChangeOneStar: (Boolean) -> Unit = {},
+    onRetryOneStar: () -> Unit = {},
     onToggleShareNotifications: (Boolean) -> Unit = {},
     onOpenChangePassword: () -> Unit,
     onOpenLinkDevice: () -> Unit,
@@ -277,7 +285,10 @@ fun SettingsSheet(
         }
         runCatching { notificationSettings.launch(intent) }.onFailure { openAppNotificationSettings() }
     }
-    var stack by rememberSaveable { mutableStateOf(listOf(SettingsPage.Home)) }
+    // Opened for one switch, Back leaves the settings again.
+    var stack by rememberSaveable(state.settingsAtOneStar) {
+        mutableStateOf(listOf(if (state.settingsAtOneStar) SettingsPage.Library else SettingsPage.Home))
+    }
     val page = stack.last()
     val pages = rememberSaveableStateHolder()
     val open: (SettingsPage) -> Unit = { stack = stack + it }
@@ -332,10 +343,26 @@ fun SettingsSheet(
                     }
                 }
                 pages.SaveableStateProvider(page.name) {
+                    val scroll = rememberScrollState()
+                    var pane by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                    var oneStarRow by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                    if (state.settingsAtOneStar && page == SettingsPage.Library) {
+                        // Where the row was put in the middle. From anywhere else the listener has moved on.
+                        var placed by rememberSaveable { mutableStateOf<Int?>(null) }
+                        LaunchedEffect(oneStarRow != null, scroll.maxValue) {
+                            if (placed != null && placed != scroll.value) return@LaunchedEffect
+                            val row = oneStarRow?.takeIf { it.isAttached } ?: return@LaunchedEffect
+                            val view = pane?.takeIf { it.isAttached } ?: return@LaunchedEffect
+                            val off = view.localBoundingBoxOf(row, clipBounds = false).center.y - view.size.height / 2f
+                            scroll.scrollBy(off)
+                            placed = scroll.value
+                        }
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
+                            .onGloballyPositioned { pane = it }
+                            .verticalScroll(scroll)
                             .padding(horizontal = 20.dp)
                             .padding(top = 12.dp, bottom = 32.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -396,7 +423,16 @@ fun SettingsSheet(
                                 )
                                 if (storageFull) StorageWarning()
                                 HorizontalDivider(color = colors.borderSubtle)
-                                AccountSharing(state, onToggleAcceptShares, onRetryAcceptShares, onOpenShareHistory)
+                                AccountSharing(state, onToggleAcceptShares, onRetryAcceptShares, onOpenShareHistory) {
+                                    OneStarSetting(
+                                        ui = state.oneStar,
+                                        offline = state.config.offlineOnly,
+                                        onChange = onChangeOneStar,
+                                        onRetry = onRetryOneStar,
+                                        highlight = state.settingsAtOneStar,
+                                        modifier = Modifier.onGloballyPositioned { oneStarRow = it },
+                                    )
+                                }
                                 HorizontalDivider(color = colors.borderSubtle)
                                 SyncSettings(state, onTriggerSync, onDrainOutbox, onRetryFailedOutbox)
                             }
@@ -554,6 +590,7 @@ private fun SettingsHome(historyAvailable: Boolean, storageFull: Boolean, open: 
         ),
         SettingsPage.Library to listOf(
             R.string.android_settings_library_summary, R.string.android_settings_accept_shares,
+            R.string.settings_sharing_auto_delete_title,
             R.string.android_settings_share_history, R.string.android_settings_sync_title,
         ),
         SettingsPage.Discovery to listOf(
@@ -677,38 +714,62 @@ internal fun SettingsDetail(text: String, error: Boolean = false) {
 internal fun SettingsToggle(
     title: String,
     subtitle: String?,
-    checked: Boolean,
+    /** Null while it is not known. It is shown as neither on nor off then. */
+    checked: Boolean?,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    /** Red when on, for what can lose files. */
+    danger: Boolean = false,
 ) {
     val colors = LocalSoulbeetColors.current
     Column(
-        modifier = modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange),
+        modifier = modifier.fillMaxWidth().heightIn(min = 48.dp).then(
+            if (checked == null) Modifier
+            else Modifier.toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange),
+        ),
         verticalArrangement = Arrangement.Center,
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(title, Modifier.weight(1f), style = LocalSoulbeetTypography.current.body, color = colors.textPrimary)
-            Switch(
+            Text(
+                text = title,
+                // A long title fills the row, and more words follow right below.
+                modifier = Modifier.weight(1f).padding(vertical = if (danger) 4.dp else 0.dp),
+                style = LocalSoulbeetTypography.current.body,
+                color = colors.textPrimary,
+            )
+            if (checked == null) UnknownSwitch() else Switch(
                 checked = checked,
                 enabled = enabled,
                 onCheckedChange = null,
-                colors = settingsSwitchColors(),
+                colors = settingsSwitchColors(danger),
             )
         }
         if (subtitle != null) SettingsDetail(subtitle)
     }
 }
 
+/** As large as a switch, with the knob in the middle. */
 @Composable
-internal fun settingsSwitchColors() = with(LocalSoulbeetColors.current) {
+private fun UnknownSwitch() {
+    val colors = LocalSoulbeetColors.current
+    Box(
+        modifier = Modifier.size(width = 52.dp, height = 32.dp).alpha(0.5f)
+            .border(2.dp, colors.textMuted, SoulbeetShapes.full),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.size(16.dp).background(colors.textMuted, SoulbeetShapes.full))
+    }
+}
+
+@Composable
+internal fun settingsSwitchColors(danger: Boolean = false) = with(LocalSoulbeetColors.current) {
     SwitchDefaults.colors(
-        checkedThumbColor = leafInk,
-        checkedTrackColor = leafSolid,
+        checkedThumbColor = if (danger) textPrimary else leafInk,
+        checkedTrackColor = if (danger) crimsonSolid else leafSolid,
         uncheckedThumbColor = textMuted,
         uncheckedTrackColor = surfaceLow,
     )
@@ -1132,8 +1193,14 @@ private fun NotificationSettings(
 @Composable
 internal fun CarControls(action: LibrarySecondaryAction, onSelect: (LibrarySecondaryAction) -> Unit) {
     SettingsHeading(R.string.android_settings_auto_controls)
-    SettingsAutoSecondaryActionChips(selectedAction = action, onSelectAction = onSelect)
-    SettingsDetail(stringResource(R.string.android_settings_auto_controls_sub))
+    Column(verticalArrangement = Arrangement.spacedBy(if (action == LibrarySecondaryAction.DISLIKE_SKIP) 8.dp else 12.dp)) {
+        SettingsAutoSecondaryActionChips(selectedAction = action, onSelectAction = onSelect)
+        if (action == LibrarySecondaryAction.DISLIKE_SKIP) {
+            CarOneStarWarning()
+        } else {
+            SettingsDetail(stringResource(R.string.android_settings_auto_controls_sub))
+        }
+    }
 }
 
 @Composable
@@ -1187,38 +1254,31 @@ private fun AccountSharing(
     onToggle: (Boolean) -> Unit,
     onRetry: () -> Unit,
     onHistory: () -> Unit,
+    oneStar: @Composable () -> Unit,
 ) {
     val offline = state.config.offlineOnly
+    val accepts = state.acceptShares
     val error = state.acceptSharesError
-    if (state.acceptShares == null) {
-        SettingsHeading(R.string.android_settings_accept_shares)
-        SettingsDetail(
-            when {
-                offline -> stringResource(R.string.android_settings_accept_shares_offline)
-                error != null -> error
-                else -> stringResource(R.string.android_settings_loading_pref)
-            },
-            error = error != null && !offline,
-        )
-    } else {
+    Column {
         SettingsToggle(
-            stringResource(R.string.android_settings_accept_shares),
-            stringResource(
-                when {
-                    offline -> R.string.android_settings_accept_shares_offline
-                    state.acceptSharesSaving -> R.string.android_settings_saving
-                    else -> R.string.android_settings_accept_shares_sub
-                },
-            ),
-            state.acceptShares,
-            onToggle,
-            enabled = !offline && !state.acceptSharesLoading && !state.acceptSharesSaving,
+            title = stringResource(R.string.android_settings_accept_shares),
+            subtitle = null,
+            checked = accepts,
+            onCheckedChange = onToggle,
+            enabled = !offline && !state.acceptSharesLoading,
         )
-        if (error != null && !offline) SettingsDetail(error, error = true)
+        InPlaceOf(
+            sentence = stringResource(R.string.android_settings_accept_shares_sub),
+            status = when {
+                offline -> ({ SettingsDetail(stringResource(R.string.android_settings_accept_shares_offline)) })
+                state.acceptSharesSaving -> ({ SettingStatus(saving = true) })
+                error != null -> ({ SettingStatus(error, onRetry = onRetry) })
+                accepts == null -> ({ SettingsDetail(stringResource(R.string.android_settings_loading_pref)) })
+                else -> null
+            },
+        )
     }
-    if (error != null && !offline && !state.acceptSharesLoading && !state.acceptSharesSaving) {
-        SettingsButton(R.string.android_common_retry, onRetry)
-    }
+    oneStar()
     SettingsLinkRow(
         title = stringResource(R.string.android_settings_share_history),
         onClick = onHistory,

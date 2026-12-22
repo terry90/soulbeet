@@ -68,6 +68,9 @@ import org.soulbeet.app.data.LivingMixFilterTab
 import org.soulbeet.app.data.NativeAuthExchangeResult
 import org.soulbeet.app.data.NativeOidcController
 import org.soulbeet.app.data.NativeOidcUiState
+import org.soulbeet.app.data.OneStarController
+import org.soulbeet.app.data.OneStarRatings
+import org.soulbeet.app.data.OneStarUi
 import org.soulbeet.app.data.PendingDropAction
 import org.soulbeet.app.data.PendingDropMode
 import org.soulbeet.app.data.QueueCuts
@@ -782,6 +785,11 @@ data class AppUiState(
     val albumDeletion: AlbumDeletionUi? = null,
     val albumDeleteInFlight: Boolean = false,
     val undoNotice: UndoNotice? = null,
+    /** Songs with one star that can still be taken back. */
+    val waitingOneStars: Set<String> = emptySet(),
+    val oneStar: OneStarUi = OneStarUi(),
+    /** The settings were opened for the switch of one-star deletion. */
+    val settingsAtOneStar: Boolean = false,
     /** Songs whose removal can still be taken back or is on its way. */
     val removals: List<PendingDropAction> = emptyList(),
     val saveQueue: SaveQueueUi? = null,
@@ -840,6 +848,8 @@ data class AppUiState(
             )
         }
     val effectivePlayback: MediaPlaybackUiState
+        get() = playbackShown.let { if (it.currentTrackId in waitingOneStars) it.copy(userRating = 1) else it }
+    private val playbackShown: MediaPlaybackUiState
         get() {
             val dev = controlledDevice ?: return playback
             val snap = controlledSnapshot
@@ -1408,6 +1418,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val vibeStudioState: StateFlow<VibeStudioUiState> = vibeStudioController.state
 
     private val undoHost = UndoHost(timerScope = viewModelScope, commitScope = appScope)
+    private val oneStarRatings = OneStarRatings(undoHost)
+    private val oneStarController = OneStarController(
+        scope = viewModelScope,
+        read = { _uiState.value.oneStar },
+        update = { change -> _uiState.update { it.copy(oneStar = change(it.oneStar)) } },
+        coreProvider = { coreClientProvider() },
+        dispatcher = { ioDispatcher },
+    )
     private var nextQueueUndo = 0L
 
     init {
@@ -1709,6 +1727,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             undoHost.notice.collect { notice ->
                 _uiState.update { it.copy(undoNotice = notice) }
             }
+        }
+        viewModelScope.launch {
+            oneStarRatings.waiting.collect { waiting -> _uiState.update { it.copy(waitingOneStars = waiting) } }
         }
         viewModelScope.launch {
             var before = emptySet<String>()
@@ -2257,6 +2278,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             undoHost.withdrawAll()
+            oneStarRatings.forgetAll()
+            oneStarController.forget()
             mediaRepository.setPendingDropTrackIds(emptySet())
             mediaBridge.cancelSleepTimer()
             mediaBridge.stopAndClear()
@@ -2977,6 +3000,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 !core.isOfflineOnly()
             state.copy(
                 showSettingsSheet = show,
+                settingsAtOneStar = false,
                 downloadSettingsError = null,
                 showChangePasswordDialog = if (show) state.showChangePasswordDialog else false,
                 passwordChangeError = if (show) state.passwordChangeError else null,
@@ -2991,8 +3015,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 refreshEndlessSettingsFromCore(core)
             }
             loadAcceptShares()
+            oneStarController.load()
         }
     }
+
+    /** Opens the settings at the switch for one-star deletion. Nothing is changed. */
+    fun openOneStarSetting() {
+        setShowSettingsSheet(true)
+        _uiState.update { it.copy(settingsAtOneStar = true) }
+    }
+
+    fun loadOneStarDeletion() = oneStarController.load()
+
+    fun setOneStarDeletion(on: Boolean) = oneStarController.set(on)
 
     // =========================================================================
     // Server Transfers, Match Picker & In-App Password Change
@@ -6597,76 +6632,121 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun rateTrack(trackId: String, rating: Int, discoveryTrackId: String? = null) {
         val clamped = rating.coerceIn(0, 5)
-        val prevState = _uiState.value
-        val prevRating = prevState.currentTrackDetails?.takeIf { it.id == trackId }?.userRating?.toInt()
-            ?: prevState.remoteTrackDetails?.takeIf { it.id == trackId }?.userRating?.toInt()
-            ?: prevState.selectedContainer?.tracks?.firstOrNull { it.id == trackId }?.userRating?.toInt()
-            ?: prevState.libraryTracks.firstOrNull { it.id == trackId }?.userRating?.toInt()
+        val press = oneStarRatings.press(trackId)
+        val core = coreClientProvider()
+        val state = _uiState.value
+        val playing = state.effectivePlayback.takeIf { it.currentTrackId == trackId }
+        // Off counts only while a change on another device would be heard of. A pick that waits
+        // for a decision is never deleted for its stars.
+        val deletion = core?.oneStarDeletion()
+        val off = deletion == false && state.connectState?.connected == true
+        if (clamped == 1 && core != null && !off && playing?.isPendingDiscovery != true) {
+            oneStarRatings.hold(trackId, playing?.title.orEmpty(), certain = deletion == true, press) {
+                if (coreClientProvider() === core) {
+                    saveRating(core, trackId, clamped, discoveryTrackId, press, showRating(trackId, clamped))
+                }
+            }
+            return
+        }
+        val before = showRating(trackId, clamped)
+        if (core == null) return
+        viewModelScope.launch { saveRating(core, trackId, clamped, discoveryTrackId, press, before) }
+    }
+
+    /** Shows a rating in every list and answers what was there before. */
+    private fun showRating(trackId: String, rating: Int): AppUiState {
+        val before = _uiState.value
         _uiState.update { state ->
             patchTrackAcrossUiState(
                 state = applyOptimisticRatingToRemoteState(
                     state = state,
                     trackId = trackId,
-                    rating = clamped,
+                    rating = rating,
                 ),
                 songId = trackId,
                 starred = null,
-                rating = clamped,
+                rating = rating,
                 kept = null,
                 dropped = false,
             )
         }
-        viewModelScope.launch {
-            val core = coreClientProvider() ?: return@launch
-            val enqueueResult = withContext(ioDispatcher) {
+        return before
+    }
+
+    private suspend fun saveRating(
+        core: CoreClient,
+        trackId: String,
+        rating: Int,
+        discoveryTrackId: String?,
+        press: Long,
+        prevState: AppUiState,
+    ) {
+        val enqueueResult = oneStarRatings.send(trackId, press) {
+            withContext(ioDispatcher) {
                 runCatching {
                     core.enqueueMutation(
                         FfiOutboxMutation.Rate(
                             songId = trackId,
-                            rating = clamped.toUByte(),
+                            rating = rating.toUByte(),
                             discoveryTrackId = discoveryTrackId,
                         ),
                     )
                     SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext)
                 }
             }
-            if (enqueueResult.isFailure) {
-                _uiState.update { state ->
-                    val rolledBack = if (prevRating != null) {
-                        patchTrackAcrossUiState(
-                            state = state,
-                            songId = trackId,
-                            starred = null,
-                            rating = prevRating,
-                            kept = null,
-                            dropped = false,
-                        )
-                    } else {
-                        state
-                    }
-                    rolledBack.copy(
-                        remoteTrackDetails = if (state.remoteTrackDetails?.id == trackId) {
-                            prevState.remoteTrackDetails
-                        } else {
-                            state.remoteTrackDetails
-                        },
-                        remoteQueueTracks = if (prevState.remoteQueueTracks.any { it.id == trackId }) {
-                            prevState.remoteQueueTracks
-                        } else {
-                            state.remoteQueueTracks
-                        },
-                    )
-                }
-                return@launch
+        } ?: return
+        if (enqueueResult.isFailure) {
+            takeRatingBack(trackId, prevState)
+            return
+        }
+        if (_uiState.value.playback.currentTrackId == trackId) {
+            _uiState.value.playback.toTrackActionContext()?.let { ctx ->
+                SoulbeetMediaRepository.shared.updateTrackContext(
+                    ctx.copy(userRating = rating),
+                )
             }
-            if (_uiState.value.playback.currentTrackId == trackId) {
-                _uiState.value.playback.toTrackActionContext()?.let { ctx ->
-                    SoulbeetMediaRepository.shared.updateTrackContext(
-                        ctx.copy(userRating = clamped),
-                    )
-                }
+        }
+        refreshLibrarySnapshot()
+    }
+
+    private fun takeRatingBack(trackId: String, prevState: AppUiState) {
+        val prevRating = prevState.currentTrackDetails?.takeIf { it.id == trackId }?.userRating?.toInt()
+            ?: prevState.remoteTrackDetails?.takeIf { it.id == trackId }?.userRating?.toInt()
+            ?: prevState.selectedContainer?.tracks?.firstOrNull { it.id == trackId }?.userRating?.toInt()
+            ?: prevState.libraryTracks.firstOrNull { it.id == trackId }?.userRating?.toInt()
+        _uiState.update { state ->
+            val rolledBack = if (prevRating != null) {
+                patchTrackAcrossUiState(
+                    state = state,
+                    songId = trackId,
+                    starred = null,
+                    rating = prevRating,
+                    kept = null,
+                    dropped = false,
+                )
+            } else {
+                state
             }
-            refreshLibrarySnapshot()
+            rolledBack.copy(
+                remoteTrackDetails = if (state.remoteTrackDetails?.id == trackId) {
+                    prevState.remoteTrackDetails
+                } else {
+                    state.remoteTrackDetails
+                },
+                remoteQueueTracks = if (prevState.remoteQueueTracks.any { it.id == trackId }) {
+                    prevState.remoteQueueTracks
+                } else {
+                    state.remoteQueueTracks
+                },
+            )
+        }
+        val words = LocalizedContext.wrapSaved(appContext)
+        val title = _uiState.value.effectivePlayback.takeIf { it.currentTrackId == trackId }?.title
+        if (title != null) {
+            showNotice(
+                words.getString(R.string.undo_rating_failed, title, words.getString(R.string.errors_try_again)),
+                isError = true,
+            )
         }
     }
 
@@ -10027,6 +10107,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 coreClientProvider()?.let { refreshEndlessSettingsFromCore(it) }
                 if (_uiState.value.showSettingsSheet) refreshDiscoveryHistory()
+                oneStarController.load()
                 scheduleCoreDomainSync()
                 refreshRemoteDiscoveryData(cfg)
             }
@@ -10049,6 +10130,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // from the local queue (keeping active playback uninterrupted) and purge local SQLite
             // track + sonic rows so offline Endless never recommends a remotely dropped track.
             removeUpcomingTrackFromQueueAction(songId)
+            oneStarRatings.forget(songId)
             viewModelScope.launch(ioDispatcher) {
                 coreClientProvider()?.let { core ->
                     runCatching { core.deleteTracksLocal(listOf(songId)) }
