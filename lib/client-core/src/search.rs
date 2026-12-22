@@ -1,9 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use reqwest::Client;
 use serde_json::{json, Value};
+use shared::catalog_search::CATALOG_WAIT_SECS;
 use shared::metadata::{
     Album as WireAlbum, ArtistCatalog, CatalogAlbum, CatalogAlbumDetail, CatalogArtist,
     CatalogProvider, CatalogTrack, UnifiedCatalogSearch,
@@ -117,8 +118,8 @@ impl SearchEngine {
     /// Runs a remote unified catalog search (`POST /api/metadata/search/unified`) and filters out
     /// tracks and albums already owned in the local SQLite mirror using canonical normalization.
     ///
-    /// Returns empty immediately when `offline_only == true`, query is blank, or Soulbeet
-    /// URL/auth is not configured.
+    /// Empty only for a blank query and when the catalog has nothing: without a server or in
+    /// Offline Only it is an error.
     pub async fn search_remote(
         &self,
         raw_query: &str,
@@ -127,46 +128,32 @@ impl SearchEngine {
         offline_only: bool,
     ) -> CoreResult<RemoteCatalogResults> {
         let trimmed = raw_query.trim();
-        let requested_provider = provider
-            .map(|p| p.as_str().to_string())
-            .unwrap_or_default();
-
-        if offline_only || trimmed.is_empty() {
+        if offline_only {
+            return Err(CoreError::Offline("the catalog needs the server".into()));
+        }
+        if trimmed.is_empty() {
             return Ok(RemoteCatalogResults {
-                query: trimmed.to_string(),
-                provider: requested_provider,
+                query: String::new(),
+                provider: provider.map(|p| p.as_str().to_string()).unwrap_or_default(),
                 fallback_used: false,
                 tracks: Vec::new(),
                 albums: Vec::new(),
                 artists: Vec::new(),
+                owned_tracks: 0,
+                owned_albums: 0,
+                unanswered: Vec::new(),
             });
         }
-
-        let Some(base) = self.soulbeet_base_url.as_deref() else {
-            return Ok(RemoteCatalogResults {
-                query: trimmed.to_string(),
-                provider: requested_provider,
-                fallback_used: false,
-                tracks: Vec::new(),
-                albums: Vec::new(),
-                artists: Vec::new(),
-            });
-        };
-
+        let base = self
+            .soulbeet_base_url
+            .as_deref()
+            .ok_or(CoreError::NotConfigured("soulbeet_base_url"))?;
         let auth_header = {
             let guard = self.soulbeet_auth.read().await;
             guard.as_ref().map(SoulbeetAuth::header_name_and_value)
         };
-        let Some((header_name, header_val)) = auth_header else {
-            return Ok(RemoteCatalogResults {
-                query: trimmed.to_string(),
-                provider: requested_provider,
-                fallback_used: false,
-                tracks: Vec::new(),
-                albums: Vec::new(),
-                artists: Vec::new(),
-            });
-        };
+        let (header_name, header_val) =
+            auth_header.ok_or(CoreError::NotConfigured("soulbeet_auth"))?;
 
         let cap = limit.clamp(1, 100);
         let url = format!("{}/api/metadata/search/unified", base.trim_end_matches('/'));
@@ -174,6 +161,7 @@ impl SearchEngine {
             .http
             .post(&url)
             .header(header_name, header_val)
+            .timeout(Duration::from_secs(CATALOG_WAIT_SECS))
             .json(&json!({
                 "input": {
                     "query": trimmed,
@@ -205,18 +193,13 @@ impl SearchEngine {
             .take(cap)
             .collect();
 
-        let tracks = self
-            .deduplicate_remote_tracks(raw_tracks)
-            .await?
-            .into_iter()
-            .take(cap)
-            .collect();
-        let albums = self
-            .deduplicate_remote_albums(raw_albums)
-            .await?
-            .into_iter()
-            .take(cap)
-            .collect();
+        let (all_tracks, all_albums) = (raw_tracks.len(), raw_albums.len());
+        let mut tracks = self.deduplicate_remote_tracks(raw_tracks).await?;
+        let mut albums = self.deduplicate_remote_albums(raw_albums).await?;
+        let owned_tracks = all_tracks - tracks.len();
+        let owned_albums = all_albums - albums.len();
+        tracks.truncate(cap);
+        albums.truncate(cap);
 
         Ok(RemoteCatalogResults {
             query: if payload.query.is_empty() {
@@ -229,6 +212,9 @@ impl SearchEngine {
             tracks,
             albums,
             artists,
+            owned_tracks,
+            owned_albums,
+            unanswered: payload.unanswered,
         })
     }
 

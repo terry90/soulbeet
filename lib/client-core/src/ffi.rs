@@ -9,9 +9,10 @@ use thiserror::Error;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
+use crate::catalog::{catalog_miss, FfiCatalogMiss, FfiCatalogOutcomes};
 use crate::connect::ConnectState;
 use crate::endless::{EndlessSettings, FfiEndlessSync};
-use crate::error::CoreError;
+use crate::error::{CoreError, CoreResult};
 pub use crate::mixes::{FfiDiscoveryMix, FfiDiscoveryMixSettings};
 use crate::models::{
     AudioQualityProfile, AutoBrowseGroupKind, AutoBrowseKind, AutoBrowseNode, CachePolicy,
@@ -33,6 +34,7 @@ use crate::transfers::{
     map_transfer_item, TransferEvent, TransferItem, TransferSnapshot, TransferState,
 };
 use crate::{ActiveDiscoveryPlay, SoulbeetCore};
+use shared::catalog_search::{CatalogMiss, CatalogTrouble};
 use shared::download::{
     AcquireAndPlayEvent, AcquireAndPlayStage, AsIsTagOverrides, AutoDownloadEvent, DiscardReply,
     DownloadableGroup, ImportChoice, ManualReason, MatchCandidate, MatchChoices, MatchKind,
@@ -1211,11 +1213,13 @@ pub struct FfiRemoteCatalogResults {
     pub tracks: Vec<FfiOnlineTrackMatch>,
     pub albums: Vec<FfiOnlineAlbumMatch>,
     pub artists: Vec<FfiOnlineArtistMatch>,
+    pub outcomes: FfiCatalogOutcomes,
 }
 
 impl From<RemoteCatalogResults> for FfiRemoteCatalogResults {
     fn from(v: RemoteCatalogResults) -> Self {
         Self {
+            outcomes: (&v.rows()).into(),
             query: v.query,
             provider: v.provider,
             fallback_used: v.fallback_used,
@@ -3807,7 +3811,7 @@ impl SoulbeetCoreHandle {
         })
     }
 
-    async fn run_async<F, T>(&self, fut: F) -> Result<T, FfiError>
+    pub(crate) async fn run_async<F, T>(&self, fut: F) -> Result<T, FfiError>
     where
         F: Future<Output = Result<T, FfiError>> + Send + 'static,
         T: Send + 'static,
@@ -3816,6 +3820,21 @@ impl SoulbeetCoreHandle {
         (&mut guard.0).await.map_err(|e| FfiError::Internal {
             detail: format!("core runtime task failed: {e}"),
         })?
+    }
+
+    async fn ask_catalog<F, T>(&self, fut: F) -> Result<T, FfiCatalogMiss>
+    where
+        F: Future<Output = CoreResult<T>> + Send + 'static,
+        T: Send + 'static,
+    {
+        let answer = self.run_async(async move { Ok(fut.await) }).await;
+        let failed = CatalogMiss::new(CatalogTrouble::Failed);
+        answer.map_err(|_| failed.into()).and_then(|answer| {
+            answer.map_err(|error| {
+                tracing::warn!("the catalog gave no answer: {error}");
+                catalog_miss(&error).into()
+            })
+        })
     }
 
     /// Runs a non-cancel-safe state mutator on the internal Tokio runtime without aborting
@@ -4964,14 +4983,12 @@ impl SoulbeetCoreHandle {
         query: String,
         provider: Option<String>,
         limit: u32,
-    ) -> Result<FfiRemoteCatalogResults, FfiError> {
+    ) -> Result<FfiRemoteCatalogResults, FfiCatalogMiss> {
         let core = self.core.clone();
-        self.run_async(async move {
-            let res = core
-                .search_remote(&query, provider.as_deref(), limit as usize)
+        self.ask_catalog(async move {
+            core.search_remote(&query, provider.as_deref(), limit as usize)
                 .await
-                .map_err(FfiError::from)?;
-            Ok(res.into())
+                .map(Into::into)
         })
         .await
     }
@@ -4979,30 +4996,21 @@ impl SoulbeetCoreHandle {
     pub async fn get_remote_album(
         &self,
         album_id: String,
-    ) -> Result<FfiRemoteAlbumDetail, FfiError> {
+    ) -> Result<FfiRemoteAlbumDetail, FfiCatalogMiss> {
         let core = self.core.clone();
-        self.run_async(async move {
-            let res = core
-                .get_remote_album(&album_id)
-                .await
-                .map_err(FfiError::from)?;
-            Ok(res.into())
-        })
-        .await
+        self.ask_catalog(async move { core.get_remote_album(&album_id).await.map(Into::into) })
+            .await
     }
 
     pub async fn get_remote_artist(
         &self,
         artist_id: String,
         name: Option<String>,
-    ) -> Result<Option<FfiRemoteArtistDetail>, FfiError> {
+    ) -> Result<Option<FfiRemoteArtistDetail>, FfiCatalogMiss> {
         let core = self.core.clone();
-        self.run_async(async move {
-            let res = core
-                .get_remote_artist(&artist_id, name.as_deref())
-                .await
-                .map_err(FfiError::from)?;
-            Ok(res.map(Into::into))
+        self.ask_catalog(async move {
+            let found = core.get_remote_artist(&artist_id, name.as_deref()).await?;
+            Ok(found.map(Into::into))
         })
         .await
     }
