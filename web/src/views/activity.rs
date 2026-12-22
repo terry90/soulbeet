@@ -25,8 +25,8 @@ use ui::{
     transfer_refusal, use_player, Chevron, ChoicesLoader, IconChevronRight, IconClock, IconDisc3,
     IconDownload, IconLibrary, IconLoader, IconMusic, IconPause, IconPlay, IconRefreshCw, IconX,
     ImportHandler, ImportTarget, InlineTransfers, JobDiagnosticsPanel, LibraryImportModal,
-    ListHandlers, ListRow, LiveDetails, MatchPicker, RowDetails, RowEnd, StripTab, TabBadge,
-    TabBadgeTone, TabStrip, TransferAction, TransferList, TransferSection,
+    ListHandlers, ListRow, LiveDetails, MatchPicker, RowDetails, RowEnd, SharedMusicMessage,
+    StripTab, TabBadge, TabBadgeTone, TabStrip, TransferAction, TransferList, TransferSection,
 };
 
 use crate::auth::use_auth;
@@ -666,6 +666,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
     let t = use_i18n();
     let auth = use_auth();
     let player = use_player();
+    let offline_only = player.offline_only();
     let mut studio = use_studio();
     let nav = use_navigator();
     let mut active_tab = use_signal(|| {
@@ -964,12 +965,12 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
         let switching_dir = *last_loaded_share_dir.peek() != Some(dir);
         if switching_dir {
             share_entries.set(Vec::new());
+            share_error.set(None);
             last_loaded_share_dir.set(Some(dir));
         }
         share_loading.set(true);
         share_loading_more.set(false);
         share_next_cursor.set(None);
-        share_error.set(None);
         spawn(async move {
             let res = auth
                 .call(api::get_share_history(
@@ -985,6 +986,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                 Ok(page) => {
                     share_entries.set(page.entries);
                     share_next_cursor.set(page.next_cursor);
+                    share_error.set(None);
                 }
                 Err(e) => share_error.set(Some(friendly_error(&e))),
             }
@@ -1030,7 +1032,9 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
 
     use_effect(move || {
         let dir = share_direction();
-        load_share_history.call(dir);
+        if !player.offline_only() {
+            load_share_history.call(dir);
+        }
     });
 
     // Restarting the request after a decision cancels any older poll.
@@ -1991,36 +1995,27 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                     }
                                     button {
                                         r#type: "button",
-                                        disabled: share_loading(),
+                                        disabled: share_loading() || offline_only,
                                         class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors shrink-0",
+                                        // What stands in the place of the list has Retry then.
+                                        class: if !offline_only && share_error.read().is_some() { "invisible" },
                                         onclick: move |_| load_share_history.call(share_direction()),
                                         IconRefreshCw {
                                             size: 14,
-                                            class: if share_loading() { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
+                                            class: if share_loading() && !share_entries.read().is_empty() { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
                                         }
                                         span { "{t.modal_refresh()}" }
                                     }
                                 }
                             }
 
-                            if let Some(err) = share_error() {
-                                div {
-                                    role: "alert",
-                                    class: "rounded-[12px] bg-beet-crimson-surface border border-beet-crimson-text/30 p-4 text-[13px] leading-[1.4] text-beet-crimson-text break-words",
-                                    "{t.activity_err_load_shares(&err)}"
-                                }
-                            } else if share_loading() && share_entries.read().is_empty() {
-                                div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
-                                    IconLoader { size: 14 }
-                                    span { "{t.activity_loading_shares()}" }
-                                }
-                            } else if share_entries.read().is_empty() {
-                                div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 text-[13px] leading-[1.4] text-beet-text-secondary",
-                                    match share_direction() {
-                                        ShareDirection::All => t.activity_no_shares_all(),
-                                        ShareDirection::Incoming => t.activity_no_shares_received(),
-                                        ShareDirection::Outgoing => t.activity_no_shares_sent(),
-                                    }
+                            if offline_only || share_error.read().is_some() || share_entries.read().is_empty() {
+                                SharedMusicMessage {
+                                    direction: share_direction(),
+                                    offline_only,
+                                    loading: share_loading(),
+                                    failure: share_error(),
+                                    on_retry: move |_| load_share_history.call(share_direction()),
                                 }
                             } else {
                                 {

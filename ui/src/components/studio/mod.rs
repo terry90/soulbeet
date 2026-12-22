@@ -10,6 +10,7 @@ pub mod menu;
 pub mod player_bar;
 pub mod right_drawer;
 pub mod share_modal;
+pub mod shared_music;
 pub mod shell;
 pub mod shortcuts_modal;
 pub mod undo_queue;
@@ -34,7 +35,8 @@ pub use lyrics::{
 pub use menu::{focus_studio_menu_item, restore_focus_to_trigger, MenuTriggerRef, StudioMenu};
 pub use player_bar::{ConnectHubStatus, StudioPlayerBar};
 pub use right_drawer::{use_is_overlay_viewport, DrawerTab, StudioRightDrawer};
-pub use share_modal::{ShareButtonWords, ShareModal, ShareModalTarget};
+pub use share_modal::{ShareButton, ShareModal, ShareModalTarget};
+pub use shared_music::{ShareDirection, SharedMusicMessage};
 pub use shell::{
     classify_local_playlist_category, classify_playlist_category, PlaylistCategory,
     SidebarPlaylistItem, StudioMobileNav, StudioNavSection, StudioSidebar, StudioTopBar,

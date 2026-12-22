@@ -10,8 +10,8 @@ use client_core::models::OutboxRow;
 use client_core::{ShareDirection, ShareHistoryEntry};
 use dioxus::prelude::*;
 use ui::{
-    use_i18n, use_player, IconClock, IconDownload, IconLoader, IconRefreshCw, StripTab, TabBadge,
-    TabBadgeTone, TabStrip, Translator,
+    use_i18n, use_player, IconClock, IconDownload, IconRefreshCw, SharedMusicMessage, StripTab,
+    TabBadge, TabBadgeTone, TabStrip, Translator,
 };
 
 pub use self::transfers::DesktopTransfersDrawer;
@@ -303,7 +303,7 @@ fn SharedMusic() -> Element {
     let mut share_direction = use_signal(|| ShareDirection::All);
     let mut share_loaded_direction = use_signal(|| None::<ShareDirection>);
     let mut share_entries = use_signal(Vec::<ShareHistoryEntry>::new);
-    let mut share_loading = use_signal(|| false);
+    let mut share_loading = use_signal(|| true);
     let mut share_error = use_signal(|| None::<String>);
     let mut share_reload_nonce = use_signal(|| 0u64);
     let share_gen = use_hook(|| Arc::new(AtomicU64::new(0)));
@@ -336,7 +336,6 @@ fn SharedMusic() -> Element {
             share_loaded_direction.set(None);
         }
         share_loading.set(true);
-        share_error.set(None);
         spawn(async move {
             let res = studio.get_share_history(dir, Some(50), None).await;
             if gen_ref.load(Ordering::SeqCst) != gen {
@@ -402,6 +401,8 @@ fn SharedMusic() -> Element {
                         r#type: "button",
                         disabled: share_loading() || offline_only || !has_server,
                         class: "inline-flex items-center gap-[8px] h-[36px] px-[12px] rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium whitespace-nowrap shrink-0 text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+                        // What stands in the place of the list has Retry then.
+                        class: if has_server && !offline_only && share_error.read().is_some() { "invisible" },
                         onclick: move |_| {
                             let next = share_reload_nonce.peek().wrapping_add(1);
                             share_reload_nonce.set(next);
@@ -412,30 +413,18 @@ fn SharedMusic() -> Element {
                 }
             }
 
-    if !has_server {
-        div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 text-[13px] text-beet-text-secondary",
-            "{t.settings_desktop_activity_connect_shares_hint()}"
-        }
-    } else if offline_only {
-        div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 text-[13px] text-beet-text-secondary",
-            "{t.settings_desktop_activity_offline_shares_hint()}"
-        }
-    } else if let Some(err) = share_error() {
-        div { class: "rounded-[12px] bg-beet-crimson-surface border border-beet-crimson-text/30 p-4 text-[13px] text-beet-crimson-text",
-            "{t.activity_err_load_shares(&err)}"
-        }
-    } else if share_loading() && share_entries.read().is_empty() {
-        div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
-            IconLoader { size: 14 }
-            span { "{t.activity_loading_shares()}" }
-        }
-    } else if share_entries.read().is_empty() {
-        div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 text-[13px] text-beet-text-secondary",
-            match share_direction() {
-                ShareDirection::All => t.activity_no_shares_all(),
-                ShareDirection::Incoming => t.activity_no_shares_received(),
-                ShareDirection::Outgoing => t.activity_no_shares_sent(),
-            }
+    if !has_server || offline_only || share_error.read().is_some() || share_entries.read().is_empty() {
+        SharedMusicMessage {
+            direction: match share_direction() {
+                ShareDirection::All => ui::ShareDirection::All,
+                ShareDirection::Incoming => ui::ShareDirection::Incoming,
+                ShareDirection::Outgoing => ui::ShareDirection::Outgoing,
+            },
+            no_server: !has_server,
+            offline_only,
+            loading: share_loading(),
+            failure: share_error(),
+            on_retry: move |_| share_reload_nonce += 1,
         }
     } else {
         {

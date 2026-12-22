@@ -166,7 +166,6 @@
     "other": "{count} reintentos"
   },
   "settings.desktop.activity.connect_shares_hint": "Conecta un servidor Soulbeet en Ajustes para ver el historial de música compartida.",
-  "settings.desktop.activity.offline_shares_hint": "El modo sin conexión está activo. Desactívalo para cargar el historial de música compartida.",
   "settings.loading": "Cargando...",
   "settings.common.loading": "Cargando",
   "settings.common.saving": "Guardando...",

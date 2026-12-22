@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -17,6 +19,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
@@ -104,6 +108,29 @@ class ChangingWordsTest {
 
     @Test fun `a place is as wide as its longest word in Russian`() = aPlaceAsWideAsItsLongestWord("ru")
 
+    @Test
+    fun `an icon lies in the place with every word`() {
+        val words = listOf("Save", "Saving...", "Try again")
+        val showing = mutableStateOf("")
+        compose.setContent {
+            SoulbeetTheme {
+                val style = LocalSoulbeetTypography.current.body
+                Column {
+                    Box(Modifier.testTag("bare")) { ChangingWords(words, "", style = style) }
+                    Box(Modifier.testTag("place")) {
+                        ChangingWords(words, showing.value, working = "Saving...", style = style, icon = Icons.Filled.Share)
+                    }
+                }
+            }
+        }
+        val wide = bounds(compose.onNodeWithTag("bare")).width + 2 * (18 + 8)
+        for (word in words) {
+            compose.runOnIdle { showing.value = word }
+            assertEquals(word, wide, place().width, 0f)
+            assertEquals("$word and what is before it", place().center.x + 18 + 8, bounds(shown(word)).center.x, 0.5f)
+        }
+    }
+
     private fun aMessageAsHighAsTheLongest(localeTag: String) {
         val short = inLanguage(localeTag).getString(R.string.android_share_sharing)
         val long = inLanguage(localeTag).getString(R.string.android_share_empty_all)
@@ -156,25 +183,30 @@ class ChangingWordsTest {
         }
         compose.focusSheet()
         val resources = ApplicationProvider.getApplicationContext<Context>().resources
-        val left = (1..3).map { count ->
+        val share = resources.getString(R.string.android_common_share)
+        val middle = bounds(compose.onNode(hasClickAction() and hasText(share, substring = true))).center.x
+        fun assertCentred(words: String) {
+            read(words).assertCountEquals(1)
+            assertEquals("icon and $words", middle + 18 + 8, bounds(shown(words)).center.x, 0.5f)
+        }
+        assertCentred(share)
+        for (count in 1..3) {
             compose.runOnIdle {
                 state.value = state.value.copy(selectedRecipientIds = people.take(count).map { it.userId }.toSet())
             }
-            val words = resources.getQuantityString(R.plurals.android_plural_share_with_users, count, count)
-            read(words).assertCountEquals(1)
-            bounds(shown(words)).left
+            assertCentred(resources.getQuantityString(R.plurals.android_plural_share_with_users, count, count))
         }
         compose.runOnIdle { state.value = state.value.copy(isSubmitting = true) }
         val sharing = resources.getString(R.string.android_share_sharing)
-        assertEquals(setOf(bounds(shown(sharing)).left), left.toSet())
+        assertCentred(sharing)
         compose.onNodeWithText(sharing).assertIsEnabled().performClick()
         assertTrue("a second tap sends nothing", sent.isEmpty())
     }
 
     @Test
-    fun `the share button keeps its words in place in English`() = shareButtonStays()
+    fun `the share button keeps its words in the middle in English`() = shareButtonStays()
 
     @Test
     @Config(qualifiers = "ru-w390dp-h844dp-xhdpi")
-    fun `the share button keeps its words in place in Russian`() = shareButtonStays()
+    fun `the share button keeps its words in the middle in Russian`() = shareButtonStays()
 }

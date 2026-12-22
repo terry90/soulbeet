@@ -516,6 +516,54 @@ class ShareViewModelTest {
     }
 
     @Test
+    fun shareHistoryKeepsItsFailureWhileTheSameListIsTriedAgain() = runTest {
+        val h = Harness(this)
+        h.core.getShareHistoryHandler = { _, _, _ -> throw FfiException.Http("Timed out") }
+        h.controller.openShareHistory()
+        advanceUntilIdle()
+        assertEquals("Timed out", h.state.value.shareHistory.error)
+
+        val again = CompletableDeferred<FfiShareHistoryPage>()
+        h.core.getShareHistoryHandler = { _, _, _ -> again.await() }
+        h.controller.refreshShareHistory()
+        assertTrue(h.state.value.shareHistory.isLoading)
+        assertEquals("Timed out", h.state.value.shareHistory.error)
+
+        h.controller.setShareHistoryDirection(FfiShareDirection.OUTGOING)
+        assertNull(h.state.value.shareHistory.error)
+
+        again.complete(FfiShareHistoryPage(entries = emptyList(), nextCursor = null))
+        advanceUntilIdle()
+        assertNull(h.state.value.shareHistory.error)
+        assertFalse(h.state.value.shareHistory.isLoading)
+    }
+
+    @Test
+    fun offlineOnlyIsNoFailureOfTheShareHistory() = runTest {
+        val h = Harness(this)
+        var asked = 0
+        h.core.getShareHistoryHandler = { _, _, _ ->
+            asked += 1
+            throw FfiException.Http("Timed out")
+        }
+        h.controller.openShareHistory()
+        advanceUntilIdle()
+        assertEquals("Timed out", h.state.value.shareHistory.error)
+
+        h.state.update { it.copy(config = it.config.copy(offlineOnly = true)) }
+        h.controller.refreshShareHistory()
+        advanceUntilIdle()
+        assertNull(h.state.value.shareHistory.error)
+        assertFalse(h.state.value.shareHistory.isLoading)
+        assertEquals(1, asked)
+
+        h.state.update { it.copy(config = it.config.copy(offlineOnly = false)) }
+        h.controller.onReturnOnline()
+        advanceUntilIdle()
+        assertEquals("the open sheet loads again", 2, asked)
+    }
+
+    @Test
     fun loadAcceptSharesSurfacesErrorAndClearsOnRetrySuccess() = runTest {
         val h = Harness(this)
         h.core.getAcceptSharesHandler = {

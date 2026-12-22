@@ -168,7 +168,6 @@
     "other": "{count} повторов"
   },
   "settings.desktop.activity.connect_shares_hint": "Подключите сервер Soulbeet в Настройках, чтобы просматривать историю обмена музыкой.",
-  "settings.desktop.activity.offline_shares_hint": "Включён режим «Только офлайн». Отключите его, чтобы загрузить историю обмена с сервера.",
   "settings.loading": "Загрузка...",
   "settings.common.loading": "Загрузка",
   "settings.common.saving": "Сохранение...",

@@ -32,6 +32,9 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueuePlayNext
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material3.Button
@@ -61,12 +64,14 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -92,6 +97,7 @@ import org.soulbeet.app.ui.components.ArtworkFallbackKind
 import org.soulbeet.app.ui.components.ChangingWords
 import org.soulbeet.app.ui.components.EqualWidthActions
 import org.soulbeet.app.ui.components.FloatingNotice
+import org.soulbeet.app.ui.components.ListMessage
 import org.soulbeet.app.ui.components.SheetContent
 import org.soulbeet.app.ui.components.SheetList
 import org.soulbeet.app.ui.components.TrackArtwork
@@ -650,7 +656,8 @@ private fun ShareSubmitButton(shareState: ShareSheetUiState, onSubmitShare: () -
     val type = LocalSoulbeetTypography.current
     val selectedCount = shareState.selectedRecipientIds.size
     val share = stringResource(R.string.android_common_share)
-    val shareWith = (1..shareState.recipients.size).map { people ->
+    // Up to nine also before it is known who there is, so that the words do not move when they come.
+    val shareWith = (1..maxOf(9, shareState.recipients.size)).map { people ->
         pluralStringResource(R.plurals.android_plural_share_with_users, people, people)
     }
     val sharing = stringResource(R.string.android_share_sharing)
@@ -671,28 +678,15 @@ private fun ShareSubmitButton(shareState: ShareSheetUiState, onSubmitShare: () -
             .fillMaxWidth()
             .heightIn(min = 48.dp),
     ) {
-        if (shareState.isSubmitting) {
-            CircularProgressIndicator(
-                color = colors.leafInk,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(18.dp),
-            )
-        } else {
-            Icon(
-                imageVector = Icons.Filled.Share,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-        Spacer(Modifier.width(8.dp))
         ChangingWords(
-            words = shareWith + share + sharing,
+            words = shareWith + share,
             showing = when {
                 shareState.isSubmitting -> sharing
                 else -> shareWith.getOrElse(selectedCount - 1) { share }
             },
+            working = sharing,
             style = type.body,
-            contentAlignment = Alignment.CenterStart,
+            icon = Icons.Filled.Share,
         )
     }
 }
@@ -913,10 +907,13 @@ internal fun ShareHistorySheet(
     onSelectDirection: (FfiShareDirection) -> Unit,
     onRefresh: () -> Unit,
     onOpenEntry: (FfiShareHistoryEntry) -> Unit = {},
+    offlineOnly: Boolean = false,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // What stands in the place of the list then has Retry, or nothing to load.
+    val noRefresh = offlineOnly || historyState.error != null
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -940,10 +937,12 @@ internal fun ShareHistorySheet(
                     )
                     IconButton(
                         onClick = onRefresh,
-                        enabled = !historyState.isLoading,
-                        modifier = Modifier.size(48.dp),
+                        enabled = !historyState.isLoading && !noRefresh,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .then(if (noRefresh) Modifier.alpha(0f).clearAndSetSemantics {} else Modifier),
                     ) {
-                        if (historyState.isLoading) {
+                        if (historyState.isLoading && historyState.entries.isNotEmpty()) {
                             CircularProgressIndicator(
                                 color = colors.leafSolid,
                                 strokeWidth = 2.dp,
@@ -1003,83 +1002,8 @@ internal fun ShareHistorySheet(
             }
 
             when {
-                historyState.isLoading && historyState.entries.isEmpty() -> sheetSection {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 28.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(
-                            color = colors.leafSolid,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = stringResource(R.string.android_share_loading_history),
-                            style = type.bodySm,
-                            color = colors.textSecondary,
-                        )
-                    }
-                }
-
-                historyState.error != null -> sheetSection {
-                    Surface(
-                        color = colors.crimsonSurface,
-                        shape = SoulbeetShapes.md,
-                        border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                text = historyState.error,
-                                style = type.bodySm,
-                                color = colors.crimsonText,
-                            )
-                            OutlinedButton(
-                                onClick = onRefresh,
-                                shape = SoulbeetShapes.full,
-                                border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.45f)),
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.android_common_retry),
-                                    style = type.bodySm,
-                                    color = colors.textPrimary,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                historyState.entries.isEmpty() -> sheetSection {
-                    val emptyText = stringResource(
-                        when (historyState.direction) {
-                            FfiShareDirection.ALL -> R.string.android_share_empty_all
-                            FfiShareDirection.INCOMING -> R.string.android_share_empty_received
-                            FfiShareDirection.OUTGOING -> R.string.android_share_empty_sent
-                        },
-                    )
-                    Surface(
-                        color = colors.surface,
-                        shape = SoulbeetShapes.md,
-                        border = BorderStroke(1.dp, colors.borderSubtle),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = emptyText,
-                            style = type.bodySm,
-                            color = colors.textSecondary,
-                            modifier = Modifier.padding(16.dp),
-                        )
-                    }
+                noRefresh || historyState.entries.isEmpty() -> sheetSection {
+                    ShareHistoryMessage(historyState, offlineOnly, onRetry = onRefresh)
                 }
 
                 else -> {
@@ -1095,6 +1019,44 @@ internal fun ShareHistorySheet(
             }
         }
     }
+}
+
+/** Why the list has nothing to show. */
+@Composable
+private fun ShareHistoryMessage(state: ShareHistoryUiState, offlineOnly: Boolean, onRetry: () -> Unit) {
+    val failure = stringResource(R.string.activity_err_load_shares)
+    val failed = !offlineOnly && state.error != null
+    ListMessage(
+        icon = when {
+            offlineOnly -> Icons.Outlined.CloudOff
+            failed -> Icons.Outlined.WarningAmber
+            else -> Icons.Outlined.Share
+        },
+        title = when {
+            offlineOnly -> stringResource(R.string.android_common_offline_only_mode)
+            failed -> failure
+            state.isLoading -> stringResource(R.string.android_share_loading_history)
+            else -> stringResource(
+                when (state.direction) {
+                    FfiShareDirection.ALL -> R.string.android_share_empty_all
+                    FfiShareDirection.INCOMING -> R.string.android_share_empty_received
+                    FfiShareDirection.OUTGOING -> R.string.android_share_empty_sent
+                },
+            )
+        },
+        line = when {
+            offlineOnly -> stringResource(R.string.activity_shares_offline_hint)
+            failed -> state.error
+            state.isLoading || state.direction != FfiShareDirection.ALL -> null
+            else -> stringResource(R.string.android_share_empty_all_hint)
+        },
+        action = if (failed) stringResource(R.string.android_common_retry) else null,
+        onAction = onRetry,
+        busy = state.isLoading && !offlineOnly,
+        failed = failed,
+        // The sheet stands on its lower edge: its heading moves with every change of this height.
+        roomFor = failure,
+    )
 }
 
 @Composable
