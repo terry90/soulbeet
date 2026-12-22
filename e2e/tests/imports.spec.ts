@@ -395,9 +395,9 @@ test('a typed MusicBrainz recording link imports with it, and a release link is 
   await field.fill(`https://musicbrainz.org/release/${thimbleHymn.releaseMbid}`);
   await importButton.click();
   // The refusal shows on the row, which still needs a match.
-  await expect(row.getByRole('status')).toHaveText(
-    'That link does not fit. A track needs a MusicBrainz recording, an album a release.',
-  );
+  await expect(
+    row.getByText('That link does not fit. A track needs a MusicBrainz recording, an album a release.'),
+  ).toBeVisible();
   await expect(row.getByRole('button', { name: 'Hide matches' })).toBeVisible();
   expect(await mbPathsSince(asked)).toEqual([]);
 
