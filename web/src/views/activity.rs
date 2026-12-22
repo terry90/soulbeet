@@ -1749,6 +1749,8 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                 }),
                                 handlers: ListHandlers {
                                     on_action: on_import_action,
+                                    // Each of them is a song by itself.
+                                    on_song: on_import_action,
                                     stop: None,
                                     load_choices: load_matches,
                                     import: import_track,

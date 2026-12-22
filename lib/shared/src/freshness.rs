@@ -58,6 +58,7 @@ fn only_shows(action: TransferAction) -> bool {
         | Action::MatchAgain
         | Action::ChooseMatch
         | Action::CurrentTags
+        | Action::CheckLibrary
         | Action::StopDownloads
         | Action::RemoveFromList
         | Action::Discard => false,
