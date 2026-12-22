@@ -21,6 +21,8 @@ use crate::{
 /// How long a code lasts, for the words of a dialog that has not had one yet.
 const USUAL_SECS: u64 = 90;
 const LAST_SECS: u64 = 30;
+/// As long to read as a time to wait gets, 0:48.
+const WIDE_SECS: u64 = 48;
 /// Longer words leave no room for the code on the narrowest phones.
 const LONG_COPY_CHARS: usize = 9;
 
@@ -100,7 +102,7 @@ fn other_heads(t: Translator, view: &View, username: &str, shown: &Head) -> Vec<
             let other = View {
                 phase,
                 code: None,
-                left_secs: 60,
+                left_secs: WIDE_SECS,
                 ..view.clone()
             };
             head(t, &other, username)
@@ -433,6 +435,11 @@ fn CodeBox(
                 if let Some(code) = code {
                     {
                         let text = display_manual_code(&code.manual_code);
+                        let icon = if copied {
+                            rsx! { IconCheck { size: 16 } }
+                        } else {
+                            rsx! { IconCopy { size: 16 } }
+                        };
                         rsx! {
                             span {
                                 class: "tabular-nums-mono text-[20px] font-bold tracking-[0.08em] text-beet-text-primary select-all whitespace-nowrap",
@@ -441,22 +448,20 @@ fn CodeBox(
                             }
                             button {
                                 r#type: "button",
-                                class: "shrink-0 min-w-[44px] h-[44px] px-[12px] inline-flex items-center justify-center gap-[6px] rounded-[8px] text-[13px] font-semibold hover:bg-beet-surface-high transition-colors cursor-pointer {FOCUS_RING}",
+                                class: "shrink-0 min-w-[44px] h-[44px] px-[12px] inline-flex items-center justify-center rounded-[8px] text-[13px] font-semibold hover:bg-beet-surface-high transition-colors cursor-pointer {FOCUS_RING}",
                                 class: if copied { "text-beet-leaf-text" } else { "text-beet-text-secondary hover:text-beet-text-primary" },
                                 aria_label: word,
                                 title: word,
                                 onclick: move |_| on_copy.call(text.clone()),
-                                if copied {
-                                    IconCheck { size: 16 }
-                                } else {
-                                    IconCopy { size: 16 }
-                                }
                                 span { class: if is_long { "max-[359px]:hidden" },
                                     ChangingWords {
                                         words: words.map(str::to_string).to_vec(),
                                         showing: word,
-                                        align: "justify-items-start",
+                                        icon: icon.clone(),
                                     }
+                                }
+                                if is_long {
+                                    span { class: "min-[360px]:hidden", {icon} }
                                 }
                             }
                         }
@@ -509,7 +514,7 @@ fn Actions(
                 button {
                     r#type: "button",
                     "data-link-next": "",
-                    class: "min-w-0 min-h-[44px] px-[16px] @max-[310px]:px-[12px] inline-flex items-center justify-center gap-[8px] rounded-full border transition-[color,background-color,border-color,filter] {tone} {press} {FOCUS_RING}",
+                    class: "min-w-0 min-h-[44px] px-[16px] @max-[310px]:px-[12px] @max-[310px]:[&_.inline-grid]:hidden inline-flex items-center justify-center rounded-full border transition-[color,background-color,border-color,filter] {tone} {press} {FOCUS_RING}",
                     aria_disabled: blocked.then_some("true"),
                     onclick: move |_| match (blocked, is_linked) {
                         (true, _) => {}
@@ -519,11 +524,10 @@ fn Actions(
                     if is_linked {
                         "{t.settings_common_done()}"
                     } else {
-                        span { class: "@max-[310px]:hidden", IconRefreshCw { size: 16 } }
                         ChangingWords {
                             words: vec![generate.to_string(), retry.to_string()],
                             showing: if is_failed { retry } else { generate },
-                            align: "items-center justify-items-start",
+                            icon: rsx! { IconRefreshCw { size: 16 } },
                         }
                     }
                 }

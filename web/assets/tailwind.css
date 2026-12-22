@@ -1849,6 +1849,9 @@
   .justify-items-center {
     justify-items: center;
   }
+  .justify-items-start {
+    justify-items: start;
+  }
   .gap-0\.5 {
     gap: calc(var(--spacing) * 0.5);
   }
@@ -1887,9 +1890,6 @@
   }
   .gap-\[4px\] {
     gap: 4px;
-  }
-  .gap-\[6px\] {
-    gap: 6px;
   }
   .gap-\[8px\] {
     gap: 8px;
@@ -4977,6 +4977,11 @@
       width: 100%;
     }
   }
+  @media (width >= 360px) {
+    .min-\[360px\]\:hidden {
+      display: none;
+    }
+  }
   @media (width >= 380px) {
     .min-\[380px\]\:inline-flex {
       display: inline-flex;
@@ -5908,9 +5913,6 @@
     }
   }
   @container (width < 310px) {
-    .\@max-\[310px\]\:hidden {
-      display: none;
-    }
     .\@max-\[310px\]\:px-\[12px\] {
       padding-inline: 12px;
     }
@@ -5980,6 +5982,11 @@
     }
     .\@3xl\:first\:col-span-2:first-child {
       grid-column: span 2 / span 2;
+    }
+  }
+  @container (width < 310px) {
+    .\@max-\[310px\]\:\[\&_\.inline-grid\]\:hidden .inline-grid {
+      display: none;
     }
   }
   .\[\&\:\:-webkit-details-marker\]\:hidden::-webkit-details-marker {

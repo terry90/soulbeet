@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -110,6 +109,9 @@ private const val COPIED_MS = 2_000L
 /** How long a code lasts, for the words of a sheet that has not had one yet. */
 private const val USUAL_SECS = 90L
 private const val LAST_SECS = 30L
+
+/** As long to read as a time to wait gets, 0:48. */
+private const val WIDE_SECS = 48L
 
 /** Longer words leave no room for the code on the narrowest phones. */
 private const val LONG_COPY_CHARS = 9
@@ -287,7 +289,7 @@ private fun Header(view: LinkDeviceView, username: String, typeOnly: Boolean, on
     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
         Box(Modifier.weight(1f)) {
             OtherPhases.forEach { phase ->
-                val other = headOf(phase, username, view.lastsSecs, USUAL_SECS, typeOnly = false)
+                val other = headOf(phase, username, view.lastsSecs, WIDE_SECS, typeOnly = false)
                 if (other != shown) HeadLines(other, Modifier.gone())
             }
             HeadLines(shown)
@@ -574,18 +576,15 @@ private fun CodeBox(code: PairingCode?, copy: CopyState, onCopy: (String) -> Uni
             TextButton(
                 onClick = { onCopy(text) },
                 shape = SoulbeetShapes.sm,
+                colors = ButtonDefaults.textButtonColors(contentColor = tint),
                 contentPadding = PaddingValues(horizontal = 12.dp),
                 modifier = Modifier.heightIn(min = 48.dp).semantics { if (!showWord) contentDescription = word },
             ) {
-                Icon(if (copied) Icons.Filled.Check else Icons.Filled.ContentCopy, null, Modifier.size(16.dp), tint = tint)
+                val icon = if (copied) Icons.Filled.Check else Icons.Filled.ContentCopy
                 if (showWord) {
-                    Spacer(Modifier.width(6.dp))
-                    ChangingWords(
-                        words = words,
-                        showing = word,
-                        style = type.bodySm.copy(fontWeight = FontWeight.SemiBold, color = tint),
-                        contentAlignment = Alignment.CenterStart,
-                    )
+                    ChangingWords(words, word, style = type.bodySm.copy(fontWeight = FontWeight.SemiBold), icon = icon)
+                } else {
+                    Icon(icon, contentDescription = null, Modifier.size(18.dp))
                 }
             }
         }
@@ -648,15 +647,11 @@ private fun Actions(view: LinkDeviceView, onClose: () -> Unit, onAgain: () -> Un
             if (isLinked) {
                 Text(stringResource(R.string.android_common_done), style = words)
             } else {
-                if (!compact) {
-                    Icon(Icons.Filled.Refresh, contentDescription = null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(8.dp))
-                }
                 ChangingWords(
                     words = listOf(generate, retry),
                     showing = if (isFailed) retry else generate,
-                    style = words,
-                    contentAlignment = Alignment.CenterStart,
+                    style = words.copy(textAlign = TextAlign.Center),
+                    icon = Icons.Filled.Refresh.takeUnless { compact },
                 )
             }
         }
