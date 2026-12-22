@@ -2,6 +2,7 @@ package org.soulbeet.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -16,8 +17,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,15 +78,17 @@ internal fun AlbumEditionsSheet(
                     )
                 }
             }
-            if (album.editions.isNullOrEmpty()) {
-                item { EditionsMessage(album, onRetry) }
-            } else {
-                item {
-                    Column(
-                        modifier = Modifier.heightIn(min = MessageHeight),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        for (edition in album.editions) EditionRow(edition, onPick)
+            item {
+                val editions = album.editions.orEmpty()
+                Box {
+                    // Its room stays under a short list, so the sheet does not shrink.
+                    EditionsMessage(
+                        album,
+                        onRetry,
+                        if (editions.isEmpty()) Modifier else Modifier.alpha(0f).clearAndSetSemantics {},
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (edition in editions) EditionRow(edition, onPick)
                     }
                 }
             }
@@ -91,26 +96,23 @@ internal fun AlbumEditionsSheet(
     }
 }
 
-/** The sheet keeps its place from the first word to the last edition. */
-private val MessageHeight = 264.dp
-
 @Composable
-private fun EditionsMessage(album: AlbumEditionsUi, onRetry: () -> Unit) {
+private fun EditionsMessage(album: AlbumEditionsUi, onRetry: () -> Unit, modifier: Modifier) {
     val loading = album.editions == null
+    val failure = stringResource(R.string.android_library_editions_failed)
     ListMessage(
         icon = if (album.failed) Icons.Outlined.WarningAmber else Icons.Outlined.Album,
-        title = stringResource(
-            when {
-                album.failed -> R.string.android_library_editions_failed
-                loading -> R.string.search_loading_editions
-                else -> R.string.search_no_editions_title
-            },
-        ),
+        title = when {
+            album.failed -> failure
+            loading -> stringResource(R.string.search_loading_editions)
+            else -> stringResource(R.string.search_no_editions_title)
+        },
         action = if (album.failed) stringResource(R.string.android_common_retry) else null,
         onAction = onRetry,
         busy = loading,
         failed = album.failed,
-        modifier = Modifier.heightIn(min = MessageHeight),
+        modifier = modifier,
+        roomFor = failure,
     )
 }
 

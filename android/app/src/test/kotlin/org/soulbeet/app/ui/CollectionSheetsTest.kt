@@ -382,4 +382,21 @@ class CollectionSheetsTest {
         compose.onNode(hasClickAction() and hasText("2019", substring = true)).performClick()
         compose.runOnIdle { assertEquals(listOf("retry", "r2"), done) }
     }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "ru-w320dp-h640dp-xhdpi")
+    fun theEditionsSheetKeepsItsPlaceWithLargeText() {
+        RuntimeEnvironment.setFontScale(1.5f)
+        val shown = mutableStateOf(AlbumEditionsUi("al-1", "Night Garden", "Hollow Pines"))
+        show { AlbumEditionsSheet(shown.value, onDismiss = {}, onPick = {}, onRetry = {}) }
+        fun heading() = compose.onNodeWithText("Издания").getUnclippedBoundsInRoot()
+        val loading = heading()
+        compose.runOnIdle { shown.value = shown.value.copy(editions = emptyList(), failed = true) }
+        assertEquals("failed", loading, heading())
+        compose.runOnIdle { shown.value = shown.value.copy(failed = false) }
+        assertEquals("none", loading, heading())
+        val found = AlbumEditionUi("r1", "Night Garden", "2016", "GB", null, 12, "CD")
+        compose.runOnIdle { shown.value = shown.value.copy(editions = listOf(found)) }
+        assertEquals("one edition", loading, heading())
+    }
 }
