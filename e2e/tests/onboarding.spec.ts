@@ -3,7 +3,7 @@
 // and its external path, the assistant with its address and prompt, songs on their way, the
 // empty Library, Skip and Show again, and small screens.
 
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page, type WebSocketRoute } from '@playwright/test';
 import { freshSession, loginViaApi, registerUser, uniqueUser } from '../helpers/app.js';
 import { navidromeEnabled } from '../helpers/env.js';
 
@@ -18,8 +18,11 @@ const card = (page: Page, way: string) => page.getByRole('heading', { name: way,
 
 /** Without Navidrome the guide starts with the folder import, else with the playlist. */
 async function openWay(page: Page, way: string): Promise<Locator> {
-  const guide = page.getByRole('region', { name: GUIDE });
-  await expect(guide.getByRole('heading', { name: 'More ways to start' })).toBeVisible();
+  // Its title, and with it its name, changes while songs arrive.
+  const guide = page
+    .getByRole('region')
+    .filter({ has: page.getByRole('heading', { name: 'More ways to start' }) });
+  await expect(guide).toBeVisible();
   const row = guide.getByRole('button', { name: way, exact: true });
   if (await row.isVisible()) await row.click();
   await expect(card(page, way)).toBeVisible();
@@ -516,6 +519,13 @@ test('a running folder import changes only the title of the guide and opens Acti
   await page.route('**/api/library-import/active*', (route) =>
     route.fulfill({ json: { library_batch_id: running ? 'batch-1' : null, playlist_job_ids: [] } }),
   );
+  const sockets: WebSocketRoute[] = [];
+  const tell = (socket: WebSocketRoute, event: object) =>
+    socket.send(Buffer.from(JSON.stringify(event)));
+  await page.routeWebSocket(/\/api\/downloads\/updates/, (socket) => {
+    sockets.push(socket);
+    tell(socket, { Snapshot: [] });
+  });
   await page.setViewportSize({ width: 390, height: 844 });
   await freshSession(context, page, 'onboarding-arriving');
   await openWay(page, PLAYLIST);
@@ -525,9 +535,17 @@ test('a running folder import changes only the title of the guide and opens Acti
   const place = await preview.boundingBox();
 
   running = true;
-  await expect(page.getByRole('heading', { name: 'Your folder is being added' })).toBeVisible({
-    timeout: 20_000,
-  });
+  // What the server sends when an import starts, here or in another window.
+  const now = '2026-12-01T10:00:00Z';
+  const batch = {
+    id: 'batch-1', user_id: 'u', target_folder_id: 'music', target_path: '/music/library',
+    source_path: '/music/library', mode: 'register_as_is', status: 'running', total_units: 2,
+    total_files: 18, completed_units: 0, imported_units: 0, needs_decision_units: 0,
+    skipped_units: 0, failed_units: 0, already_indexed_files: 0, origin: 'ui', error: null,
+    created_at: now, updated_at: now, finished_at: null,
+  };
+  for (const socket of sockets) tell(socket, { LibraryImport: { batch, latest_item: null } });
+  await expect(page.getByRole('heading', { name: 'Your folder is being added' })).toBeVisible();
   expect(await preview.boundingBox()).toEqual(place);
   await expect(draft).toHaveValue('https://open.spotify.com/playlist/draft');
   await page.getByRole('button', { name: 'View Activity', exact: true }).click();

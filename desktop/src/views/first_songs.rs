@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 use ui::{
-    use_i18n, use_player, Arriving, FirstSongs, FirstSongsWaiting, GuideFolder, GuideHold,
-    GuidePlace, GuideSettings, IconMusic, LibraryEmptyActions, ListMessage,
+    forget_link, use_i18n, use_player, Arriving, FirstSongs, FirstSongsWaiting, GuideFolder,
+    GuideHold, GuidePlace, GuideSettings, IconMusic, LibraryEmptyActions, ListMessage,
     NavidromeOnboardingState, PlaylistImportModal, StartingWay, StudioNavSection, Translator,
     Unread,
 };
@@ -125,13 +125,7 @@ pub(super) fn FirstSongsPlace(songs: Songs, navidrome: NavidromeOnboardingState)
     let previewed = use_hook(|| Rc::new(RefCell::new(String::new())));
     let import_service = {
         let previewed = previewed.clone();
-        use_import_service(move || {
-            // This link did its work. Another one typed since stays.
-            let mut link = link;
-            if *previewed.borrow() == link.peek().trim() {
-                link.set(String::new());
-            }
-        })
+        use_import_service(move || forget_link(link, &previewed.borrow()))
     };
 
     let mut folder = use_resource(use_reactive(&(songs == Songs::None), move |empty| {

@@ -17,7 +17,7 @@ mod waiting;
 mod tests;
 
 pub use first_songs::{Arriving, FirstSongs, GuideFolder, GuidePlace, GuideSettings, StartingWay};
-pub use hold::GuideHold;
+pub use hold::{forget_link, GuideHold};
 pub use library_empty::LibraryEmptyActions;
 pub use waiting::{FirstSongsWaiting, Unread};
 

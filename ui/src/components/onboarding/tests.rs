@@ -473,3 +473,65 @@ fn a_guide_with_something_typed_in_it_keeps_its_place_until_it_is_done() {
     settle(&mut dom);
     assert!(!says(&dom));
 }
+
+#[test]
+fn a_guide_that_leaves_under_the_pointer_is_not_in_use_for_ever() {
+    #[component]
+    fn Touched(hold: GuideHold) -> Element {
+        use_future(move || async move { hold.touch() });
+        rsx! {}
+    }
+    #[component]
+    fn Page() -> Element {
+        let hold = GuideHold::use_new(use_signal(String::new));
+        let mut there = use_signal(|| true);
+        use_future(move || async move {
+            crate::sleep_ms(500).await;
+            there.set(false);
+        });
+        rsx! {
+            p { if hold.holds() { "held" } else { "free" } }
+            if there() { Touched { hold } }
+        }
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let mut dom = VirtualDom::new(Page);
+        dom.rebuild_in_place();
+        for (ms, says) in [(400, "held"), (4_000, "free")] {
+            let end = tokio::time::Instant::now() + std::time::Duration::from_millis(ms);
+            while tokio::time::timeout_at(end, dom.wait_for_work()).await.is_ok() {
+                dom.render_immediate(&mut dioxus::core::NoOpMutations);
+            }
+            let html = dioxus_ssr::render(&dom);
+            assert!(html.contains(says), "after {ms} ms: {html}");
+        }
+    });
+}
+
+#[test]
+fn a_late_answer_takes_only_its_own_link_and_needs_no_page() {
+    type Place = Rc<RefCell<Option<Signal<String>>>>;
+    let place = Place::default();
+    let mut dom = VirtualDom::new_with_props(
+        |place: Place| {
+            place.replace(Some(use_signal(|| format!(" {LINK} "))));
+            rsx! {}
+        },
+        place.clone(),
+    );
+    dom.rebuild_in_place();
+    let link = place.borrow().unwrap();
+    dom.in_scope(ScopeId::ROOT, || {
+        forget_link(link, "https://example.com/another");
+        assert_eq!(link.peek().trim(), LINK);
+        forget_link(link, LINK);
+        assert_eq!(*link.peek(), "");
+    });
+    drop(dom);
+    forget_link(link, LINK);
+}

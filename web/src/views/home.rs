@@ -12,11 +12,11 @@ use shared::system::{HealthLevel, NavidromeStatus, SystemHealth};
 use ui::soulbeet_i18n::{use_locale_signal, RichSegment};
 use ui::resume::{Card, ResumeCard};
 use ui::{
-    normalize_mix_slug, partition_discover_mixes, resolve_playlist_mix_sleeve_slug, use_i18n,
-    use_player, use_system_health, Arriving, DiskImportRequest, FirstSongs, GuideFolder, GuideHold,
-    GuideSettings, IconArrowRight, IconCheck, IconDiscover, IconLibrary, IconShieldAlert, IconX,
-    LibraryImportModal, Locale, NavidromeOnboardingState, PlaylistImportModal, StartingWay,
-    TrackRow, TrackRowState, Translator,
+    forget_link, normalize_mix_slug, partition_discover_mixes, resolve_playlist_mix_sleeve_slug,
+    use_i18n, use_player, use_system_health, Arriving, DiskImportRequest, FirstSongs, GuideFolder,
+    GuideHold, GuideSettings, IconArrowRight, IconCheck, IconDiscover, IconLibrary,
+    IconShieldAlert, IconX, LibraryImportModal, Locale, NavidromeOnboardingState,
+    PlaylistImportModal, StartingWay, TrackRow, TrackRowState, Translator,
 };
 
 use super::discover_cards::{DailyMixCard, MomentSleeveCard, SeasonalSpotlightStrip};
@@ -1060,14 +1060,11 @@ fn SessionHome(user_id: String) -> Element {
     let playlist_started = use_signal(|| None::<String>);
     let imported_link = previewed.clone();
     let import_service = use_import_service(move |imported| {
-        let (mut started, mut link) = (playlist_started, studio.first_songs_link);
+        let mut started = playlist_started;
         if let Ok(mut started) = started.try_write() {
             *started = imported.batch_id.clone();
         };
-        // This link did its work. Another one typed since stays.
-        if *imported_link.borrow() == link.peek().trim() {
-            link.set(String::new());
-        }
+        forget_link(studio.first_songs_link, &imported_link.borrow());
     });
 
     let navidrome_status = auth.navidrome_status();

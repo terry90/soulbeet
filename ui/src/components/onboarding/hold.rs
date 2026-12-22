@@ -52,7 +52,7 @@ impl GuideHold {
             return;
         }
         self.in_use.set(true);
-        spawn(async move {
+        let rest = async move {
             loop {
                 let seen = *self.uses.peek();
                 crate::sleep_ms(IN_USE_MS).await;
@@ -61,6 +61,18 @@ impl GuideHold {
                 }
             }
             self.in_use.set(false);
-        });
+        };
+        // The page that keeps the hold also counts the time: the guide can go before it is over.
+        dioxus::core::Runtime::current().in_scope(self.in_use.origin_scope(), || spawn(rest));
+    }
+}
+
+/// A link whose playlist is made did its work; another one typed since stays. The answer can come
+/// when the page or the account is gone.
+pub fn forget_link(mut link: Signal<String>, sent: &str) {
+    if link.try_peek().is_ok_and(|now| now.trim() == sent) {
+        if let Ok(mut link) = link.try_write() {
+            link.clear();
+        }
     }
 }
