@@ -740,8 +740,10 @@ fn MainButton(
         button {
             r#type: "button",
             class: format!(
-                "{} font-semibold {} {}",
+                "{} font-semibold {} {} {}",
                 button_classes(variant, ButtonSize::Lg, ButtonShape::Pill),
+                // As wide as the plain one, which has a border.
+                if gold { "border border-transparent" } else { "" },
                 if wide { "shrink-0 min-w-[192px]" } else { "order-last basis-full mt-[14px]" },
                 if busy { "cursor-wait" } else { "" },
             ),
