@@ -5,6 +5,7 @@ mod kept_import;
 mod library_buttons;
 pub mod manage_modals;
 mod review_view;
+pub mod save_queue;
 #[cfg(test)]
 mod testing;
 
@@ -17,3 +18,4 @@ pub use kept_import::{use_kept_imports, KeptImportNotice, KeptImports};
 pub use library_buttons::PlaylistLibraryButtons;
 pub use manage_modals::{AddToPlaylistModal, CreateEditPlaylistModal, PlaylistTargetOption};
 pub use review_view::{ReviewBody, ReviewFoot, ReviewSource};
+pub use save_queue::SaveQueueDialog;

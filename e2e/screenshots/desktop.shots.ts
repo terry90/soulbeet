@@ -83,11 +83,11 @@ test('desktop v1.0 Studio showcase screenshots', async ({ page }) => {
     });
   await save(page, 'discover');
 
-  // 4. vibe.png: Discover -> Play a Mood Vibe Mixer (Quick Moods + sliders + live preview).
+  // 4. vibe.png: Discover -> Play a Mood (quick moods, filters and matching songs).
   await page.getByRole('button', { name: 'Play a Mood', exact: true }).click();
   await expect(page.getByText('Late Night Calm').first()).toBeVisible({ timeout: 15_000 });
   await page.getByRole('button', { name: /Late Night Calm/ }).first().click();
-  await expect(page.getByText(/142/).first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('mood-panel')).toContainText('142', { timeout: 15_000 });
   await expect(page.getByText('Solstice Echoes').first()).toBeVisible({ timeout: 15_000 });
   await page
     .getByRole('navigation', { name: 'Discover sections' })

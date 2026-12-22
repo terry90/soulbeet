@@ -4,6 +4,7 @@
 
 import { expect, test } from '@playwright/test';
 import {
+  downloadOptions,
   downloadTrackRow,
   freshSession,
   performSearch,
@@ -48,7 +49,7 @@ test('taps search sources to open download options and returns to catalog', asyn
   const row = page.locator('li').filter({ hasText: 'Paper Lanterns' }).first();
   await searchTrackSources(row, { tap: true });
 
-  await expect(page.getByText('Download Options')).toBeVisible();
+  await expect(downloadOptions(page)).toBeVisible();
   await page.getByRole('button', { name: 'Back' }).tap();
   await expect(page.getByRole('heading', { name: 'Catalog', exact: true })).toBeVisible();
 });
@@ -123,27 +124,28 @@ test('shows 5-tab mobile nav and opens Settings from the top bar gear', async ({
     await expect(page.locator(`#settings-panel-${section}`)).toBeVisible();
     await expect(picker).toBeFocused();
     await assertNoExcessiveTextCropping(page, `mobile-settings-${section}`);
-    if (section === 'discovery') {
-      const history = page.getByRole('button', { name: /Include Discovery previews in listening history/ });
-      const status = history.getByText('Off', { exact: true });
-      const lines = await status.evaluate(
-        (el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight),
-      );
-      expect(lines).toBeCloseTo(1, 0);
-      const row = page.getByRole('button', { name: 'Fresh Picks', exact: true });
-      const positions = await shellPositions(page);
-      await row.tap();
-      await expect(row).toHaveAttribute('aria-expanded', 'true');
-      await expect(picker).toHaveValue('discovery');
-      await expect(page.locator('#discovery-tracks')).toBeEditable();
-      await assertNoExcessiveTextCropping(page, 'mobile-settings-mix');
-      expect(await shellPositions(page)).toEqual(positions);
-      await row.tap();
-      await expect(row).toHaveAttribute('aria-expanded', 'false');
-      expect(await shellPositions(page)).toEqual(positions);
-      await picker.focus();
-    }
   }
+
+  // No focus check from here on: opening or closing a mix moves focus to its row a moment later.
+  await picker.selectOption('discovery');
+  const history = page.getByRole('button', { name: /Include Discovery previews in listening history/ });
+  const status = history.getByText('Off', { exact: true });
+  const lines = await status.evaluate(
+    (el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight),
+  );
+  expect(lines).toBeCloseTo(1, 0);
+  const row = page.getByRole('button', { name: 'Fresh Picks', exact: true });
+  const positions = await shellPositions(page);
+  await row.tap();
+  await expect(row).toHaveAttribute('aria-expanded', 'true');
+  await expect(picker).toHaveValue('discovery');
+  await expect(page.locator('#discovery-tracks')).toBeEditable();
+  await assertNoExcessiveTextCropping(page, 'mobile-settings-mix');
+  expect(await shellPositions(page)).toEqual(positions);
+  await row.tap();
+  await expect(row).toHaveAttribute('aria-expanded', 'false');
+  expect(await shellPositions(page)).toEqual(positions);
+  await picker.selectOption('advanced');
   await page.locator('#settings-focus-history').tap();
   await expect(page.getByRole('switch', { name: 'Include Discovery previews in listening history' })).toBeVisible();
   await assertNoExcessiveTextCropping(page, 'mobile-settings-history');

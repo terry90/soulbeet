@@ -138,7 +138,6 @@ internal class ShareController(
             state.copy(
                 shareSheet = sheet.copy(
                     isLoadingRecipients = true,
-                    recipientsError = null,
                 ),
             )
         }
@@ -428,6 +427,7 @@ internal class ShareController(
                     entries = if (directionChanged) emptyList() else state.shareHistory.entries,
                     isLoading = core != null,
                     error = immediateError ?: lastError,
+                    offline = offline,
                 ),
             )
         }
@@ -588,7 +588,7 @@ internal class ShareController(
         updateState { state ->
             state.copy(
                 shareSheet = null,
-                shareHistory = state.shareHistory.copy(isLoading = false),
+                shareHistory = state.shareHistory.copy(isLoading = false, offline = true),
                 acceptShares = if (state.acceptSharesSaving) null else state.acceptShares,
                 acceptSharesLoading = false,
                 acceptSharesSaving = false,

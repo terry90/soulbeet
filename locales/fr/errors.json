@@ -12,7 +12,7 @@
   "errors.server_status": "Erreur du serveur ({code}). Réessayez.",
   "errors.server_unreachable": "Impossible de joindre le serveur. Vérifiez votre connexion.",
   "errors.invalid_credentials": "Nom d'utilisateur ou mot de passe incorrect",
-  "errors.sso_failed": "Échec de la connexion unique. Réessayez ou connectez-vous avec votre mot de passe.",
+  "errors.sso_failed": "Échec de la connexion unique. Réessayez ou utilisez votre mot de passe.",
   "errors.oauth.unknown_app": "Soulbeet ne reconnaît pas cette application. Relancez la connexion depuis l'application.",
   "errors.oauth.unregistered_redirect": "Cette application a demandé à revenir vers une adresse qu'elle n'a pas enregistrée.",
   "errors.oauth.session_ended": "Votre session Soulbeet a pris fin. Relancez la connexion depuis l'application.",

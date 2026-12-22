@@ -3,6 +3,8 @@ package org.soulbeet.media
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaSession
@@ -119,6 +121,78 @@ internal class SessionTransportPlayer(
 ) : ForwardingPlayer(player) {
     private val rejected = mutableSetOf<MediaSession.ControllerInfo>()
     private var handlingFailedResumption = false
+    private val listeners = mutableSetOf<Player.Listener>()
+    private var notice: String? = null
+    private var failure: PlaybackException? = null
+    private var stopped = false
+
+    /** An error leaves ExoPlayer idle until something prepares it again. */
+    private val lostSource: Boolean
+        get() = wrappedPlayer.playbackState == Player.STATE_IDLE && wrappedPlayer.playerError != null
+
+    /**
+     * Puts [text] in the artist's place in the notification, on the lock screen and in the car.
+     * [failed] when only the listener can go on.
+     */
+    fun showNotice(text: String?, failed: Boolean) {
+        notice = text
+        failure = text?.takeIf { failed }
+            ?.let { PlaybackException(it, null, PlaybackException.ERROR_CODE_UNSPECIFIED) }
+        publishNotice()
+    }
+
+    /** ExoPlayer reports its own state and error first. Correct them before a controller reads them. */
+    fun publishNotice() {
+        for (listener in listeners.toList()) {
+            listener.onPlaybackStateChanged(playbackState)
+            listener.onMediaMetadataChanged(mediaMetadata)
+        }
+    }
+
+    override fun addListener(listener: Player.Listener) {
+        super.addListener(listener)
+        listeners += listener
+    }
+
+    override fun removeListener(listener: Player.Listener) {
+        super.removeListener(listener)
+        listeners -= listener
+    }
+
+    // An idle session loses its notification, and with it the way to try again.
+    override fun getPlaybackState(): Int = when {
+        !lostSource || stopped -> super.getPlaybackState()
+        playWhenReady -> Player.STATE_BUFFERING
+        else -> Player.STATE_READY
+    }
+
+    // The original message can name the server.
+    override fun getPlayerError(): PlaybackException? = failure
+
+    override fun getMediaMetadata(): MediaMetadata {
+        val metadata = super.getMediaMetadata()
+        val text = notice ?: return metadata
+        return metadata.buildUpon()
+            .setArtist(text)
+            .setSubtitle(text.takeIf { metadata.subtitle != null })
+            .build()
+    }
+
+    private fun reopenLostSource() {
+        stopped = false
+        if (lostSource) super.prepare()
+    }
+
+    /** Another song starts right away when the listener leaves one that did not load. */
+    private inline fun leavingLostSource(seek: () -> Unit) {
+        val lost = lostSource
+        val failed = failure != null
+        val from = currentMediaItemIndex
+        seek()
+        if (!lost || currentMediaItemIndex == from) return
+        reopenLostSource()
+        if (failed) super.play()
+    }
 
     fun rejectSelection(controller: MediaSession.ControllerInfo) {
         // Legacy playFrom* calls play only on success, and has no interaction-finished
@@ -137,25 +211,47 @@ internal class SessionTransportPlayer(
     private fun blocked() = handlingFailedResumption || currentController()?.let(::isRejected) == true
 
     override fun prepare() {
-        if (!blocked()) super.prepare()
+        if (blocked()) return
+        stopped = false
+        super.prepare()
+    }
+
+    override fun stop() {
+        stopped = true
+        super.stop()
     }
 
     override fun seekTo(positionMs: Long) {
-        if (playbackState == Player.STATE_IDLE && onIdleSeek(positionMs)) return
+        if (wrappedPlayer.playbackState == Player.STATE_IDLE && onIdleSeek(positionMs)) return
         super.seekTo(positionMs)
     }
 
     override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
-        if (playbackState == Player.STATE_IDLE && mediaItemIndex == currentMediaItemIndex && onIdleSeek(positionMs)) return
-        super.seekTo(mediaItemIndex, positionMs)
+        val idle = wrappedPlayer.playbackState == Player.STATE_IDLE
+        if (idle && mediaItemIndex == currentMediaItemIndex && onIdleSeek(positionMs)) return
+        leavingLostSource { super.seekTo(mediaItemIndex, positionMs) }
     }
+
+    override fun seekToDefaultPosition(mediaItemIndex: Int) {
+        leavingLostSource { super.seekToDefaultPosition(mediaItemIndex) }
+    }
+
+    override fun seekToNext() = leavingLostSource { super.seekToNext() }
+
+    override fun seekToNextMediaItem() = leavingLostSource { super.seekToNextMediaItem() }
+
+    override fun seekToPrevious() = leavingLostSource { super.seekToPrevious() }
+
+    override fun seekToPreviousMediaItem() = leavingLostSource { super.seekToPreviousMediaItem() }
 
     override fun seekToDefaultPosition() {
         if (!blocked()) super.seekToDefaultPosition()
     }
 
     override fun play() {
-        if (!blocked()) super.play()
+        if (blocked()) return
+        reopenLostSource()
+        super.play()
     }
 
     override fun pause() {
@@ -168,6 +264,7 @@ internal class SessionTransportPlayer(
     override fun setPlayWhenReady(playWhenReady: Boolean) {
         if (blocked()) return
         if (!playWhenReady && !this.playWhenReady) onIdlePause()
+        if (playWhenReady) reopenLostSource()
         super.setPlayWhenReady(playWhenReady)
     }
 

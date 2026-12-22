@@ -27,14 +27,15 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.soulbeet.app.AlbumDeletionUi
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ContainerDetailUi
 import org.soulbeet.app.ContainerKind
-import org.soulbeet.app.ManualSourcePickerUiState
 import org.soulbeet.app.MixDetailUi
 import org.soulbeet.app.NotificationsInboxUiState
 import org.soulbeet.app.ShareSheetUiState
 import org.soulbeet.app.ShareTarget
+import org.soulbeet.app.SongRemovalUi
 import org.soulbeet.app.UiNotice
 import org.soulbeet.app.buildFallbackFfiTrack
 import org.soulbeet.app.data.AlbumDeleteGuardPreviewUi
@@ -42,16 +43,13 @@ import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.data.DeleteGuardPreviewUi
 import org.soulbeet.app.data.ListenerProtectionUi
-import org.soulbeet.app.data.ManualSourceGroupUi
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
 import org.soulbeet.app.ui.components.MultiListenerGuardSheet
 import org.soulbeet.app.ui.screens.ContainerDetailSheet
-import org.soulbeet.app.ui.screens.ManualSourcePickerSheet
 import org.soulbeet.app.ui.screens.MixDetailSheet
 import org.soulbeet.app.ui.screens.NotificationsInboxSheet
 import org.soulbeet.app.ui.screens.ShareBottomSheet
-import org.soulbeet.core.FfiAcquireChoiceCandidate
 import org.soulbeet.core.FfiShareRecipient
 import org.soulbeet.core.FfiShareTrackEntry
 import org.soulbeet.core.FfiShareTracksResponse
@@ -88,7 +86,8 @@ class SheetScrollingTest {
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         val text = layouts.single()
         assertEquals(label, 1, text.lineCount)
-        assertTrue(label, !text.hasVisualOverflow && !text.isLineEllipsized(0))
+        val width = text.getLineRight(0) - text.getLineLeft(0)
+        assertTrue(label, !text.didOverflowHeight && !text.isLineEllipsized(0) && width <= text.size.width)
     }
 
     @Test
@@ -102,18 +101,18 @@ class SheetScrollingTest {
         )
         show {
             MultiListenerGuardSheet(
-                preview = preview,
+                removal = SongRemovalUi("1", "Glass Atlas", "Static Harbor", preview),
                 onDismiss = { actions += "cancel" },
                 onConfirm = { actions += "remove" },
             )
         }
         compose.onNodeWithText("Listener 15").performScrollTo().assertIsDisplayed()
-        val cancel = compose.onNodeWithText("Cancel").performScrollTo()
+        val cancel = compose.onNodeWithText("Cancel").assertIsDisplayed()
         val confirm = compose.onNodeWithText("Hide from my mixes").assertIsDisplayed()
         assertEquals(confirm.getUnclippedBoundsInRoot(), confirm.getBoundsInRoot())
         assertTrue(confirm.getBoundsInRoot().bottom <= cancel.getBoundsInRoot().top)
         assertSingleLine("Hide from my mixes")
-        compose.onNodeWithText("1 star", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("1 star", substring = true).performScrollTo().assertIsDisplayed()
         tap("Cancel", "cancel")
     }
 
@@ -130,7 +129,8 @@ class SheetScrollingTest {
         )
         show {
             AlbumDeleteGuardSheet(
-                preview = album, busy = busy.value, onDismiss = { actions += "cancel" },
+                deletion = AlbumDeletionUi(album.albumId, album.albumName, album.artist, album),
+                busy = busy.value, onDismiss = { actions += "cancel" },
                 onConfirm = {
                     actions += "hide"
                     busy.value = true
@@ -139,7 +139,6 @@ class SheetScrollingTest {
         }
         compose.onNodeWithText("all 4 songs", substring = true).assertIsDisplayed()
         compose.onNodeWithText("skipped", substring = true).assertDoesNotExist()
-        compose.onNodeWithText("Hide from my mixes").performScrollTo()
         assertSingleLine("Hide from my mixes")
         tap("Hide from my mixes", "hide")
         compose.onNodeWithText("Applying...").assertIsDisplayed()
@@ -156,12 +155,12 @@ class SheetScrollingTest {
         )
         show {
             MultiListenerGuardSheet(
-                preview = preview, onDismiss = { actions += "cancel" }, onConfirm = { actions += "hide" },
+                SongRemovalUi("1", "Glass Atlas", "Static Harbor", preview),
+                onDismiss = { actions += "cancel" }, onConfirm = { actions += "hide" },
             )
         }
         compose.onNodeWithText("Offline").assertIsDisplayed()
         compose.onNodeWithText("1 Stern", substring = true).assertExists()
-        compose.onNodeWithText("Aus Mixen ausblenden").performScrollTo()
         assertSingleLine("Aus Mixen ausblenden")
         tap("Aus Mixen ausblenden", "hide")
     }
@@ -257,48 +256,6 @@ class SheetScrollingTest {
         compose.onNodeWithText("Shared successfully").assertIsDisplayed()
         scrollTo("Listener 11")
         compose.onNodeWithText("Done").assertIsDisplayed()
-    }
-
-    @Test
-    fun failureOnLastSourceShowsTheErrorAndRetryAction() {
-        val initial = ManualSourcePickerUiState(
-            targetKey = "1", isAlbum = true, title = "Night Garden", artist = "Hollow Pines",
-            searchId = "s", reasonMessage = "Choose a recording.",
-            selectableGroups = List(12) {
-                ManualSourceGroupUi("s", "local", "$it", "Recording $it", null, null, 1, null, 0L, "FLAC", 0.0, emptyList())
-            },
-        )
-        val picker = mutableStateOf(initial)
-        val message = "Could not queue this recording."
-        show {
-            ManualSourcePickerSheet(
-                picker = picker.value, onDismiss = {},
-                onSelectGroup = { picker.value = initial.copy(error = message) },
-                onRetrySearch = { actions += "retry" },
-            )
-        }
-        scrollTo("Recording 11")
-        compose.onNodeWithText("Recording 11").performTouchInput { click() }
-        compose.onNodeWithText(message).assertIsDisplayed()
-        tap("Search Again", "retry")
-    }
-
-    @Test
-    fun retryAfterPreviousMatchesCanBeTapped() {
-        val picker = ManualSourcePickerUiState(
-            targetKey = "1", isAlbum = true, title = "Night Garden", artist = "Hollow Pines",
-            searchId = "s", reasonMessage = "No matching recordings were found for this album.",
-            previewCandidates = List(10) {
-                FfiAcquireChoiceCandidate("local", "$it", "Recording $it", null, null, 1u, null, 0uL, "FLAC", 0.0, emptyList())
-            },
-        )
-        show {
-            ManualSourcePickerSheet(
-                picker = picker, onDismiss = {}, onSelectGroup = {}, onRetrySearch = { actions += "retry" },
-            )
-        }
-        scrollTo("Search Sources Again")
-        tap("Search Sources Again", "retry")
     }
 
     @Test

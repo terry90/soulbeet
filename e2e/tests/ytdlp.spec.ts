@@ -7,6 +7,8 @@
 import type { Locator, Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 import {
+  downloadOptions,
+  downloadSource,
   freshSession,
   openDownloadsPanel,
   openLibraryTab,
@@ -14,6 +16,7 @@ import {
   openSettings,
   performSearch,
   revealTransferRow,
+  sourceCards,
 } from '../helpers/app.js';
 import { asAdmin, disableBackend, enableBackend } from '../helpers/backends.js';
 import { expectFileAppears, importedAlbumTrackPath, libraryItems } from '../helpers/files.js';
@@ -28,7 +31,7 @@ const YOUTUBE = 'YouTube Music';
 async function autoDownload(page: Page, title: string): Promise<void> {
   await performSearch(page, title, 'ALBUM');
   const card = page.locator('li').filter({ hasText: title }).first();
-  await card.getByRole('button', { name: 'Download' }).click();
+  await card.getByRole('button', { name: 'Download', exact: true }).click();
 }
 
 // A failed run must not leave the backend on.
@@ -105,23 +108,20 @@ test('an album only YouTube Music has is offered as lossy, and the pick imports'
     page.getByText(`Only ${YOUTUBE} has ${morseBloom.title}, and its files are lossy.`),
   ).toBeVisible({ timeout: 90_000 });
   await page.getByText('Pick a source manually').click();
-  await expect(page.getByText('Download Options')).toBeVisible();
+  await expect(downloadOptions(page)).toBeVisible();
   await expect(page.getByText(`Lossy, from ${YOUTUBE}`, { exact: true })).toBeVisible();
 
-  const group = page
-    .locator('div.rounded-md')
-    .filter({ has: page.getByText('LOSSY · YOUTUBE MUSIC', { exact: true }) })
-    .last();
-  const selectAll = group.getByRole('button', { name: 'Select All' });
-  if (!(await selectAll.isVisible())) {
-    await group.getByText(morseBloomAlbum.title, { exact: true }).first().click();
-  }
-  await selectAll.click();
-  await page.getByRole('button', { name: 'Start download' }).click();
+  await downloadSource(page, sourceCards(page, YOUTUBE).filter({ hasText: morseBloomAlbum.title }));
 
   await openDownloadsPanel(page);
+  // The mark stands on the row of the album, through its import.
+  const mark = page
+    .getByTestId('transfer-row')
+    .filter({ hasText: morseBloomAlbum.title })
+    .getByText('LOSSY · YOUTUBE MUSIC', { exact: true });
   for (const track of morseBloomAlbum.tracks) {
     await revealTransferRow(page, track.title, 60_000);
+    await expect(mark).toBeVisible();
   }
   for (const track of morseBloom.tracks) {
     const imported = importedAlbumTrackPath(

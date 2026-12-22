@@ -2,10 +2,11 @@
 
 use std::{any::Any, rc::Rc};
 
-use dioxus::core::{ElementId, Mutation};
+use dioxus::core::{AttributeValue, ElementId, Mutation};
 use dioxus::html::{
-    geometry::PixelsSize, Code, Location, PlatformEventData, SerializedFormData,
-    SerializedFormObject, SerializedKeyboardData, SerializedMouseData, SerializedResizeData,
+    geometry::PixelsSize, Code, Location, PlatformEventData, SerializedFocusData,
+    SerializedFormData, SerializedFormObject, SerializedKeyboardData, SerializedMouseData,
+    SerializedResizeData,
 };
 use dioxus::prelude::*;
 use futures::FutureExt;
@@ -47,6 +48,12 @@ fn fire(dom: &mut VirtualDom, name: &str, data: PlatformEventData, target: Eleme
 pub(crate) fn click(dom: &mut VirtualDom, target: ElementId) {
     let data = PlatformEventData::new(Box::<SerializedMouseData>::default());
     fire(dom, "click", data, target);
+}
+
+/// Gives `target` the keyboard focus and runs what that starts.
+pub(crate) fn give_focus(dom: &mut VirtualDom, target: ElementId) {
+    let data = PlatformEventData::new(Box::<SerializedFocusData>::default());
+    fire(dom, "focus", data, target);
 }
 
 /// Presses Escape at `target` and runs what that starts.
@@ -120,6 +127,16 @@ pub(crate) fn submit_form(dom: &mut VirtualDom, form: ElementId, fields: &[(&str
     fire(dom, "submit", data, form)
 }
 
+/// Rendered HTML without the hidden parts that only keep room.
+pub(crate) fn seen(html: &str) -> String {
+    let mut parts = html.split("<div class=\"invisible");
+    let mut seen = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        seen += part.split_once("</div>").expect("a closed part").1;
+    }
+    seen
+}
+
 /// The opening tag of the first element whose attributes include `marker`.
 pub(crate) fn opening_tag<'a>(html: &'a str, marker: &str) -> &'a str {
     let at = html
@@ -134,4 +151,24 @@ pub(crate) fn resize(dom: &mut VirtualDom, target: ElementId, width: f64) {
     let size = PixelsSize::new(width, 100.0);
     let data = PlatformEventData::new(Box::new(SerializedResizeData::new(size, size)));
     fire(dom, "resize", data, target);
+}
+
+/// Builds `dom`, runs what its mounting starts, and returns the element whose computed attribute
+/// `name` has `value` in it.
+pub(crate) fn element_with(dom: &mut VirtualDom, name: &str, value: &str) -> ElementId {
+    let built = dom.rebuild_to_vec();
+    settle(dom);
+    built
+        .edits
+        .into_iter()
+        .find_map(|edit| match edit {
+            Mutation::SetAttribute {
+                name: n,
+                value: AttributeValue::Text(text),
+                id,
+                ..
+            } if n == name && text.contains(value) => Some(id),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{value} in {}", dioxus_ssr::render(dom)))
 }

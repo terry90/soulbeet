@@ -1,5 +1,6 @@
 package org.soulbeet.app.data
 
+import java.io.Serializable
 import java.util.Locale
 
 enum class AudioAnalysisTierUi(val wireValue: String) {
@@ -89,7 +90,7 @@ enum class WeatherConditionUi(val wireValue: String, val label: String) {
 data class HourWindowUi(
     val startHour: Int,
     val endHour: Int,
-) {
+) : Serializable {
     fun formatLabel(): String = String.format(
         Locale.ROOT,
         "%02d:00 to %02d:00",

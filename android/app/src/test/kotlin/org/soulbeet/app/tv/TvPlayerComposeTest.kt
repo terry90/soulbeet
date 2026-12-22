@@ -17,9 +17,12 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -39,6 +42,8 @@ import org.soulbeet.app.sampleTrack
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.media.MediaPlaybackUiState
+import org.soulbeet.media.PlaybackFailure
+import org.soulbeet.media.PlaybackNotice
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
@@ -75,6 +80,7 @@ class TvPlayerComposeTest {
                         state.value,
                         onPrevious = { actions += "previous" },
                         onToggle = { actions += "toggle" },
+                        onRecover = { actions += it.name },
                         onNext = { actions += "next" },
                     )
                 }
@@ -134,5 +140,50 @@ class TvPlayerComposeTest {
             assertEquals(node.getUnclippedBoundsInRoot(), node.getBoundsInRoot())
         }
         capture("640x360-font150")
+    }
+
+    @Test
+    fun aSongThatDoesNotLoadOffersRetryUnderOkAndMovesNothing() {
+        showPlayer()
+        fun button(name: String) = compose.onNode(hasContentDescription(name) and hasClickAction())
+        fun places(control: String) = listOf("Previous track", control, "Next track")
+            .map { button(it).getBoundsInRoot() } +
+            listOf(song.title, "01:44").map { compose.onNodeWithText(it).getBoundsInRoot() }
+        val before = places("Pause")
+        val artist = compose.onNodeWithText(song.artist).getBoundsInRoot()
+        fun play(notice: PlaybackNotice?) {
+            compose.mainClock.autoAdvance = notice != PlaybackNotice.Retrying
+            compose.runOnIdle {
+                state.value = state.value.copy(playback = song.copy(notice = notice, isPlaying = notice == null))
+            }
+            compose.waitForIdle()
+            compose.mainClock.advanceTimeBy(500)
+        }
+
+        play(PlaybackNotice.Trying)
+        assertEquals(before, places("Pause"))
+        capture("trying")
+        button("Pause").performKeyInput { pressKey(Key.DirectionRight) }
+        button("Next track").assertIsFocused()
+
+        play(PlaybackNotice.Failed(PlaybackFailure.LOAD))
+        assertEquals(before, places("Retry Paper Lanterns"))
+        assertEquals(artist.top, compose.onNodeWithText("Couldn't load this song").getBoundsInRoot().top)
+        capture("failed")
+        val retry = button("Retry Paper Lanterns")
+        retry.assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
+        play(PlaybackNotice.Retrying)
+        assertEquals(before, places("Retrying…"))
+        capture("retrying")
+        button("Retrying…").assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
+
+        play(PlaybackNotice.Failed(PlaybackFailure.MISSING))
+        capture("missing")
+        button("Play").assertIsNotEnabled().assertIsFocused()
+            .performKeyInput { pressKey(Key.DirectionCenter) }
+        play(null)
+        assertEquals(before, places("Pause"))
+        button("Pause").assertIsFocused()
+        compose.runOnIdle { assertEquals(listOf("RETRY"), actions) }
     }
 }

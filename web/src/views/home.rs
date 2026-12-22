@@ -2062,6 +2062,7 @@ mod tests {
             job_id: None,
             request: None,
             index: None,
+            import_sent: false,
         }
     }
 

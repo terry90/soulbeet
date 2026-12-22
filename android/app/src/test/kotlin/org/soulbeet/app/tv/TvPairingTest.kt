@@ -9,9 +9,11 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -32,6 +34,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.R
+import org.soulbeet.app.data.SignInFailure
 import org.soulbeet.app.theme.SoulbeetTheme
 
 @OptIn(ExperimentalTestApi::class, ExperimentalComposeUiApi::class)
@@ -58,7 +61,8 @@ class TvPairingTest {
     private fun key(key: Key) = compose.onRoot().performKeyInput { pressKey(key) }
 
     private val busy = mutableStateOf(false)
-    private val failed = mutableStateOf(false)
+    private val failure = mutableStateOf<SignInFailure?>(null)
+    private val codeSpent = mutableStateOf(false)
     private val attempts = mutableListOf<Pair<String, String>>()
     private val server get() = compose.onNodeWithContentDescription(compose.activity.getString(R.string.android_qr_server_label))
 
@@ -67,13 +71,34 @@ class TvPairingTest {
             val input = LocalInputModeManager.current
             LaunchedEffect(Unit) { input.requestInputMode(InputMode.Keyboard) }
             SoulbeetTheme {
-                TvPairingContent(busy.value, failed.value) { address, code ->
-                    attempts.add(address to code)
-                    busy.value = true
-                }
+                TvPairingContent(
+                    busy = busy.value,
+                    failure = failure.value,
+                    codeSpent = codeSpent.value,
+                    onEdited = {
+                        failure.value = null
+                        codeSpent.value = false
+                    },
+                    onLink = { address, code -> attempts.add(address to code) },
+                )
             }
         }
     }
+
+    /** The app takes a code up a moment after the press. */
+    private fun takenUp() = compose.runOnIdle {
+        codeSpent.value = false
+        failure.value = null
+        busy.value = true
+    }
+
+    private fun fails(why: SignInFailure, spent: Boolean = false) = compose.runOnIdle {
+        codeSpent.value = spent
+        failure.value = why
+        busy.value = false
+    }
+
+    private fun type(code: String) = code.forEach { compose.onNodeWithText(it.toString()).performClick() }
 
     @Test
     fun slashOnlyAddressKeepsFocusForCorrectionBeforePairing() {
@@ -108,19 +133,88 @@ class TvPairingTest {
         key(Key.DirectionCenter)
         link.assertIsFocused()
         key(Key.DirectionCenter)
+        takenUp()
         compose.onNodeWithText("Loading...").assertIsDisplayed()
         val url = "https://music.example.com/base"
-        compose.runOnIdle {
-            assertEquals(listOf(url to "99999990"), attempts)
-            failed.value = true
-            busy.value = false
-        }
-        compose.onNodeWithText(compose.activity.getString(R.string.android_tv_link_error)).assertIsDisplayed()
+        compose.runOnIdle { assertEquals(listOf(url to "99999990"), attempts) }
+        fails(SignInFailure.CodeRefused)
+        compose.onNodeWithText(compose.activity.getString(R.string.auth_code_refused)).assertIsDisplayed()
         compose.onNodeWithText("0").assertIsFocused()
         link.assertIsNotEnabled()
-        "K7P4M9X2".forEach { compose.onNodeWithText(it.toString()).performClick() }
+        type("K7P4M9X2")
         link.performClick()
         compose.runOnIdle { assertEquals(listOf(url to "99999990", url to "K7P4M9X2"), attempts) }
+    }
+
+    @Test
+    fun aServerProblemKeepsTheCodeAndNothingMoves() {
+        showPairing()
+        server.performTextInput("music.example.com")
+        server.performImeAction()
+        type("K7P4M9X2")
+        fun places() = listOf(
+            compose.onNodeWithText(compose.activity.getString(R.string.android_tv_link_title)),
+            compose.onNodeWithText("A"),
+            compose.onNodeWithContentDescription("Delete last character"),
+        ).map { it.getUnclippedBoundsInRoot() }
+        val rest = places()
+        compose.onNodeWithText("Link TV").performClick()
+        takenUp()
+        compose.onNodeWithText("Loading...").assertIsDisplayed()
+        assertEquals(rest, places())
+        // The remote may press on, but nothing changes while the TV asks.
+        key(Key.DirectionCenter)
+        compose.runOnIdle { assertEquals(1, attempts.size) }
+        fails(SignInFailure.Unavailable)
+        compose.onNodeWithText(compose.activity.getString(R.string.auth_unavailable)).assertIsDisplayed()
+        assertEquals(rest, places())
+        compose.onNodeWithText("Try again").assertIsFocused().performClick()
+        compose.runOnIdle { assertEquals(List(2) { "https://music.example.com" to "K7P4M9X2" }, attempts) }
+        takenUp()
+        fails(SignInFailure.CodeRefused)
+        compose.onNodeWithText(compose.activity.getString(R.string.auth_code_refused)).assertIsDisplayed()
+        assertEquals(rest, places())
+        compose.onNodeWithText("Link TV").assertIsNotEnabled()
+
+        // One that went through is used up as well, also when the library did not open then.
+        type("K7P4M9X2")
+        compose.onNodeWithText("Link TV").performClick()
+        takenUp()
+        fails(SignInFailure.Unavailable, spent = true)
+        compose.onNodeWithText(compose.activity.getString(R.string.auth_unavailable)).assertIsDisplayed()
+        assertEquals(rest, places())
+        compose.onNodeWithText("0").assertIsFocused()
+        // The next code is typed as usual.
+        type("K7P4M9X2")
+        compose.onNodeWithText("Link TV").assertIsFocused().performClick()
+        compose.runOnIdle { assertEquals(4, attempts.size) }
+    }
+
+    @Test
+    fun theNextCodeStaysInItsFieldWhenItIsSent() {
+        showPairing()
+        server.performTextInput("music.example.com")
+        server.performImeAction()
+        val link = compose.onNodeWithText("Link TV")
+        val sent = mutableListOf<Pair<String, String>>()
+        for ((why, spent) in listOf(SignInFailure.CodeRefused to false, SignInFailure.Unavailable to true)) {
+            type("K7P4M9X2")
+            link.performClick()
+            takenUp()
+            fails(why, spent)
+
+            type("T3WQ8N5A")
+            link.performClick()
+            // The press is not taken up yet, and what became of the first code says nothing about this one.
+            link.assertIsEnabled()
+            takenUp()
+            fails(SignInFailure.NoAnswer)
+            compose.onNodeWithText("Try again").assertIsFocused().performClick()
+            sent += listOf("K7P4M9X2", "T3WQ8N5A", "T3WQ8N5A").map { "https://music.example.com" to it }
+            compose.runOnIdle { assertEquals(sent, attempts) }
+            takenUp()
+            fails(SignInFailure.CodeRefused)
+        }
     }
 
     @Test
@@ -132,7 +226,7 @@ class TvPairingTest {
         compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
         server.assertTextContains("https://music.example.com")
         server.performImeAction()
-        "7P4M9X2".forEach { compose.onNodeWithText(it.toString()).performClick() }
+        type("7P4M9X2")
         compose.onNodeWithText("Link TV").assertIsNotEnabled()
     }
 

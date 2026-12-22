@@ -24,8 +24,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.soulbeet.app.PlaylistAddition
 import org.soulbeet.app.UiNotice
-import org.soulbeet.app.buildFallbackFfiTrack
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.NoticePosition
 import org.soulbeet.app.ui.screens.AddToPlaylistSheet
@@ -52,11 +52,10 @@ class AddToPlaylistSheetTest {
     }
 
     private fun showPicker() {
-        val track = buildFallbackFfiTrack("song-1", "Moth Lantern", "Hollow Pines", "Night Garden", null, 252000uL)
         compose.setContent {
             SoulbeetTheme {
                 AddToPlaylistSheet(
-                    track = track,
+                    songs = PlaylistAddition("Moth Lantern", "Hollow Pines", listOf("song-1")),
                     playlists = playlists.value,
                     artAuthority = "test.art",
                     isBusy = false,

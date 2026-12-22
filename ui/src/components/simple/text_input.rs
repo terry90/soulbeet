@@ -26,7 +26,7 @@ impl FieldLook {
             FieldLook::Form => FIELD_CLASS,
             FieldLook::Tall => "w-full h-[44px] px-[14px] rounded-[8px] bg-beet-sunken border border-beet-border-default focus:border-beet-leaf-solid/60 aria-invalid:border-beet-crimson-text disabled:text-beet-text-secondary focus:outline-none text-[15px] text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
             FieldLook::Compact => "w-full min-h-[36px] h-[36px] px-3 rounded-[8px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-sm text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
-            FieldLook::Login => "w-full min-h-[40px] h-[40px] px-3 rounded-[8px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-[14px] text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
+            FieldLook::Login => "w-full min-h-[44px] h-[44px] px-[13px] rounded-[8px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-[14px] text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
             FieldLook::Bar => "flex-1 min-w-0 h-[44px] p-0 bg-transparent border-0 rounded-none outline-none appearance-none text-sm text-beet-text-primary placeholder:text-beet-text-tertiary [&::-webkit-search-cancel-button]:hidden",
         }
     }
@@ -326,7 +326,7 @@ mod tests {
             ),
             (
                 FieldLook::Login,
-                "w-full min-h-[40px] h-[40px] px-3 rounded-[8px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-[14px] text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
+                "w-full min-h-[44px] h-[44px] px-[13px] rounded-[8px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-[14px] text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
             ),
         ] {
             let html = render_look(look);

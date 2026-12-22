@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { expect, test } from '@playwright/test';
-import { removeStubDownloads, resetStubs, setNavidromeDown, setPeerBehavior } from '../helpers/control.js';
+import { removeStubDownloads, resetStubs, setNavidromeDown, setNavidromeSilent, setPeerBehavior } from '../helpers/control.js';
 import { downloadsDirOnHost, navidromeProxyUrl, slskdApiKey, slskdControlUrl } from '../helpers/env.js';
 
 const DESTINATION = 'stub-contract';
@@ -99,6 +99,20 @@ test('the Navidrome proxy refuses connections while down', async () => {
     expect(['ECONNREFUSED', 'ECONNRESET', 'UND_ERR_SOCKET']).toContain((refused?.cause as NodeJS.ErrnoException | undefined)?.code);
   } finally {
     await setNavidromeDown(false);
+  }
+  await expect(fetch(navidromeProxyUrl)).resolves.toBeInstanceOf(Response);
+});
+
+test('the Navidrome proxy takes connections and never answers while silent', async () => {
+  await setNavidromeSilent(true);
+  try {
+    const waited = await fetch(navidromeProxyUrl, { signal: AbortSignal.timeout(1_000) }).then(
+      () => null,
+      (e: Error) => e.name,
+    );
+    expect(waited).toBe('TimeoutError');
+  } finally {
+    await setNavidromeSilent(false);
   }
   await expect(fetch(navidromeProxyUrl)).resolves.toBeInstanceOf(Response);
 });

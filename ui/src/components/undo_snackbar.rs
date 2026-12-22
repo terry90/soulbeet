@@ -1,137 +1,70 @@
-use dioxus::core::Task;
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
-use crate::{sleep_ms, IconX};
+use crate::{monotonic_ms, use_undo, UndoNotice, UndoPlace, UNDO_MS};
 
-/// Floating non-blocking Undo toast/snackbar with an automatic dismiss timer and a smooth
-/// linear countdown rail (default 5 seconds, respecting `prefers-reduced-motion`).
-///
-/// Setting `duration_ms = 0` disables both the auto-dismiss timer and the countdown rail.
+/// Shows the newest action that can be taken back, in front of the page and without moving it.
+/// Of several mounted places only the innermost one shows it.
 #[component]
-pub fn UndoSnackbar(
-    message: String,
-    #[props(into, default)] action_label: Option<String>,
-    #[props(default = 5000)] duration_ms: u32,
-    on_undo: EventHandler<()>,
-    on_dismiss: EventHandler<()>,
-    /// Optional unique token to restart the countdown animation and auto-dismiss timer
-    /// when a new action replaces the toast.
+pub fn UndoNotices(
+    place: UndoPlace,
+    /// Position and width. The layer itself lets clicks through.
     #[props(default)]
-    key_id: Option<String>,
-    #[props(default)] class: String,
+    class: String,
+    #[props(default)] on_undo: EventHandler<()>,
 ) -> Element {
-    let t = use_i18n();
-    let action_label = action_label
-        .as_deref()
-        .unwrap_or_else(|| t.modal_undo());
-    let rail_key = key_id.unwrap_or_else(|| message.clone());
-
-    let mut active_key = use_signal(|| rail_key.clone());
-    let mut active_duration = use_signal(|| duration_ms);
-    let mut settled_key = use_signal(|| None::<String>);
-    let mut timer_task = use_signal(|| None::<Task>);
-
-    if *active_key.peek() != rail_key {
-        active_key.set(rail_key.clone());
-        settled_key.set(None);
-    }
-    if *active_duration.peek() != duration_ms {
-        active_duration.set(duration_ms);
-    }
-
-    // Reactive auto-dismiss timer: runs only in mounted interactive renderers (never during SSR),
-    // automatically cancels when `(rail_key, duration_ms)` changes or when the snackbar unmounts,
-    // and never fires when `duration_ms == 0` or after Undo/Dismiss already settled this toast.
-    use_effect(move || {
-        let current_key = active_key();
-        let current_ms = active_duration();
-
-        if let Some(prev) = timer_task.take() {
-            prev.cancel();
-        }
-        if current_ms == 0 {
-            return;
-        }
-        if settled_key.peek().as_deref() == Some(current_key.as_str()) {
-            return;
-        }
-
-        let task = spawn(async move {
-            sleep_ms(current_ms).await;
-            if active_key.peek().as_str() == current_key.as_str()
-                && settled_key.peek().as_deref() != Some(current_key.as_str())
-            {
-                settled_key.set(Some(current_key));
-                on_dismiss.call(());
-            }
-        });
-        timer_task.set(Some(task));
-    });
-
-    let undo_key = rail_key.clone();
-    let dismiss_key = rail_key.clone();
+    let host = use_undo();
+    use_hook(move || host.enter(place));
+    use_drop(move || host.exit(place));
+    let shown = (host.place() == Some(place))
+        .then(|| host.latest())
+        .flatten();
 
     rsx! {
         div {
             role: "status",
             aria_live: "polite",
             aria_atomic: "true",
-            class: "relative overflow-hidden rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-lg max-w-md w-full {class}",
-
-            div { class: "flex items-center justify-between gap-3 px-4 py-3",
-                p { class: "text-[13px] font-medium text-beet-text-primary leading-[1.4] min-w-0 flex-1",
-                    "{message}"
-                }
-
-                div { class: "flex items-center gap-1.5 shrink-0",
-                    button {
-                        r#type: "button",
-                        class: "min-h-[36px] h-9 px-3 rounded-[8px] tabular-nums-mono text-[12px] font-semibold uppercase tracking-wider text-beet-leaf-text hover:bg-beet-leaf-surface transition-colors duration-150 cursor-pointer",
-                        onclick: move |_| {
-                            if let Some(prev) = timer_task.take() {
-                                prev.cancel();
-                            }
-                            if settled_key.peek().as_deref() != Some(undo_key.as_str()) {
-                                settled_key.set(Some(undo_key.clone()));
-                                on_undo.call(());
-                            }
-                        },
-                        "{action_label}"
-                    }
-
-                    button {
-                        r#type: "button",
-                        aria_label: t.modal_dismiss_notification(),
-                        title: t.modal_dismiss(),
-                        class: "min-w-[36px] min-h-[36px] w-9 h-9 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors duration-150 cursor-pointer",
-                        onclick: move |_| {
-                            if let Some(prev) = timer_task.take() {
-                                prev.cancel();
-                            }
-                            if settled_key.peek().as_deref() != Some(dismiss_key.as_str()) {
-                                settled_key.set(Some(dismiss_key.clone()));
-                                on_dismiss.call(());
-                            }
-                        },
-                        IconX { size: 15 }
-                    }
+            class: "pointer-events-none {class}",
+            // The rail is a CSS animation, so another action needs another element.
+            for notice in shown {
+                UndoSnackbar {
+                    key: "{notice.key}-{notice.deadline_ms}",
+                    notice,
+                    on_undo: move |key: String| {
+                        if host.undo(&key) {
+                            on_undo.call(());
+                        }
+                    },
                 }
             }
+        }
+    }
+}
 
-            // Linear shrinking countdown rail along bottom edge (single-element iterator so Dioxus 0.7 honors `key`).
-            if duration_ms > 0 {
-                div {
-                    class: "h-[2px] w-full bg-beet-border-subtle overflow-hidden",
-                    aria_hidden: "true",
-                    for k in [rail_key.as_str()] {
-                        div {
-                            key: "{k}",
-                            class: "h-full w-full bg-beet-leaf-solid beet-countdown-rail",
-                            style: "--beet-countdown-duration: {duration_ms}ms;",
-                        }
-                    }
-                }
+#[component]
+fn UndoSnackbar(notice: UndoNotice, on_undo: EventHandler<String>) -> Element {
+    let t = use_i18n();
+    let elapsed = use_hook(|| notice.elapsed_ms(monotonic_ms()));
+
+    rsx! {
+        div { class: "beet-undo-in pointer-events-auto relative overflow-hidden flex items-center gap-[8px] min-h-[48px] pl-[14px] rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-lg",
+            p {
+                class: "min-w-0 flex-1 py-[10px] line-clamp-2 break-words text-[14px] leading-[20px] font-medium text-beet-text-primary",
+                title: "{notice.message}",
+                "{notice.message}"
+            }
+            button {
+                r#type: "button",
+                "data-undo": "true",
+                class: "shrink-0 self-stretch min-h-[44px] px-[14px] text-[14px] leading-[20px] font-semibold text-beet-leaf-text hover:bg-beet-leaf-surface transition-colors duration-150 cursor-pointer",
+                onclick: move |_| on_undo.call(notice.key.clone()),
+                "{t.modal_undo()}"
+            }
+            div {
+                aria_hidden: "true",
+                class: "absolute inset-x-0 bottom-0 h-[2px] bg-beet-leaf-solid beet-countdown-rail",
+                style: "--beet-countdown-duration:{UNDO_MS}ms;animation-delay:-{elapsed}ms;",
             }
         }
     }
@@ -140,73 +73,38 @@ pub fn UndoSnackbar(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc,
-    };
+    use crate::{use_undo_host, UndoOffer};
 
-    #[test]
-    fn omits_countdown_rail_when_duration_is_zero_and_renders_when_positive() {
-        let mut dom_zero = VirtualDom::new(|| {
-            rsx! {
-                UndoSnackbar {
-                    message: "Pinned forever".to_string(),
-                    duration_ms: 0,
-                    on_undo: |_| {},
-                    on_dismiss: |_| {},
-                }
+    #[component]
+    fn Shell(drawer: bool) -> Element {
+        let host = use_undo_host();
+        use_hook(move || host.offer(UndoOffer::new("a", "Removed Cold Frame")));
+        rsx! {
+            UndoNotices { place: UndoPlace::Page, class: "page" }
+            if drawer {
+                UndoNotices { place: UndoPlace::Drawer, class: "drawer" }
             }
-        });
-        dom_zero.rebuild_in_place();
-        let html_zero = dioxus_ssr::render(&dom_zero);
-        assert!(html_zero.contains("Pinned forever"));
-        assert!(!html_zero.contains("beet-countdown-rail"));
+        }
+    }
 
-        let mut dom_timed = VirtualDom::new(|| {
-            rsx! {
-                UndoSnackbar {
-                    message: "Dropped track".to_string(),
-                    duration_ms: 5000,
-                    key_id: Some("drop-1".to_string()),
-                    on_undo: |_| {},
-                    on_dismiss: |_| {},
-                }
-            }
-        });
-        dom_timed.rebuild_in_place();
-        let html_timed = dioxus_ssr::render(&dom_timed);
-        assert!(html_timed.contains("beet-countdown-rail"));
-        assert!(html_timed.contains("--beet-countdown-duration: 5000ms;"));
+    fn html(drawer: bool) -> String {
+        let mut dom = VirtualDom::new_with_props(Shell, ShellProps { drawer });
+        dom.rebuild_in_place();
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        dioxus_ssr::render(&dom)
     }
 
     #[tokio::test]
-    async fn auto_dismiss_fires_once_after_duration() {
-        let dismissed = Arc::new(AtomicUsize::new(0));
-        let dismissed_cb = dismissed.clone();
+    async fn one_place_shows_the_notice_and_every_place_can_announce_it() {
+        let page = html(false);
+        assert_eq!(page.matches("Removed Cold Frame</p>").count(), 1);
+        assert!(page.contains("--beet-countdown-duration:5000ms"));
+        assert!(!page.contains("modal.dismiss"));
 
-        let mut dom = VirtualDom::new_with_props(
-            |counter: Arc<AtomicUsize>| {
-                rsx! {
-                    UndoSnackbar {
-                        message: "Dropped track".to_string(),
-                        duration_ms: 25,
-                        key_id: Some("k1".to_string()),
-                        on_undo: |_| {},
-                        on_dismiss: move |_| {
-                            counter.fetch_add(1, Ordering::SeqCst);
-                        },
-                    }
-                }
-            },
-            dismissed_cb,
-        );
-        dom.rebuild_in_place();
-        let _ =
-            tokio::time::timeout(std::time::Duration::from_millis(200), dom.wait_for_work()).await;
-        dom.render_immediate(&mut dioxus::core::NoOpMutations);
-        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-        dom.render_immediate(&mut dioxus::core::NoOpMutations);
-
-        assert_eq!(dismissed.load(Ordering::SeqCst), 1);
+        let both = html(true);
+        assert_eq!(both.matches("Removed Cold Frame</p>").count(), 1);
+        assert_eq!(both.matches("aria-live=\"polite\"").count(), 2);
+        let drawer = both.split("class=\"pointer-events-none drawer\"").nth(1).unwrap();
+        assert!(drawer.contains("Removed Cold Frame"), "the drawer lies in front of the page");
     }
 }

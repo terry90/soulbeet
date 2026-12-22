@@ -124,6 +124,8 @@ import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.SheetContent
+import org.soulbeet.app.ui.components.TextFieldDialogProperties
+import org.soulbeet.app.ui.components.textFieldDialogWidth
 import org.soulbeet.app.ui.localizedDescription
 import org.soulbeet.app.ui.localizedLabel
 import org.soulbeet.core.FfiEndlessSync
@@ -178,6 +180,7 @@ fun SettingsSheet(
     onOpenShareHistory: () -> Unit,
     onToggleShareNotifications: (Boolean) -> Unit = {},
     onOpenChangePassword: () -> Unit,
+    onOpenLinkDevice: () -> Unit,
     onDismissChangePassword: () -> Unit,
     onSubmitChangePassword: (currentPassword: String, newPassword: String) -> Unit,
     onTriggerSync: () -> Unit,
@@ -431,7 +434,7 @@ fun SettingsSheet(
                                     )
                                 }
                             }
-                            SettingsPage.Account -> AccountSettings(state, onOpenChangePassword) {
+                            SettingsPage.Account -> AccountSettings(state, onOpenChangePassword, onOpenLinkDevice) {
                                 showDisconnectConfirm = true
                             }
                             SettingsPage.Advanced -> AdvancedSettings(state, history, historySummary, open)
@@ -565,7 +568,7 @@ private fun SettingsHome(historyAvailable: Boolean, storageFull: Boolean, open: 
         ),
         SettingsPage.Account to listOf(
             R.string.android_settings_account_summary, R.string.android_settings_change_password,
-            R.string.android_settings_disconnect_server,
+            R.string.settings_link_device_title, R.string.android_settings_disconnect_server,
         ),
         SettingsPage.Advanced to listOf(R.string.android_settings_advanced_summary),
         SettingsPage.Downloads to listOf(
@@ -871,7 +874,7 @@ internal fun VolumeSettings(state: AppUiState, onSelect: (String) -> Unit, onAdj
         onCommit = onAdjust,
     )
     if (mode != ReplayGainMode.TRACK || adjustment != 0f) {
-        var confirm by remember(mode, adjustment) { mutableStateOf(false) }
+        var confirm by rememberSaveable(mode, adjustment) { mutableStateOf(false) }
         SettingsButton(R.string.settings_advanced_reset) { confirm = true }
         if (confirm) {
             ConfirmSettings(
@@ -1020,7 +1023,7 @@ internal fun QueueSettings(
         pb.endlessIncludeDiscovery, onPreviews,
     )
     if (pb.endlessBatchSize != DEFAULT_ENDLESS_BATCH_SIZE || pb.endlessTriggerRemaining != DEFAULT_ENDLESS_TRIGGER_REMAINING) {
-        var confirm by remember(pb.endlessBatchSize, pb.endlessTriggerRemaining) { mutableStateOf(false) }
+        var confirm by rememberSaveable(pb.endlessBatchSize, pb.endlessTriggerRemaining) { mutableStateOf(false) }
         SettingsButton(R.string.settings_advanced_reset) { confirm = true }
         if (confirm) {
             ConfirmSettings(
@@ -1136,12 +1139,18 @@ internal fun CarControls(action: LibrarySecondaryAction, onSelect: (LibrarySecon
 }
 
 @Composable
-private fun AccountSettings(state: AppUiState, onOpenChangePassword: () -> Unit, onDisconnect: () -> Unit) {
+private fun AccountSettings(
+    state: AppUiState,
+    onOpenChangePassword: () -> Unit,
+    onOpenLinkDevice: () -> Unit,
+    onDisconnect: () -> Unit,
+) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    val username = state.config.username.ifBlank { stringResource(R.string.android_settings_connected_account) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-            text = state.config.username.ifBlank { stringResource(R.string.android_settings_connected_account) },
+            text = username,
             style = type.titleMd,
             color = colors.textPrimary,
         )
@@ -1149,6 +1158,11 @@ private fun AccountSettings(state: AppUiState, onOpenChangePassword: () -> Unit,
     }
     if (!state.config.offlineOnly) {
         SettingsButton(R.string.android_settings_change_password, onOpenChangePassword)
+        SettingsLinkRow(
+            title = stringResource(R.string.settings_link_device_title),
+            summary = stringResource(R.string.settings_link_device_row_desc, username),
+            onClick = onOpenLinkDevice,
+        )
     }
     OutlinedButton(
         onClick = onDisconnect,
@@ -1509,6 +1523,8 @@ private fun ChangePasswordDialog(
 
     AlertDialog(
         onDismissRequest = { if (!inFlight) onDismiss() },
+        properties = TextFieldDialogProperties,
+        modifier = Modifier.textFieldDialogWidth(),
         containerColor = colors.surfaceHigh,
         titleContentColor = colors.textPrimary,
         textContentColor = colors.textSecondary,

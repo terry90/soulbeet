@@ -815,7 +815,8 @@ test('Jump Back In follows the saved song after an album reorder and remembers a
   await tile.getByRole('button', { name: /Resume.*Return.*00:12/ }).click();
   await expect.poll(() => page.evaluate(() => {
     const playing = Array.from(document.querySelectorAll('audio')).find((item) => !item.paused);
-    return playing && new URL(playing.currentSrc).searchParams.get('id') === 'return'
+    // The player can run before it has an address.
+    return playing?.currentSrc && new URL(playing.currentSrc).searchParams.get('id') === 'return'
       ? playing.currentTime : 0;
   })).toBeGreaterThan(13);
   await tile.getByRole('button', { name: /Pause/ }).click();

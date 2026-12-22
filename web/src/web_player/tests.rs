@@ -913,7 +913,7 @@ fn needs_attention_counts_skipped_failed_and_manual_choice() {
     for d in [a1, a2, already, f1, ok] {
         downloads.insert(d.item.clone(), d);
     }
-    assert_eq!(shared::transfers::attention_count(downloads.values()), 2);
+    assert_eq!(shared::transfers::attention_count(&shared::transfers::transfer_cards(downloads.values())), 2);
 
     let mut acquires = HashMap::new();
     for (key, badge) in [
@@ -1007,7 +1007,7 @@ fn seasonal_discovery_tracks_have_no_per_track_countdown_while_rolling_profiles_
 
 #[test]
 fn player_track_pending_drop_predicate_hides_and_restores_by_song_or_discovery_id() {
-    let mut queue = PendingDropQueue::new();
+    let mut queue = PendingDropQueue::default();
     let track = PlayerTrack {
         id: "song-99".into(),
         title: "Winter Song".into(),
@@ -1028,17 +1028,17 @@ fn player_track_pending_drop_predicate_hides_and_restores_by_song_or_discovery_i
     };
 
     assert!(!is_player_track_hidden_by_pending_drop(&queue, &track));
-    queue.stage_drop(
-        track.id.clone(),
-        track.discovery_track_id.clone(),
-        track.title.clone(),
-        track.artist.clone(),
-    );
+    let item = ui::PendingDropItem {
+        song_id: track.id.clone(),
+        discovery_track_id: track.discovery_track_id.clone(),
+        title: track.title.clone(),
+    };
+    queue.hide(item.clone(), ui::Removal::Drop);
     assert!(is_player_track_hidden_by_pending_drop(&queue, &track));
     assert!(is_player_track_hidden_by_pending_drop(&queue, &disc_only));
     assert!(!is_player_track_hidden_by_pending_drop(&queue, &unrelated));
 
-    assert!(queue.undo_active().is_some());
+    queue.show(&item);
     assert!(!is_player_track_hidden_by_pending_drop(&queue, &track));
     assert!(!is_player_track_hidden_by_pending_drop(&queue, &disc_only));
 }

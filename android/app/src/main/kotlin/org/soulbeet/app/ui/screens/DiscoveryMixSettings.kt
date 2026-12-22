@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,15 +80,16 @@ internal fun DiscoveryMixSettings(editor: DiscoveryMixEditor, offline: Boolean) 
     if (settings == null) return
 
     val enabled = state.editable && !offline
-    var pending by remember(settings, enabled) { mutableStateOf<FfiDiscoveryMixSettings?>(null) }
-    val toggle: (FfiDiscoveryMixSettings, Boolean) -> Unit = { updated, checked ->
-        if (checked) editor.save(settings, updated) else pending = updated
+    // What is asked about: [ALL_MIXES], [SEASONAL_MIXES] or the profile of one mix.
+    var pending by rememberSaveable(settings, enabled) { mutableStateOf<String?>(null) }
+    val toggle: (String, Boolean) -> Unit = { mixes, checked ->
+        if (checked) editor.save(settings, settings.turned(mixes, true)) else pending = mixes
     }
     SettingsToggle(
         stringResource(R.string.settings_advanced_mixes),
         stringResource(R.string.settings_discovery_weekly_desc),
         settings.enabled,
-        { toggle(settings.copy(enabled = it), it) },
+        { toggle(ALL_MIXES, it) },
         enabled = enabled,
     )
     val active = settings.mixes.count { it.enabled }
@@ -101,7 +103,7 @@ internal fun DiscoveryMixSettings(editor: DiscoveryMixEditor, offline: Boolean) 
             last = last && settings.enabled,
             canToggle = enabled && settings.enabled && !last,
             onExpand = { editor.expand(if (expanded) null else mix.profile) },
-            onToggle = { toggle(settings.replacing(mix.copy(enabled = it)), it) },
+            onToggle = { toggle(mix.profile, it) },
         ) {
             MixFields(
                 mix, draft, enabled,
@@ -116,7 +118,7 @@ internal fun DiscoveryMixSettings(editor: DiscoveryMixEditor, offline: Boolean) 
         seasonalTitle,
         stringResource(R.string.settings_discovery_seasonal_desc),
         settings.seasonal,
-        { toggle(settings.copy(seasonal = it), it) },
+        { toggle(SEASONAL_MIXES, it) },
         enabled = enabled,
     )
     SettingsToggle(
@@ -126,7 +128,7 @@ internal fun DiscoveryMixSettings(editor: DiscoveryMixEditor, offline: Boolean) 
         { editor.save(settings, settings.copy(skipLive = it)) },
         enabled = enabled,
     )
-    pending?.let { updated ->
+    pending?.let { settings.turned(it, false) }?.let { updated ->
         AlertDialog(
             onDismissRequest = { pending = null },
             title = { Text(stringResource(R.string.android_settings_mix_turn_off)) },
@@ -152,6 +154,15 @@ internal fun DiscoveryMixSettings(editor: DiscoveryMixEditor, offline: Boolean) 
             },
         )
     }
+}
+
+private const val ALL_MIXES = "all mixes"
+private const val SEASONAL_MIXES = "seasonal mixes"
+
+private fun FfiDiscoveryMixSettings.turned(part: String, on: Boolean) = when (part) {
+    ALL_MIXES -> copy(enabled = on)
+    SEASONAL_MIXES -> copy(seasonal = on)
+    else -> copy(mixes = mixes.map { if (it.profile == part) it.copy(enabled = on) else it })
 }
 
 private fun FfiDiscoveryMixSettings.replacing(mix: FfiDiscoveryMix) =

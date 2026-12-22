@@ -3,10 +3,11 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use shared::client::{AlbumDeleteGuardPreview, DeleteGuardPreview};
+use shared::client::DeleteGuardPreview;
 #[cfg(test)]
 use shared::download::DownloadProgress;
 use shared::download::{AcquireAndPlayRequest, AcquireAndPlayStage, DownloadableGroup};
+use shared::failure::Failure;
 use shared::navidrome::DiscoveryTrack;
 use ui::{
     discovery_days_remaining, AcquireStageBadge, PendingDropQueue, PlayerState, PlayerTrack,
@@ -34,8 +35,8 @@ pub(crate) fn count_total_needs_attention(
     downloads: &HashMap<String, DownloadProgress>,
     acquire_states: &HashMap<String, AcquireTrackState>,
 ) -> usize {
-    shared::transfers::attention_count(downloads.values())
-        + count_acquire_needs_attention(acquire_states.values())
+    let cards = shared::transfers::transfer_cards(downloads.values());
+    shared::transfers::attention_count(&cards) + count_acquire_needs_attention(acquire_states.values())
 }
 
 /// In-flight or terminal state for an `Acquire & Play` request.
@@ -47,6 +48,8 @@ pub struct AcquireTrackState {
     pub job_id: Option<String>,
     pub catalog_id: Option<String>,
     pub badge: AcquireStageBadge,
+    /// Why the server gave up on it.
+    pub failure: Option<Failure>,
     pub manual_choice: Option<(String, Vec<DownloadableGroup>)>,
     pub auto_play: bool,
     pub(super) playback_device_id: Option<String>,
@@ -67,6 +70,7 @@ impl AcquireTrackState {
             job_id: None,
             catalog_id,
             badge: AcquireStageBadge::Acquiring { label: None },
+            failure: None,
             manual_choice: None,
             auto_play,
             playback_device_id,
@@ -102,23 +106,8 @@ pub struct ManualChoiceModalState {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GuardModalState {
     pub track: PlayerTrack,
-    pub preview: DeleteGuardPreview,
-    pub busy: bool,
-}
-
-/// Loading placeholder while `curation_album_guard_preview` evaluates an album's tracks.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AlbumGuardLoading {
-    pub album_id: String,
-    pub album_name: String,
-    pub artist: String,
-}
-
-/// Active Album Multi-Listener Delete Guard confirmation modal state.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AlbumGuardModalState {
-    pub preview: AlbumDeleteGuardPreview,
-    pub busy: bool,
+    /// What the check found, `None` while it runs.
+    pub preview: Option<DeleteGuardPreview>,
 }
 
 /// Active playlist management modal state (Create, Edit, or Add Tracks).
@@ -136,6 +125,10 @@ pub enum PlaylistModalState {
     },
     AddTracks {
         item_label: String,
+        song_ids: Vec<String>,
+    },
+    /// The queue as it was when the dialog opened, in playback order.
+    SaveQueue {
         song_ids: Vec<String>,
     },
 }

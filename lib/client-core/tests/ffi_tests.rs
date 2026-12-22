@@ -24,9 +24,10 @@ use client_core::ffi::{
     FfiConnectRepeatMode, FfiConnectState, FfiCurationPatch, FfiDevicePlatform, FfiDomainRevisions,
     FfiDrainReport, FfiError, FfiManualReason, FfiNavidromeCredentials, FfiOutboxMutation,
     FfiPersistedPlaybackSession, FfiPinTarget, FfiPlaybackSnapshot, FfiPlaybackSource,
-    FfiShareDirection, FfiShareTracksRequest, FfiSoulbeetAuth, FfiSyncReport, FfiTrackSort,
-    FfiTransferGroup, FfiTransferNote, FfiTransferProblem, FfiTransferSection, FfiTransferSnapshot,
-    FfiUserNotification, FfiVoiceMatchKind, SoulbeetCoreHandle, TransferEventListener,
+    FfiShareDirection, FfiShareTracksRequest, FfiSongResult, FfiSoulbeetAuth, FfiSyncReport,
+    FfiTrackSort, FfiTransferAction, FfiTransferGroup, FfiTransferNote, FfiTransferProblem,
+    FfiTransferResult, FfiTransferSection, FfiTransferSnapshot, FfiUserNotification,
+    FfiVoiceMatchKind, SoulbeetCoreHandle, TransferEventListener,
 };
 use client_core::models::{
     LocalAlbum, LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack,
@@ -2184,12 +2185,14 @@ fn a_native_app_gets_the_sections_and_actions_of_the_list() {
     use client_core::transfers::TransferSnapshot;
     use shared::download::{DownloadProgress, DownloadState};
     use shared::transfers::transfer_cards;
+    use FfiTransferAction as Action;
 
     let song = |item: &str, state| {
         DownloadProgress::queued(item.into(), "peer".into(), item.into(), 1).with_state(state)
     };
     let kept = DownloadProgress {
         retryable: true,
+        import_output: Some("Skipping.".into()),
         ..song("Artist/Album/kept.flac", DownloadState::ImportSkipped)
     };
     let failed = DownloadState::Failed("peer offline".into());
@@ -2212,7 +2215,17 @@ fn a_native_app_gets_the_sections_and_actions_of_the_list() {
         matching.kept_item.as_deref(),
         Some("Artist/Album/kept.flac")
     );
-    assert!(matching.can_import);
+    assert_eq!(matching.main, Some(Action::ChooseMatch));
+    assert_eq!(
+        matching.menu,
+        [
+            Action::MatchAgain,
+            Action::CurrentTags,
+            Action::Details,
+            Action::Discard
+        ]
+    );
+    assert_eq!(matching.details.output.as_deref(), Some("Skipping."));
     assert_eq!(matching.removable, Vec::<String>::new());
     assert_eq!(failed.section, FfiTransferSection::Failed);
     assert_eq!(
@@ -2222,10 +2235,28 @@ fn a_native_app_gets_the_sections_and_actions_of_the_list() {
         })
     );
     assert_eq!(
-        (failed.kept_item, failed.can_import, failed.removable),
-        (None, false, vec!["Artist/Album/failed.flac".to_string()])
+        (failed.main, failed.menu),
+        (Some(Action::RemoveFromList), vec![Action::Details])
     );
+    // The words of the server are for the details only.
+    assert_eq!(
+        failed.details.results,
+        [FfiTransferResult {
+            result: FfiSongResult::Problem {
+                problem: FfiTransferProblem::DownloadFailed,
+                said: "peer offline".into()
+            },
+            songs: vec!["failed".into()]
+        }]
+    );
+    assert_eq!(
+        (failed.kept_item, failed.removable),
+        (None, vec!["Artist/Album/failed.flac".to_string()])
+    );
+    assert!(!failed.opens_details);
     assert_eq!(queued.section, FfiTransferSection::InProgress);
     assert!(queued.items[0].can_cancel);
+    assert_eq!((queued.main, queued.menu), (None, vec![]));
+    assert!(queued.opens_details);
     assert_eq!(done.section, FfiTransferSection::Completed);
 }

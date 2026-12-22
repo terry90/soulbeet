@@ -155,6 +155,13 @@ pub fn should_ignore_shortcut_target(
         return true;
     }
 
+    // Tabs and choices move with the arrows themselves.
+    if key.starts_with("Arrow")
+        && role.is_some_and(|r| r.eq_ignore_ascii_case("tab") || r.eq_ignore_ascii_case("radio"))
+    {
+        return true;
+    }
+
     if key == " " {
         let is_button_role = role.is_some_and(|r| r.eq_ignore_ascii_case("button"));
         if matches!(upper_tag.as_str(), "BUTTON" | "A") || is_button_role {
@@ -557,6 +564,11 @@ mod tests {
         assert!(should_ignore_shortcut_target("BUTTON", None, false, false, false, " ", false));
         assert!(should_ignore_shortcut_target("A", None, false, false, false, " ", false));
         assert!(should_ignore_shortcut_target("DIV", Some("button"), false, false, false, " ", false));
+        // Arrows that move between tabs or choices do not seek as well
+        assert!(should_ignore_shortcut_target("BUTTON", Some("tab"), false, false, false, "ArrowRight", false));
+        assert!(should_ignore_shortcut_target("BUTTON", Some("radio"), false, false, false, "ArrowLeft", false));
+        assert!(!should_ignore_shortcut_target("BUTTON", Some("tab"), false, false, false, "s", false));
+        assert!(!should_ignore_shortcut_target("BUTTON", None, false, false, false, "ArrowRight", false));
         // Non-Space shortcuts still work when a regular button has focus
         assert!(!should_ignore_shortcut_target("BUTTON", None, false, false, false, "s", false));
 

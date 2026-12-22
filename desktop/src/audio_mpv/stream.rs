@@ -5,7 +5,7 @@ use std::{
     ffi::{c_char, c_int, c_void, CStr},
     future::Future,
     panic::{catch_unwind, AssertUnwindSafe},
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::atomic::{AtomicUsize, Ordering},
     sync::{Arc, LazyLock, Mutex, Weak},
 };
 
@@ -15,6 +15,9 @@ use libmpv2::{mpv_error, Mpv};
 use libmpv2_sys::{mpv_stream_cb_add_ro, mpv_stream_cb_info};
 use reqwest::{header, Response, StatusCode};
 use tokio::{runtime::Handle, sync::watch};
+use ui::PlaybackFailure;
+
+use crate::playback_cause;
 
 // A protocol stays registered past mpv_destroy. Registry entries only live while a track is held.
 static STREAMS: LazyLock<Mutex<HashMap<String, Weak<Stream>>>> = LazyLock::new(Mutex::default);
@@ -25,7 +28,7 @@ pub struct Stream {
     core: Weak<SoulbeetCore>,
     session: bool,
     runtime: Handle,
-    failed: AtomicBool,
+    failure: Mutex<Option<PlaybackFailure>>,
 }
 
 impl Stream {
@@ -36,7 +39,7 @@ impl Stream {
             core: Arc::downgrade(core),
             session,
             runtime: Handle::current(),
-            failed: AtomicBool::new(false),
+            failure: Mutex::default(),
         });
         STREAMS
             .lock()
@@ -49,14 +52,19 @@ impl Stream {
         &self.uri
     }
 
-    pub(super) fn failed(&self) -> bool {
-        self.failed.load(Ordering::Acquire)
+    /// Why the last read got nothing, until a later one succeeds.
+    pub(super) fn failure(&self) -> Option<PlaybackFailure> {
+        *self.failure.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    async fn request(&self, offset: u64) -> Result<Response, ()> {
-        let core = self.core.upgrade().ok_or(())?;
+    fn set_failure(&self, failure: Option<PlaybackFailure>) {
+        *self.failure.lock().unwrap_or_else(|e| e.into_inner()) = failure;
+    }
+
+    async fn request(&self, offset: u64) -> Result<Response, PlaybackFailure> {
+        let core = self.core.upgrade().ok_or(PlaybackFailure::NoServer)?;
         if core.is_offline_only() {
-            return Err(());
+            return Err(PlaybackFailure::OfflineOnly);
         }
         let mut req = core
             .http_client()
@@ -66,14 +74,16 @@ impl Stream {
         if self.session {
             let headers = core.playback_session_headers(&self.url).await;
             if headers.is_empty() {
-                return Err(());
+                return Err(PlaybackFailure::NoServer);
             }
             for (name, value) in headers {
                 req = req.header(name, value);
             }
         }
         req.send().await.map_err(|err| {
+            let failure = playback_cause::from_request_error(&err);
             tracing::warn!("Stream request failed: {}", err.without_url());
+            failure
         })
     }
 }
@@ -100,6 +110,7 @@ struct Reader {
     position: u64,
     length: Option<u64>,
     seekable: bool,
+    refused: Option<PlaybackFailure>,
 }
 
 fn range_length(value: &str, offset: u64) -> Option<u64> {
@@ -113,12 +124,12 @@ fn range_length(value: &str, offset: u64) -> Option<u64> {
 }
 
 impl Reader {
-    async fn seek(&mut self, stream: &Stream, offset: u64) -> Result<(), ()> {
+    async fn seek(&mut self, stream: &Stream, offset: u64) -> Result<(), PlaybackFailure> {
         if self.response.is_some() && self.position == offset {
             return Ok(());
         }
         if self.length.is_some_and(|len| offset > len) {
-            return Err(());
+            return Err(PlaybackFailure::Load);
         }
         if self.length == Some(offset) {
             self.position = offset;
@@ -132,8 +143,11 @@ impl Reader {
         let mime = headers
             .get(header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok());
-        if client_core::subsonic::is_subsonic_error_content_type(mime) {
-            return Err(());
+        if response.status().is_success()
+            && client_core::subsonic::is_subsonic_error_content_type(mime)
+        {
+            let mime = mime.map(str::to_owned);
+            return Err(refusal(response, mime.as_deref()).await);
         }
         let (length, seekable) = match response.status() {
             StatusCode::PARTIAL_CONTENT => {
@@ -141,20 +155,20 @@ impl Reader {
                     .get(header::CONTENT_RANGE)
                     .and_then(|v| v.to_str().ok())
                     .and_then(|v| range_length(v, offset))
-                    .ok_or(())?;
+                    .ok_or(PlaybackFailure::Load)?;
                 if response
                     .content_length()
                     .is_some_and(|len| len != total - offset)
                 {
-                    return Err(());
+                    return Err(PlaybackFailure::Load);
                 }
                 (Some(total), true)
             }
             StatusCode::OK if offset == 0 => (response.content_length(), false),
-            _ => return Err(()),
+            status => return Err(PlaybackFailure::from_http_status(status.as_u16())),
         };
         if self.length.is_some() && self.length != length {
-            return Err(());
+            return Err(PlaybackFailure::Load);
         }
         self.length = length;
         self.seekable = seekable;
@@ -164,36 +178,59 @@ impl Reader {
         Ok(())
     }
 
-    async fn read(&mut self, stream: &Stream, limit: usize) -> Result<Bytes, ()> {
+    async fn read(&mut self, stream: &Stream, limit: usize) -> Result<Bytes, PlaybackFailure> {
         if limit == 0 || self.length == Some(self.position) {
             return Ok(Bytes::new());
         }
+        if let Some(failure) = self.refused {
+            return Err(failure);
+        }
         if self.response.is_none() {
-            self.seek(stream, self.position).await?;
+            let opening = self.length.is_none();
+            if let Err(failure) = self.seek(stream, self.position).await {
+                // Each format mpv tries reads again. They all share the first answer.
+                self.refused = opening.then_some(failure);
+                return Err(failure);
+            }
         }
         while self.pending.is_empty() {
             let Some(chunk) = self
                 .response
                 .as_mut()
-                .ok_or(())?
+                .ok_or(PlaybackFailure::Load)?
                 .chunk()
                 .await
-                .map_err(|_| ())?
+                .map_err(|err| playback_cause::from_request_error(&err))?
             else {
                 if self.length.is_some_and(|len| self.position != len) {
-                    return Err(());
+                    return Err(PlaybackFailure::Server);
                 }
                 return Ok(Bytes::new());
             };
             self.pending = chunk;
         }
         let n = limit.min(self.pending.len());
-        self.position = self.position.checked_add(n as u64).ok_or(())?;
-        if self.length.is_some_and(|len| self.position > len) {
-            return Err(());
-        }
+        self.position = self
+            .position
+            .checked_add(n as u64)
+            .filter(|position| self.length.is_none_or(|len| *position <= len))
+            .ok_or(PlaybackFailure::Load)?;
         Ok(self.pending.split_to(n))
     }
+}
+
+/// Reads the reason from the small answer that came in place of the song.
+async fn refusal(mut response: Response, mime: Option<&str>) -> PlaybackFailure {
+    let mut body = Vec::new();
+    while let Ok(Some(chunk)) = response.chunk().await {
+        body.extend_from_slice(&chunk);
+        if body.len() > 16 * 1024 {
+            return PlaybackFailure::Load;
+        }
+    }
+    playback_cause::from_core_error(&client_core::subsonic::parse_subsonic_error_bytes(
+        &body, mime,
+    ))
 }
 
 struct Connection {
@@ -203,16 +240,20 @@ struct Connection {
 }
 
 impl Connection {
-    fn wait<T>(&self, io: impl Future<Output = Result<T, ()>>) -> Result<T, ()> {
+    /// `Err(None)` when mpv gave up waiting, which is no failure of the song.
+    fn wait<T>(
+        &self,
+        io: impl Future<Output = Result<T, PlaybackFailure>>,
+    ) -> Result<T, Option<PlaybackFailure>> {
         let mut cancel = self.cancelled.subscribe();
         if *cancel.borrow() {
-            return Err(());
+            return Err(None);
         }
         self.stream.runtime.block_on(async {
             tokio::select! {
                 biased;
-                _ = cancel.changed() => Err(()),
-                result = io => result,
+                _ = cancel.changed() => Err(None),
+                result = io => result.map_err(Some),
             }
         })
     }
@@ -277,16 +318,19 @@ unsafe extern "C" fn read(cookie: *mut c_void, buf: *mut c_char, n: u64) -> i64 
         let Ok(mut reader) = conn.reader.lock() else {
             return -1;
         };
-        let Ok(chunk) = conn.wait(reader.read(&conn.stream, n as usize)) else {
-            // mpv can interpret read errors as a clean EOF. Preserve the difference
-            // until a successful read or a new connection recovers the stream.
-            if !*conn.cancelled.borrow() {
-                conn.stream.failed.store(true, Ordering::Release);
+        let chunk = match conn.wait(reader.read(&conn.stream, n as usize)) {
+            Ok(chunk) => chunk,
+            Err(failure) => {
+                // mpv can interpret read errors as a clean EOF. Preserve the difference
+                // until a successful read or a new connection recovers the stream.
+                if failure.is_some() {
+                    conn.stream.set_failure(failure);
+                }
+                return -1;
             }
-            return -1;
         };
         if !chunk.is_empty() {
-            conn.stream.failed.store(false, Ordering::Release);
+            conn.stream.set_failure(None);
             // The read callback owns a writable buffer of n bytes for this call.
             unsafe { std::ptr::copy_nonoverlapping(chunk.as_ptr(), buf.cast(), chunk.len()) };
         }
@@ -452,6 +496,48 @@ pub(super) mod tests {
         core.set_soulbeet_auth(None).await;
         assert!(reader.seek(&stream, 2).await.is_err());
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_refused_stream_names_its_cause() {
+        let tmp = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let core = test_core(tmp.path(), &base).await;
+        let url = format!("{base}/api/navidrome-proxy/rest/stream?u=test&id=42");
+        let stream = Stream::new(&core, url, true);
+        let refused = |code: u32| {
+            let body = format!(
+                r#"{{"subsonic-response":{{"status":"failed","version":"1.16.1","error":{{"code":{code},"message":"no"}}}}}}"#
+            );
+            format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+        };
+        let status = |line: &str| {
+            format!("HTTP/1.1 {line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        };
+        let cases = [
+            (status("503 Service Unavailable"), PlaybackFailure::Server),
+            (status("401 Unauthorized"), PlaybackFailure::NoServer),
+            (status("500 Internal Server Error"), PlaybackFailure::Load),
+            (refused(70), PlaybackFailure::Missing),
+            (refused(40), PlaybackFailure::NoServer),
+            (String::new(), PlaybackFailure::Server),
+        ];
+        for (answer, cause) in cases {
+            let mut reader = Reader::default();
+            let (result, ()) = tokio::join!(reader.seek(&stream, 0), async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                socket.write_all(answer.as_bytes()).await.unwrap();
+            });
+            assert_eq!(result, Err(cause), "{answer}");
+        }
+        core.set_offline_only(true);
+        let offline = Reader::default().seek(&stream, 0).await;
+        assert_eq!(offline, Err(PlaybackFailure::OfflineOnly));
     }
 
     #[test]

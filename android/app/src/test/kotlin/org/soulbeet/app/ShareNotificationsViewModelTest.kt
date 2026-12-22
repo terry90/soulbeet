@@ -277,22 +277,20 @@ class ShareNotificationsViewModelTest {
             it.copy(config = configuredCfg(), sharedBatch = SharedBatchUiState(isOpen = true, batchId = "first"))
         }
         vm.openSharedTrackPlaylistPicker(track.copy(status = FfiShareBatchTrackStatus.INDEXING))
-        assertNull(vm.uiState.value.addToPlaylistTrack)
+        assertNull(vm.uiState.value.addToPlaylist)
         vm.openSharedTrackPlaylistPicker(track.copy(status = FfiShareBatchTrackStatus.REMOVED))
-        assertNull(vm.uiState.value.addToPlaylistTrack)
+        assertNull(vm.uiState.value.addToPlaylist)
         vm.openSharedTrackPlaylistPicker(track.copy(songId = " "))
-        assertNull(vm.uiState.value.addToPlaylistTrack)
+        assertNull(vm.uiState.value.addToPlaylist)
 
         vm.openSharedTrackPlaylistPicker(track)
-        val selected = requireNotNull(vm.uiState.value.addToPlaylistTrack)
-        assertEquals("song-1", selected.id)
-        assertEquals("Angel", selected.title)
-        assertEquals("Massive Attack", selected.artistName)
+        val selected = requireNotNull(vm.uiState.value.addToPlaylist)
+        assertEquals(PlaylistAddition("Angel", "Massive Attack", listOf("song-1")), selected)
         assertTrue(core.syncedSongIds.isEmpty())
         assertTrue(vm.uiState.value.sharedBatch.isOpen)
 
         vm.openSharedBatch("second")
-        assertNull(vm.uiState.value.addToPlaylistTrack)
+        assertNull(vm.uiState.value.addToPlaylist)
         assertEquals("second", vm.uiState.value.sharedBatch.batchId)
         vm.closeSharedBatch()
     }

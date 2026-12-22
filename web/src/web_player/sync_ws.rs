@@ -182,7 +182,11 @@ fn apply_acquire_stage(
             None
         }
         other => {
-            states.get_mut(key)?.badge = AcquireStageBadge::from_stage(&other)?;
+            let state = states.get_mut(key)?;
+            state.badge = AcquireStageBadge::from_stage(&other)?;
+            if let AcquireAndPlayStage::Failed { failure } = other {
+                state.failure = Some(failure);
+            }
             None
         }
     }

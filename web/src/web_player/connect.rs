@@ -715,6 +715,8 @@ pub(super) fn mutates_connect_queue(cmd: &PlayerCommand) -> bool {
             | PlayerCommand::AppendEndless { .. }
             | PlayerCommand::RefreshEndless
             | PlayerCommand::PromoteToManual(_)
+            | PlayerCommand::ClearUpNext
+            | PlayerCommand::RestoreToQueue(_)
     )
 }
 
@@ -867,6 +869,25 @@ impl TransferSlots {
                 for i in state.unplayed_endless_indices().into_iter().rev() {
                     slots.remove(i);
                 }
+            }
+            PlayerCommand::ClearUpNext => {
+                let mut gone = state.upcoming_indices();
+                gone.sort_unstable();
+                for i in gone.into_iter().rev() {
+                    slots.remove(i);
+                }
+            }
+            PlayerCommand::RestoreToQueue(_) => {
+                let mut after = state.clone();
+                after.apply_local_command(cmd, &mut 0.0, &mut 0.0);
+                let mut stayed = state.queue.iter().zip(slots.drain(..)).peekable();
+                let slots_after = after
+                    .queue
+                    .iter()
+                    .map(|t| stayed.next_if(|(old, _)| old.id == t.id).and_then(|(_, slot)| slot))
+                    .collect();
+                drop(stayed);
+                *slots = slots_after;
             }
             PlayerCommand::AppendEndless {
                 tracks,
@@ -1434,6 +1455,9 @@ pub(super) fn dispatch_remote_player_command(
         | PlayerCommand::AppendEndless { .. }
         | PlayerCommand::RefreshEndless
         | PlayerCommand::PromoteToManual(_)
+        | PlayerCommand::ClearUpNext
+        | PlayerCommand::RestoreToQueue(_)
+        | PlayerCommand::ReleaseEndless
         | PlayerCommand::SetEndlessLoading(_) => {}
     }
 }

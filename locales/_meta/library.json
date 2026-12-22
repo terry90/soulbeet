@@ -50,19 +50,29 @@
   },
   "modal.cancel": {
     "slot": "button",
-    "max_chars": 20
+    "max_chars": 20,
+    "android": "app"
   },
   "modal.close": {
     "slot": "button",
-    "max_chars": 20
+    "max_chars": 20,
+    "android": "app"
   },
   "modal.done": {
     "slot": "button",
-    "max_chars": 20
+    "max_chars": 20,
+    "android": "app"
+  },
+  "modal.edit": {
+    "slot": "button",
+    "max_chars": 16,
+    "context": "Shows the controls for changing a list. Done closes them",
+    "android": "app"
   },
   "modal.retry": {
     "slot": "button",
-    "max_chars": 24
+    "max_chars": 24,
+    "android": "app"
   },
   "modal.try_again": {
     "slot": "button",
@@ -81,6 +91,10 @@
     "slot": "button",
     "max_chars": 20
   },
+  "modal.saving": {
+    "context": "Button while something is saved",
+    "android": "app"
+  },
   "modal.dismiss": {
     "slot": "button",
     "max_chars": 20,
@@ -89,7 +103,44 @@
   "modal.undo": {
     "slot": "button",
     "max_chars": 18,
+    "context": "Takes back what the notice beside it says, for five seconds",
     "android": "app"
+  },
+  "undo.dropped": {
+    "slot": "android_toast",
+    "max_chars": 48,
+    "context": "Notice with Undo after a Discovery song was dropped",
+    "android": "app"
+  },
+  "undo.deleting": {
+    "slot": "android_toast",
+    "max_chars": 64,
+    "context": "Notice with Undo. The file is deleted when the five seconds are over",
+    "android": "app"
+  },
+  "undo.hiding": {
+    "slot": "android_toast",
+    "max_chars": 64,
+    "context": "Notice with Undo. The song loses its favorite and gets one star when the five seconds are over",
+    "android": "app"
+  },
+  "undo.restored": {
+    "slot": "android_toast",
+    "max_chars": 48,
+    "context": "Short message after Undo",
+    "android": "app"
+  },
+  "undo.drop_failed": {
+    "context": "The song is back in Discovery"
+  },
+  "undo.delete_failed": {
+    "context": "The file is still there"
+  },
+  "undo.hide_failed": {
+    "context": "The song keeps its favorite and stars"
+  },
+  "undo.drop_waiting": {
+    "context": "The connection failed after the five seconds. Nothing is lost"
   },
   "modal.ok": {
     "slot": "button",
@@ -107,6 +158,9 @@
     "slot": "status_subtitle",
     "max_chars": 66,
     "context": "Single line under Your Sound in the web and desktop command palette"
+  },
+  "share.title_album": {
+    "android": "app"
   },
   "whats_new.title": {
     "protected_terms": [
@@ -183,6 +237,10 @@
     "protected_terms": [
       "Soulbeet"
     ]
+  },
+  "playlists.queue_playlist_default": {
+    "context": "Name in the field of Save playlist until another one is typed",
+    "android": "app"
   },
   "playlists.connect_save_hint": {
     "protected_terms": [
@@ -555,6 +613,10 @@
     "context": "Opens the imports on the Activity page after a playlist import",
     "android": "app"
   },
+  "playlists.offline_save_hint": {
+    "context": "Why Save cannot be pressed in Offline Only mode",
+    "android": "app"
+  },
   "care.title": {
     "slot": "page_title",
     "max_chars": 24
@@ -596,10 +658,22 @@
       "Navidrome"
     ]
   },
+  "modal.lossy_chip": {
+    "context": "Mark on a download from a service that has lossy files only",
+    "android": "app"
+  },
   "downloads.clear_history": {
     "slot": "android_button",
     "max_chars": 28,
     "context": "Takes finished songs off the transfers list. Music stays in the library",
+    "android": "app"
+  },
+  "downloads.needs_source": {
+    "context": "Heading over songs their listener has to pick a download source for",
+    "android": "app"
+  },
+  "downloads.needs_source_hint": {
+    "context": "Under the heading of songs without a download source",
     "android": "app"
   },
   "downloads.needs_match_hint": {
@@ -618,10 +692,80 @@
     "context": "In place of Choose match while the releases load",
     "android": "app"
   },
+  "downloads.importing": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "In place of the words of a button while its import is on its way",
+    "android": "app"
+  },
   "downloads.hide_matches": {
     "slot": "android_button",
     "max_chars": 28,
     "context": "Closes the releases to choose from",
+    "android": "app"
+  },
+  "downloads.pick_source": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Opens the places a song can be downloaded from",
+    "android": "app"
+  },
+  "downloads.try_again": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Asks once more for a failed import or song",
+    "android": "app"
+  },
+  "downloads.match_again": {
+    "slot": "android_menu_item",
+    "max_chars": 40,
+    "context": "Looks up the release of downloaded files once more",
+    "android": "app"
+  },
+  "downloads.match_again_hint": {
+    "context": "Under Try matching again",
+    "android": "app"
+  },
+  "downloads.diag_details": {
+    "slot": "android_menu_item",
+    "max_chars": 40,
+    "context": "Opens the technical side of a download",
+    "android": "app"
+  },
+  "downloads.details_for": {
+    "context": "Title of a dialog. name is a song or an album",
+    "android": "app"
+  },
+  "downloads.label_result": {
+    "context": "How a download ended, in front of it",
+    "android": "app"
+  },
+  "downloads.label_service": {
+    "context": "The download service, such as Soulseek, in front of it",
+    "android": "app"
+  },
+  "downloads.label_source": {
+    "context": "Who shared the files, in front of the name",
+    "android": "app"
+  },
+  "downloads.label_size": {
+    "context": "The size of the files, in front of it",
+    "android": "app"
+  },
+  "downloads.label_speed": {
+    "context": "How fast it downloads, in front of it",
+    "android": "app"
+  },
+  "downloads.label_file": {
+    "context": "The name of the file, in front of it",
+    "android": "app"
+  },
+  "downloads.label_kept_in": {
+    "context": "The folder the files are kept in, in front of it",
+    "android": "app"
+  },
+  "downloads.importer_output": {
+    "context": "Heading over what the importer wrote",
     "android": "app"
   },
   "downloads.current_tags": {
@@ -683,6 +827,10 @@
   "downloads.problem_already_owned": {
     "android": "app"
   },
+  "downloads.problem_not_found": {
+    "context": "Why a song was not downloaded: no source had it",
+    "android": "app"
+  },
   "downloads.refused_moved_on": {
     "context": "After a stop or an import that came too late",
     "android": "app"
@@ -702,6 +850,10 @@
   },
   "downloads.refused_input": {
     "context": "After an import with a link or tags the server cannot read",
+    "android": "app"
+  },
+  "downloads.refused_source_gone": {
+    "context": "After picking a source that a search found some time ago",
     "android": "app"
   },
   "downloads.state_needs_match": {
@@ -867,17 +1019,271 @@
   "downloads.picker_track_stamp_tags": {
     "protected_terms": ["MusicBrainz"]
   },
-  "search.no_releases_mb": {
-    "protected_terms": ["MusicBrainz"]
+  "search.open_settings": {
+    "slot": "button",
+    "context": "Opens the settings, also from the player when no server is connected",
+    "android": "media"
   },
-  "search.no_artist_mb": {
-    "protected_terms": ["MusicBrainz"]
+  "search.filters": {
+    "slot": "android_button",
+    "max_chars": 12,
+    "context": "Opens the order and the source of the list",
+    "android": "app"
+  },
+  "search.filters_active": {
+    "context": "Read aloud for the Filters button while the order is changed or one source is chosen",
+    "android": "app"
+  },
+  "search.download_options": {
+    "context": "Name of the page that lists the sources of an album or song, and of the buttons that open it",
+    "android": "app"
+  },
+  "search.best_match": {
+    "context": "Mark behind the title of the recommended source",
+    "android": "app"
+  },
+  "search.download_n": {
+    "context": "Button that sends the ticked songs. {count} is how many",
+    "android": "app"
+  },
+  "search.download_aria": {
+    "context": "The same button while no song is ticked",
+    "android": "app"
+  },
+  "search.coverage_of_tracks": {
+    "context": "How many of the songs asked for a source has",
+    "android": "app"
+  },
+  "search.filter_all": {
+    "context": "Shows the sources of every service",
+    "android": "app"
+  },
+  "search.sort_label": {
+    "context": "Heading above the orders of the list",
+    "android": "app"
+  },
+  "search.sort_recommended": {
+    "context": "Order of the list: best source first",
+    "android": "app"
+  },
+  "search.sort_fastest": {
+    "context": "Order of the list: fastest source first",
+    "android": "app"
+  },
+  "search.sort_most_tracks": {
+    "context": "Order of the list: most complete source first",
+    "android": "app"
+  },
+  "search.sort_free_slot": {
+    "context": "Order of the list: sources that start at once first",
+    "android": "app"
+  },
+  "search.n_sources": {
+    "context": "How many sources a search found",
+    "android": "app"
+  },
+  "search.free_slot": {
+    "context": "The source starts the download at once",
+    "android": "app"
+  },
+  "search.queue_pos": {
+    "context": "Place in the queue of the source",
+    "android": "app"
+  },
+  "search.source_page": {
+    "context": "Link to the page of a source on its own site",
+    "android": "app"
+  },
+  "search.lossy_from": {
+    "context": "Heading above the sources of a service that has lossy files only",
+    "android": "app"
+  },
+  "search.view_transfers": {
+    "context": "Opens Transfers",
+    "android": "app"
+  },
+  "search.queued_album_download": {
+    "context": "Message once songs of one album are queued",
+    "android": "app"
+  },
+  "search.queued_n_download": {
+    "context": "Message once songs are queued",
+    "android": "app"
+  },
+  "search.already_downloading": {
+    "context": "Some of the songs were on their way before",
+    "android": "app"
+  },
+  "search.dismiss_notice": {
+    "context": "Read aloud for the cross of a message",
+    "android": "app"
+  },
+  "search.no_folder_download": {
+    "context": "Why nothing can be downloaded yet",
+    "android": "app"
+  },
+  "search.no_results_found": {
+    "context": "No source has the album or song",
+    "android": "app"
+  },
+  "search.sources_prefix": {
+    "context": "Second line of a message: the services the songs come from",
+    "android": "app"
+  },
+  "search.lossy_hidden_note": {
+    "context": "Below the sources, when a setting hides some",
+    "android": "app"
+  },
+  "search.no_direct_source": {
+    "context": "No service that is on can search for a text",
+    "android": "app"
+  },
+  "search.searching_sources": {
+    "context": "Stands where the number of sources will be",
+    "android": "app"
+  },
+  "modal.select_all": {
+    "context": "Ticks every song of a source",
+    "android": "app"
+  },
+  "search.sources_unavailable": {
+    "context": "Behind the number of sources: the services that did not answer. {count} is how many are named",
+    "android": "app"
+  },
+  "search.source_no_answer": {
+    "context": "Behind the name of a service whose search failed",
+    "android": "app"
+  },
+  "search.state_not_shared": {
+    "context": "State of a song: its source no longer shares the file",
+    "android": "app"
+  },
+  "search.state_busy": {
+    "context": "State of a song: its source takes no more downloads for now",
+    "android": "app"
+  },
+  "search.state_not_sent": {
+    "context": "State of a song whose download did not start",
+    "android": "app"
+  },
+  "search.state_not_confirmed": {
+    "context": "State of a song nobody knows about yet: it may be downloading",
+    "android": "app"
+  },
+  "search.state_already_downloading": {
+    "context": "State of a song that was downloading before",
+    "android": "app"
+  },
+  "search.choose_other_source": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Button and page title: another source for the songs their source does not send",
+    "android": "app"
+  },
+  "search.retry_n": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Sends this many songs again",
+    "android": "app"
+  },
+  "search.result_needs_source": {
+    "context": "Heading after sending songs",
+    "android": "app"
+  },
+  "search.result_only_needs_source": {
+    "context": "Heading after sending songs, when the others were downloading before",
+    "android": "app"
+  },
+  "search.result_not_sent": {
+    "context": "Heading after sending songs",
+    "android": "app"
+  },
+  "search.result_only_not_sent": {
+    "context": "Heading after sending songs, when the others were downloading before",
+    "android": "app"
+  },
+  "search.result_not_confirmed": {
+    "context": "Heading after sending songs",
+    "android": "app"
+  },
+  "search.result_only_not_confirmed": {
+    "context": "Heading after sending songs, when none of the others is new",
+    "android": "app"
+  },
+  "search.result_nothing_queued": {
+    "context": "Heading when no song that was sent was accepted",
+    "android": "app"
+  },
+  "search.reason_not_shared": {
+    "android": "app"
+  },
+  "search.reason_not_shared_n": {
+    "android": "app"
+  },
+  "search.reason_busy": {
+    "android": "app"
+  },
+  "search.reason_busy_n": {
+    "android": "app"
+  },
+  "search.reason_wait_seconds": {
+    "context": "After the sentence about a busy source",
+    "android": "app"
+  },
+  "search.reason_wait_minutes": {
+    "context": "After the sentence about a busy source",
+    "android": "app"
+  },
+  "search.reason_on_its_way": {
+    "android": "app"
+  },
+  "search.reason_on_its_way_n": {
+    "android": "app"
+  },
+  "search.reason_not_in_transfers": {
+    "android": "app"
+  },
+  "search.reason_not_in_transfers_n": {
+    "android": "app"
+  },
+  "search.reason_other": {
+    "context": "{message} is a sentence without its full stop, such as The source went offline",
+    "android": "app"
+  },
+  "search.reason_other_n": {
+    "android": "app"
+  },
+  "search.for_song": {
+    "context": "Under the title Choose another source",
+    "android": "app"
+  },
+  "search.for_songs": {
+    "context": "Under the title Choose another source",
+    "android": "app"
+  },
+  "search.no_other_source_song": {
+    "android": "app"
+  },
+  "search.no_other_source_songs": {
+    "android": "app"
+  },
+  "search.others_queued": {
+    "android": "app"
+  },
+  "search.editions_btn": {
+    "android": "app"
   },
   "search.deeper_mb_active": {
     "protected_terms": ["MusicBrainz"]
   },
   "search.deeper_mb_btn": {
     "protected_terms": ["MusicBrainz"]
+  },
+  "search.loading_editions": {
+    "android": "app"
+  },
+  "search.no_editions_title": {
+    "android": "app"
   },
   "search.no_editions_body": {
     "protected_terms": ["MusicBrainz"]
@@ -929,6 +1335,25 @@
   "activity.no_shares_all_hint": {
     "slot": "body",
     "context": "Line under the title No shared tracks yet, on the website and in the desktop app"
+  },
+  "dashboard.deletion_offline_hint": {
+    "slot": "body",
+    "context": "Line under the title Offline Only in place of the deletion history"
+  },
+  "share.no_recipients_title": {
+    "slot": "title",
+    "context": "Title in place of the people in the Share dialog",
+    "android": "app"
+  },
+  "share.recipients_failed": {
+    "slot": "title",
+    "context": "Title in place of the people in the Share dialog, over the reason",
+    "android": "app"
+  },
+  "share.share_with_n": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Share button of the dialog, with the number of chosen people"
   },
   "activity.shares_offline_hint": {
     "slot": "body",
@@ -987,10 +1412,16 @@
       "Navidrome"
     ]
   },
+  "library.empty_tracks_query": {
+    "slot": "status",
+    "context": "Title in place of the songs when no song has the words of the filter, below stands Clear filter",
+    "android": "app"
+  },
   "library.empty_tracks_none": {
     "protected_terms": [
       "Navidrome"
-    ]
+    ],
+    "android": "app"
   },
   "library.empty_albums_offline": {
     "protected_terms": [
@@ -1031,6 +1462,12 @@
     "protected_terms": [
       "Navidrome"
     ]
+  },
+  "library.copy_suffix": {
+    "android": "app"
+  },
+  "library.duplicate": {
+    "android": "app"
   },
   "library.banner_update_msg": {
     "protected_terms": [
@@ -1111,6 +1548,26 @@
     "protected_terms": [
       "Soulbeet"
     ]
+  },
+  "library.offline_keep": {
+    "context": "Round button beside Shuffle. Saves an album, playlist or mix on this device",
+    "android": "app"
+  },
+  "library.offline_waiting": {
+    "context": "The same button while the songs wait for another download",
+    "android": "app"
+  },
+  "library.offline_loading": {
+    "context": "The same button while songs are being saved. The numbers count songs",
+    "android": "app"
+  },
+  "library.offline_incomplete": {
+    "context": "The same button when some songs could not be saved. It tries them again",
+    "android": "app"
+  },
+  "library.offline_remove": {
+    "context": "The same button when every song is saved on this device. The library keeps the music",
+    "android": "app"
   },
   "library.desktop_connect_share_alb": {
     "protected_terms": [
@@ -1202,9 +1659,113 @@
     "context": "Explain that hiding an album affects every song on it",
     "android": "app"
   },
+  "guard.checking_file": {
+    "android": "app"
+  },
+  "guard.checking_file_body": {
+    "android": "app"
+  },
+  "guard.checking_album": {
+    "android": "app"
+  },
+  "guard.checking_album_body": {
+    "android": "app"
+  },
+  "guard.check_failed": {
+    "context": "Short message when an album could not be checked for other listeners before deleting it",
+    "android": "app"
+  },
   "modal.applying": {
     "slot": "status",
     "context": "Saving a non-destructive change",
+    "android": "app"
+  },
+  "library.clear_filter": {
+    "context": "Brings the whole list back. Button and tooltip",
+    "android": "app"
+  },
+  "library.searching_for": {
+    "context": "In the line above the songs while a search runs",
+    "android": "app"
+  },
+  "library.sorting_tracks": {
+    "context": "In the line above the songs while they are put into another order",
+    "android": "app"
+  },
+  "library.loading_all_tracks": {
+    "context": "In the line above the songs after the filter was cleared",
+    "android": "app"
+  },
+  "library.search_failed": {
+    "context": "In the line above the songs, beside Retry. The songs of the search before are still shown",
+    "android": "app"
+  },
+  "library.sort_failed": {
+    "context": "In the line above the songs, beside Retry",
+    "android": "app"
+  },
+  "library.load_tracks_failed": {
+    "context": "In the line above the songs or in their place, beside Retry",
+    "android": "app"
+  },
+  "library.refresh_failed": {
+    "context": "In the line above the songs, beside Retry. {time} is a time of day such as 14:32",
+    "android": "app"
+  },
+  "library.load_more_failed": {
+    "context": "Spoken and shown as a tooltip where Retry stands in the place of Load more",
+    "android": "app"
+  },
+  "library.queue_cut_short": {
+    "context": "Notice after Play All or Shuffle when only some of the songs could be loaded",
+    "android": "app"
+  },
+  "library.previous_tracks_aria": {
+    "context": "Spoken name of the list while a new search runs or after it failed"
+  },
+  "playlists.save_playlist_btn": {
+    "slot": "button",
+    "max_chars": 26,
+    "context": "Saves the queue in the order it plays",
+    "android": "app"
+  },
+  "playlists.songs_in_order": {
+    "slot": "status_subtitle",
+    "max_chars": 48,
+    "context": "Under Save playlist",
+    "android": "app"
+  },
+  "library.filter_tracks_placeholder": {
+    "slot": "placeholder",
+    "max_chars": 24,
+    "context": "What the filter looks through. 210 px are there for it on a small phone",
+    "android": "app"
+  },
+  "library.filter_tracks_aria": {
+    "context": "Spoken name of the filter above the tracks",
+    "android": "app"
+  },
+  "library.load_more_tracks_of": {
+    "slot": "button",
+    "max_chars": 48,
+    "context": "Below the tracks. {shown} and {total} are numbers",
+    "android": "app"
+  },
+  "modal.loading_more": {
+    "slot": "status",
+    "context": "In the place of Load more while it works",
+    "android": "app"
+  },
+  "library.sort_asc_short": {
+    "slot": "button",
+    "max_chars": 10,
+    "context": "Beside an arrow in the button that turns the order",
+    "android": "app"
+  },
+  "library.sort_desc_short": {
+    "slot": "button",
+    "max_chars": 10,
+    "context": "Beside an arrow in the button that turns the order",
     "android": "app"
   }
 }

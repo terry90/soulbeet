@@ -14,10 +14,9 @@ use super::panel::{
     SETTINGS_INPUT_CLASS,
 };
 use super::save_setting::{use_setting_saver, SettingSaver};
-use super::toggle::Toggle;
 use crate::auth::use_auth;
 use crate::components::error_display::current_translator;
-use crate::{friendly_error, use_i18n, use_settings, IconLibrary, IconSparkles};
+use crate::{friendly_error, use_i18n, use_settings, IconLibrary, IconSparkles, Toggle};
 
 mod discovery;
 mod mixes;
