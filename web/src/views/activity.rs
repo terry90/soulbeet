@@ -21,11 +21,10 @@ use shared::playlist_import::ImportJobSummary;
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
     dashboard::DeletionHistoryTab, friendly_error, import_refusal, transfer_refusal, use_player,
-    Chevron, ChoicesLoader, DetailsDialog, IconAlertTriangle, IconChevronRight, IconClock,
-    IconDisc3, IconDownload, IconLibrary, IconLoader, IconMusic, IconPause, IconPlay,
-    IconRefreshCw, IconShare2, IconX, ImportHandler, ImportTarget, InlineTransfers,
-    JobDiagnosticsPanel, LibraryImportModal, ListHandlers, ListMessage, ListRow, ListSection,
-    MatchPicker, RowDetails, RowEnd, TransferAction, TransferList,
+    Chevron, ChoicesLoader, DetailsDialog, IconChevronRight, IconClock, IconDisc3, IconDownload,
+    IconLibrary, IconLoader, IconMusic, IconPause, IconPlay, IconRefreshCw, IconX, ImportHandler,
+    ImportTarget, InlineTransfers, JobDiagnosticsPanel, LibraryImportModal, ListHandlers, ListRow,
+    ListSection, MatchPicker, RowDetails, RowEnd, SharedMusicMessage, TransferAction, TransferList,
 };
 
 use crate::auth::use_auth;
@@ -823,6 +822,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
     let t = use_i18n();
     let auth = use_auth();
     let player = use_player();
+    let offline_only = player.offline_only();
     let mut studio = use_studio();
     let nav = use_navigator();
     let mut active_tab = use_signal(|| {
@@ -1187,7 +1187,9 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
 
     use_effect(move || {
         let dir = share_direction();
-        load_share_history.call(dir);
+        if !player.offline_only() {
+            load_share_history.call(dir);
+        }
     });
 
     // Restarting the request after a decision cancels any older poll.
@@ -2136,52 +2138,27 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                     }
                                     button {
                                         r#type: "button",
-                                        disabled: share_loading(),
+                                        disabled: share_loading() || offline_only,
                                         class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors shrink-0",
+                                        // What stands in the place of the list has Retry then.
+                                        class: if !offline_only && share_error.read().is_some() { "invisible" },
                                         onclick: move |_| load_share_history.call(share_direction()),
                                         IconRefreshCw {
                                             size: 14,
-                                            class: if share_loading() { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
+                                            class: if share_loading() && !share_entries.read().is_empty() { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
                                         }
                                         span { "{t.modal_refresh()}" }
                                     }
                                 }
                             }
 
-                            if share_error.read().is_some() || share_entries.read().is_empty() {
-                                {
-                                    let failure = share_error();
-                                    let failed = failure.is_some();
-                                    let (title, line) = if failed {
-                                        (t.activity_err_load_shares(), failure)
-                                    } else if share_loading() {
-                                        (t.activity_loading_shares(), None)
-                                    } else {
-                                        match share_direction() {
-                                            ShareDirection::All => (
-                                                t.activity_no_shares_all(),
-                                                Some(t.activity_no_shares_all_hint().to_string()),
-                                            ),
-                                            ShareDirection::Incoming => (t.activity_no_shares_received(), None),
-                                            ShareDirection::Outgoing => (t.activity_no_shares_sent(), None),
-                                        }
-                                    };
-                                    let icon = if failed {
-                                        rsx! { IconAlertTriangle { size: 28 } }
-                                    } else {
-                                        rsx! { IconShare2 { size: 28 } }
-                                    };
-                                    rsx! {
-                                        ListMessage {
-                                            icon,
-                                            title,
-                                            line,
-                                            action: failed.then(|| t.modal_retry().to_string()),
-                                            on_action: move |_| load_share_history.call(share_direction()),
-                                            busy: share_loading(),
-                                            failed,
-                                        }
-                                    }
+                            if offline_only || share_error.read().is_some() || share_entries.read().is_empty() {
+                                SharedMusicMessage {
+                                    direction: share_direction(),
+                                    offline_only,
+                                    loading: share_loading(),
+                                    failure: share_error(),
+                                    on_retry: move |_| load_share_history.call(share_direction()),
                                 }
                             } else {
                                 {
