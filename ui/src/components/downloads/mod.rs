@@ -1080,7 +1080,7 @@ mod tests {
         let items = crate::click_and_find(&mut dom, dots, "click");
         crate::click(&mut dom, *items.last().unwrap());
         let html = dioxus_ssr::render(&dom);
-        assert!(html.contains("Discard downloaded files</h2>"), "{html}");
+        assert!(html.contains("Discard downloaded files</span>"), "{html}");
         assert_eq!(left(&dom).len(), 1);
     }
 

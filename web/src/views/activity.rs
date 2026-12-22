@@ -2,12 +2,13 @@
 //! Existing Library & Playlist Imports, On-Keep Archival FLAC Upgrades,
 //! Shared Music history, and Deletion Guard history.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 
 use api::models::track_share::{LinkMode, ShareDirection, ShareHistoryEntry, ShareOrigin};
 use api::PlaylistImportDecision;
+use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use shared::download::{
     ArchivalUpgradeJob, ArchivalUpgradeStatus, ImportChoice, MatchChoices, MatchKind,
@@ -508,6 +509,27 @@ fn LibraryImportItemRow(
     }
 }
 
+/// The songs of playlist imports that something was asked for, by job, and whether the server has
+/// answered. They wait until the list that comes after the answer is there. A request goes on when
+/// its page is left, so nothing it writes may belong to the page.
+static ASKED_JOBS: GlobalSignal<HashMap<String, bool>> = Signal::global(HashMap::new);
+
+/// Sends `request` for the song, unless one is on its way. None when it is.
+async fn ask_for_job<T>(job_id: &str, request: impl Future<Output = T>) -> Option<T> {
+    if ASKED_JOBS.peek().contains_key(job_id) {
+        return None;
+    }
+    ASKED_JOBS.write().insert(job_id.to_string(), false);
+    let answer = request.await;
+    ASKED_JOBS.write().insert(job_id.to_string(), true);
+    Some(answer)
+}
+
+fn answered_jobs(asked: &HashMap<String, bool>) -> HashSet<String> {
+    let answered = asked.iter().filter(|(_, is_answered)| **is_answered);
+    answered.map(|(job, _)| job.clone()).collect()
+}
+
 /// A song of a playlist import on the shared list. Its download is a row of Transfers too, and
 /// only there its files can be discarded.
 fn import_job_row(t: Translator, job: &ImportJobSummary, is_asked: bool) -> ListRow {
@@ -716,8 +738,6 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
 
     let mut import_jobs = use_signal(Vec::<ImportJobSummary>::new);
     let mut import_jobs_loaded = use_signal(|| false);
-    // The songs whose request is on its way.
-    let mut asked_jobs = use_signal(HashSet::<String>::new);
     let mut clearing_imports = use_signal(|| false);
     let mut retrying_upgrade_id = use_signal(|| None::<String>);
 
@@ -1043,12 +1063,22 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
         }
     });
 
-    // Restarting the request after a decision cancels any older poll.
+    // Restarting the request after an answer cancels any older poll.
     let mut load_import_jobs = use_resource(move || async move {
+        let answered = answered_jobs(&ASKED_JOBS.peek());
         if let Ok(list) = auth.call(api::list_import_jobs()).await {
             import_jobs.set(list);
+            if !answered.is_empty() {
+                ASKED_JOBS.write().retain(|job, _| !answered.contains(job));
+            }
         }
         import_jobs_loaded.set(true);
+    });
+    let answered = use_memo(|| answered_jobs(&ASKED_JOBS.read()));
+    use_effect(move || {
+        if !answered.read().is_empty() {
+            load_import_jobs.restart();
+        }
     });
     let refreshing_imports = *load_import_jobs.state().read() == UseResourceState::Pending;
 
@@ -1067,7 +1097,8 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                 .peek()
                 .iter()
                 .any(|j| is_active_import_state(&j.state));
-            if has_active && !load_import_jobs.pending() {
+            // Without the list after its answer, a song would wait for ever.
+            if (has_active || !answered.peek().is_empty()) && !load_import_jobs.pending() {
                 load_import_jobs.restart();
             }
         }
@@ -1081,54 +1112,27 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
         }) as Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>>
     });
 
-    let mut set_import_state = move |job_id: &str, state: &str| {
-        if let Some(job) = import_jobs
-            .write()
-            .iter_mut()
-            .find(|job| job.job_id == job_id && job.state == "needs_decision")
-        {
-            job.state = state.into();
-            job.error = None;
-        }
-    };
     let import_track: ImportHandler =
         use_callback(move |(job_id, choice): (String, ImportChoice)| {
             Box::pin(async move {
-                if !asked_jobs.write().insert(job_id.clone()) {
-                    return Ok(());
-                }
                 let decision = PlaylistImportDecision::Import(choice.clone());
-                let result = auth
-                    .call(api::decide_playlist_import(job_id.clone(), decision))
-                    .await;
-                if result.is_ok() {
-                    set_import_state(&job_id, "importing");
+                let request = auth.call(api::decide_playlist_import(job_id.clone(), decision));
+                match ask_for_job(&job_id, request).await {
+                    Some(Err(e)) => Err(import_refusal(&e, &choice, t)),
+                    _ => Ok(()),
                 }
-                asked_jobs.write().remove(&job_id);
-                load_import_jobs.restart();
-                result
-                    .map(|_| ())
-                    .map_err(|e| import_refusal(&e, &choice, t))
             }) as Pin<Box<dyn Future<Output = Result<(), String>>>>
         });
     let resolve_import_job =
         use_callback(move |(job_id, candidate_index): (String, Option<usize>)| {
-            if !asked_jobs.write().insert(job_id.clone()) {
-                return;
-            }
-            spawn(async move {
-                match auth
-                    .call(api::resolve_import_job_choice(job_id.clone(), candidate_index))
-                    .await
-                {
-                    Ok(()) => {
-                        load_import_jobs.restart();
-                    }
-                    Err(e) => {
-                        studio.show_toast(t.activity_err_update_job(source_refusal(&e, t)));
-                    }
+            spawn_forever(async move {
+                let request = auth.call(api::resolve_import_job_choice(
+                    job_id.clone(),
+                    candidate_index,
+                ));
+                if let Some(Err(e)) = ask_for_job(&job_id, request).await {
+                    studio.show_toast(t.activity_err_update_job(source_refusal(&e, t)));
                 }
-                asked_jobs.write().remove(&job_id);
             });
         });
 
@@ -1138,20 +1142,15 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
             move |(job_id, action): (String, TransferAction)| match action {
                 TransferAction::Details => shown_job.set(Some(job_id)),
                 TransferAction::TryAgain => {
-                    if !asked_jobs.write().insert(job_id.clone()) {
-                        return;
-                    }
-                    spawn(async move {
-                        match auth.call(api::retry_import_job(job_id.clone())).await {
-                            Ok(()) => {
-                                load_import_jobs.restart();
-                                studio.show_toast(t.activity_job_retry_queued());
-                            }
-                            Err(e) => {
+                    spawn_forever(async move {
+                        let request = auth.call(api::retry_import_job(job_id.clone()));
+                        match ask_for_job(&job_id, request).await {
+                            Some(Ok(())) => studio.show_toast(t.activity_job_retry_queued()),
+                            Some(Err(e)) => {
                                 studio.show_toast(t.activity_retry_failed(transfer_refusal(&e, t)));
                             }
+                            None => {}
                         }
-                        asked_jobs.write().remove(&job_id);
                     });
                 }
                 TransferAction::RemoveFromList => {
@@ -1170,7 +1169,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
         let Some(job) = jobs.iter().find(|job| job.job_id == job_id) else {
             return rsx! {};
         };
-        let busy = asked_jobs.read().contains(&job_id);
+        let busy = ASKED_JOBS.read().contains_key(&job_id);
         rsx! {
             div { class: "mt-[14px] pt-[14px] border-t border-beet-border-subtle flex flex-wrap items-center gap-[8px]",
                 for cand in job.candidates.iter() {
@@ -1734,7 +1733,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
 
                             TransferList {
                                 rows: import_job_list.iter()
-                                    .map(|job| import_job_row(t, job, asked_jobs.read().contains(&job.job_id)))
+                                    .map(|job| import_job_row(t, job, ASKED_JOBS.read().contains_key(&job.job_id)))
                                     .collect::<Vec<_>>(),
                                 empty: Some(if import_jobs_loaded() {
                                     rsx! {
