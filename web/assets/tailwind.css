@@ -403,6 +403,9 @@
   .right-\[var\(--beet-window-edge\,0px\)\] {
     right: var(--beet-window-edge,0px);
   }
+  .-bottom-6 {
+    bottom: calc(var(--spacing) * -6);
+  }
   .-bottom-px {
     bottom: -1px;
   }
@@ -5056,6 +5059,9 @@
       clip-path: inset(50%);
       white-space: nowrap;
       border-width: 0;
+    }
+    .max-\[373px\]\:hidden {
+      display: none;
     }
     .max-\[373px\]\:w-\[36px\] {
       width: 36px;

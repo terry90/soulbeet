@@ -338,11 +338,13 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                     }
                     div { class: "min-w-0 flex-1",
                         div { class: "flex items-center justify-between gap-[12px]",
-                            h1 { class: "min-w-0 truncate text-[18px] leading-[24px] font-semibold text-beet-text-primary font-display",
+                            h1 { class: "min-w-0 line-clamp-2 [overflow-wrap:anywhere] text-[18px] leading-[24px] font-semibold text-beet-text-primary font-display",
                                 "{title}"
                             }
                             if let Some(name) = platform() {
                                 span { class: "inline-flex items-center h-[24px] px-[10px] rounded-full bg-beet-surface-high border border-beet-border-subtle tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-beet-text-secondary shrink-0",
+                                    // The line below names the service too.
+                                    class: if reviewing { "max-[373px]:hidden" },
                                     "{name}"
                                 }
                             }
@@ -700,8 +702,8 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
 
                     CapturePhase::Review => rsx! {
                         ReviewBody { review }
-                        // Stays above the player while a long list scrolls under it.
-                        div { class: "sticky z-10 bottom-0 mt-[16px] -mx-[var(--side)] -mb-[var(--side)] px-[var(--side)] pt-[12px] pb-[var(--side)] rounded-b-[18px] border-t border-beet-border-subtle bg-beet-surface",
+                        // Stays on the player while a long list scrolls under it: the page pads its end by 6.
+                        div { class: "sticky z-10 -bottom-6 mt-[16px] -mx-[var(--side)] -mb-[var(--side)] px-[var(--side)] pt-[12px] pb-[var(--side)] rounded-b-[18px] border-t border-beet-border-subtle bg-beet-surface",
                             ReviewFoot {
                                 review,
                                 on_done: move |()| {
