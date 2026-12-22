@@ -217,7 +217,6 @@
     <string name="android_library_album_actions_cd">Album actions</string>
     <string name="android_library_albums_count_upper">ALBUMS (%1$d)</string>
     <string name="android_library_all_tracks_count_upper">ALL TRACKS (%1$d)</string>
-    <string name="android_library_asc_short">ASC</string>
     <string name="android_library_cat_albums">Albums</string>
     <string name="android_library_cat_artists">Artists</string>
     <string name="android_library_cat_cached">Cached</string>
@@ -229,7 +228,6 @@
     <string name="android_library_delete_playlist">Delete Playlist</string>
     <string name="android_library_delete_playlist_body">Delete \"%1$s\"? Your audio files stay safe in your library.</string>
     <string name="android_library_delete_playlist_q">Delete Playlist?</string>
-    <string name="android_library_desc_short">DESC</string>
     <string name="android_library_edit_playlist">Edit Playlist</string>
     <string name="android_library_editions_failed">Couldn’t load the editions</string>
     <string name="android_library_empty_album_tracks">No tracks in this album.</string>
@@ -241,8 +239,6 @@
     <string name="android_library_empty_playlist_tracks">No tracks in this playlist.</string>
     <string name="android_library_empty_playlists">No custom playlists yet. Tap + New Playlist to create one.</string>
     <string name="android_library_empty_starred">No starred tracks yet.</string>
-    <string name="android_library_filter_tracks_hint">Filter tracks by title, artist, or album...</string>
-    <string name="android_library_load_more_tracks">Load more tracks (%1$s / %2$s)</string>
     <string name="android_library_loading_albums">Loading albums...</string>
     <string name="android_library_loading_artists">Loading artists...</string>
     <string name="android_library_loading_cached">Loading cached tracks...</string>
@@ -250,13 +246,13 @@
     <string name="android_library_loading_starred">Loading starred tracks...</string>
     <string name="android_library_no_downloads_offline">No downloads yet</string>
     <string name="android_library_no_downloads_offline_hint">When you\'re online, download an album or playlist to listen here.</string>
-    <string name="android_library_no_tracks_synced">No tracks synced yet</string>
     <string name="android_library_offline_cache_header">OFFLINE CACHE · %1$s</string>
     <string name="android_library_open_failed">Couldn’t open your library on this phone.</string>
     <string name="android_library_playing_cached_only">Playing locally cached audio only</string>
     <string name="android_library_playlist_actions_cd">Playlist actions</string>
     <string name="android_library_refresh_done">Your library is up to date.</string>
     <string name="android_library_refresh_failed">Couldn’t refresh your library. Try again.</string>
+    <string name="android_library_refresh_failed_short">Couldn\'t refresh</string>
     <string name="android_library_refresh_offline">Turn off Offline Only to refresh your library.</string>
     <string name="android_library_remove_from_playlist">Remove from playlist</string>
     <string name="android_library_rename_edit">Rename / Edit</string>
@@ -1042,9 +1038,13 @@
     <string name="library_copy_suffix">%1$s (Copy)</string>
     <string name="library_created_playlist_toast">Created playlist \"%1$s\"</string>
     <string name="library_duplicate">Duplicate</string>
+    <string name="library_empty_tracks_none">No tracks found in your Navidrome library</string>
     <string name="library_empty_tracks_query">No tracks match “%1$s”</string>
+    <string name="library_filter_tracks_aria">Filter tracks by title, artist, or album</string>
+    <string name="library_filter_tracks_placeholder">Title, artist, album</string>
     <string name="library_imported_playlist_toast">Imported \"%1$s\": %2$s in library, %3$s queued.</string>
     <string name="library_load_more_failed">Couldn\'t load more tracks</string>
+    <string name="library_load_more_tracks_of">Load More Tracks (%1$s of %2$s)</string>
     <string name="library_load_tracks_failed">Couldn\'t load your tracks</string>
     <string name="library_loading_all_tracks">Loading all tracks…</string>
     <string name="library_offline_incomplete">Download the rest (%1$s of %2$s)</string>
@@ -1059,6 +1059,8 @@
     <string name="library_refresh_failed">Couldn\'t refresh. Last updated %1$s</string>
     <string name="library_search_failed">Couldn\'t search for “%1$s”</string>
     <string name="library_searching_for">Searching for “%1$s”…</string>
+    <string name="library_sort_asc_short">Asc</string>
+    <string name="library_sort_desc_short">Desc</string>
     <string name="library_sort_failed">Couldn\'t sort your tracks</string>
     <string name="library_sorting_tracks">Sorting…</string>
     <string name="mix_detail_actions_menu_aria">Mix actions</string>
@@ -1072,6 +1074,7 @@
     <string name="modal_close">Close</string>
     <string name="modal_done">Done</string>
     <string name="modal_edit">Edit</string>
+    <string name="modal_loading_more">Loading more...</string>
     <string name="modal_lossy_chip">LOSSY · %1$s</string>
     <string name="modal_retry">Retry</string>
     <string name="modal_saving">Saving...</string>

@@ -6,6 +6,7 @@ use shared::navidrome::LibrarySongSort;
 use soulbeet_i18n::format::format_number;
 use soulbeet_i18n::{use_i18n, Translator};
 
+use super::focus::{focus_line, use_kept_focus, PassingButton};
 use super::{SongListHandle, SongListLine, SongRow};
 use crate::{
     ButtonVariant, ChangingWords, IconChevronDown, IconChevronUp, IconLoader, IconPlay,
@@ -108,7 +109,8 @@ impl Widths {
     }
 }
 
-const PILL: &str = "inline-flex items-center justify-center gap-[8px] shrink-0 h-[44px] sm:h-[40px] rounded-full border text-[14px] leading-[20px] whitespace-nowrap transition-[color,background-color,border-color,filter]";
+const PILL: &str = "inline-flex items-center justify-center gap-[8px] h-[44px] sm:h-[40px] rounded-full border text-[14px] leading-[20px] transition-[color,background-color,border-color,filter]";
+const ONE_LINE: &str = "shrink-0 whitespace-nowrap";
 const CIRCLE: &str = "w-[44px] sm:w-[40px]";
 const WORDED: &str = "px-[16px]";
 
@@ -129,8 +131,12 @@ fn ToolButton(
     /// Not usable now. It keeps its size and its place in the order of the keys.
     held: bool,
     working: bool,
+    /// Another button does the same now. Only its place stays.
+    #[props(default)]
+    left_out: bool,
     class: String,
     onclick: EventHandler<()>,
+    #[props(default)] on_focus: Option<EventHandler<bool>>,
     icon: Element,
 ) -> Element {
     let size = if worded { WORDED } else { CIRCLE };
@@ -142,10 +148,21 @@ fn ToolButton(
             aria_label: (!worded).then(|| word.clone()),
             aria_disabled: (held || working).then_some("true"),
             aria_busy: working.then_some("true"),
-            class: "{PILL} {size} {cursor} {class}",
+            class: "{PILL} {ONE_LINE} {size} {cursor} {class}",
+            class: if left_out { "invisible" },
             onclick: move |_| {
                 if !held && !working {
                     onclick.call(());
+                }
+            },
+            onfocus: move |_| {
+                if let Some(focus) = on_focus {
+                    focus.call(true);
+                }
+            },
+            onblur: move |_| {
+                if let Some(focus) = on_focus {
+                    focus.call(false);
                 }
             },
             if working {
@@ -185,6 +202,7 @@ pub fn SongListTools<R: SongRow>(
     let playable = songs.playable().is_some();
     let pending = songs.pending();
     let refreshing = songs.refreshing();
+    let retries_elsewhere = songs.offers_retry();
     let most = list.queue_limit().max(songs.songs().len());
     let all_fit = songs.total().is_none_or(|total| total <= most as u64);
     drop(songs);
@@ -194,9 +212,10 @@ pub fn SongListTools<R: SongRow>(
             t.library_shuffle_all_matching().to_string(),
         )
     } else {
+        let most = format_number(t.0, most as u64);
         (
-            t.library_play_up_to_matching(most),
-            t.library_shuffle_up_to_matching(most),
+            t.library_play_up_to_matching(&most),
+            t.library_shuffle_up_to_matching(&most),
         )
     };
     let options: Vec<SelectOption> = LibrarySongSort::ALL
@@ -212,7 +231,8 @@ pub fn SongListTools<R: SongRow>(
 
     rsx! {
         div {
-            class: "relative @container",
+            // Older browsers draw a container as a layer, and the open list of orders with it.
+            class: "relative z-10 @container",
             onresize: move |e: Event<ResizeData>| {
                 if let Ok(width) = width(&e) {
                     room.set(width);
@@ -232,7 +252,7 @@ pub fn SongListTools<R: SongRow>(
                     for (place, word) in [t.share_play_all(), t.player_shuffle(), t.modal_refresh()].into_iter().enumerate() {
                         span {
                             key: "{place}",
-                            class: "{PILL} {WORDED}",
+                            class: "{PILL} {ONE_LINE} {WORDED}",
                             class: if place == 0 { "font-semibold" } else { "font-medium" },
                             onresize: move |e: Event<ResizeData>| {
                                 if let Ok(width) = width(&e) {
@@ -320,6 +340,8 @@ pub fn SongListTools<R: SongRow>(
                             words: directions.map(str::to_string).to_vec(),
                             showing: directions[usize::from(!query.ascending)],
                             icon: direction,
+                            // The arrow and the start of the word stay where they are.
+                            align: "items-center justify-items-start",
                         }
                     }
                 }
@@ -351,8 +373,10 @@ pub fn SongListTools<R: SongRow>(
                             worded: !phone() && words().refresh,
                             held: disabled || pending,
                             working: refreshing,
+                            left_out: retries_elsewhere,
                             class: "ml-auto sm:ml-0 font-medium bg-beet-surface border-beet-border-default hover:border-beet-border-strong text-beet-text-secondary hover:text-beet-text-primary",
                             onclick: move |_| list.submit(),
+                            on_focus: move |here| list.focus_on(PassingButton::Refresh, here),
                             icon: rsx! { IconRefreshCw { size: 16 } },
                         }
                     }
@@ -366,28 +390,23 @@ pub fn SongListTools<R: SongRow>(
 #[component]
 fn SongListStatus<R: SongRow>(list: SongListHandle<R>) -> Element {
     let t = use_i18n();
+    use_kept_focus(list);
     let line = list.read().line();
     let (text, tone) = line_text(&line, t);
     let failed = tone == ListStatusTone::Warning;
-    let filtered = !list.read().query().text.is_empty();
-    let clears = failed && filtered && !list.read().settled();
     rsx! {
         ListStatus {
             text,
             tone,
+            said_below: matches!(line, SongListLine::Count { total: 0, .. }),
             on_retry: failed.then(|| EventHandler::new(move |()| {
-                list.focus_line();
+                focus_line();
                 if list.peek().settled() {
                     list.refresh();
                 } else {
                     list.retry();
                 }
             })),
-            on_clear: clears.then(|| EventHandler::new(move |()| {
-                list.focus_line();
-                list.clear_filter();
-            })),
-            on_line: move |line| list.line_mounted(line),
         }
     }
 }
@@ -421,12 +440,14 @@ pub fn SongListMore<R: SongRow>(list: SongListHandle<R>, #[props(default)] disab
                 title: failed.then(|| t.library_load_more_failed()),
                 aria_disabled: (disabled || loading).then_some("true"),
                 aria_busy: loading.then_some("true"),
-                class: "{PILL} {WORDED} {cursor} font-medium {ButtonVariant::Secondary.classes()}",
+                class: "{PILL} max-w-full {WORDED} {cursor} font-medium {ButtonVariant::Secondary.classes()}",
                 onclick: move |_| {
                     if !disabled && !loading {
                         list.load_more();
                     }
                 },
+                onfocus: move |_| list.focus_on(PassingButton::More, true),
+                onblur: move |_| list.focus_on(PassingButton::More, false),
                 ChangingWords { words: vec![more, t.modal_retry().to_string()], showing, working }
             }
             span { class: "sr-only", role: "status", aria_live: "polite",
@@ -536,6 +557,19 @@ mod tests {
         opening_tag(html, &format!("title=\"{title}\"")).contains("aria-disabled=\"true\"")
     }
 
+    /// Keeps its place without being there.
+    fn left_out(html: &str, title: &str) -> bool {
+        opening_tag(html, &format!("title=\"{title}\"")).contains("invisible")
+    }
+
+    /// What the line above the songs says to a screen reader.
+    fn spoken(html: &str) -> &str {
+        let line = html.split("data-list-status").nth(1).expect("the line");
+        let words = line.split("aria-live=\"polite\">").nth(1).unwrap();
+        words.split("</span>").next().unwrap()
+    }
+
+    const REFRESH: &str = "Refresh tracks";
     const PLAY: &str = "Play all matching tracks";
     const SHUFFLE: &str = "Shuffle all matching tracks";
 
@@ -549,7 +583,7 @@ mod tests {
         let html = act(&mut dom, |list| list.type_filter("slow".into()));
         assert!(html.contains("Searching for “slow”…"), "{html}");
         assert!(held(&html, PLAY) && held(&html, SHUFFLE), "{html}");
-        assert!(held(&html, "Refresh tracks"), "{html}");
+        assert!(held(&html, REFRESH) && !left_out(&html, REFRESH), "{html}");
         assert!(!html.contains("Load More"), "{html}");
 
         let html = act(&mut dom, |list| {
@@ -570,9 +604,10 @@ mod tests {
             list.submit();
         });
         assert!(html.contains("0 matching tracks"), "{html}");
-        assert!(held(&html, PLAY) && !held(&html, "Refresh tracks"), "{html}");
+        assert!(held(&html, PLAY) && !held(&html, REFRESH), "{html}");
         assert!(html.contains("No tracks match “adagio”"), "{html}");
-        assert!(html.contains("Clear filter"), "{html}");
+        assert!(html.contains(">Clear filter</button>"), "{html}");
+        assert_eq!(spoken(&html), "", "the words in the place of the songs are read already");
 
         let html = act(&mut dom, |list| {
             list.type_filter("lost".into());
@@ -589,6 +624,7 @@ mod tests {
         let mut dom = open();
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("load your tracks") && html.contains("Retry"), "{html}");
+        assert!(left_out(&html, REFRESH), "{html}");
         assert!(!html.contains("0 tracks") && !html.contains("No music yet"), "{html}");
         assert!(held(&html, PLAY) && !html.contains("aria-busy"), "{html}");
 
@@ -607,24 +643,34 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_search_says_so_and_offers_both_ways_out() {
+    fn a_failed_search_has_one_button_for_each_way_out() {
         let mut dom = open();
         let html = act(&mut dom, |list| {
             list.type_filter("lost".into());
             list.submit();
         });
         assert!(html.contains("search for “lost”") && html.contains("text-beet-gold"), "{html}");
-        for button in ["Retry", "Clear filter"] {
-            assert!(html.contains(&format!("aria-label=\"{button}\"")), "{html}");
-        }
-        assert!(held(&html, PLAY), "{html}");
+        assert_eq!(html.matches(">Retry</button>").count(), 1, "{html}");
+        assert!(left_out(&html, REFRESH) && held(&html, PLAY), "{html}");
+        assert_eq!(html.matches("title=\"Clear filter\"").count(), 1, "the X in the field: {html}");
+        assert!(!html.contains(">Clear filter<"), "{html}");
         let html = act(&mut dom, SongListHandle::clear_filter);
         assert!(html.contains("150 tracks") && !held(&html, PLAY), "{html}");
+        assert!(!left_out(&html, REFRESH), "{html}");
+    }
+
+    #[test]
+    fn the_arrow_and_the_start_of_its_word_stay_where_they_are() {
+        let html = dioxus_ssr::render(&open());
+        let words = opening_tag(&html, "class=\"grid min-w-0");
+        assert!(words.contains("justify-items-start"), "{words}");
+        assert!(html.contains("placeholder=\"Title, artist, album\""), "{html}");
     }
 
     #[test]
     fn a_new_order_says_sorting_and_a_failed_page_offers_itself_again() {
         let mut dom = open();
+        assert!(dioxus_ssr::render(&dom).contains("Load More Tracks (100 of 150)"));
         let html = act(&mut dom, |list| list.load_more());
         assert!(html.contains("load more tracks</span>"), "{html}");
         assert!(html.contains("150 tracks") && !held(&html, PLAY), "{html}");
@@ -638,7 +684,7 @@ mod tests {
         WHOLE_LIBRARY.set(Answer::Failure);
         let html = act(&mut dom, SongListHandle::submit);
         assert!(html.contains("refresh. Last updated "), "{html}");
-        assert!(!html.contains("aria-label=\"Clear filter\""), "{html}");
+        assert!(html.contains(">Retry</button>") && left_out(&html, REFRESH), "{html}");
         assert!(!held(&html, PLAY) && !held(&html, SHUFFLE), "{html}");
     }
 

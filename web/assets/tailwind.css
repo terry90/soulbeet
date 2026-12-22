@@ -740,6 +740,9 @@
   .-mr-\[10px\] {
     margin-right: calc(10px * -1);
   }
+  .-mr-\[12px\] {
+    margin-right: calc(12px * -1);
+  }
   .-mr-\[14px\] {
     margin-right: calc(14px * -1);
   }
@@ -3552,9 +3555,6 @@
   .pr-\[4px\] {
     padding-right: 4px;
   }
-  .pr-\[8px\] {
-    padding-right: 8px;
-  }
   .pr-\[12px\] {
     padding-right: 12px;
   }
@@ -5690,9 +5690,6 @@
     .sm\:-mr-1 {
       margin-right: calc(var(--spacing) * -1);
     }
-    .sm\:-mr-\[12px\] {
-      margin-right: calc(12px * -1);
-    }
     .sm\:ml-0 {
       margin-left: 0px;
     }
@@ -6009,9 +6006,6 @@
     }
     .sm\:gap-6 {
       gap: calc(var(--spacing) * 6);
-    }
-    .sm\:gap-\[4px\] {
-      gap: 4px;
     }
     .sm\:gap-\[8px\] {
       gap: 8px;

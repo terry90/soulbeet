@@ -217,7 +217,6 @@
     <string name="android_library_album_actions_cd">Album-Aktionen</string>
     <string name="android_library_albums_count_upper">ALBEN (%1$d)</string>
     <string name="android_library_all_tracks_count_upper">ALLE TITEL (%1$d)</string>
-    <string name="android_library_asc_short">AUF</string>
     <string name="android_library_cat_albums">Alben</string>
     <string name="android_library_cat_artists">Künstler</string>
     <string name="android_library_cat_cached">Offline</string>
@@ -229,7 +228,6 @@
     <string name="android_library_delete_playlist">Playlist löschen</string>
     <string name="android_library_delete_playlist_body">„%1$s“ löschen? Deine Audiodateien bleiben sicher in deiner Mediathek.</string>
     <string name="android_library_delete_playlist_q">Playlist löschen?</string>
-    <string name="android_library_desc_short">AB</string>
     <string name="android_library_edit_playlist">Playlist bearbeiten</string>
     <string name="android_library_editions_failed">Ausgaben konnten nicht geladen werden</string>
     <string name="android_library_empty_album_tracks">Keine Titel in diesem Album.</string>
@@ -241,8 +239,6 @@
     <string name="android_library_empty_playlist_tracks">Keine Titel in dieser Playlist.</string>
     <string name="android_library_empty_playlists">Noch keine eigenen Playlists. Tippe auf + Neue Playlist zum Erstellen.</string>
     <string name="android_library_empty_starred">Noch keine Favoriten.</string>
-    <string name="android_library_filter_tracks_hint">Nach Titel, Künstler oder Album filtern...</string>
-    <string name="android_library_load_more_tracks">Weitere Titel laden (%1$s / %2$s)</string>
     <string name="android_library_loading_albums">Alben werden geladen...</string>
     <string name="android_library_loading_artists">Künstler werden geladen...</string>
     <string name="android_library_loading_cached">Offline-Titel werden geladen...</string>
@@ -250,13 +246,13 @@
     <string name="android_library_loading_starred">Favoriten werden geladen...</string>
     <string name="android_library_no_downloads_offline">Noch keine Downloads</string>
     <string name="android_library_no_downloads_offline_hint">Lade online ein Album oder eine Playlist herunter, um hier zu hören.</string>
-    <string name="android_library_no_tracks_synced">Noch keine Titel synchronisiert</string>
     <string name="android_library_offline_cache_header">OFFLINE-CACHE · %1$s</string>
     <string name="android_library_open_failed">Deine Mediathek lässt sich auf diesem Gerät nicht öffnen.</string>
     <string name="android_library_playing_cached_only">Spielt nur lokal gespeichertes Audio</string>
     <string name="android_library_playlist_actions_cd">Playlist-Aktionen</string>
     <string name="android_library_refresh_done">Deine Mediathek ist aktuell.</string>
     <string name="android_library_refresh_failed">Deine Mediathek konnte nicht aktualisiert werden. Versuche es erneut.</string>
+    <string name="android_library_refresh_failed_short">Nicht aktualisiert</string>
     <string name="android_library_refresh_offline">Deaktiviere den Nur-Offline-Modus, um deine Mediathek zu aktualisieren.</string>
     <string name="android_library_remove_from_playlist">Aus Playlist entfernen</string>
     <string name="android_library_rename_edit">Umbenennen / Bearbeiten</string>
@@ -1042,9 +1038,13 @@
     <string name="library_copy_suffix">%1$s (Kopie)</string>
     <string name="library_created_playlist_toast">Playlist „%1$s“ erstellt</string>
     <string name="library_duplicate">Duplizieren</string>
+    <string name="library_empty_tracks_none">Keine Titel in deiner Navidrome-Mediathek gefunden</string>
     <string name="library_empty_tracks_query">Keine Titel passen zu „%1$s“</string>
+    <string name="library_filter_tracks_aria">Titel nach Name, Künstler oder Album filtern</string>
+    <string name="library_filter_tracks_placeholder">Titel, Künstler, Album</string>
     <string name="library_imported_playlist_toast">„%1$s“ importiert: %2$s in Mediathek, %3$s eingereiht.</string>
     <string name="library_load_more_failed">Weitere Titel konnten nicht geladen werden</string>
+    <string name="library_load_more_tracks_of">Weitere Titel laden (%1$s von %2$s)</string>
     <string name="library_load_tracks_failed">Titel konnten nicht geladen werden</string>
     <string name="library_loading_all_tracks">Alle Titel werden geladen…</string>
     <string name="library_offline_incomplete">Rest herunterladen (%1$s von %2$s)</string>
@@ -1056,9 +1056,11 @@
         <item quantity="one">%1$s Titel wird abgespielt. Der Rest konnte nicht geladen werden.</item>
         <item quantity="other">%1$s Titel werden abgespielt. Der Rest konnte nicht geladen werden.</item>
     </plurals>
-    <string name="library_refresh_failed">Aktualisieren fehlgeschlagen. Stand: %1$s</string>
+    <string name="library_refresh_failed">Nicht aktualisiert. Stand: %1$s</string>
     <string name="library_search_failed">Suche nach „%1$s“ fehlgeschlagen</string>
     <string name="library_searching_for">Suche nach „%1$s“…</string>
+    <string name="library_sort_asc_short">Aufst.</string>
+    <string name="library_sort_desc_short">Abst.</string>
     <string name="library_sort_failed">Titel konnten nicht sortiert werden</string>
     <string name="library_sorting_tracks">Wird sortiert…</string>
     <string name="mix_detail_actions_menu_aria">Mix-Aktionen</string>
@@ -1072,6 +1074,7 @@
     <string name="modal_close">Schließen</string>
     <string name="modal_done">Fertig</string>
     <string name="modal_edit">Bearbeiten</string>
+    <string name="modal_loading_more">Weitere werden geladen...</string>
     <string name="modal_lossy_chip">LOSSY · %1$s</string>
     <string name="modal_retry">Erneut versuchen</string>
     <string name="modal_saving">Speichern...</string>

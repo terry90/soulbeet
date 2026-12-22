@@ -1515,7 +1515,7 @@
   "library.play_all_matching": "Reproducir todas las canciones coincidentes",
   "library.shuffle_up_to_matching": "Mezclar hasta {cap} canciones coincidentes",
   "library.shuffle_all_matching": "Mezclar todas las canciones coincidentes",
-  "library.filter_tracks_placeholder": "Filtrar por canción, artista o álbum...",
+  "library.filter_tracks_placeholder": "Título, artista, álbum",
   "library.filter_tracks_aria": "Filtrar canciones por título, artista o álbum",
   "library.clear_track_filter": "Limpiar filtro de canciones",
   "library.clear_filter": "Limpiar filtro",

@@ -185,6 +185,7 @@ pub(super) fn LibrarySongsPanel(
         tracks_of(list.songs(), studio, t)
     });
     let settled = list.read().settled();
+    let other_words = list.read().other_words();
     let tracks = tracks.read();
 
     rsx! {
@@ -205,7 +206,8 @@ pub(super) fn LibrarySongsPanel(
                 div {
                     class: "space-y-1",
                     role: "list",
-                    aria_label: if settled { t.library_tracks_aria() } else { t.library_previous_tracks_aria() },
+                    "data-song-rows": "true",
+                    aria_label: if other_words { t.library_previous_tracks_aria() } else { t.library_tracks_aria() },
                     for track in tracks.iter() {
                         SongRowHere { key: "{track.id}", list, track: track.clone(), held: !settled }
                     }

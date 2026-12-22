@@ -1,33 +1,34 @@
 package org.soulbeet.app.ui.components
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.R
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
+import org.soulbeet.app.theme.SoulbeetShapes
 
 internal enum class ListStatusTone {
     /** What the list holds. */
@@ -60,6 +61,9 @@ internal fun String.shortenedTo(letters: Int): String {
 /**
  * The line between the tools of a list and the list. It is always there and always as high, also
  * with nothing to say, so the list below stays where it is.
+ *
+ * @param onRetry tries again what failed. Its word ends where the line ends.
+ * @param saidBelow the place of the list says the same, and one of them is enough for TalkBack.
  */
 @Composable
 internal fun ListStatus(
@@ -67,7 +71,7 @@ internal fun ListStatus(
     modifier: Modifier = Modifier,
     tone: ListStatusTone = ListStatusTone.QUIET,
     onRetry: (() -> Unit)? = null,
-    onClear: (() -> Unit)? = null,
+    saidBelow: Boolean = false,
 ) {
     val colors = LocalSoulbeetColors.current
     Row(
@@ -99,26 +103,28 @@ internal fun ListStatus(
                 .semantics {
                     text?.let { contentDescription = it.spoken }
                     // Every letter typed starts a search. Only what came of it is worth reading out.
-                    if (tone != ListStatusTone.BUSY) liveRegion = LiveRegionMode.Polite
+                    if (tone != ListStatusTone.BUSY && !saidBelow) liveRegion = LiveRegionMode.Polite
                 },
         )
-        if (onRetry != null || onClear != null) {
-            Row(Modifier.reachesOver(end = 14.dp)) {
-                onRetry?.let { StatusButton(Icons.Filled.Refresh, stringResource(R.string.android_common_retry), it) }
-                onClear?.let { StatusButton(Icons.Filled.Close, stringResource(R.string.library_clear_filter), it) }
+        if (onRetry != null) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .padding(start = 8.dp)
+                    .reachesOver(end = 12.dp)
+                    .heightIn(min = 48.dp)
+                    .clip(SoulbeetShapes.full)
+                    .clickable(role = Role.Button, onClick = onRetry)
+                    .padding(horizontal = 12.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.modal_retry),
+                    style = LocalSoulbeetTypography.current.bodySm.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
         }
-    }
-}
-
-@Composable
-private fun StatusButton(icon: ImageVector, label: String, onClick: () -> Unit) {
-    IconButton(onClick = onClick, modifier = Modifier.size(48.dp)) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = LocalSoulbeetColors.current.textPrimary,
-            modifier = Modifier.size(20.dp),
-        )
     }
 }

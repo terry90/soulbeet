@@ -104,6 +104,7 @@ import kotlinx.coroutines.flow.StateFlow
 import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ContainerKind
+import org.soulbeet.app.LibraryCategory
 import org.soulbeet.app.LibraryTracksQueue
 import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.PlaybackOrigin
@@ -644,7 +645,11 @@ private fun MainStudioShell(
                     onPlayAllStarredTracks = viewModel::playAllStarredTracks,
                     onPlayShuffledStarredTracks = viewModel::playShuffledStarredTracks,
                     onOpenMix = viewModel::openMixDetail,
-                    onTriggerSync = { viewModel.triggerManualSync() },
+                    onTriggerSync = {
+                        viewModel.triggerManualSync(
+                            aboveTracks = viewModel.uiState.value.libraryCategory == LibraryCategory.TRACKS,
+                        )
+                    },
                 )
             }
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {

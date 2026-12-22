@@ -1,5 +1,6 @@
 //! The songs of a library as a list that can be filtered, sorted and played as a whole.
 
+mod focus;
 mod handle;
 mod rows;
 mod state;

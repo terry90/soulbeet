@@ -41,6 +41,7 @@ class LibraryTracksTest {
     private val state = MutableStateFlow(AppUiState(libraryCategory = LibraryCategory.TRACKS))
     private val requests = mutableListOf<Request>()
     private val played = mutableListOf<Triple<List<String>, LibraryTracksQueue, Boolean>>()
+    private var syncs = 0
     private val core = object : CoreClient by ConnectRemoteControlTest.StubCoreClient(emptyMap()) {
         override suspend fun listTracks(
             query: String?, sort: FfiTrackSort, ascending: Boolean, offlineOnly: Boolean,
@@ -59,6 +60,7 @@ class LibraryTracksTest {
             coreProvider = { core },
             state = state,
             play = { tracks, queue, cutShort -> played += Triple(tracks.map { it.id }, queue, cutShort) },
+            sync = { syncs++ },
             now = { 1_000L + requests.size },
         )
         run(list)
@@ -207,16 +209,14 @@ class LibraryTracksTest {
     }
 
     @Test
-    fun aFailedRefreshKeepsSongsCountAndTimeAndTheyStillPlay() = test { list ->
+    fun aFailedRefreshKeepsTheSongsAndTheyStillPlay() = test { list ->
         open(list, four)
-        val updated = status.updatedAtMs
         list.reload()
         assertTrue("the same question needs no new answer", settled)
 
         refresh(list) { fail() }
         assertTrue(status.failed)
         assertTrue(settled)
-        assertEquals(updated, status.updatedAtMs)
         list.play(LibraryTracksQueue.PLAY_ALL)
         assertEquals(four, played.single().first)
 
@@ -225,7 +225,98 @@ class LibraryTracksTest {
         answer(four + "yarrow")
         assertFalse(status.failed)
         assertEquals(four + "yarrow", shown)
-        assertTrue(status.updatedAtMs > updated)
+        assertEquals("this phone had no answer, not the server", 0, syncs)
+    }
+
+    @Test
+    fun aFailedSyncStaysInTheLineWithTheTimeOfTheLastOne() = test { list ->
+        open(list, four)
+        assertNull("never heard from the server", status.syncedAtMs)
+        list.synced()
+        val synced = status.syncedAtMs!!
+        refresh(list) { songs(four + "yarrow") }
+        assertEquals("a read of this phone is no news of the server", synced, status.syncedAtMs)
+
+        assertTrue(list.syncFailed())
+        assertTrue(status.syncFailed)
+        refresh(list) { songs(four) }
+        assertTrue("a heart does not hide it", status.syncFailed)
+        assertEquals(synced, status.syncedAtMs)
+        list.play(LibraryTracksQueue.PLAY_ALL)
+        assertEquals(four, played.single().first)
+
+        list.retry()
+        assertEquals("asks the server again", 1, syncs)
+        assertTrue("until it is really asked", status.syncFailed)
+        list.syncStarted()
+        assertFalse(status.syncFailed)
+
+        refresh(list) { fail() }
+        list.syncStarted()
+        assertTrue("a read of this phone that failed is still told", status.failed)
+        list.syncFailed()
+        list.syncStarted()
+        assertFalse("Retry asks for both", status.failed || status.syncFailed)
+        list.syncFailed()
+        type(list, "moth")
+        assertFalse("another question, another line", status.syncFailed)
+        assertFalse("the line says that it searches", list.syncFailed())
+        answer(listOf("moth"))
+        assertEquals(synced, status.syncedAtMs)
+    }
+
+    @Test
+    fun retryWhileMoreSongsLoadLeavesNothingStuck() = test { list ->
+        val first = (0 until 100).map { "s$it" }
+        open(list, first, total = 150)
+        refresh(list) { fail() }
+        list.loadMore()
+        runCurrent()
+        list.retry()
+        runCurrent()
+        answer(first, total = 150)
+        assertFalse(status.failed)
+        assertFalse(status.loadingMore)
+        list.loadMore()
+        runCurrent()
+        assertEquals(100, requests.last().offset)
+        answer((100 until 150).map { "s$it" }, total = 150)
+        assertEquals(150, shown.size)
+    }
+
+    @Test
+    fun aChangeInTheLibraryIsReadOnceTheListIsFreeAgain() = test { list ->
+        open(list, four)
+        type(list, "moth")
+        assertNull(list.reread(core))
+        list.type("")
+        runCurrent()
+        answer(four + "yarrow")
+        assertEquals("back at the songs of before the change", four + "yarrow", shown)
+        assertEquals(3, requests.size)
+
+        // Typed and taken back while the songs were being read again.
+        refresh(list) {
+            list.type("m")
+            list.type("")
+            songs(listOf("old"))
+        }
+        answer(four)
+        assertEquals(four, shown)
+
+        val first = (0 until 100).map { "s$it" }
+        type(list, "s")
+        answer(first, total = 150)
+        list.loadMore()
+        runCurrent()
+        assertNull(list.reread(core))
+        answer((100 until 150).map { "s$it" }, total = 150)
+        assertEquals("the first songs again, with all that are shown", 0 to 150, requests.last().run { offset to limit })
+        answer(first, total = 100)
+        assertEquals(first, shown)
+        val asked = requests.size
+        runCurrent()
+        assertEquals("once", asked, requests.size)
     }
 
     @Test
@@ -298,6 +389,8 @@ class LibraryTracksTest {
         list.play(LibraryTracksQueue.SHUFFLE)
         runCurrent()
         assertEquals(LibraryTracksQueue.SHUFFLE, status.preparing)
+        list.play(LibraryTracksQueue.PLAY_ALL)
+        assertEquals("one press at a time", LibraryTracksQueue.SHUFFLE, status.preparing)
         answer(all.take(500), total = 600)
         answer(all.drop(500), total = 600)
         assertEquals(Triple(all, LibraryTracksQueue.SHUFFLE, false), played.single())
@@ -359,6 +452,17 @@ class LibraryTracksTest {
         answer(listOf("kiln"))
         assertEquals(listOf("kiln"), shown)
         assertTrue(settled)
+    }
+
+    @Test
+    fun aQueueOfAnEarlierQuestionNeverStarts() = test { list ->
+        open(list, (0 until 100).map { "s$it" }, total = 101)
+        list.play(LibraryTracksQueue.PLAY_ALL)
+        runCurrent()
+        state.update { it.copy(config = it.config.copy(offlineOnly = true)) }
+        answer((0 until 101).map { "s$it" })
+        assertEquals(emptyList<Any>(), played)
+        assertNull(status.preparing)
     }
 
     @Test
