@@ -154,7 +154,7 @@ Songs that come into kept music later, for example when you refresh a mix, are d
 
 - **Album:** add it to the queue or a playlist, share it, look at its other **Editions** or delete it. In a wide browser window, **Editions** has a button of its own. Sharing, editions and deletion need the server.
 - **Playlist:** edit, duplicate or delete it. Smart playlists can only be duplicated.
-- **Mix:** refresh it or save it as a playlist.
+- **Mix:** refresh it or save it as a playlist. A playlist of yours stays yours, even if you give it the name of a mix.
 
 When the window is too short for the menu, it opens as a sheet.
 

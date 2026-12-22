@@ -302,6 +302,57 @@ class AlbumMenuViewModelTest {
     }
 
     @Test
+    fun aPlaylistOfTheListenerWithTheNameOfAMixOpensAsItself() = runTest(main) {
+        val vm = viewModel()
+        val drive = SoulbeetApiClient().parseContextualMix(
+            JSONObject("""{"slug": "drive", "title": "Drive Mix", "track_count": 25, "navidrome_playlist_id": "nav-drive"}"""),
+        )
+        val focus = SoulbeetApiClient().parseContextualMix(JSONObject("""{"slug": "focus", "track_count": 25}"""))
+        // As an earlier version stored them, by their name, and as they are stored now.
+        val own = listOf(
+            playlist("own-drive", null, kind = "moment").copy(name = "Drive Mix", slug = "drive"),
+            playlist("own-copy", null).copy(name = "Drive Mix"),
+        )
+        vm.updateUiStateForTest { it.copy(contextualMixes = listOf(focus, drive), playlists = own) }
+        for (playlist in own) {
+            vm.openPlaylistDetail(playlist)
+            assertNull(playlist.id, vm.uiState.value.selectedMixDetail)
+            assertEquals(playlist.id, vm.uiState.value.selectedContainer?.id)
+            assertEquals("Drive Mix", vm.uiState.value.selectedContainer?.title)
+        }
+        assertTrue("Edit, Duplicate and Delete", vm.uiState.value.selectedContainer!!.isStaticUserPlaylist)
+        assertEquals(listOf("own-copy"), vm.uiState.value.editableUserPlaylists.map { it.id })
+
+        vm.openPlaylistDetail(playlist("mix:focus", null, kind = "moment").copy(slug = "focus"))
+        assertEquals(focus, vm.uiState.value.selectedMixDetail?.mix)
+    }
+
+    @Test
+    fun aPlaylistOfTheListenerWithTheNameOfAMixPlaysAsItself() {
+        val mixes = listOf(mix("drive").copy(title = "Drive Mix"))
+        val own = listOf(playlist("own-drive", null).copy(name = "Drive Mix"))
+        fun slug(origin: PlaybackOrigin, playlists: List<FfiPlaylist>) =
+            resolveActivePlayingMixSlug(true, "s1", origin, "Drive Mix", mixes, playlists)
+        assertNull(slug(PlaybackOrigin.Playlist("own-drive"), own))
+        assertNull(slug(PlaybackOrigin.UnknownExternal, own))
+        assertEquals("drive", slug(PlaybackOrigin.Playlist("pl-drive"), own))
+        assertEquals("drive", slug(PlaybackOrigin.UnknownExternal, emptyList()))
+    }
+
+    @Test
+    fun aCommentAboutSoulbeetIsTheListenersOwn() {
+        for (own in listOf("Best of Soulbeet Discovery", "Copied from soulbeet:contextual:drive", "Soulbeet: my songs")) {
+            assertEquals(own, listenerComment(" $own "))
+        }
+        for (mark in listOf(
+            "soulbeet:contextual:drive offline_priority", "Auto-managed by Soulbeet discovery (Balanced)",
+            "Auto-managed by Soulful discovery (Conservative)", " ", null,
+        )) {
+            assertNull(mark, listenerComment(mark))
+        }
+    }
+
+    @Test
     fun theMarkOfAMixIsNotShownOrCopied() = runTest(main) {
         val vm = viewModel()
         for (mark in listOf("soulbeet:contextual:rainy_day", "Soulbeet discovery (Adventurous)")) {

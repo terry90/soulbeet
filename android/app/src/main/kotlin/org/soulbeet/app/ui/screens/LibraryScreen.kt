@@ -100,6 +100,7 @@ import org.soulbeet.app.R
 import org.soulbeet.app.TriageCardItem
 import org.soulbeet.app.ui.components.roomForSongs
 import org.soulbeet.app.UiNotice
+import org.soulbeet.app.ofPlaylist
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.theme.LocalSoulbeetColors
@@ -406,7 +407,7 @@ fun LibraryScreen(
                         val isPlaylistActive = pl.id == state.activePlayingPlaylistId ||
                             isActiveMixSlug(
                                 state.activePlayingMixSlug,
-                                resolvePlaylistSleeveSlug(pl.name, pl.slug, pl.kind),
+                                resolvePlaylistSleeveSlug(pl.slug, pl.kind),
                             )
                         PinnableContainerRow(
                             title = pl.name,
@@ -439,9 +440,7 @@ fun LibraryScreen(
                     }
                     items(discoveryAndMixPlaylists, key = { "mix_${it.id}" }) { pl ->
                         val preparingMix = state.preparingMixForPlaylist(pl)
-                        val mixTitle = state.contextualMixes.firstOrNull {
-                            it.navidromePlaylistId == pl.id || it.slug == pl.slug
-                        }?.localizedMixTitle() ?: pl.name
+                        val mixTitle = state.contextualMixes.ofPlaylist(pl.id)?.localizedMixTitle() ?: pl.name
                         if (pl.songCount == 0L && preparingMix != null) {
                             PreparingMixPlaylistRow(
                                 title = mixTitle,
@@ -484,7 +483,7 @@ fun LibraryScreen(
                             val isPlaylistActive = pl.id == state.activePlayingPlaylistId ||
                                 isActiveMixSlug(
                                     state.activePlayingMixSlug,
-                                    resolvePlaylistSleeveSlug(pl.name, pl.slug, pl.kind),
+                                    resolvePlaylistSleeveSlug(pl.slug, pl.kind),
                                 )
                             val trackCountStr = pluralStringResource(
                                 R.plurals.android_plural_tracks,

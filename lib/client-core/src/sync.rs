@@ -6,6 +6,8 @@ use chrono::{DateTime, Datelike, Local, Timelike};
 use futures::StreamExt;
 use reqwest::Client;
 use serde::Deserialize;
+use shared::playlist_mix::{is_smart_comment, listed_mix, playlist_mix};
+use shared::recommendation::{ContextualMixKind, ContextualMixSummary};
 use sqlx::{Sqlite, SqlitePool, Transaction};
 use tokio::sync::{Mutex as TokioMutex, RwLock};
 
@@ -35,6 +37,8 @@ const CURSOR_ALBUM_SUMMARIES_JSON: &str = "album_summaries_json";
 const CURSOR_PLAYLIST_SUMMARIES_JSON: &str = "playlist_summaries_json";
 pub const CURSOR_PROMOTE_THRESHOLD: &str = "promote_threshold";
 pub const CURSOR_MIXES_VALID_UNTIL_MS: &str = "mixes_valid_until_unix_ms";
+/// The mixes of the last answer, so that a device without a connection still knows their playlists.
+const CURSOR_LISTED_MIXES_JSON: &str = "listed_mixes_json";
 pub const CURSOR_SONIC_NEIGHBORS_VERSION: &str = "sonic_neighbors_version";
 pub const CURSOR_SONIC_AVAILABLE: &str = "sonic_available";
 const ALBUM_PAGE_SIZE: usize = 250;
@@ -851,12 +855,13 @@ impl SyncEngine {
         let mut next_playlist_summaries: HashMap<String, (i64, i64)> = HashMap::new();
         let playlists = subsonic.get_playlists().await?;
         let mut synced_playlist_ids = HashSet::with_capacity(playlists.len());
+        let listed_mixes = last_listed_mixes(&self.pool).await?;
         for pl in playlists {
             if cancelled.load(Ordering::Relaxed) {
                 return Ok(report);
             }
             synced_playlist_ids.insert(pl.id.clone());
-            let (kind, slug, is_smart) = classify_playlist(&pl.name, pl.comment.as_deref());
+            let (kind, slug, is_smart) = classify_playlist(&pl.id, pl.comment.as_deref(), &listed_mixes);
             let existing: Option<(Option<String>, i64, i64)> = sqlx::query_as(
                 "SELECT changed_at, song_count, duration_secs FROM playlists WHERE id = ?",
             )
@@ -892,14 +897,13 @@ impl SyncEngine {
                 None => (pl.song_count, pl.duration),
             };
 
-            let display_name = if (kind == "seasonal" || kind == "moment")
-                && pl.name.starts_with("Soulbeet: ")
-            {
-                slug.as_deref()
+            let display_name = match listed_mix(&pl.id, &listed_mixes) {
+                Some(mix) => mix_title(mix),
+                None => slug
+                    .as_deref()
+                    .filter(|_| pl.name.starts_with("Soulbeet: "))
                     .map(|s| shared::recommendation::canonical_mix_title(s, None, None))
-                    .unwrap_or_else(|| pl.name.clone())
-            } else {
-                pl.name.clone()
+                    .unwrap_or_else(|| pl.name.clone()),
             };
 
             let detail_opt = if needs_tracks {
@@ -916,7 +920,7 @@ impl SyncEngine {
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string);
             let inferred_offline_priority =
-                infer_playlist_offline_priority(pl.comment.as_deref(), slug.as_deref());
+                slug.as_deref().is_some_and(is_drive_slug);
             upsert_playlist_exec(
                 &mut *tx,
                 &LocalPlaylist {
@@ -3011,12 +3015,19 @@ impl SyncEngine {
         let Some(mixes) = self.fetch_contextual_mixes_from(base).await? else {
             return Ok(false);
         };
+        set_cursor(
+            &self.pool,
+            CURSOR_LISTED_MIXES_JSON,
+            &serde_json::to_string(&mixes)?,
+        )
+        .await?;
         if let Some(valid_until) = mixes.iter().filter_map(|m| m.valid_until_unix_ms).min() {
             let _ = set_cursor(&self.pool, CURSOR_MIXES_VALID_UNTIL_MS, &valid_until.to_string()).await;
         } else {
             let _ = delete_cursor(&self.pool, CURSOR_MIXES_VALID_UNTIL_MS).await;
         }
         let before_fingerprint = contextual_playlists_fingerprint(&self.pool).await?;
+        settle_playlists(&self.pool).await?;
         let mut tracks_changed = false;
 
         // Record ALL active synthetic IDs and active priority Navidrome playlist IDs upfront
@@ -3036,24 +3047,8 @@ impl SyncEngine {
             if cancelled.load(Ordering::Relaxed) {
                 break;
             }
-            let kind_str = match mix.kind {
-                shared::recommendation::ContextualMixKind::Seasonal => "seasonal",
-                shared::recommendation::ContextualMixKind::Moment => "moment",
-                shared::recommendation::ContextualMixKind::Rolling => "discovery",
-            };
-            let title = mix
-                .custom_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(|| {
-                    shared::recommendation::canonical_mix_title(
-                        &mix.slug,
-                        Some(&mix.i18n_key),
-                        None,
-                    )
-                });
+            let kind_str = playlist_kind(mix.kind);
+            let title = mix_title(&mix);
 
             let synthetic_id = format!("mix:{}", mix.slug);
 
@@ -3592,199 +3587,75 @@ fn song_to_local(song: SubsonicSong, now: i64) -> LocalTrack {
     }
 }
 
-fn infer_playlist_offline_priority(comment: Option<&str>, slug: Option<&str>) -> bool {
-    if comment
-        .map(|c| c.to_ascii_lowercase().contains("offline_priority"))
-        .unwrap_or(false)
-    {
-        return true;
-    }
-    slug.map(|s| {
-        matches!(
-            s.trim().to_ascii_lowercase().as_str(),
-            "drive" | "drive_mix" | "drive-mix"
-        )
-    })
-    .unwrap_or(false)
+fn is_drive_slug(slug: &str) -> bool {
+    matches!(slug, "drive" | "drive_mix" | "drive-mix")
 }
 
-fn is_moment_slug(slug: &str) -> bool {
-    slug.starts_with("taste_island_")
-        || slug.starts_with("decade_")
-        || matches!(
-            slug,
-            "drive"
-                | "drive-mix"
-                | "drive_mix"
-                | "morning"
-                | "morning-boost"
-                | "morning_boost"
-                | "focus"
-                | "focus-flow"
-                | "focus_flow"
-                | "late_night"
-                | "late-night"
-                | "evening_unwind"
-                | "evening-unwind"
-                | "friday_night"
-                | "friday-night"
-                | "sunday_morning"
-                | "sunday-morning"
-                | "dinner_groove"
-                | "dinner-groove"
-                | "rainy_day"
-                | "snow_day"
-                | "storm_night"
-                | "sunny_day"
-                | "forgotten_gems"
-                | "fresh_arrivals"
-        )
-}
-
-fn infer_discovery_slug(lower_name: &str) -> Option<String> {
-    if lower_name.contains("weekly radar")
-        || lower_name.contains("fresh picks")
-        || lower_name.contains("balanced")
-    {
-        Some("weekly_radar".to_string())
-    } else if lower_name.contains("comfort") || lower_name.contains("conservative") {
-        Some("comfort".to_string())
-    } else if lower_name.contains("deep cuts") || lower_name.contains("adventurous") {
-        Some("deep_cuts".to_string())
-    } else if lower_name.contains("fresh arrivals") {
-        Some("fresh_arrivals".to_string())
-    } else {
-        None
-    }
-}
-
-fn is_canonical_winter_holiday_name(lower_name: &str) -> bool {
-    let trimmed = lower_name.trim();
-    let stripped = trimmed
-        .strip_prefix("soulbeet:")
-        .map(str::trim)
-        .unwrap_or(trimmed);
-    matches!(
-        stripped,
-        "christmas"
-            | "christmas mix"
-            | "winter holiday"
-            | "winter holiday mix"
-            | "holiday mix"
-            | "noël"
-            | "noel"
-            | "noël mix"
-            | "noel mix"
-            | "noël à la française"
-            | "noel a la francaise"
+fn mix_title(mix: &ContextualMixSummary) -> String {
+    shared::recommendation::canonical_mix_title(
+        &mix.slug,
+        Some(&mix.i18n_key),
+        mix.custom_name.as_deref(),
     )
 }
 
-pub fn classify_playlist(name: &str, comment: Option<&str>) -> (String, Option<String>, bool) {
-    let lower_name = name.to_lowercase();
-    let lower_comment = comment.unwrap_or_default().to_lowercase();
+fn playlist_kind(kind: ContextualMixKind) -> &'static str {
+    match kind {
+        ContextualMixKind::Seasonal => "seasonal",
+        ContextualMixKind::Moment => "moment",
+        ContextualMixKind::Rolling => "discovery",
+    }
+}
 
-    if let Some(rest) = lower_comment.split("soulbeet:contextual:").nth(1) {
-        let slug = rest
-            .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
-            .next()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .or_else(|| Some(slugify(&lower_name)));
-        let kind = if slug.as_deref().is_some_and(is_moment_slug) {
-            "moment"
-        } else {
-            "seasonal"
-        };
-        return (kind.to_string(), slug, true);
+/// The kind, the slug and the smart flag a playlist is stored with. See `shared::playlist_mix`.
+pub fn classify_playlist(
+    id: &str,
+    comment: Option<&str>,
+    listed: &[ContextualMixSummary],
+) -> (String, Option<String>, bool) {
+    if let Some(mix) = playlist_mix(id, comment, listed) {
+        return (playlist_kind(mix.kind).to_string(), Some(mix.slug), true);
     }
-
-    if lower_comment.contains("soulbeet discovery") {
-        let slug = infer_discovery_slug(&lower_name).or_else(|| Some(slugify(&lower_name)));
-        return ("discovery".to_string(), slug, true);
-    }
-
-    if lower_comment.contains("seasonal:") || lower_name.contains("seasonal") {
-        let slug = lower_comment
-            .split("seasonal:")
-            .nth(1)
-            .and_then(|s| s.split_whitespace().next())
-            .map(ToString::to_string)
-            .or_else(|| {
-                if is_canonical_winter_holiday_name(&lower_name) {
-                    Some("winter_holiday".to_string())
-                } else {
-                    Some(slugify(&lower_name))
-                }
-            });
-        return ("seasonal".to_string(), slug, true);
-    }
-    if lower_name.contains("weekly radar")
-        || lower_name.contains("comfort mix")
-        || lower_name.contains("comfort zone")
-        || lower_name.contains("deep cuts")
-        || lower_name.contains("fresh picks")
-        || lower_name.contains("fresh arrivals")
-        || lower_name.contains("discovery")
-    {
-        let slug = infer_discovery_slug(&lower_name).or_else(|| Some(slugify(&lower_name)));
-        return ("discovery".to_string(), slug, true);
-    }
-    if is_canonical_winter_holiday_name(&lower_name) {
-        return (
-            "seasonal".to_string(),
-            Some("winter_holiday".to_string()),
-            true,
-        );
-    }
-    if lower_comment.contains("moment:")
-        || lower_name.contains("drive mix")
-        || lower_name.contains("focus flow")
-        || lower_name.contains("deep focus")
-        || lower_name.trim() == "late night"
-        || lower_name.contains("morning boost")
-        || lower_name.contains("morning lift")
-        || lower_name.contains("weekend warmup")
-        || lower_name.contains("friday night warmup")
-    {
-        let slug = lower_comment
-            .split("moment:")
-            .nth(1)
-            .and_then(|s| s.split_whitespace().next())
-            .map(ToString::to_string)
-            .or_else(|| {
-                if lower_name.contains("drive") {
-                    Some("drive".to_string())
-                } else if lower_name.contains("weekend warmup")
-                    || lower_name.contains("friday night warmup")
-                {
-                    Some("friday_night".to_string())
-                } else {
-                    Some(slugify(&lower_name))
-                }
-            });
-        return ("moment".to_string(), slug, false);
-    }
-    if lower_comment.contains("smart") {
+    if comment.is_some_and(is_smart_comment) {
         return ("smart".to_string(), None, true);
     }
     ("user".to_string(), None, false)
 }
 
-fn slugify(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut prev_dash = false;
-    for ch in input.chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            prev_dash = false;
-        } else if !prev_dash && !out.is_empty() {
-            out.push('-');
-            prev_dash = true;
+async fn last_listed_mixes(pool: &SqlitePool) -> CoreResult<Vec<ContextualMixSummary>> {
+    let raw = get_cursor(pool, CURSOR_LISTED_MIXES_JSON).await?;
+    Ok(raw.and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default())
+}
+
+/// Classifies the stored playlists again: when the server lists its mixes, and at the start, since
+/// earlier versions went by the name of a playlist.
+pub(crate) async fn settle_playlists(pool: &SqlitePool) -> CoreResult<()> {
+    type Stored = (String, Option<String>, String, Option<String>, bool);
+
+    let listed = last_listed_mixes(pool).await?;
+    let rows: Vec<Stored> = sqlx::query_as(
+        "SELECT id, comment, kind, slug, is_smart FROM playlists WHERE id NOT LIKE 'mix:%'",
+    )
+    .fetch_all(pool)
+    .await?;
+    for (id, comment, old_kind, old_slug, was_smart) in rows {
+        let (kind, slug, is_smart) = classify_playlist(&id, comment.as_deref(), &listed);
+        if (&kind, &slug, is_smart) == (&old_kind, &old_slug, was_smart) {
+            continue;
         }
+        sqlx::query(
+            "UPDATE playlists SET kind = ?, slug = ?, is_smart = ?,
+                offline_priority = offline_priority AND ? WHERE id = ?",
+        )
+        .bind(&kind)
+        .bind(&slug)
+        .bind(is_smart)
+        .bind(slug.is_some())
+        .bind(&id)
+        .execute(pool)
+        .await?;
     }
-    out.trim_end_matches('-').to_string()
+    Ok(())
 }
 
 fn is_missing_item_error(err: &CoreError) -> bool {
@@ -4067,50 +3938,6 @@ mod tests {
         );
 
         server.abort();
-    }
-
-    #[test]
-    fn personal_playlist_with_two_mix_keywords_keeps_its_identity() {
-        assert_eq!(super::classify_playlist("Late Night Drive", None).0, "user");
-        assert_eq!(super::classify_playlist("Late Night", None).0, "moment");
-    }
-
-    #[test]
-    fn classify_playlist_classifies_daily_mixes_and_vault_mixes_as_moment() {
-        use super::classify_playlist;
-
-        assert_eq!(
-            classify_playlist("Daily Mix 1", Some("soulbeet:contextual:taste_island_core_1")),
-            ("moment".into(), Some("taste_island_core_1".into()), true)
-        );
-        assert_eq!(
-            classify_playlist(
-                "Musicals & Stage",
-                Some("soulbeet:contextual:taste_island_specialty_musical")
-            ),
-            (
-                "moment".into(),
-                Some("taste_island_specialty_musical".into()),
-                true
-            )
-        );
-        assert_eq!(
-            classify_playlist("Forgotten Gems", Some("soulbeet:contextual:forgotten_gems")),
-            ("moment".into(), Some("forgotten_gems".into()), true)
-        );
-        assert_eq!(
-            classify_playlist("Fresh Arrivals", Some("soulbeet:contextual:fresh_arrivals")),
-            ("moment".into(), Some("fresh_arrivals".into()), true)
-        );
-        assert_eq!(
-            classify_playlist("90s Time Capsule", Some("soulbeet:contextual:decade_1990s")),
-            ("moment".into(), Some("decade_1990s".into()), true)
-        );
-        // Seasonal contextual playlists remain classified as seasonal.
-        assert_eq!(
-            classify_playlist("Cozy Winter", Some("soulbeet:contextual:cozy_winter")),
-            ("seasonal".into(), Some("cozy_winter".into()), true)
-        );
     }
 
     #[tokio::test]

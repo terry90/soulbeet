@@ -132,6 +132,7 @@ impl SoulbeetCore {
         config.soulbeet_base_url = normalize_base_url(config.soulbeet_base_url);
         let runtime = tokio::runtime::Handle::current();
         let pool = db::open_pool(&config.db_path).await?;
+        sync::settle_playlists(&pool).await?;
         let locale = Arc::new(LocaleState::load_from_db(&pool).await?);
         let http = api_http_client_builder().build()?;
         let subsonic_http =

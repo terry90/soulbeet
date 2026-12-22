@@ -1998,7 +1998,7 @@ impl CacheManager {
                     SELECT DISTINCT pt.track_id
                     FROM playlists p
                     INNER JOIN playlist_tracks pt ON pt.playlist_id = p.id
-                    WHERE p.kind = 'discovery' OR LOWER(p.name) LIKE '%weekly radar%'
+                    WHERE p.kind = 'discovery'
                     "#,
                 )
                 .fetch_all(&self.pool)

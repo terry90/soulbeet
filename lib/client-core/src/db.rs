@@ -448,8 +448,7 @@ where
             cover_art_id = COALESCE(excluded.cover_art_id, playlists.cover_art_id),
             is_smart = excluded.is_smart,
             kind = excluded.kind,
-            slug = CASE WHEN excluded.kind = 'user' THEN excluded.slug
-                        ELSE COALESCE(excluded.slug, playlists.slug) END,
+            slug = excluded.slug,
             changed_at = excluded.changed_at,
             offline_priority = CASE
                 WHEN excluded.offline_priority != 0 THEN 1
@@ -473,8 +472,7 @@ where
             cover_art_id = COALESCE(excluded.cover_art_id, playlists.cover_art_id),
             is_smart = excluded.is_smart,
             kind = excluded.kind,
-            slug = CASE WHEN excluded.kind = 'user' THEN excluded.slug
-                        ELSE COALESCE(excluded.slug, playlists.slug) END,
+            slug = excluded.slug,
             changed_at = excluded.changed_at,
             offline_priority = excluded.offline_priority,
             updated_at = excluded.updated_at

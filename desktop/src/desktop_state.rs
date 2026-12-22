@@ -40,6 +40,7 @@ use shared::download::{
 };
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessTrack, QueueItemOrigin};
 use shared::navidrome::{DiscoveryProgress, GenerationStatus, ProfilePhase};
+use shared::playlist_mix::listed_mix;
 use shared::recommendation::{
     ContextualMixKind, ContextualMixSummary, CultureSteering, SteerSeasonalPackRequest,
 };
@@ -3303,18 +3304,9 @@ impl DesktopStudio {
             .iter()
             .filter_map(|p| {
                 let song_count = u32::try_from(p.playlist.song_count.max(0)).unwrap_or(0);
-                let category = classify_local_playlist_category(
-                    &p.playlist.kind,
-                    p.playlist.comment.as_deref(),
-                    p.playlist.is_smart,
-                );
-                let matched_mix = overlaid.iter().find(|m| {
-                    m.navidrome_playlist_id.as_deref() == Some(p.playlist.id.as_str())
-                        || p.playlist
-                            .slug
-                            .as_deref()
-                            .is_some_and(|s| s.eq_ignore_ascii_case(&m.slug))
-                });
+                let category =
+                    classify_local_playlist_category(&p.playlist.kind, p.playlist.is_smart);
+                let matched_mix = listed_mix(&p.playlist.id, &overlaid);
                 let is_preparing = matched_mix.is_some_and(|m| m.is_preparing());
                 let is_actively_preparing = matched_mix.is_some_and(|m| m.is_actively_preparing());
                 let is_queued = matched_mix.is_some_and(|m| m.is_queued());

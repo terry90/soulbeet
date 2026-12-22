@@ -859,7 +859,7 @@ private fun MainStudioShell(
                 val origin = if (isPlaylist) {
                     PlaybackOrigin.Playlist(
                         playlistId = detail.id,
-                        sleeveSlug = resolvePlaylistSleeveSlug(detail.title, detail.slug, detail.playlistKind),
+                        sleeveSlug = resolvePlaylistSleeveSlug(detail.slug, detail.playlistKind),
                     )
                 } else {
                     PlaybackOrigin.NonMix
@@ -879,7 +879,7 @@ private fun MainStudioShell(
                     val origin = if (isPlaylist) {
                         PlaybackOrigin.Playlist(
                             playlistId = detail.id,
-                            sleeveSlug = resolvePlaylistSleeveSlug(detail.title, detail.slug, detail.playlistKind),
+                            sleeveSlug = resolvePlaylistSleeveSlug(detail.slug, detail.playlistKind),
                         )
                     } else {
                         PlaybackOrigin.NonMix
@@ -900,7 +900,7 @@ private fun MainStudioShell(
                 val origin = if (isPlaylist) {
                     PlaybackOrigin.Playlist(
                         playlistId = detail.id,
-                        sleeveSlug = resolvePlaylistSleeveSlug(detail.title, detail.slug, detail.playlistKind),
+                        sleeveSlug = resolvePlaylistSleeveSlug(detail.slug, detail.playlistKind),
                     )
                 } else {
                     PlaybackOrigin.NonMix

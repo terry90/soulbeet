@@ -42,6 +42,9 @@ use tokio::sync::{Mutex, Notify};
 #[path = "engine/discovery_play.rs"]
 mod discovery_play;
 
+#[path = "engine/playlist_mixes.rs"]
+mod playlist_mixes;
+
 #[derive(Default)]
 struct StubState {
     base_url: Mutex<String>,
@@ -880,7 +883,7 @@ async fn handle_get_playlists(State(st): State<Arc<StubState>>) -> Json<Value> {
         json!({
             "id": "pl-disc",
             "name": "Balanced",
-            "comment": "Soulbeet Discovery - Balanced",
+            "comment": "Soulbeet discovery (Balanced)",
             "owner": "alice",
             "songCount": 1,
             "duration": 369,
@@ -944,7 +947,7 @@ async fn handle_get_playlist(
     let (name, comment) = match pl_id.as_str() {
         "pl1" => ("Noël à la Française", json!("soulbeet:contextual:winter_holiday")),
         "pl-static" => ("Roadtrip Favorites", Value::Null),
-        "pl-disc" => ("Balanced", json!("Soulbeet Discovery - Balanced")),
+        "pl-disc" => ("Balanced", json!("Soulbeet discovery (Balanced)")),
         "pl-moment" => ("Soulbeet: Drive", json!("soulbeet:contextual:drive")),
         "pl-custom-smart" => ("90s Classics", json!("Custom smart playlist")),
         _ => ("Temp Mix", Value::Null),
@@ -4633,64 +4636,7 @@ async fn warm_cover_art_cache_prioritizes_buckets_skips_placeholders_and_cached_
 }
 
 #[tokio::test]
-async fn classify_playlist_and_playlist_nodes_sleeves_and_fallback_cover() {
-    use client_core::sync::classify_playlist;
-
-    assert_eq!(
-        classify_playlist("Comfort Zone", None),
-        ("discovery".into(), Some("comfort".into()), true)
-    );
-    assert_eq!(
-        classify_playlist("Comfort Mix", None),
-        ("discovery".into(), Some("comfort".into()), true)
-    );
-    assert_eq!(
-        classify_playlist("Fresh Picks", None),
-        ("discovery".into(), Some("weekly_radar".into()), true)
-    );
-    assert_eq!(
-        classify_playlist("Fresh Arrivals", None),
-        ("discovery".into(), Some("fresh_arrivals".into()), true)
-    );
-    assert_eq!(
-        classify_playlist("Christmas Mix", None),
-        ("seasonal".into(), Some("winter_holiday".into()), true)
-    );
-    assert_eq!(
-        classify_playlist("Christmas", None),
-        ("seasonal".into(), Some("winter_holiday".into()), true)
-    );
-    assert_eq!(
-        classify_playlist("Winter Holiday", None),
-        ("seasonal".into(), Some("winter_holiday".into()), true)
-    );
-    assert_eq!(
-        classify_playlist("Holiday Mix", None),
-        ("seasonal".into(), Some("winter_holiday".into()), true)
-    );
-    assert_eq!(
-        classify_playlist("NOËL", None),
-        ("seasonal".into(), Some("winter_holiday".into()), true)
-    );
-    // Personal user playlists containing "Holiday" or "Noel" must NOT be hijacked as seasonal.
-    assert_eq!(
-        classify_playlist("Summer Holiday Roadtrip", None),
-        ("user".into(), None, false)
-    );
-    assert_eq!(
-        classify_playlist("Noel Gallagher Essentials", None),
-        ("user".into(), None, false)
-    );
-    // Explicit soulbeet:contextual slug still takes precedence over name heuristics.
-    assert_eq!(
-        classify_playlist("Holiday Cozy", Some("soulbeet:contextual:cozy_winter")),
-        ("seasonal".into(), Some("cozy_winter".into()), true)
-    );
-    assert_eq!(
-        classify_playlist("[T] 3+ Stars - Random", Some("Smart playlist")),
-        ("smart".into(), None, true)
-    );
-
+async fn playlist_nodes_have_sleeves_and_a_fallback_cover() {
     // Verify playlist_nodes: curated playlists get sleeve_slug with cover_art_id cleared,
     // while user/custom smart playlists keep cover_art_id or fall back to first track's cover_art_id.
     let dir = TempDir::new().unwrap();
@@ -11366,7 +11312,7 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
         "disabling offline_priority on Soulbeet must clear local playlists.offline_priority"
     );
 
-    // Part B: Seed 9 Daily Mixes (6 core + 3 specialty, some with slug = None to test name fallback),
+    // Part B: Seed 9 Daily Mixes (6 core + 3 specialty),
     // 2 Right Now mixes, 3 Discover playlists + Discovery Triage, and 4 recent albums.
     for i in 1..=6 {
         let id = format!("mix:taste_island_core_{i}");
@@ -11382,12 +11328,7 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
                 cover_art_id: None,
                 is_smart: true,
                 kind: "moment".into(),
-                // Test name fallback on Daily Mix 1..2 (slug = None) and explicit slug on 3..6
-                slug: if i <= 2 {
-                    None
-                } else {
-                    Some(format!("taste_island_core_{i}"))
-                },
+                slug: Some(format!("taste_island_core_{i}")),
                 changed_at: None,
                 offline_priority: false,
                 updated_at: now + i,
@@ -11399,10 +11340,10 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
             .await
             .unwrap();
     }
-    for (id, name) in [
-        ("pl-spec-holiday", "Holiday & Christmas"),
-        ("pl-spec-musical", "Musicals & Showtunes"),
-        ("pl-spec-kids", "Kids & Family"),
+    for (id, name, slug) in [
+        ("pl-spec-holiday", "Holiday & Christmas", "taste_island_specialty_holiday"),
+        ("pl-spec-musical", "Musicals & Showtunes", "taste_island_specialty_musical"),
+        ("pl-spec-kids", "Kids & Family", "taste_island_specialty_kids"),
     ] {
         upsert_playlist(
             core.pool(),
@@ -11416,7 +11357,7 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
                 cover_art_id: None,
                 is_smart: true,
                 kind: "moment".into(),
-                slug: None, // Forces name-based sleeve resolution ahead of seasonal christmas!
+                slug: Some(slug.into()),
                 changed_at: None,
                 offline_priority: false,
                 updated_at: now,
@@ -11539,7 +11480,6 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
     assert!(resumed.iter().all(|n| !n.id.starts_with("album:")));
     assert!(resumed.iter().any(|n| n.id == AUTO_FOR_YOU_TRIAGE));
 
-    // Verify Daily Mix 1 name-fallback sleeve mapping
     let dm1 = for_you
         .iter()
         .find(|n| n.id == "playlist:mix:taste_island_core_1")
@@ -11565,7 +11505,7 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
             cover_art_id: None,
             is_smart: true,
             kind: "moment".into(),
-            slug: None,
+            slug: Some("taste_island_specialty_holiday".into()),
             changed_at: None,
             offline_priority: false,
             updated_at: now,
@@ -11585,7 +11525,7 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
             cover_art_id: None,
             is_smart: true,
             kind: "moment".into(),
-            slug: None,
+            slug: Some("taste_island_specialty_musical".into()),
             changed_at: None,
             offline_priority: false,
             updated_at: now,
@@ -11605,7 +11545,7 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
             cover_art_id: None,
             is_smart: true,
             kind: "moment".into(),
-            slug: None,
+            slug: Some("taste_island_specialty_kids".into()),
             changed_at: None,
             offline_priority: false,
             updated_at: now,
@@ -11862,16 +11802,16 @@ async fn contextual_mixes_sync_resets_stale_navidrome_offline_priority_and_handl
 
     // Seed three Navidrome-backed playlists:
     // 1. nav-winter (becomes priority in mode 0, then deactivated in mode 1 -> reset to 0)
-    // 2. nav-drive (slug = " drive " with offline_priority = true -> must stay 1)
-    // 3. nav-comment (comment contains offline_priority -> must stay 1)
+    // 2. nav-drive (the mark of the drive mix with offline_priority = true -> must stay 1)
+    // 3. nav-comment (the mark says offline_priority -> must stay 1)
     for (id, name, slug, comment, prio) in [
         ("nav-winter", "Winter", Some("winter"), None, false),
-        ("nav-drive", "Drive Mix", Some(" drive "), None, true),
+        ("nav-drive", "Drive Mix", Some(" drive "), Some("soulbeet:contextual:drive"), true),
         (
             "nav-comment",
             "Commute",
             Some("commute"),
-            Some("custom offline_priority tag"),
+            Some("soulbeet:contextual:commute offline_priority"),
             true,
         ),
     ] {
@@ -12264,9 +12204,9 @@ async fn seed_pre_manual_pins_db(db_path: &std::path::Path) {
             ('trk-season', 'Seasonal Song', 'Artist C', 'Album C', 220, 0, 4, 3, 100),
             ('trk-drive', 'Drive Song', 'Artist D', 'Album D', 230, 0, 5, 12, 100);
 
-        INSERT INTO playlists (id, name, kind, slug, song_count, duration_secs, updated_at) VALUES
-            ('pl-radar', 'Weekly Radar', 'radar', 'weekly-radar', 1, 210, 100),
-            ('pl-season', 'Winter Pack', 'seasonal', 'winter-pack', 1, 220, 100);
+        INSERT INTO playlists (id, name, comment, kind, slug, song_count, duration_secs, updated_at) VALUES
+            ('pl-radar', 'Weekly Radar', 'Auto-managed by Soulbeet discovery (Balanced)', 'radar', 'weekly-radar', 1, 210, 100),
+            ('pl-season', 'Winter Pack', 'soulbeet:contextual:winter-pack', 'seasonal', 'winter-pack', 1, 220, 100);
 
         INSERT INTO playlist_tracks (playlist_id, position, track_id) VALUES
             ('pl-radar', 0, 'trk-radar'),

@@ -6,6 +6,7 @@ use std::collections::HashSet;
 
 use client_core::models::PinTarget;
 use dioxus::prelude::*;
+use shared::playlist_mix::listed_mix;
 use shared::recommendation::{
     ContextualMixDefinition, ContextualMixKind, ContextualMixTrack, CultureSteering,
     SetMixEnabledRequest, UpsertContextualMixRequest, UserCultureProfile,
@@ -363,10 +364,7 @@ pub fn DiscoverView() -> Element {
                             .active_mix_slug()
                             .as_deref()
                             .is_some_and(|a| normalize_mix_slug(a) == normalize_mix_slug(&slug_art));
-                    let matched_seasonal = overlaid_mixes.iter().find(|m| {
-                        m.navidrome_playlist_id.as_deref() == Some(seasonal.playlist.id.as_str())
-                            || m.slug.eq_ignore_ascii_case(&slug_art)
-                    });
+                    let matched_seasonal = listed_mix(&seasonal.playlist.id, &overlaid_mixes);
                     let seasonal_prep_label =
                         matched_seasonal.and_then(|m| format_mix_prep_status_localized(m, t));
                     let seasonal_prep_active =
@@ -474,11 +472,7 @@ pub fn DiscoverView() -> Element {
                 {
                     let playlist = weekly_radar_pl.map(|p| &p.playlist);
                     let matched_mix = match playlist {
-                        Some(pl) => overlaid_mixes.iter().find(|mix| {
-                            mix.kind == ContextualMixKind::Rolling
-                                && (mix.navidrome_playlist_id.as_deref() == Some(pl.id.as_str())
-                                    || pl.slug.as_deref() == Some(mix.slug.as_str()))
-                        }),
+                        Some(pl) => listed_mix(&pl.id, &overlaid_mixes),
                         None => first_ready,
                     };
                     let playlist_title = matched_mix

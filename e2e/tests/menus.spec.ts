@@ -14,9 +14,11 @@ const songs = Array.from({ length: 24 }, (_, i) => ({
 
 /**
  * Signs in to a linked library with one album, one playlist and one mix, whose songs come with `ready`.
- * Playlist and mix describe themselves with `about`.
+ * Playlist and mix describe themselves with `about`, the playlist is called `name`.
  */
-async function openLibrary(context: BrowserContext, page: Page, ready?: Promise<void>, about?: string): Promise<void> {
+async function openLibrary(
+  context: BrowserContext, page: Page, ready?: Promise<void>, about?: string, name = 'Slow Evenings',
+): Promise<void> {
   const mix = {
     slug: 'drive', kind: 'moment', i18n_key: 'drive', owned_pct: 75, offline_priority: true, custom_description: about,
     exclude_from_core_taste: false, track_count: songs.length, target_tracks: songs.length,
@@ -44,7 +46,7 @@ async function openLibrary(context: BrowserContext, page: Page, ready?: Promise<
     const method = new URL(route.request().url()).pathname.split('/').pop()!.replace('.view', '');
     if (method === 'getAlbum' || method === 'getPlaylist') await ready;
     const album = { id: 'night', name: 'Night Garden', artist: 'Hollow Pines', artistId: 'h', year: 2016, songCount: songs.length };
-    const playlist = { id: 'p', name: 'Slow Evenings', songCount: songs.length, owner: 'listener', comment: about };
+    const playlist = { id: 'p', name, songCount: songs.length, owner: 'listener', comment: about };
     const answers: Record<string, Record<string, unknown>> = {
       getAlbum: { album: { ...album, song: songs } },
       getAlbumList2: { albumList2: { album: [album] } },
@@ -311,6 +313,25 @@ test('a copy of a mix does not get the mark of the mix', async ({ context, page 
   await page.getByRole('menuitem', { name: 'Duplicate' }).click();
   await expect.poll(() => sent.length).toBe(1);
   expect(sent[0]).toMatchObject({ name: 'Slow Evenings (Copy)', comment: null });
+});
+
+test('a playlist called like a mix keeps its own cover and menu, and only a mix has the cover of one', async ({ context, page }) => {
+  const sleeve = page.getByRole('main').locator('[id*="detail-pl-p"]');
+  await openLibrary(context, page, undefined, 'The drive to work, after Soulbeet Discovery', 'Drive Mix');
+  await page.goto('/playlist/p');
+  await expect(page.getByRole('heading', { name: 'Drive Mix' })).toBeVisible();
+  await page.getByRole('main').getByRole('button', { name: 'Playlist actions', exact: true }).click();
+  await expect(page.getByRole('menuitem')).toHaveText(['Rename / Edit', 'Duplicate', 'Delete Playlist']);
+  await expect(sleeve).toHaveCount(0);
+
+  await page.route('**/rest/getPlaylist*', (route) => {
+    const mix = { id: 'p', name: 'Deep Focus', songCount: 24, owner: 'listener', comment: 'soulbeet:contextual:focus' };
+    return route.fulfill(ok(route.request().url().includes('getPlaylists')
+      ? { playlists: { playlist: [mix] } }
+      : { playlist: { ...mix, entry: songs } }));
+  });
+  await page.goto('/playlist/p');
+  await expect(sleeve).not.toHaveCount(0);
 });
 
 test('the whole album goes to the queue once, and a closed playlist dialog gives focus back', async ({ context, page }) => {

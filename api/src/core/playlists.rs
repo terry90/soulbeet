@@ -137,11 +137,7 @@ fn owns(p: &SubsonicPlaylist, username: &str) -> bool {
 /// Whether a playlist comment indicates a Soulbeet-managed smart playlist (discovery or
 /// seasonal/contextual), used as a fallback if the native `/api/playlist` list is unavailable.
 fn is_soulbeet_smart_comment(comment: Option<&str>) -> bool {
-    let Some(c) = comment else {
-        return false;
-    };
-    let lower = c.trim().to_ascii_lowercase();
-    lower.starts_with("soulbeet discovery") || lower.starts_with("soulbeet:contextual:")
+    comment.is_some_and(|c| shared::playlist_mix::mix_mark(c).is_some())
 }
 
 /// The caller's own playlists and other users' public ones, in Navidrome's

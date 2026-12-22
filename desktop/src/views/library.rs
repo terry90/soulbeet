@@ -10,10 +10,11 @@ use std::time::Duration;
 use client_core::models::{LocalPlaylist, PinTarget, TrackListQuery, TrackSort};
 use dioxus::prelude::*;
 use shared::navidrome::ProfilePhase;
+use shared::playlist_mix::listed_mix;
 use soulbeet_i18n::{format as i18n_format, use_i18n, Translator};
 use ui::{
     classify_local_playlist_category, format_duration, normalize_mix_slug,
-    resolve_playlist_mix_sleeve_slug, use_player, ArtFallbackKind, ConfirmModal, CoverImage,
+    use_player, ArtFallbackKind, ConfirmModal, CoverImage,
     CollectionActions, IconChevronDown, IconChevronLeft, IconChevronUp, IconCloudCheck, IconCopy,
     IconDownload, IconListPlus, IconPencil, IconPlay, IconPlus, IconRefreshCw, IconSearch,
     IconShuffle, IconTrash2, IconX, MenuTone, Modal, PlayerTrack, PlaylistArtwork,
@@ -479,7 +480,6 @@ pub fn LibraryView() -> Element {
                                     .map(|item| {
                                         let cat = classify_local_playlist_category(
                                             &item.playlist.kind,
-                                            item.playlist.comment.as_deref(),
                                             item.playlist.is_smart,
                                         );
                                         (item, cat)
@@ -497,14 +497,8 @@ pub fn LibraryView() -> Element {
                                         if !cat.is_soulbeet_mix() {
                                             return false;
                                         }
-                                        let is_prep = overlaid_mixes.iter().any(|m| {
-                                            m.is_preparing()
-                                                && (m.navidrome_playlist_id.as_deref()
-                                                    == Some(item.playlist.id.as_str())
-                                                    || item.playlist.slug.as_deref().is_some_and(|s| {
-                                                        s.eq_ignore_ascii_case(&m.slug)
-                                                    }))
-                                        });
+                                        let is_prep = listed_mix(&item.playlist.id, &overlaid_mixes)
+                                            .is_some_and(|m| m.is_preparing());
                                         !(*cat == PlaylistCategory::Seasonal
                                             && item.playlist.song_count <= 0
                                             && !is_prep)
@@ -516,11 +510,7 @@ pub fn LibraryView() -> Element {
                                     .filter(|m| {
                                         m.is_preparing()
                                             && !mix_items.iter().any(|(item, _)| {
-                                                m.navidrome_playlist_id.as_deref()
-                                                    == Some(item.playlist.id.as_str())
-                                                    || item.playlist.slug.as_deref().is_some_and(|s| {
-                                                        s.eq_ignore_ascii_case(&m.slug)
-                                                    })
+                                                listed_mix(&item.playlist.id, std::slice::from_ref(m)).is_some()
                                             })
                                     })
                                     .cloned()
@@ -543,11 +533,8 @@ pub fn LibraryView() -> Element {
                                                 }
                                                 for (item, category) in user_items.iter() {
                                                     {
-                                                        let row_slug = resolve_playlist_mix_sleeve_slug(
-                                                            item.playlist.slug.as_deref(),
-                                                            &item.playlist.name,
-                                                            item.playlist.comment.as_deref(),
-                                                        );
+                                                        let row_slug =
+                                                            item.playlist.slug.as_deref().map(normalize_mix_slug);
                                                         let is_playing_pl = active_pl_id.as_deref()
                                                             == Some(item.playlist.id.as_str())
                                                             || row_slug.as_deref().is_some_and(|s| {
@@ -584,15 +571,8 @@ pub fn LibraryView() -> Element {
                                                 }
                                                 for (item, category) in mix_items.iter() {
                                                     {
-                                                        let matched_mix = overlaid_mixes
-                                                            .iter()
-                                                            .find(|m| {
-                                                                m.navidrome_playlist_id.as_deref()
-                                                                    == Some(item.playlist.id.as_str())
-                                                                    || item.playlist.slug.as_deref().is_some_and(|s| {
-                                                                        s.eq_ignore_ascii_case(&m.slug)
-                                                                    })
-                                                            });
+                                                        let matched_mix =
+                                                            listed_mix(&item.playlist.id, &overlaid_mixes);
                                                         let mut row = (*item).clone();
                                                         if let Some(mix) = matched_mix {
                                                             row.playlist.name = ui::format_mix_title(mix);
@@ -604,11 +584,8 @@ pub fn LibraryView() -> Element {
                                                             .is_some_and(|m| m.is_actively_preparing());
                                                         let preparing_queued = matched_mix
                                                             .is_some_and(|m| m.is_queued());
-                                                        let row_slug = resolve_playlist_mix_sleeve_slug(
-                                                            item.playlist.slug.as_deref(),
-                                                            &item.playlist.name,
-                                                            item.playlist.comment.as_deref(),
-                                                        );
+                                                        let row_slug =
+                                                            item.playlist.slug.as_deref().map(normalize_mix_slug);
                                                         let is_playing_pl = active_pl_id.as_deref()
                                                             == Some(item.playlist.id.as_str())
                                                             || row_slug.as_deref().is_some_and(|s| {
@@ -747,16 +724,11 @@ pub fn LibraryView() -> Element {
                                     let pl_tracks = read.map(|(_, tracks)| tracks).unwrap_or_default();
                                     let category = classify_local_playlist_category(
                                         &pl_item.playlist.kind,
-                                        pl_item.playlist.comment.as_deref(),
                                         pl_item.playlist.is_smart,
                                     );
                                     let is_editable = !pl_item.playlist.is_smart && !category.is_soulbeet_mix();
                                     let pl_id = pl_item.playlist.id.clone();
-                                    let matched_mix = overlaid_mixes.iter().find(|mix| {
-                                        category.is_soulbeet_mix()
-                                            && (mix.navidrome_playlist_id.as_deref() == Some(pl_id.as_str())
-                                                || pl_item.playlist.slug.as_deref() == Some(mix.slug.as_str()))
-                                    });
+                                    let matched_mix = listed_mix(&pl_id, &overlaid_mixes);
                                     let pl_name = matched_mix
                                         .map(ui::format_mix_title)
                                         .unwrap_or_else(|| pl_item.playlist.name.clone());
@@ -795,11 +767,7 @@ pub fn LibraryView() -> Element {
                                         (known.song_count.max(0) as u64, u32::try_from(known.duration_secs).unwrap_or(0))
                                     };
 
-                                    let mix_slug = resolve_playlist_mix_sleeve_slug(
-                                        pl_item.playlist.slug.as_deref(),
-                                        &pl_name,
-                                        pl_item.playlist.comment.as_deref(),
-                                    );
+                                    let mix_slug = pl_item.playlist.slug.as_deref().map(normalize_mix_slug);
                                     let matched_preparing_mix = matched_mix.filter(|mix| mix.is_preparing());
                                     let src_slug_play = mix_slug.clone();
                                     let src_pid_play = pl_id.clone();
@@ -2338,11 +2306,7 @@ fn DesktopPlaylistRow(
                 onclick: move |_| on_select.call(pid_select.clone()),
                 div { class: "w-10 h-10 rounded-[8px] overflow-hidden border border-beet-border-subtle shrink-0 flex items-center justify-center",
                     PlaylistArtwork {
-                        mix_slug: resolve_playlist_mix_sleeve_slug(
-                            item.playlist.slug.as_deref(),
-                            &item.playlist.name,
-                            item.playlist.comment.as_deref(),
-                        ),
+                        mix_slug: item.playlist.slug.as_deref().map(normalize_mix_slug),
                         cover_art_url: desktop_playlist_cover_url(&item.playlist),
                         alt: item.playlist.name.clone(),
                         svg_id_prefix: format!("desk-pl-row-{}", item.playlist.id),

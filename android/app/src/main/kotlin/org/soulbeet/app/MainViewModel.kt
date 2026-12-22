@@ -254,11 +254,23 @@ internal fun isOwnedStaticUserPlaylist(playlist: FfiPlaylist, username: String):
     return owner.isEmpty() || currentUser.isEmpty() || owner.equals(currentUser, ignoreCase = true)
 }
 
-private val MIX_MARKS = listOf("soulbeet:contextual:", "soulbeet:i18n:", "soulbeet discovery")
+// Every mark a server has written, as `mix_mark` in lib/shared reads it: the whole comment or nothing.
+private val MIX_MARK = Regex(
+    "soulbeet:contextual:[a-z0-9_-]+( offline_priority)?|" +
+        "(auto-managed by )?(soulbeet|soulful) discovery \\((conservative|balanced|adventurous)\\)",
+    RegexOption.IGNORE_CASE,
+)
 
 /** What the listener wrote about a playlist, without the mark that ties one to its mix. */
-internal fun listenerComment(comment: String?): String? = comment?.trim()?.takeUnless { text ->
-    text.isEmpty() || text.startsWith("soulbeet:", ignoreCase = true) || MIX_MARKS.any { text.contains(it, ignoreCase = true) }
+internal fun listenerComment(comment: String?): String? =
+    comment?.trim()?.takeUnless { it.isEmpty() || MIX_MARK.matches(it) }
+
+/**
+ * The mix a playlist belongs to: by the id the server gives, or the copy the app keeps of a mix
+ * without a playlist. Never by the name, a listener can call their own playlist "Drive Mix".
+ */
+internal fun List<ContextualMixUi>.ofPlaylist(playlistId: String): ContextualMixUi? = firstOrNull {
+    playlistId.isNotEmpty() && (it.navidromePlaylistId == playlistId || playlistId == "mix:${it.slug}")
 }
 
 data class ContainerDetailUi(
@@ -577,14 +589,15 @@ internal fun resolveActivePlayingMixSlug(
         is PlaybackOrigin.Mix -> normalizeMixSlug(playbackOrigin.slug)
         is PlaybackOrigin.Playlist -> {
             playbackOrigin.sleeveSlug?.trim()?.takeIf { it.isNotEmpty() }?.let(::normalizeMixSlug)
-                ?: contextualMixes.firstOrNull { it.navidromePlaylistId == playbackOrigin.playlistId }
-                    ?.let { normalizeMixSlug(it.slug) }
+                ?: contextualMixes.ofPlaylist(playbackOrigin.playlistId)?.let { normalizeMixSlug(it.slug) }
                 ?: playlists.firstOrNull { it.id == playbackOrigin.playlistId }
-                    ?.let { pl -> resolvePlaylistSleeveSlug(name = pl.name, slug = pl.slug, kind = pl.kind) }
+                    ?.let { pl -> resolvePlaylistSleeveSlug(slug = pl.slug, kind = pl.kind) }
         }
         PlaybackOrigin.NonMix -> null
         PlaybackOrigin.UnknownExternal -> {
             val label = sourceLabel?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            // Only the title is known here, and a playlist of the listener can have the same one.
+            if (playlists.any { it.kind == "user" && it.name.equals(label, ignoreCase = true) }) return null
             contextualMixes.firstOrNull { mix ->
                 mix.title.equals(label, ignoreCase = true) ||
                     normalizeMixSlug(mix.slug) == normalizeMixSlug(label)
@@ -593,10 +606,9 @@ internal fun resolveActivePlayingMixSlug(
             playlists.firstOrNull { pl ->
                 pl.name.equals(label, ignoreCase = true)
             }?.let { pl ->
-                return resolvePlaylistSleeveSlug(name = pl.name, slug = pl.slug, kind = pl.kind)
+                return resolvePlaylistSleeveSlug(slug = pl.slug, kind = pl.kind)
             }
-
-            resolvePlaylistSleeveSlug(name = label)
+            null
         }
     }
 }
@@ -619,14 +631,14 @@ internal fun resolveActivePlayingPlaylistId(
                     ?.navidromePlaylistId
                     ?.takeIf { it.isNotBlank() }
                 ?: playlists.firstOrNull { pl ->
-                    val plSlug = resolvePlaylistSleeveSlug(name = pl.name, slug = pl.slug, kind = pl.kind)
+                    val plSlug = resolvePlaylistSleeveSlug(slug = pl.slug, kind = pl.kind)
                     isActiveMixSlug(playbackOrigin.slug, plSlug)
                 }?.id
         }
         PlaybackOrigin.NonMix -> null
         PlaybackOrigin.UnknownExternal -> {
             val label = sourceLabel?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-            playlists.firstOrNull { it.name.equals(label, ignoreCase = true) }?.id
+            playlists.singleOrNull { it.name.equals(label, ignoreCase = true) }?.id
         }
     }
 }
@@ -1038,15 +1050,7 @@ data class AppUiState(
     val editableUserPlaylists: List<FfiPlaylist>
         get() = playlists.filter { isOwnedStaticUserPlaylist(it, config.username) }
     fun preparingMixForPlaylist(playlist: FfiPlaylist): ContextualMixUi? {
-        val plId = playlist.id.takeIf(String::isNotBlank)
-        val plSlug = playlist.slug?.takeIf(String::isNotBlank)?.let(::normalizeMixSlug)
-        return contextualMixes.firstOrNull { mix ->
-            if (!mix.isPreparing) return@firstOrNull false
-            val mixPlId = mix.navidromePlaylistId?.takeIf(String::isNotBlank)
-            (plId != null && mixPlId != null && mixPlId == plId) ||
-                (plSlug != null && isActiveMixSlug(plSlug, mix.slug)) ||
-                mix.title.equals(playlist.name, ignoreCase = true)
-        }
+        return contextualMixes.filter { it.isPreparing }.ofPlaylist(playlist.id)
     }
     val discoveryAndMixPlaylists: List<FfiPlaylist>
         get() = playlists.filter { pl ->
@@ -1058,13 +1062,7 @@ data class AppUiState(
             val existingMixPlaylists = discoveryAndMixPlaylists
             return contextualMixes.filter { mix ->
                 if (!mix.isPreparing) return@filter false
-                val mixPlId = mix.navidromePlaylistId?.takeIf(String::isNotBlank)
-                val alreadyRepresented = existingMixPlaylists.any { pl ->
-                    (mixPlId != null && pl.id == mixPlId) ||
-                        (pl.slug?.takeIf(String::isNotBlank)?.let { isActiveMixSlug(it, mix.slug) } == true) ||
-                        pl.name.equals(mix.title, ignoreCase = true)
-                }
-                !alreadyRepresented
+                existingMixPlaylists.none { listOf(mix).ofPlaylist(it.id) != null }
             }
         }
     val soulbeetMixPlaylists: List<FfiPlaylist>
@@ -5549,13 +5547,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else if (mediaId.startsWith(AutoBrowseTree.PREFIX_PLAYLIST)) {
             val plId = mediaId.removePrefix(AutoBrowseTree.PREFIX_PLAYLIST)
             val snapshot = _uiState.value
-            val matchedMix = snapshot.contextualMixes.firstOrNull { it.navidromePlaylistId == plId }
+            val matchedMix = snapshot.contextualMixes.ofPlaylist(plId)
             val matchedPl = snapshot.playlists.firstOrNull { it.id == plId }
             val origin: PlaybackOrigin = if (matchedMix != null) {
                 PlaybackOrigin.Mix(slug = normalizeMixSlug(matchedMix.slug), playlistId = plId)
             } else {
-                val resolvedSlug = matchedPl?.let { resolvePlaylistSleeveSlug(it.name, it.slug, it.kind) }
-                    ?: title?.let { resolvePlaylistSleeveSlug(it) }
+                val resolvedSlug = matchedPl?.let { resolvePlaylistSleeveSlug(it.slug, it.kind) }
                 PlaybackOrigin.Playlist(playlistId = plId, sleeveSlug = resolvedSlug)
             }
             // Commit only once the media service transitions playback, so failed/empty containers
@@ -5595,10 +5592,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            // Offline fallback: look for a local playlist matching the slug or title
-            val localMatch = _uiState.value.playlists.firstOrNull { pl ->
-                pl.slug.equals(mix.slug, ignoreCase = true) || pl.name.equals(mix.title, ignoreCase = true)
-            }
+            val localMatch = _uiState.value.playlists.firstOrNull { listOf(mix).ofPlaylist(it.id) != null }
             if (localMatch != null) {
                 playContainer(
                     mediaId = "${AutoBrowseTree.PREFIX_PLAYLIST}${localMatch.id}",
@@ -6082,9 +6076,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         // Offline or network fallback: resolve from synced local playlist if available
         val syncedId = mix.navidromePlaylistId?.takeIf(String::isNotBlank)
-            ?: _uiState.value.playlists.firstOrNull { pl ->
-                pl.slug.equals(mix.slug, ignoreCase = true) || pl.name.equals(mix.title, ignoreCase = true)
-            }?.id
+            ?: _uiState.value.playlists.firstOrNull { listOf(mix).ofPlaylist(it.id) != null }?.id
         if (core != null && syncedId != null) {
             val localTracks = withContext(Dispatchers.IO) {
                 runCatching { core.listTracksByPlaylist(syncedId) }.getOrDefault(emptyList())
@@ -6130,6 +6122,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             setLibraryCategory(LibraryCategory.OFFLINE)
             selectTab(AppTab.LIBRARY)
             return
+        }
+        (state.playbackOrigin as? PlaybackOrigin.Playlist)?.let { origin ->
+            state.playlists.firstOrNull { it.id == origin.playlistId }?.let { pl ->
+                setLibraryCategory(LibraryCategory.PLAYLISTS)
+                selectTab(AppTab.LIBRARY)
+                openPlaylistDetail(pl)
+                return
+            }
         }
         if (source.isNotEmpty()) {
             state.contextualMixes.firstOrNull { it.title.equals(source, ignoreCase = true) }?.let { mix ->
@@ -9051,11 +9051,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** A playlist that belongs to a mix opens as that mix, with the same menu as everywhere. */
     fun openPlaylistDetail(playlist: FfiPlaylist) {
-        val state = _uiState.value
-        if (!isOwnedStaticUserPlaylist(playlist, state.config.username)) {
-            state.contextualMixes.firstOrNull { it.navidromePlaylistId == playlist.id || it.slug == playlist.slug }
-                ?.let { return openMixDetail(it) }
-        }
+        _uiState.value.contextualMixes.ofPlaylist(playlist.id)?.let { return openMixDetail(it) }
         containerDetailJob?.cancel()
         val gen = containerDetailGeneration.incrementAndGet()
         val target = FfiPinTarget.Playlist(playlist.id)

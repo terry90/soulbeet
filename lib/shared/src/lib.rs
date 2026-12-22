@@ -18,6 +18,7 @@ pub mod navidrome;
 pub mod notifications;
 pub mod oauth;
 pub mod playlist_import;
+pub mod playlist_mix;
 pub mod recommendation;
 pub mod replaygain;
 pub mod resume;

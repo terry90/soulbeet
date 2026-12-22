@@ -328,7 +328,7 @@ const PLAYLISTS = [
   {
     id: 'pl-fresh',
     name: 'Discovery · Fresh Picks',
-    comment: 'Soulbeet Discovery · Balanced',
+    comment: 'Soulbeet discovery (Balanced)',
     songIds: ['tri-1', 'tri-2', 'tri-3', 'tri-4', 'tri-5'],
     rules: { all: [{ contains: { filepath: 'Discovery/Balanced/' } }] },
   },

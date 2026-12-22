@@ -1167,11 +1167,7 @@ fn AddToPlaylistModal(songs: PlaylistAddition, on_close: EventHandler<()>) -> El
         .read()
         .iter()
         .filter(|item| {
-            let cat = classify_local_playlist_category(
-                &item.playlist.kind,
-                item.playlist.comment.as_deref(),
-                item.playlist.is_smart,
-            );
+            let cat = classify_local_playlist_category(&item.playlist.kind, item.playlist.is_smart);
             !item.playlist.is_smart && !cat.is_soulbeet_mix()
         })
         .cloned()

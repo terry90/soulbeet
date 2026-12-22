@@ -54,21 +54,6 @@ pub fn is_discovery_path(path: &str) -> bool {
     shared::recommendation::is_discovery_path(path)
 }
 
-/// Detects whether a Navidrome playlist is smart or Soulbeet-managed from its comment.
-/// Only matches explicit Soulbeet management prefixes or explicit smart-playlist markers
-/// so normal personal playlists (e.g. "My Discovery Gems" or "Smart Indie") remain editable.
-#[cfg(any(feature = "web", test))]
-pub fn detect_is_smart_playlist(_name: &str, comment: &str) -> bool {
-    let comment_lower = comment.trim().to_ascii_lowercase();
-    comment_lower.starts_with("soulbeet discovery")
-        || comment_lower.contains("soulbeet discovery")
-        || comment_lower.starts_with("soulbeet:contextual:")
-        || comment_lower.contains("soulbeet:contextual:")
-        || comment_lower.contains("smart playlist")
-        || comment_lower.starts_with("smart:")
-        || comment_lower.contains("[smart]")
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SubsonicAlbumSummary {
     pub id: String,
@@ -609,7 +594,7 @@ pub async fn fetch_playlists(
         .map(|pl| {
             let comment = pl.comment.unwrap_or_default();
             let owner = pl.owner.unwrap_or_default();
-            let is_smart = detect_is_smart_playlist(&pl.name, &comment);
+            let is_smart = shared::playlist_mix::is_smart_comment(&comment);
             let category = ui::classify_playlist_category(&pl.id, Some(&comment), is_smart, &[]);
             SubsonicPlaylistSummary {
                 id: pl.id,
@@ -887,7 +872,7 @@ pub async fn fetch_playlist_detail(
     };
     let comment = pl.comment.unwrap_or_default();
     let owner = pl.owner.unwrap_or_default();
-    let is_smart = detect_is_smart_playlist(&pl.name, &comment);
+    let is_smart = shared::playlist_mix::is_smart_comment(&comment);
     let category = ui::classify_playlist_category(&pl.id, Some(&comment), is_smart, &[]);
     let tracks: Vec<PlayerTrack> = pl
         .entry
@@ -1058,16 +1043,6 @@ pub async fn send_scrobble(info: &NavidromeSessionInfo, song_id: &str, submissio
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn detects_smart_and_soulbeet_playlists_without_false_positives() {
-        assert!(detect_is_smart_playlist("Comfort Zone", "Soulbeet Discovery: conservative"));
-        assert!(detect_is_smart_playlist("Summer Anthems", "soulbeet:contextual:summer"));
-        assert!(detect_is_smart_playlist("Favorites", "Auto smart playlist"));
-        assert!(!detect_is_smart_playlist("Weekly Discovery", ""));
-        assert!(!detect_is_smart_playlist("Smart Indie Mix", "Favorite smart pop songs"));
-        assert!(!detect_is_smart_playlist("Road Trip", "Songs for the highway"));
-    }
 
     #[test]
     fn album_list_sort_defaults_to_full_catalog_and_maps_exact_subsonic_types() {

@@ -1832,27 +1832,12 @@ fn resolve_playlist_sleeve_slug(pl: &LocalPlaylist) -> Option<String> {
     if !matches!(pl.kind.as_str(), "seasonal" | "moment" | "discovery" | "rolling") {
         return None;
     }
-    let raw = pl.slug.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let slug = if let Some(slug) = raw {
-        normalize_sleeve_slug(slug)
-    } else {
-        // Older curated rows have no slug. Only match the full mix name.
-        normalize_sleeve_slug(&fold_diacritics_ascii(&pl.name).trim().replace(' ', "_"))
-    };
+    let slug = normalize_sleeve_slug(pl.slug.as_deref()?);
     let known = match slug.as_str() {
-        "daily_mix_1" => "taste_island_core_1",
-        "daily_mix_2" => "taste_island_core_2",
-        "daily_mix_3" => "taste_island_core_3",
-        "daily_mix_4" => "taste_island_core_4",
-        "daily_mix_5" => "taste_island_core_5",
-        "daily_mix_6" => "taste_island_core_6",
-        "musicals_&_showtunes" => "taste_island_specialty_musical",
-        "holiday_&_christmas" => "taste_island_specialty_holiday",
-        "kids_&_family" => "taste_island_specialty_kids",
         "fresh_picks" => "weekly_radar",
         "comfort_zone" | "comfort_mix" => "comfort",
         "holiday_mix" | "christmas_mix" => "winter_holiday",
-        "nye" | "new_year's_eve" => "new_years_eve",
+        "nye" => "new_years_eve",
         "focus_flow" | "deep_focus" => "focus",
         "morning_boost" | "morning_lift" => "morning",
         "weekend_warmup" | "friday_night_warmup" => "friday_night",
