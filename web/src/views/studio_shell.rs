@@ -605,7 +605,7 @@ fn StudioShellContent() -> Element {
                         if ids.is_empty() {
                             studio.show_toast(t.playlists_no_playable_queue());
                         } else {
-                            studio.open_create_playlist(t.playlists_queue_playlist_default(), ids);
+                            studio.playlist_modal.set(Some(PlaylistModalState::SaveQueue { song_ids: ids }));
                         }
                     },
                     on_share: move |track| studio.open_share_track(&track),
@@ -844,6 +844,9 @@ fn StudioShellContent() -> Element {
                             },
                             on_close: move |_| studio.playlist_modal.set(None),
                         }
+                    },
+                    PlaylistModalState::SaveQueue { song_ids } => rsx! {
+                        SaveQueue { song_ids }
                     },
                     PlaylistModalState::AddTracks {
                         item_label,
@@ -1934,6 +1937,43 @@ fn NavidromeBanner() -> Element {
                 onclick: dismiss,
                 ui::IconX { size: 14 }
             }
+        }
+    }
+}
+
+#[component]
+fn SaveQueue(song_ids: Vec<String>) -> Element {
+    let mut studio = use_studio();
+    let auth = use_auth();
+    let t = use_i18n();
+    let mut saving = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+
+    rsx! {
+        ui::SaveQueueDialog {
+            song_count: song_ids.len(),
+            saving: saving(),
+            error: error(),
+            on_save: move |name: String| {
+                let song_ids = song_ids.clone();
+                saving.set(true);
+                error.set(None);
+                spawn(async move {
+                    let saved = auth
+                        .call(api::create_playlist(name, None, Some(false), Some(song_ids)))
+                        .await;
+                    saving.set(false);
+                    match saved {
+                        Ok(saved) => {
+                            studio.playlist_modal.set(None);
+                            studio.refresh_playlists();
+                            studio.notices.confirm(t.library_created_playlist_toast(&saved.name));
+                        }
+                        Err(err) => error.set(Some(ui::friendly_error(&err))),
+                    }
+                });
+            },
+            on_close: move |_| studio.playlist_modal.set(None),
         }
     }
 }

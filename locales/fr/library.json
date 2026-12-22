@@ -12,6 +12,7 @@
   "modal.cancel": "Annuler",
   "modal.close": "Fermer",
   "modal.done": "Terminé",
+  "modal.edit": "Modifier",
   "modal.retry": "Réessayer",
   "modal.try_again": "Réessayer",
   "modal.refresh": "Actualiser",
@@ -546,15 +547,14 @@
   "playlists.no_match_filter": "Aucune playlist ne correspond à votre filtre.",
   "playlists.connect_edit_hint": "Connectez un serveur Soulbeet dans Paramètres pour modifier les playlists.",
   "playlists.offline_add_hint": "Désactivez le mode Hors ligne uniquement pour ajouter des titres aux playlists.",
-  "playlists.save_queue_title": "Enregistrer la file comme playlist",
   "playlists.queue_playlist_default": "Playlist de la file",
-  "playlists.tracks_in_queue": {
-    "one": "{count} titre dans la file",
-    "other": "{count} titres dans la file"
-  },
   "playlists.connect_save_hint": "Connectez un serveur Soulbeet dans Paramètres pour enregistrer des playlists.",
   "playlists.offline_save_hint": "Désactivez le mode Hors ligne uniquement pour enregistrer des playlists.",
   "playlists.save_playlist_btn": "Enregistrer la playlist",
+  "playlists.songs_in_order": {
+    "one": "{count} titre dans l’ordre de la file",
+    "other": "{count} titres dans l’ordre de la file"
+  },
   "playlists.no_playable_queue": "Aucun titre de bibliothèque lisible dans la file à enregistrer.",
   "care.title": "Maintenance",
   "care.tab_short": "Maintenance",

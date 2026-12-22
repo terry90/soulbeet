@@ -137,6 +137,10 @@ pub enum PlaylistModalState {
         item_label: String,
         song_ids: Vec<String>,
     },
+    /// The queue as it was when the dialog opened, in playback order.
+    SaveQueue {
+        song_ids: Vec<String>,
+    },
 }
 
 /// Active top-right clickable live notification toast (coalesces rapid bursts).

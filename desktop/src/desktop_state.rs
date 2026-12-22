@@ -8429,6 +8429,8 @@ impl DesktopStudio {
         song_ids: Option<Vec<String>>,
         select_after_create: bool,
         on_success: Option<EventHandler<()>>,
+        // Gets the reason for a failure in place of a notice.
+        on_failure: Option<EventHandler<String>>,
     ) {
         if *self.playlist_mutating.peek() {
             return;
@@ -8444,6 +8446,12 @@ impl DesktopStudio {
         let core_opt = self.core.peek().clone();
         self.playlist_mutating.set(true);
         let mut studio = *self;
+        let failed = move |reason: String| match on_failure {
+            Some(on_failure) => on_failure.call(reason),
+            None => studio
+                .notices
+                .show(format!("Could not create playlist: {reason}")),
+        };
 
         spawn(async move {
             let url = format!("{}/api/playlists/create", base.trim_end_matches('/'));
@@ -8503,11 +8511,9 @@ impl DesktopStudio {
                     let status = resp.status().as_u16();
                     let body = resp.text().await.unwrap_or_default();
                     let (msg, _) = parse_server_error_message(&body, status);
-                    studio.notices.show(format!("Could not create playlist: {msg}"));
+                    failed(msg);
                 }
-                Err(err) => {
-                    studio.notices.show(format!("Could not create playlist: {err}"));
-                }
+                Err(err) => failed(err.to_string()),
             }
             studio.playlist_mutating.set(false);
         });
@@ -10191,6 +10197,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         on_command,
     )
     .with_queue_notices(notices, controlled_device_id);
+    ui::use_queue_undo_host(player_ctx, undo);
 
     // The desktop event loop exits with the last window. Drain the final SQLite
     // write here, including when Clear or a paused seek immediately preceded Close.

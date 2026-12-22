@@ -9,12 +9,12 @@ use ui::settings::{
     DeletionChecksPanel, DiscoverySettingsPanel, FolderAdminPanel, LibrarySettingsPanel,
     LinkDevicePanel, NavidromeAdminServicePanel, NumberStepper, RemoteAccessPanel,
     SecurityStatusPanel, SegmentOption, SegmentedControl, SettingBadge, SettingList, SettingRow,
-    SettingsSection, Toggle, UserManager,
+    SettingsSection, UserManager,
 };
 use ui::{
     friendly_error, use_player, use_settings, use_system_health, IconDiscover, IconLibrary,
     IconLoader, IconLogOut, IconRefreshCw, IconSettings, IconSlidersHorizontal,
-    SystemReadinessPanel,
+    SystemReadinessPanel, Toggle,
 };
 
 use crate::views::{set_web_oled_mode, OledMode};

@@ -12,6 +12,7 @@
   "modal.cancel": "Отмена",
   "modal.close": "Закрыть",
   "modal.done": "Готово",
+  "modal.edit": "Изменить",
   "modal.retry": "Повторить",
   "modal.try_again": "Попробовать снова",
   "modal.refresh": "Обновить",
@@ -598,17 +599,16 @@
   "playlists.no_match_filter": "Нет плейлистов по вашему фильтру.",
   "playlists.connect_edit_hint": "Подключите сервер Soulbeet в Настройках для редактирования плейлистов.",
   "playlists.offline_add_hint": "Выключите режим «Только офлайн», чтобы добавлять треки в плейлисты.",
-  "playlists.save_queue_title": "Сохранить очередь как плейлист",
   "playlists.queue_playlist_default": "Плейлист из очереди",
-  "playlists.tracks_in_queue": {
-    "one": "{count} трек в очереди",
-    "few": "{count} трека в очереди",
-    "many": "{count} треков в очереди",
-    "other": "{count} треков в очереди"
-  },
   "playlists.connect_save_hint": "Подключите сервер Soulbeet в Настройках для сохранения плейлистов.",
   "playlists.offline_save_hint": "Выключите режим «Только офлайн», чтобы сохранять плейлисты.",
   "playlists.save_playlist_btn": "Сохранить плейлист",
+  "playlists.songs_in_order": {
+    "one": "{count} трек в порядке очереди",
+    "few": "{count} трека в порядке очереди",
+    "many": "{count} треков в порядке очереди",
+    "other": "{count} трека в порядке очереди"
+  },
   "playlists.no_playable_queue": "В очереди нет доступных треков из медиатеки для сохранения.",
   "care.title": "Обслуживание",
   "care.tab_short": "Обслуживание",

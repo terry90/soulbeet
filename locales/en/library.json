@@ -12,6 +12,7 @@
   "modal.cancel": "Cancel",
   "modal.close": "Close",
   "modal.done": "Done",
+  "modal.edit": "Edit",
   "modal.retry": "Retry",
   "modal.try_again": "Try Again",
   "modal.refresh": "Refresh",
@@ -546,15 +547,14 @@
   "playlists.no_match_filter": "No playlists match your filter.",
   "playlists.connect_edit_hint": "Connect a Soulbeet server in Settings to edit playlists.",
   "playlists.offline_add_hint": "Disable Offline Only mode to add tracks to playlists.",
-  "playlists.save_queue_title": "Save Queue as Playlist",
   "playlists.queue_playlist_default": "Queue Playlist",
-  "playlists.tracks_in_queue": {
-    "one": "{count} track in queue",
-    "other": "{count} tracks in queue"
-  },
   "playlists.connect_save_hint": "Connect a Soulbeet server in Settings to save playlists.",
   "playlists.offline_save_hint": "Disable Offline Only mode to save playlists.",
-  "playlists.save_playlist_btn": "Save Playlist",
+  "playlists.save_playlist_btn": "Save playlist",
+  "playlists.songs_in_order": {
+    "one": "{count} song in queue order",
+    "other": "{count} songs in queue order"
+  },
   "playlists.no_playable_queue": "No playable library tracks in queue to save.",
   "care.title": "Library Care",
   "care.tab_short": "Care",

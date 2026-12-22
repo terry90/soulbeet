@@ -2,7 +2,7 @@
 
 use std::{any::Any, rc::Rc};
 
-use dioxus::core::{ElementId, Mutation};
+use dioxus::core::{AttributeValue, ElementId, Mutation};
 use dioxus::html::{
     geometry::PixelsSize, Code, Location, PlatformEventData, SerializedFormData,
     SerializedFormObject, SerializedKeyboardData, SerializedMouseData, SerializedResizeData,
@@ -134,4 +134,24 @@ pub(crate) fn resize(dom: &mut VirtualDom, target: ElementId, width: f64) {
     let size = PixelsSize::new(width, 100.0);
     let data = PlatformEventData::new(Box::new(SerializedResizeData::new(size, size)));
     fire(dom, "resize", data, target);
+}
+
+/// Builds `dom`, runs what its mounting starts, and returns the element whose computed attribute
+/// `name` has `value` in it.
+pub(crate) fn element_with(dom: &mut VirtualDom, name: &str, value: &str) -> ElementId {
+    let built = dom.rebuild_to_vec();
+    settle(dom);
+    built
+        .edits
+        .into_iter()
+        .find_map(|edit| match edit {
+            Mutation::SetAttribute {
+                name: n,
+                value: AttributeValue::Text(text),
+                id,
+                ..
+            } if n == name && text.contains(value) => Some(id),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{value} in {}", dioxus_ssr::render(dom)))
 }

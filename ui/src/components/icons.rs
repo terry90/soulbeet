@@ -1044,6 +1044,89 @@ pub fn IconClock(#[props(default = 18)] size: u32, #[props(default)] class: Stri
 }
 
 #[component]
+pub fn IconGrip(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            circle { cx: "9", cy: "6", r: "1.5", fill: "currentColor", stroke: "none" }
+            circle { cx: "9", cy: "12", r: "1.5", fill: "currentColor", stroke: "none" }
+            circle { cx: "9", cy: "18", r: "1.5", fill: "currentColor", stroke: "none" }
+            circle { cx: "15", cy: "6", r: "1.5", fill: "currentColor", stroke: "none" }
+            circle { cx: "15", cy: "12", r: "1.5", fill: "currentColor", stroke: "none" }
+            circle { cx: "15", cy: "18", r: "1.5", fill: "currentColor", stroke: "none" }
+        }
+    }
+}
+
+#[component]
+pub fn IconMinus(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            path { d: "M5 12h14" }
+        }
+    }
+}
+
+#[component]
+pub fn IconArrowUp(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            path { d: "M12 19V5" }
+            path { d: "m5 12 7-7 7 7" }
+        }
+    }
+}
+
+#[component]
+pub fn IconArrowDown(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            path { d: "M12 5v14" }
+            path { d: "m19 12-7 7-7-7" }
+        }
+    }
+}
+
+#[component]
 pub fn IconListPlus(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
     rsx! {
         svg {

@@ -12,6 +12,7 @@
   "modal.cancel": "Abbrechen",
   "modal.close": "Schließen",
   "modal.done": "Fertig",
+  "modal.edit": "Bearbeiten",
   "modal.retry": "Erneut versuchen",
   "modal.try_again": "Erneut versuchen",
   "modal.refresh": "Aktualisieren",
@@ -546,15 +547,14 @@
   "playlists.no_match_filter": "Keine Playlists passen zu deinem Filter.",
   "playlists.connect_edit_hint": "Verbinde in den Einstellungen einen Soulbeet-Server, um Playlists zu bearbeiten.",
   "playlists.offline_add_hint": "Deaktiviere den Nur-Offline-Modus, um Titel zu Playlists hinzuzufügen.",
-  "playlists.save_queue_title": "Warteschlange als Playlist speichern",
   "playlists.queue_playlist_default": "Warteschlangen-Playlist",
-  "playlists.tracks_in_queue": {
-    "one": "{count} Titel in der Warteschlange",
-    "other": "{count} Titel in der Warteschlange"
-  },
   "playlists.connect_save_hint": "Verbinde in den Einstellungen einen Soulbeet-Server, um Playlists zu speichern.",
   "playlists.offline_save_hint": "Deaktiviere den Nur-Offline-Modus, um Playlists zu speichern.",
   "playlists.save_playlist_btn": "Playlist speichern",
+  "playlists.songs_in_order": {
+    "one": "{count} Titel in dieser Reihenfolge",
+    "other": "{count} Titel in dieser Reihenfolge"
+  },
   "playlists.no_playable_queue": "Keine abspielbaren Mediathek-Titel in der Warteschlange zum Speichern.",
   "care.title": "Mediathek-Pflege",
   "care.tab_short": "Pflege",

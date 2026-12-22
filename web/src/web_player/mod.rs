@@ -444,6 +444,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     )
     .with_queue_notices(notices, controlled_device_id);
 
+    ui::use_queue_undo_host(player_ctx, undo);
     #[cfg(feature = "web")]
     crate::beacon::use_page_leave(move || undo.leave());
     // The socket is up again as soon as the server can be reached.

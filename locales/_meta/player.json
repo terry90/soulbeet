@@ -95,6 +95,12 @@
     "max_chars": 24,
     "context": "Pluralized track count label"
   },
+  "player.song_count": {
+    "slot": "metadata_count",
+    "max_chars": 24,
+    "context": "Over the queue",
+    "android": "app"
+  },
   "player.queue_summary": {
     "slot": "status_subtitle",
     "max_chars": 56,
@@ -152,30 +158,38 @@
     "max_chars": 18,
     "context": "Discovery curation button to drop/dismiss track"
   },
+  "player.shuffle": {
+    "context": "Spoken name of the shuffle mark beside Up next",
+    "android": "app"
+  },
   "player.preview_badge": {
     "slot": "compact_pill",
     "max_chars": 18,
     "context": "Compact badge for Discovery preview playback"
   },
-  "player.in_queue_count": {
-    "slot": "compact_pill",
-    "max_chars": 18,
-    "context": "Uppercase queue header showing total queued track count"
+  "player.queue_empty_title": {
+    "context": "In place of the queue when there is none",
+    "android": "app"
   },
-  "player.shuffled_badge": {
-    "slot": "compact_pill",
-    "max_chars": 18,
-    "context": "Uppercase badge shown in queue header when shuffle is active"
+  "player.queue_empty_remote_title": {
+    "context": "In place of the queue of another device when it has none",
+    "android": "app"
   },
-  "player.endless_on": {
-    "slot": "compact_pill",
-    "max_chars": 18,
-    "context": "Compact switch state label when Endless mode is active"
+  "player.queue_empty_remote_hint": {
+    "context": "Under Queue on another device is empty",
+    "android": "app"
   },
-  "player.endless_off": {
-    "slot": "compact_pill",
-    "max_chars": 18,
-    "context": "Compact switch state label when Endless mode is inactive"
+  "player.on_device_badge": {
+    "context": "Under the number of songs while another device plays",
+    "android": "app"
+  },
+  "player.up_next": {
+    "context": "Heading over the songs that play after this one",
+    "android": "app"
+  },
+  "player.endless_toggle_aria": {
+    "context": "Spoken name of the Endless switch",
+    "android": "app"
   },
   "player.endless_feel_tight": {
     "slot": "compact_pill",
@@ -192,10 +206,43 @@
     "max_chars": 18,
     "context": "Endless feel selector option: broader discovery"
   },
+  "player.endless_paused_repeat": {
+    "context": "The full sentence behind the short one in the queue",
+    "android": "app"
+  },
+  "player.earlier": {
+    "context": "Heading over the songs of the queue before this one",
+    "android": "app"
+  },
+  "player.available_offline": {
+    "context": "Spoken name of the dot beside the artist of a song on this device",
+    "android": "app"
+  },
   "player.disc_badge": {
     "slot": "compact_pill",
     "max_chars": 18,
-    "context": "Compact uppercase pill indicating a Discovery track in queue row"
+    "context": "Compact uppercase pill indicating a Discovery track in queue row",
+    "android": "app"
+  },
+  "player.add_to_up_next": {
+    "context": "Makes a song that Endless added a queued one",
+    "android": "app"
+  },
+  "player.move_up": {
+    "context": "In the dialog that moves a song in the queue",
+    "android": "app"
+  },
+  "player.move_down": {
+    "context": "In the dialog that moves a song in the queue",
+    "android": "app"
+  },
+  "player.remove_from_queue": {
+    "context": "In the dialog that moves a song in the queue",
+    "android": "app"
+  },
+  "player.remove_track_from_queue_aria": {
+    "context": "Spoken name of the minus on a song of the queue",
+    "android": "app"
   },
   "player.preview_can_count": {
     "slot": "tooltip",
@@ -206,5 +253,67 @@
     "slot": "tooltip",
     "max_chars": 64,
     "context": "Playback history notice for a Discovery pick"
+  },
+  "player.clear_up_next": {
+    "slot": "button",
+    "max_chars": 20,
+    "context": "Removes every song after the playing one, which goes on",
+    "android": "app"
+  },
+  "player.removed_song": {
+    "slot": "android_toast",
+    "max_chars": 48,
+    "context": "Notice with Undo after a song left the queue",
+    "android": "app"
+  },
+  "player.cleared_songs": {
+    "slot": "android_toast",
+    "max_chars": 48,
+    "context": "Notice with Undo after everything after the playing song left the queue",
+    "android": "app"
+  },
+  "player.move_song": {
+    "slot": "accessibility",
+    "max_chars": 80,
+    "context": "Handle of a song in the queue: drag it, or press it for Move up, Move down and Remove",
+    "android": "app"
+  },
+  "player.song_place": {
+    "slot": "accessibility",
+    "max_chars": 80,
+    "context": "Spoken when a song in the queue got a new place",
+    "android": "app"
+  },
+  "player.endless_label": {
+    "context": "Name of the row that keeps the queue going",
+    "android": "app"
+  },
+  "player.refresh_songs": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Replaces the songs Endless has lined up",
+    "android": "app"
+  },
+  "player.endless_paused_short": {
+    "slot": "status_subtitle",
+    "max_chars": 26,
+    "context": "Second line of Endless, 177 px on the smallest phone",
+    "android": "app"
+  },
+  "player.endless_finding": {
+    "context": "The full sentence behind the short one in the queue",
+    "android": "app"
+  },
+  "player.endless_finding_short": {
+    "slot": "status_subtitle",
+    "max_chars": 24,
+    "context": "Second line of Endless, 177 px on the smallest phone",
+    "android": "app"
+  },
+  "player.queue_empty_hint": {
+    "slot": "status_subtitle",
+    "max_chars": 64,
+    "context": "Under Queue is empty",
+    "android": "app"
   }
 }

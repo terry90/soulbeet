@@ -2008,6 +2008,7 @@ pub fn LibraryView() -> Element {
                                     None,
                                     true,
                                     Some(close_editor),
+                                    None,
                                 );
                             }
                             PlaylistFormMode::Edit { playlist_id, .. } => {

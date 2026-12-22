@@ -8,15 +8,15 @@ use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
     classify_guard_mode, format_duration, protection_kind_label, use_player, CoverArtMode,
-    GuardModalMode, IconCheck, IconChevronDown, IconChevronUp, IconDiscover, IconInfo,
-    IconListMusic, IconListPlus, IconLoader, IconMic2, IconPencil, IconPlay, IconRadio,
-    IconRefreshCw, IconShare2, IconShieldAlert, IconShieldCheck, IconSparkles, IconThumbsDown,
-    IconTrash2, IconX, PlayerTrack, RepeatMode, StarStrip, StarStripSize, TrackSoundProfileSection,
+    GuardModalMode, IconCheck, IconDiscover, IconInfo, IconListMusic, IconListPlus,
+    IconLoader, IconPencil, IconPlay, IconRadio, IconRefreshCw, IconShare2, IconShieldAlert,
+    IconShieldCheck, IconThumbsDown, IconTrash2, IconX, PlayerTrack, StarStrip, StarStripSize,
+    TextTabs, TrackSoundProfileSection,
 };
 
+use super::queue_panel::QueuePanel;
 use super::{ArtFallbackKind, CoverImage, LyricsPanel};
 
-/// Segmented contextual drawer tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DrawerTab {
     Queue,
@@ -25,11 +25,13 @@ pub enum DrawerTab {
 }
 
 impl DrawerTab {
-    pub const fn label(self) -> &'static str {
+    const ALL: [Self; 3] = [Self::Queue, Self::Lyrics, Self::Inspector];
+
+    const fn id(self) -> &'static str {
         match self {
-            Self::Queue => "Queue",
-            Self::Lyrics => "Lyrics",
-            Self::Inspector => "Inspector",
+            Self::Queue => "drawer-queue",
+            Self::Lyrics => "drawer-lyrics",
+            Self::Inspector => "drawer-inspector",
         }
     }
 
@@ -39,14 +41,6 @@ impl DrawerTab {
             Self::Lyrics => t.player_lyrics(),
             Self::Inspector => t.player_inspector_tab(),
         }
-    }
-}
-
-fn endless_feel_label(feel: EndlessFeel, t: Translator) -> &'static str {
-    match feel {
-        EndlessFeel::Tight => t.player_endless_feel_tight(),
-        EndlessFeel::Balanced => t.player_endless_feel_balanced(),
-        EndlessFeel::Adventurous => t.player_endless_feel_adventurous(),
     }
 }
 
@@ -187,59 +181,39 @@ pub fn StudioRightDrawer(
             aria_label: "{i18n.player_drawer_aria()}",
             class: "fixed right-[var(--beet-window-edge,0px)] top-[var(--beet-window-top,0px)] bottom-[var(--beet-window-edge,0px)] lg:bottom-[calc(84px+var(--beet-window-edge,0px)+env(safe-area-inset-bottom,0px))] z-50 w-[320px] max-w-[92vw] xl:static xl:z-auto xl:bottom-auto xl:h-full bg-beet-sunken border-l border-beet-border-subtle flex flex-col shrink-0 safe-top safe-bottom safe-right lg:pb-0",
 
-            // Segmented Header
-            div { class: "min-h-14 py-1.5 px-1.5 sm:px-3 border-b border-beet-border-subtle flex items-center justify-between gap-1 sm:gap-2 shrink-0",
-                div {
-                    role: "tablist",
-                    aria_label: "{i18n.player_drawer_views_aria()}",
-                    class: "flex items-center gap-1 p-1 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle flex-1 min-w-0",
-                    for t in [DrawerTab::Queue, DrawerTab::Lyrics, DrawerTab::Inspector] {
-                        {
-                            let selected = tab == t;
-                            let cls = if selected {
-                                "bg-beet-surface-high text-beet-text-primary border-beet-border-default"
-                            } else {
-                                "text-beet-text-tertiary hover:text-beet-text-secondary border-transparent"
-                            };
-                            rsx! {
-                                button {
-                                    key: "{t.label()}",
-                                    r#type: "button",
-                                    role: "tab",
-                                    aria_selected: if selected { "true" } else { "false" },
-                                    class: "flex-auto min-w-0 min-h-[44px] sm:min-h-[36px] py-1 px-0.5 sm:px-1.5 rounded-[8px] border inline-flex items-center justify-center gap-1 text-[12px] font-medium transition-colors cursor-pointer {cls}",
-                                    onclick: move |_| on_select_tab.call(t),
-                                    if selected {
-                                        span { class: "hidden sm:inline-flex shrink-0",
-                                            match t {
-                                                DrawerTab::Queue => rsx! { IconListMusic { size: 13 } },
-                                                DrawerTab::Lyrics => rsx! { IconMic2 { size: 13 } },
-                                                DrawerTab::Inspector => rsx! { IconInfo { size: 13 } },
-                                            }
-                                        }
-                                    }
-                                    span { class: "truncate", "{t.label_localized(i18n)}" }
-                                }
-                            }
-                        }
-                    }
+            div { class: "min-h-[56px] shrink-0 flex items-stretch justify-between px-[16px] border-b border-beet-border-subtle",
+                TextTabs {
+                    label: i18n.player_drawer_views_aria(),
+                    tabs: DrawerTab::ALL
+                        .map(|tab| (tab.id().to_string(), tab.label_localized(i18n).to_string()))
+                        .to_vec(),
+                    selected: DrawerTab::ALL.iter().position(|t| *t == tab).unwrap_or_default(),
+                    on_select: move |at: usize| on_select_tab.call(DrawerTab::ALL[at]),
                 }
-
                 button {
                     r#type: "button",
                     aria_label: "{i18n.player_close_drawer()}",
                     title: "{i18n.player_close_drawer()}",
-                    class: "min-w-[44px] min-h-[44px] w-[44px] h-[44px] sm:min-w-[36px] sm:min-h-[36px] sm:w-[36px] sm:h-[36px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer shrink-0",
+                    class: "group relative z-10 self-center size-[44px] -mr-[16px] shrink-0 inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary cursor-pointer",
                     onclick: move |_| on_close.call(()),
-                    IconX { size: 16 }
+                    span { class: "size-[32px] rounded-full inline-flex items-center justify-center group-hover:bg-beet-surface-high transition-colors duration-150",
+                        IconX { size: 18 }
+                    }
                 }
             }
 
-            // Tab Body
-            div { class: "flex-1 overflow-y-auto studio-scrollbar",
+            div {
+                id: "{tab.id()}-panel",
+                role: "tabpanel",
+                aria_labelledby: "{tab.id()}-tab",
+                class: if tab == DrawerTab::Queue {
+                    "flex-1 min-h-0 flex flex-col"
+                } else {
+                    "flex-1 min-h-0 overflow-y-auto studio-scrollbar"
+                },
                 match tab {
                     DrawerTab::Queue => rsx! {
-                        QueueTabBody {
+                        QueuePanel {
                             on_artist_click,
                             on_save_queue_as_playlist,
                             on_toggle_endless,
@@ -288,497 +262,6 @@ pub fn StudioRightDrawer(
                             on_add_to_queue_inspected,
                         }
                     },
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn QueueTabBody(
-    #[props(default)] on_artist_click: Option<EventHandler<String>>,
-    #[props(default)] on_save_queue_as_playlist: Option<EventHandler<()>>,
-    #[props(default)] on_toggle_endless: Option<EventHandler<bool>>,
-    #[props(default)] on_change_endless_feel: Option<EventHandler<EndlessFeel>>,
-    #[props(default)] on_refresh_endless: Option<EventHandler<()>>,
-    #[props(default)] sound_profile: Option<TrackSoundProfile>,
-    #[props(default)] sound_profile_loading: bool,
-    #[props(default)] sound_profile_error: Option<String>,
-    #[props(default)] sound_profile_offline: bool,
-    #[props(default)] cover_art_mode: CoverArtMode,
-    #[props(default)] on_retry_sound_profile: Option<EventHandler<String>>,
-    #[props(default)] on_play_similar: Option<EventHandler<SimilarLibraryTrack>>,
-    #[props(default)] on_play_next_similar: Option<EventHandler<SimilarLibraryTrack>>,
-    #[props(default)] on_drift_from_here: Option<EventHandler<(PlayerTrack, Vec<SimilarLibraryTrack>)>>,
-    #[props(default)] on_jump_to_style: Option<EventHandler<String>>,
-) -> Element {
-    let t = use_i18n();
-    let player = use_player();
-    let state = player.snapshot();
-    let is_playing = state.status.is_playing();
-    let is_remote = state.remote_device_id.is_some();
-    let remote_name = state.remote_device_name.clone();
-
-    if state.queue.is_empty() {
-        return rsx! {
-            div { class: "h-full flex flex-col items-center justify-center text-center px-6 py-12 text-beet-text-tertiary space-y-2",
-                IconListMusic { size: 28, class: "text-beet-text-disabled".to_string() }
-                p { class: "text-[14px] font-medium text-beet-text-secondary",
-                    if let Some(ref rname) = remote_name {
-                        "{t.player_queue_empty_remote_title(rname)}"
-                    } else {
-                        "{t.player_queue_empty_title()}"
-                    }
-                }
-                p { class: "text-[12px]",
-                    if let Some(ref rname) = remote_name {
-                        "{t.player_queue_empty_remote_hint(rname)}"
-                    } else {
-                        "{t.player_queue_empty_hint()}"
-                    }
-                }
-            }
-        };
-    }
-
-    let queue_len = state.queue.len();
-    let sections = state.display_sections();
-    let upcoming_start = sections.upcoming_start_display_index;
-    let endless_enabled = state.endless;
-    let endless_feel = state.endless_feel;
-    let endless_loading = state.endless_loading;
-    let repeat_active = state.repeat != RepeatMode::Off;
-    let last_manual_display_idx = sections.up_next.last().map(|e| e.display_index);
-
-    rsx! {
-        div { class: "p-3 space-y-4",
-            div { class: "flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-1",
-                div { class: "flex items-center gap-1.5 min-w-0",
-                    span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary shrink-0",
-                        "{t.player_in_queue_count(queue_len)}"
-                    }
-                    if state.shuffle {
-                        span { class: "px-1.5 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text text-[10px] font-semibold uppercase tracking-[0.06em] shrink-0",
-                            "{t.player_shuffled_badge()}"
-                        }
-                    }
-                    if let Some(ref rname) = remote_name {
-                        span { class: "px-1.5 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text text-[10px] font-semibold truncate",
-                            "{t.player_on_device_badge(rname)}"
-                        }
-                    }
-                }
-                div { class: "flex items-center gap-2 shrink-0",
-                    if let Some(save_cb) = on_save_queue_as_playlist {
-                        button {
-                            r#type: "button",
-                            class: "inline-flex items-center gap-1.5 min-h-[36px] px-2.5 rounded-[8px] hover:bg-beet-surface-high text-[12px] font-medium text-beet-leaf-text hover:underline cursor-pointer transition-colors",
-                            onclick: move |_| save_cb.call(()),
-                            IconListPlus { size: 13 }
-                            span { "{t.settings_save()}" }
-                        }
-                    }
-                    if !is_remote {
-                        button {
-                            r#type: "button",
-                            class: "inline-flex items-center min-h-[36px] px-2.5 rounded-[8px] hover:bg-beet-surface-high text-[12px] font-medium text-beet-text-tertiary hover:text-beet-crimson-text cursor-pointer transition-colors",
-                            onclick: move |_| {
-                                player.clear_up_next();
-                                player.release_endless();
-                            },
-                            "{t.player_clear()}"
-                        }
-                    }
-                }
-            }
-
-            if let Some(entry) = sections.now_playing {
-                div { class: "space-y-1.5",
-                    p { class: "px-1 tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                        "{t.player_now_playing_section()}"
-                    }
-                    div { role: "list", aria_label: "{t.player_now_playing()}",
-                        QueueRowItem {
-                            display_index: entry.display_index,
-                            queue_index: entry.queue_index,
-                            item: entry.track,
-                            is_current: true,
-                            is_playing,
-                            queue_len,
-                            can_reorder: false,
-                            on_artist_click,
-                        }
-                    }
-                }
-            }
-
-            if !sections.up_next.is_empty() {
-                div { class: "space-y-1.5",
-                    p { class: "px-1 tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                        "{t.player_up_next_count(sections.up_next.len())}"
-                    }
-                    div { class: "space-y-1", role: "list", aria_label: "{t.player_up_next()}",
-                        for entry in sections.up_next {
-                            QueueRowItem {
-                                key: "next-{entry.display_index}-{entry.queue_index}-{entry.track.id}",
-                                display_index: entry.display_index,
-                                queue_index: entry.queue_index,
-                                item: entry.track,
-                                is_current: false,
-                                is_playing: false,
-                                queue_len,
-                                can_reorder: !is_remote,
-                                min_move_up_idx: upcoming_start,
-                                max_move_down_idx: last_manual_display_idx,
-                                on_artist_click,
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Endless section divider directly below Up Next
-            div { class: "space-y-2 pt-3 border-t border-beet-border-subtle",
-                div { class: "flex items-center justify-between gap-2 px-1",
-                    div { class: "flex items-center gap-1.5 min-w-0",
-                        IconSparkles {
-                            size: 12,
-                            class: if endless_enabled {
-                                "text-beet-leaf-text shrink-0".to_string()
-                            } else {
-                                "text-beet-text-tertiary shrink-0".to_string()
-                            },
-                        }
-                        span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                            if sections.endless.is_empty() {
-                                "{t.player_endless_label()}"
-                            } else {
-                                "{t.player_endless_count(sections.endless.len())}"
-                            }
-                        }
-                    }
-                    div { class: "flex items-center gap-1.5 shrink-0",
-                        if endless_enabled && !is_remote {
-                            button {
-                                r#type: "button",
-                                aria_label: "{t.player_endless_refresh_aria()}",
-                                title: "{t.player_endless_refresh_title()}",
-                                disabled: endless_loading,
-                                class: "min-w-[28px] min-h-[28px] w-7 h-7 [@media(hover:none)]:min-w-[34px] [@media(hover:none)]:min-h-[34px] rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 cursor-pointer transition-colors",
-                                onclick: move |_| {
-                                    if let Some(cb) = on_refresh_endless {
-                                        cb.call(());
-                                    } else {
-                                        player.refresh_endless();
-                                    }
-                                },
-                                IconRefreshCw { size: 12 }
-                            }
-                        }
-                        button {
-                            r#type: "button",
-                            role: "switch",
-                            aria_checked: if endless_enabled { "true" } else { "false" },
-                            aria_label: "{t.player_endless_toggle_aria()}",
-                            class: if endless_enabled {
-                                "min-h-[26px] [@media(hover:none)]:min-h-[34px] [@media(hover:none)]:min-w-[34px] px-2.5 py-0.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold cursor-pointer transition-colors"
-                            } else {
-                                "min-h-[26px] [@media(hover:none)]:min-h-[34px] [@media(hover:none)]:min-w-[34px] px-2.5 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-tertiary hover:text-beet-text-primary text-[11px] font-medium cursor-pointer transition-colors"
-                            },
-                            onclick: move |_| {
-                                let next = !endless_enabled;
-                                if let Some(cb) = on_toggle_endless {
-                                    cb.call(next);
-                                } else {
-                                    player.set_endless(next);
-                                }
-                            },
-                            if endless_enabled { "{t.player_endless_on()}" } else { "{t.player_endless_off()}" }
-                        }
-                    }
-                }
-
-                if endless_enabled && !is_remote {
-                    div {
-                        role: "radiogroup",
-                        aria_label: "{t.player_endless_feel_aria()}",
-                        class: "grid grid-cols-3 gap-1 p-0.5 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle",
-                        for feel in EndlessFeel::ALL {
-                            {
-                                let selected = endless_feel == feel;
-                                let cls = if selected {
-                                    "bg-beet-surface-high text-beet-text-primary border-beet-border-default font-semibold"
-                                } else {
-                                    "text-beet-text-tertiary hover:text-beet-text-secondary border-transparent font-medium"
-                                };
-                                rsx! {
-                                    button {
-                                        key: "{feel.as_str()}",
-                                        r#type: "button",
-                                        role: "radio",
-                                        aria_checked: if selected { "true" } else { "false" },
-                                        class: "min-h-[28px] [@media(hover:none)]:min-h-[34px] py-0.5 px-1 rounded-[6px] border text-[11px] whitespace-nowrap truncate transition-colors cursor-pointer {cls}",
-                                        onclick: move |_| {
-                                            if let Some(cb) = on_change_endless_feel {
-                                                cb.call(feel);
-                                            } else {
-                                                player.set_endless_feel(feel);
-                                            }
-                                        },
-                                        "{endless_feel_label(feel, t)}"
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if endless_enabled && repeat_active {
-                    p { class: "px-1 text-[11px] text-beet-text-tertiary",
-                        "{t.player_endless_paused_repeat()}"
-                    }
-                }
-
-                if !sections.endless.is_empty() {
-                    div { class: "space-y-1", role: "list", aria_label: "{t.player_endless_queue_aria()}",
-                        for entry in sections.endless {
-                            QueueRowItem {
-                                key: "endless-{entry.display_index}-{entry.queue_index}-{entry.track.id}",
-                                display_index: entry.display_index,
-                                queue_index: entry.queue_index,
-                                item: entry.track,
-                                is_current: false,
-                                is_playing: false,
-                                queue_len,
-                                can_reorder: !is_remote,
-                                is_endless_item: true,
-                                min_move_up_idx: upcoming_start,
-                                on_artist_click,
-                            }
-                        }
-                    }
-                }
-
-                if endless_loading {
-                    div { class: "flex items-center gap-2 px-3 py-2 rounded-[8px] bg-beet-surface-low/60 text-[12px] text-beet-text-tertiary",
-                        IconLoader {
-                            size: 13,
-                            class: "animate-spin motion-reduce:animate-none text-beet-leaf-text shrink-0".to_string(),
-                        }
-                        span { "{t.player_endless_finding()}" }
-                    }
-                }
-            }
-
-            if !sections.earlier.is_empty() {
-                div { class: "space-y-1.5",
-                    p { class: "px-1 tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                        "{t.player_earlier()}"
-                    }
-                    div { class: "space-y-1", role: "list", aria_label: "{t.player_earlier_aria()}",
-                        for entry in sections.earlier {
-                            QueueRowItem {
-                                key: "prev-{entry.display_index}-{entry.queue_index}-{entry.track.id}",
-                                display_index: entry.display_index,
-                                queue_index: entry.queue_index,
-                                item: entry.track,
-                                is_current: false,
-                                is_playing: false,
-                                queue_len,
-                                can_reorder: !is_remote,
-                                on_artist_click,
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn QueueRowItem(
-    display_index: usize,
-    queue_index: usize,
-    item: PlayerTrack,
-    is_current: bool,
-    is_playing: bool,
-    queue_len: usize,
-    can_reorder: bool,
-    #[props(default)] is_endless_item: bool,
-    #[props(default)] min_move_up_idx: usize,
-    #[props(default)] max_move_down_idx: Option<usize>,
-    #[props(default)] on_artist_click: Option<EventHandler<String>>,
-) -> Element {
-    let t = use_i18n();
-    let player = use_player();
-    let row_cls = if is_current {
-        "bg-beet-surface border-beet-leaf-solid/35 hover:bg-beet-surface-high hover:border-beet-leaf-solid/50"
-    } else {
-        "bg-transparent border-transparent hover:bg-beet-surface-low"
-    };
-    let overlay_bg_cls = if is_current {
-        "sm:from-beet-surface sm:from-75% sm:via-beet-surface/95 sm:via-85% sm:group-hover:from-beet-surface-high sm:group-hover:via-beet-surface-high/95"
-    } else {
-        "sm:from-beet-surface-low sm:from-75% sm:via-beet-surface-low/95 sm:via-85%"
-    };
-    let artist_for_click = item.artist.clone();
-    let endless_reason = is_endless_item
-        .then(|| {
-            item.reason_label
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        })
-        .flatten();
-    let has_line3 = endless_reason.is_some() || item.is_discovery;
-
-    rsx! {
-        div {
-            role: "listitem",
-            class: "group relative flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] border transition-colors {row_cls}",
-            button {
-                r#type: "button",
-                class: "min-w-[24px] w-6 shrink-0 inline-flex items-center justify-center text-center tabular-nums-mono text-[12px] text-beet-text-tertiary cursor-pointer",
-                aria_label: "{t.player_play_track_aria(&item.title)}",
-                onclick: move |_| player.select_queue_index(queue_index),
-                if is_current && is_playing {
-                    span {
-                        class: "inline-flex items-end justify-center gap-[2px] h-3.5",
-                        aria_hidden: "true",
-                        span { class: "w-[3px] h-full rounded-full bg-beet-leaf-glow beet-eq-bar" }
-                        span {
-                            class: "w-[3px] h-full rounded-full bg-beet-leaf-glow beet-eq-bar",
-                            style: "animation-delay: 180ms;",
-                        }
-                        span {
-                            class: "w-[3px] h-full rounded-full bg-beet-leaf-glow beet-eq-bar",
-                            style: "animation-delay: 360ms;",
-                        }
-                    }
-                } else if is_current {
-                    IconPlay {
-                        size: 12,
-                        filled: true,
-                        class: "text-beet-leaf-text".to_string(),
-                    }
-                } else {
-                    "{display_index + 1}"
-                }
-            }
-
-            div { class: "flex-1 min-w-0",
-                button {
-                    r#type: "button",
-                    class: if is_current {
-                        "block w-full text-left text-[13px] leading-[1.3] font-semibold text-beet-leaf-text truncate cursor-pointer"
-                    } else {
-                        "block w-full text-left text-[13px] leading-[1.3] font-medium text-beet-text-primary truncate cursor-pointer"
-                    },
-                    onclick: move |_| player.select_queue_index(queue_index),
-                    "{item.title}"
-                }
-                div { class: "flex items-center gap-1.5 mt-0.5 min-w-0",
-                    if let Some(artist_cb) = on_artist_click {
-                        button {
-                            r#type: "button",
-                            class: "block max-w-full text-left text-[11px] leading-[1.35] text-beet-text-secondary hover:text-beet-text-primary hover:underline truncate cursor-pointer",
-                            onclick: move |evt: MouseEvent| {
-                                evt.stop_propagation();
-                                artist_cb.call(artist_for_click.clone());
-                            },
-                            "{item.artist}"
-                        }
-                    } else {
-                        span { class: "block text-[11px] leading-[1.35] text-beet-text-secondary truncate",
-                            "{item.artist}"
-                        }
-                    }
-                    if !item.is_discovery && item.is_offline_cached {
-                        span {
-                            class: "w-1.5 h-1.5 rounded-full bg-beet-leaf-glow shrink-0",
-                            title: "{t.player_available_offline()}",
-                        }
-                    }
-                }
-                if has_line3 {
-                    div { class: "flex items-center gap-1.5 mt-1 min-w-0",
-                        if item.is_discovery {
-                            span { class: "inline-flex items-center shrink-0 px-1.5 py-0.5 rounded-[5px] bg-beet-accent-surface text-beet-accent-text text-[10px] leading-none font-semibold uppercase tracking-wider",
-                                "{t.player_disc_badge()}"
-                            }
-                        }
-                        if let Some(reason) = endless_reason {
-                            span { class: "inline-block align-middle min-w-0 max-w-full truncate px-1.5 py-0.5 rounded-[5px] bg-beet-surface-high text-beet-text-tertiary text-[10px] leading-tight font-medium",
-                                "{reason}"
-                            }
-                        }
-                    }
-                }
-            }
-
-            if !can_reorder {
-                if let Some(dur) = item.duration_secs {
-                    span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary shrink-0 sm:group-hover:opacity-0 sm:group-focus-within:opacity-0 [@media(hover:none)]:opacity-100 transition-opacity",
-                        "{format_duration(dur)}"
-                    }
-                }
-            }
-
-            // Unified trailing action cluster: desktop hover/focus overlay pill so idle rows
-            // reclaim full text width; inline on touch screens with 36px targets.
-            div {
-                class: "flex items-center gap-0.5 [@media(hover:none)]:gap-1 shrink-0 sm:absolute sm:inset-y-0 sm:right-0 sm:pr-2 sm:pl-8 sm:rounded-r-[8px] sm:bg-gradient-to-l {overlay_bg_cls} sm:to-transparent sm:opacity-0 sm:pointer-events-none sm:group-hover:opacity-100 sm:group-hover:pointer-events-auto sm:group-focus-within:opacity-100 sm:group-focus-within:pointer-events-auto [@media(hover:none)]:static [@media(hover:none)]:pr-0 [@media(hover:none)]:pl-0 [@media(hover:none)]:bg-none [@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto transition-opacity",
-                if can_reorder {
-                    if is_endless_item {
-                        button {
-                            r#type: "button",
-                            aria_label: "{t.player_add_track_to_up_next_aria(&item.title)}",
-                            title: "{t.player_add_to_up_next()}",
-                            class: "min-w-[28px] min-h-[28px] w-7 h-7 [@media(hover:none)]:min-w-[36px] [@media(hover:none)]:min-h-[36px] [@media(hover:none)]:w-9 [@media(hover:none)]:h-9 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-leaf-text hover:bg-beet-surface-high cursor-pointer",
-                            onclick: move |_| player.promote_to_manual(queue_index),
-                            IconListPlus { size: 12 }
-                        }
-                    }
-                    if display_index > min_move_up_idx {
-                        button {
-                            r#type: "button",
-                            aria_label: "{t.player_move_track_up_aria(&item.title)}",
-                            title: "{t.player_move_up()}",
-                            class: if is_endless_item {
-                                "min-w-[28px] min-h-[28px] w-7 h-7 rounded-[6px] inline-flex [@media(hover:none)]:hidden items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer"
-                            } else {
-                                "min-w-[28px] min-h-[28px] w-7 h-7 [@media(hover:none)]:min-w-[36px] [@media(hover:none)]:min-h-[36px] [@media(hover:none)]:w-9 [@media(hover:none)]:h-9 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer"
-                            },
-                            onclick: move |_| player.move_queue_item(display_index, display_index - 1),
-                            IconChevronUp { size: 12 }
-                        }
-                    }
-                    if !is_endless_item
-                        && max_move_down_idx
-                            .map_or(display_index + 1 < queue_len, |max_idx| display_index < max_idx)
-                    {
-                        button {
-                            r#type: "button",
-                            aria_label: "{t.player_move_track_down_aria(&item.title)}",
-                            title: "{t.player_move_down()}",
-                            class: "min-w-[28px] min-h-[28px] w-7 h-7 [@media(hover:none)]:min-w-[36px] [@media(hover:none)]:min-h-[36px] [@media(hover:none)]:w-9 [@media(hover:none)]:h-9 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer",
-                            onclick: move |_| player.move_queue_item(display_index, display_index + 1),
-                            IconChevronDown { size: 12 }
-                        }
-                    }
-                }
-                button {
-                    r#type: "button",
-                    aria_label: "{t.player_remove_track_from_queue_aria(&item.title)}",
-                    title: "{t.player_remove_from_queue()}",
-                    class: "min-w-[28px] min-h-[28px] w-7 h-7 [@media(hover:none)]:min-w-[36px] [@media(hover:none)]:min-h-[36px] [@media(hover:none)]:w-9 [@media(hover:none)]:h-9 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-surface-high cursor-pointer shrink-0",
-                    onclick: move |_| {
-                        player.remove_from_queue(queue_index);
-                        player.release_endless();
-                    },
-                    IconX { size: 13 }
                 }
             }
         }
@@ -852,7 +335,7 @@ fn InspectorTabBody(
         .cloned();
 
     rsx! {
-        div { class: "p-4 space-y-4",
+        div { class: "p-[16px] space-y-4",
             // Track Identity Card
             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-3.5 space-y-3",
                 div { class: "flex items-start gap-3",
@@ -1187,7 +670,6 @@ fn inspector_discovery_badge(days_remaining: Option<u32>) -> String {
 mod tests {
     use super::*;
     use crate::{PlaybackStatus, PlayerCommand, PlayerProvider, PlayerState};
-    use shared::endless::QueueItemOrigin;
 
     #[test]
     fn inspector_shows_only_urgent_discovery_deadlines() {
@@ -1198,6 +680,13 @@ mod tests {
         assert_eq!(inspector_discovery_badge(None), "Discovery");
     }
 
+    #[component]
+    fn Undoable(children: Element) -> Element {
+        let host = crate::use_undo_host();
+        crate::use_queue_undo_host(use_player(), host);
+        rsx! { {children} }
+    }
+
     fn sample_track(id: &str, title: &str) -> PlayerTrack {
         PlayerTrack {
             id: id.into(),
@@ -1205,67 +694,6 @@ mod tests {
             artist: "Artist".into(),
             ..Default::default()
         }
-    }
-
-    #[test]
-    fn queue_uses_track_row_rhythm_and_replaces_raw_play_glyph() {
-        let mut playing_dom = VirtualDom::new(|| {
-            let state = use_signal(|| {
-                let mut s = PlayerState::default();
-                s.current_track = Some(sample_track("t1", "First Track"));
-                s.queue = vec![
-                    sample_track("t1", "First Track"),
-                    sample_track("t2", "Second Track"),
-                ];
-                s.queue_index = Some(0);
-                s.status = PlaybackStatus::Playing;
-                s
-            });
-            let pos = use_signal(|| 0.0f64);
-            let dur = use_signal(|| 180.0f64);
-            rsx! {
-                PlayerProvider {
-                    state,
-                    position_secs: pos,
-                    duration_secs: dur,
-                    on_command: move |_: PlayerCommand| {},
-                    QueueTabBody {}
-                }
-            }
-        });
-        playing_dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&playing_dom);
-        assert!(html.contains("gap-2.5 px-2.5 py-2"), "{html}");
-        assert!(html.contains("min-w-[24px] w-6 shrink-0"), "{html}");
-        assert!(html.contains("beet-eq-bar"), "{html}");
-        assert!(!html.contains("▶"), "{html}");
-
-        let mut paused_dom = VirtualDom::new(|| {
-            let state = use_signal(|| {
-                let mut s = PlayerState::default();
-                s.current_track = Some(sample_track("t1", "First Track"));
-                s.queue = vec![sample_track("t1", "First Track")];
-                s.queue_index = Some(0);
-                s.status = PlaybackStatus::Paused;
-                s
-            });
-            let pos = use_signal(|| 0.0f64);
-            let dur = use_signal(|| 180.0f64);
-            rsx! {
-                PlayerProvider {
-                    state,
-                    position_secs: pos,
-                    duration_secs: dur,
-                    on_command: move |_: PlayerCommand| {},
-                    QueueTabBody {}
-                }
-            }
-        });
-        paused_dom.rebuild_in_place();
-        let paused_html = dioxus_ssr::render(&paused_dom);
-        assert!(!paused_html.contains("beet-eq-bar"), "{paused_html}");
-        assert!(!paused_html.contains("▶"), "{paused_html}");
-        assert!(paused_html.contains("<svg"), "{paused_html}");
     }
 
     #[test]
@@ -1284,7 +712,7 @@ mod tests {
                     duration_secs: dur,
                     on_command: move |_: PlayerCommand| {},
                     StudioRightDrawer {
-                        active_tab: Some(DrawerTab::Queue),
+                        active_tab: Some(DrawerTab::Lyrics),
                         on_select_tab: move |_| {},
                         on_close: move |_| {},
                         on_fetch_lyrics: move |_| {},
@@ -1307,210 +735,7 @@ mod tests {
         );
         assert!(!html.contains("role=\"dialog\""), "{html}");
         assert!(!html.contains("aria-modal=\"true\""), "{html}");
-    }
-
-    fn assert_variety_controls(html: &str, labels: [&str; 3]) {
-        let options: Vec<_> = html
-            .split("</button>")
-            .filter(|option| option.contains(r#"role="radio""#))
-            .collect();
-        assert_eq!(options.len(), 3, "{html}");
-        for (index, label) in labels.iter().enumerate() {
-            let option = options[index].rsplit_once("<button").unwrap().1;
-            assert!(option.ends_with(&format!(">{label}")), "{option}");
-            let selected = index == 1;
-            assert!(option.contains(&format!(r#"aria-checked="{selected}""#)), "{option}");
-        }
-    }
-
-    #[test]
-    fn queue_renders_up_next_and_endless_sections_with_reason_chips() {
-        let mut dom = VirtualDom::new(|| {
-            let state = use_signal(|| {
-                let mut s = PlayerState::default();
-                let mut e1 = sample_track("e1", "Endless Drift");
-                e1.origin = QueueItemOrigin::Endless;
-                e1.reason_label = Some("Similar sound".into());
-                s.current_track = Some(sample_track("c1", "Now Song"));
-                s.queue = vec![
-                    sample_track("c1", "Now Song"),
-                    sample_track("m1", "Manual Next"),
-                    e1,
-                ];
-                s.queue_index = Some(0);
-                s.status = PlaybackStatus::Playing;
-                s.endless = true;
-                s.endless_loading = true;
-                s.repeat = RepeatMode::All;
-                s
-            });
-            let pos = use_signal(|| 0.0f64);
-            let dur = use_signal(|| 180.0f64);
-            rsx! {
-                PlayerProvider {
-                    state,
-                    position_secs: pos,
-                    duration_secs: dur,
-                    on_command: move |_: PlayerCommand| {},
-                    QueueTabBody {}
-                }
-            }
-        });
-        dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
-        assert!(html.contains("Up Next · 1"), "{html}");
-        assert!(html.contains("Endless · 1"), "{html}");
-        assert!(html.contains("Similar sound"), "{html}");
-        assert!(html.contains("Paused while Repeat is active"), "{html}");
-        assert!(html.contains("Finding next tracks..."), "{html}");
-        assert_variety_controls(&html, ["Familiar", "Balanced", "Adventurous"]);
-        assert!(
-            !html.contains("Move Manual Next down"),
-            "Last manual upcoming track must not move down past Endless items: {html}"
-        );
-    }
-
-    #[test]
-    fn manual_move_down_stops_at_last_manual_upcoming_track() {
-        let mut dom = VirtualDom::new(|| {
-            let state = use_signal(|| {
-                let mut s = PlayerState::default();
-                let mut e1 = sample_track("e1", "Endless Drift");
-                e1.origin = QueueItemOrigin::Endless;
-                s.current_track = Some(sample_track("c1", "Now Song"));
-                s.queue = vec![
-                    sample_track("c1", "Now Song"),
-                    sample_track("m1", "Manual First"),
-                    sample_track("m2", "Manual Second"),
-                    e1,
-                ];
-                s.queue_index = Some(0);
-                s.status = PlaybackStatus::Playing;
-                s.endless = true;
-                s
-            });
-            let pos = use_signal(|| 0.0f64);
-            let dur = use_signal(|| 180.0f64);
-            rsx! {
-                PlayerProvider {
-                    state,
-                    position_secs: pos,
-                    duration_secs: dur,
-                    on_command: move |_: PlayerCommand| {},
-                    QueueTabBody {}
-                }
-            }
-        });
-        dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
-        assert!(html.contains("Move Manual First down"), "{html}");
-        assert!(
-            !html.contains("Move Manual Second down"),
-            "Last manual track must not move down into Endless section: {html}"
-        );
-    }
-
-    #[test]
-    fn queue_row_uses_hover_overlay_and_line3_metadata_for_endless_and_discovery() {
-        let mut dom = VirtualDom::new(|| {
-            let state = use_signal(|| {
-                let mut s = PlayerState::default();
-                let mut e1 = sample_track("e1", "Very Long Ambient Discovery Track Title");
-                e1.origin = QueueItemOrigin::Endless;
-                e1.is_discovery = true;
-                e1.reason_label = Some("Similar sonic texture".into());
-                s.current_track = Some(sample_track("c1", "Now Song"));
-                s.queue = vec![
-                    sample_track("c1", "Now Song"),
-                    sample_track("m1", "Manual Next"),
-                    e1,
-                ];
-                s.queue_index = Some(0);
-                s.status = PlaybackStatus::Playing;
-                s.endless = true;
-                s
-            });
-            let pos = use_signal(|| 0.0f64);
-            let dur = use_signal(|| 180.0f64);
-            rsx! {
-                PlayerProvider {
-                    state,
-                    position_secs: pos,
-                    duration_secs: dur,
-                    on_command: move |_: PlayerCommand| {},
-                    QueueTabBody {}
-                }
-            }
-        });
-        dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
-        assert!(html.contains("sm:absolute sm:inset-y-0 sm:right-0 sm:pr-2 sm:pl-8 sm:rounded-r-[8px]"), "{html}");
-        assert!(html.contains("sm:from-75%"), "{html}");
-        assert!(html.contains("sm:via-85%"), "{html}");
-        assert!(html.contains("[@media(hover:none)]:hidden"), "{html}");
-        assert!(html.contains("[@media(hover:none)]:w-9 [@media(hover:none)]:h-9"), "{html}");
-        assert!(html.contains("min-w-[24px] w-6 shrink-0"), "{html}");
-        assert!(html.contains("inline-block align-middle min-w-0 max-w-full truncate px-1.5 py-0.5 rounded-[5px] bg-beet-surface-high text-beet-text-tertiary text-[10px] leading-tight font-medium"), "{html}");
-        assert!(html.contains("DISC"), "{html}");
-        assert!(html.contains("Similar sonic texture"), "{html}");
-        assert!(html.contains("aria-label=\"Add Very Long Ambient Discovery Track Title to Up Next\""), "{html}");
-        assert!(html.contains("aria-label=\"Move Very Long Ambient Discovery Track Title up\""), "{html}");
-        assert!(html.contains("aria-label=\"Remove Very Long Ambient Discovery Track Title from queue\""), "{html}");
-        assert!(html.contains("whitespace-nowrap truncate"), "{html}");
-        assert!(!html.contains("SHUFFLED"), "non-shuffled queue must not show SHUFFLED badge: {html}");
-    }
-
-    #[test]
-    fn queue_renders_in_shuffled_playback_order_with_sequential_display_badges() {
-        let mut dom = VirtualDom::new(|| {
-            let state = use_signal(|| {
-                let mut s = PlayerState::default();
-                let (mut pos, mut dur) = (0.0, 0.0);
-                s.shuffle = true;
-                s.hydrate_restored_session_with_shuffle_order(
-                    vec![
-                        sample_track("t0", "Alpha"),
-                        sample_track("t1", "Bravo"),
-                        sample_track("t2", "Charlie"),
-                        sample_track("t3", "Delta"),
-                    ],
-                    2, // Charlie
-                    PlaybackStatus::Playing,
-                    Some(&[2, 3, 0, 1]),
-                );
-                let _ = (&mut pos, &mut dur);
-                s
-            });
-            let pos = use_signal(|| 0.0f64);
-            let dur = use_signal(|| 180.0f64);
-            rsx! {
-                PlayerProvider {
-                    state,
-                    position_secs: pos,
-                    duration_secs: dur,
-                    on_command: move |_: PlayerCommand| {},
-                    QueueTabBody {}
-                }
-            }
-        });
-        dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
-        assert!(html.contains("SHUFFLED"), "shuffled queue must render SHUFFLED header pill: {html}");
-        assert!(html.contains("min-w-[24px] w-6 shrink-0"), "{html}");
-        let idx_charlie = html.find("Charlie").expect("Charlie rendered");
-        let idx_delta = html.find("Delta").expect("Delta rendered");
-        let idx_alpha = html.find("Alpha").expect("Alpha rendered");
-        let idx_bravo = html.find("Bravo").expect("Bravo rendered");
-        assert!(
-            idx_charlie < idx_delta && idx_delta < idx_alpha && idx_alpha < idx_bravo,
-            "expected shuffled order Charlie -> Delta -> Alpha -> Bravo in DOM: {html}"
-        );
-        // First Up Next item (Delta) must not have a "Move Delta up" button (bounded by upcoming_start)
-        assert!(
-            !html.contains("Move Delta up"),
-            "first Up Next item must not move above Now Playing: {html}"
-        );
-        assert!(html.contains("Move Alpha up"), "{html}");
+        assert!(html.contains("id=\"drawer-lyrics-panel\" role=\"tabpanel\" aria-labelledby=\"drawer-lyrics-tab\""), "{html}");
     }
 
     #[test]
@@ -1627,17 +852,19 @@ mod tests {
                                 position_secs: pos,
                                 duration_secs: dur,
                                 on_command: move |_: PlayerCommand| {},
-                                StudioRightDrawer {
-                                    active_tab: Some(DrawerTab::Queue),
-                                    on_select_tab: move |_| {},
-                                    on_close: move |_| {},
-                                    on_fetch_lyrics: move |_| {},
-                                    on_refresh_guard: move |_| {},
-                                    on_open_guard_modal: move |_| {},
-                                    on_keep: move |_| {},
-                                    on_drop: move |_| {},
-                                    on_rate: move |_| {},
-                                    on_start_radio: move |_| {},
+                                Undoable {
+                                    StudioRightDrawer {
+                                        active_tab: Some(DrawerTab::Queue),
+                                        on_select_tab: move |_| {},
+                                        on_close: move |_| {},
+                                        on_fetch_lyrics: move |_| {},
+                                        on_refresh_guard: move |_| {},
+                                        on_open_guard_modal: move |_| {},
+                                        on_keep: move |_| {},
+                                        on_drop: move |_| {},
+                                        on_rate: move |_| {},
+                                        on_start_radio: move |_| {},
+                                    }
                                 }
                             }
                         }
@@ -1651,12 +878,12 @@ mod tests {
 
         let fr = render_in(Locale::Fr);
         assert!(fr.contains("Lecture continue"), "{fr}");
-        assert_variety_controls(&fr, ["Familier", "Équilibré", "Audacieux"]);
+        assert!(fr.contains(">Équilibré<"), "{fr}");
         assert!(fr.contains("Inspecteur"), "{fr}");
 
         let de = render_in(Locale::De);
         assert!(de.contains("Endlos-Modus"), "{de}");
-        assert_variety_controls(&de, ["Vertraut", "Ausgewogen", "Entdecker"]);
+        assert!(de.contains(">Ausgewogen<"), "{de}");
         assert!(de.contains("Texte"), "{de}");
     }
 }

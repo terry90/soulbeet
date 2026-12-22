@@ -50,7 +50,8 @@
   },
   "modal.cancel": {
     "slot": "button",
-    "max_chars": 20
+    "max_chars": 20,
+    "android": "app"
   },
   "modal.close": {
     "slot": "button",
@@ -58,11 +59,19 @@
   },
   "modal.done": {
     "slot": "button",
-    "max_chars": 20
+    "max_chars": 20,
+    "android": "app"
+  },
+  "modal.edit": {
+    "slot": "button",
+    "max_chars": 16,
+    "context": "Shows the controls for changing a list. Done closes them",
+    "android": "app"
   },
   "modal.retry": {
     "slot": "button",
-    "max_chars": 24
+    "max_chars": 24,
+    "android": "app"
   },
   "modal.try_again": {
     "slot": "button",
@@ -80,13 +89,19 @@
     "slot": "button",
     "max_chars": 20
   },
+  "modal.saving": {
+    "context": "Button while something is saved",
+    "android": "app"
+  },
   "modal.dismiss": {
     "slot": "button",
     "max_chars": 20
   },
   "modal.undo": {
     "slot": "button",
-    "max_chars": 18
+    "max_chars": 18,
+    "context": "Takes back what the notice beside it says, for five seconds",
+    "android": "app"
   },
   "undo.dropped": {
     "slot": "android_toast",
@@ -211,6 +226,10 @@
       "ListenBrainz"
     ]
   },
+  "playlists.name_label": {
+    "context": "Spoken name of the text field for a playlist",
+    "android": "app"
+  },
   "playlists.public_desc": {
     "protected_terms": [
       "Navidrome"
@@ -221,10 +240,18 @@
       "Soulbeet"
     ]
   },
+  "playlists.queue_playlist_default": {
+    "context": "Name in the field of Save playlist until another one is typed",
+    "android": "app"
+  },
   "playlists.connect_save_hint": {
     "protected_terms": [
       "Soulbeet"
     ]
+  },
+  "playlists.offline_save_hint": {
+    "context": "Why Save cannot be pressed in Offline Only mode",
+    "android": "app"
   },
   "care.title": {
     "slot": "page_title",
@@ -844,6 +871,18 @@
   "modal.applying": {
     "slot": "status",
     "context": "Saving a non-destructive change",
+    "android": "app"
+  },
+  "playlists.save_playlist_btn": {
+    "slot": "button",
+    "max_chars": 26,
+    "context": "Saves the queue in the order it plays",
+    "android": "app"
+  },
+  "playlists.songs_in_order": {
+    "slot": "status_subtitle",
+    "max_chars": 48,
+    "context": "Under Save playlist",
     "android": "app"
   }
 }
