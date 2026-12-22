@@ -266,6 +266,9 @@ pub fn TrackRow(
     #[props(default)] on_move_up: Option<EventHandler<()>>,
     #[props(default)] on_move_down: Option<EventHandler<()>>,
     #[props(default)] on_remove_from_playlist: Option<EventHandler<()>>,
+    /// Left from an earlier question: dimmed, and it plays nothing. Its other buttons still work.
+    #[props(default)]
+    held: bool,
     #[props(default)] class: String,
 ) -> Element {
     let t = use_i18n();
@@ -286,12 +289,13 @@ pub fn TrackRow(
         }
     );
 
-    let can_primary_click = is_primary_action_enabled(
-        &state,
-        on_play.is_some(),
-        on_acquire.is_some(),
-        on_pick_source.is_some(),
-    );
+    let can_primary_click = !held
+        && is_primary_action_enabled(
+            &state,
+            on_play.is_some(),
+            on_acquire.is_some(),
+            on_pick_source.is_some(),
+        );
 
     // Put `border-transparent` exclusively in non-playing branches so Tailwind cascade never
     // overrides `border-beet-leaf-solid/25` on the playing row.
@@ -420,6 +424,7 @@ pub fn TrackRow(
                 } else {
                     "border-beet-border-subtle"
                 },
+                class: if held { "opacity-70" },
                 onclick: move |_| trigger_primary(&state_for_art),
                 if let Some(url) = show_art {
                     img {
@@ -467,7 +472,9 @@ pub fn TrackRow(
             }
 
             // Track Title, Clickable Artist/Album, and Discovery Reason (generous flex-1 min-w-0)
-            div { class: "flex-1 min-w-0",
+            div {
+                class: "flex-1 min-w-0",
+                class: if held { "opacity-70" },
                 div { class: "flex items-center gap-1.5 min-w-0",
                     button {
                         r#type: "button",
@@ -1079,6 +1086,35 @@ mod tests {
         dom_pick.rebuild_in_place();
         let html_pick = dioxus_ssr::render(&dom_pick);
         assert!(html_pick.contains("PICK SOURCE</span>"), "{html_pick}");
+    }
+
+    #[test]
+    fn a_held_row_plays_nothing_and_keeps_its_other_buttons() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                for held in [false, true] {
+                    TrackRow {
+                        key: "{held}",
+                        title: if held { "Kiln Weather" } else { "Moth Lantern" },
+                        artist: "Marrow Choir",
+                        state: TrackRowState::default(),
+                        held,
+                        on_play: |_| {},
+                        on_star: |_| {},
+                        on_add_to_queue: |_| {},
+                    }
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        let (free, held) = html.split_at(html.rfind("role=\"listitem\"").unwrap());
+        assert!(!free.contains("disabled=true"), "{free}");
+        assert!(!free.contains("opacity-70"), "{free}");
+        assert_eq!(held.matches("disabled=true").count(), 2, "cover and title: {held}");
+        assert_eq!(held.matches("opacity-70").count(), 2, "{held}");
+        let buttons = |html: &str| html.matches("<button").count();
+        assert_eq!(buttons(free), buttons(held));
     }
 
     #[test]

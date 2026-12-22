@@ -181,6 +181,7 @@ import org.soulbeet.media.normalizeEndlessFeelKey
 import org.soulbeet.media.parseEndlessFeel
 import java.io.File
 import java.time.LocalTime
+import java.text.NumberFormat
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -682,8 +683,7 @@ data class AppUiState(
     val libraryTracksTotal: Long = 0L,
     val libraryTracksNextOffset: Int = 0,
     val libraryTracksHasMore: Boolean = false,
-    val libraryTracksLoading: Boolean = false,
-    val libraryTracksError: String? = null,
+    val libraryTracksStatus: LibraryTracksStatus = LibraryTracksStatus(),
     val libraryTrackSort: FfiTrackSort = FfiTrackSort.TITLE,
     val libraryTrackSortAsc: Boolean = true,
     val libraryTrackQuery: String = "",
@@ -1164,6 +1164,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
     internal var ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    internal val libraryTracks = LibraryTracksController(
+        viewModelScope,
+        dispatcher = { ioDispatcher },
+        coreProvider = { coreClientProvider() },
+        state = _uiState,
+        play = ::playLibraryTracks,
+    )
     internal val discoveryMixEditor = DiscoveryMixEditor(
         viewModelScope,
         dispatcher = { ioDispatcher },
@@ -1236,9 +1243,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var albumGuardPreviewJob: Job? = null
     private val albumGuardPreviewGen = java.util.concurrent.atomic.AtomicLong(0L)
     private val containerDetailGeneration = java.util.concurrent.atomic.AtomicLong(0L)
-    private var libraryTracksJob: Job? = null
-    private var libraryTracksActionJob: Job? = null
-    private val libraryTracksGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var activeTrackDetailsJob: Job? = null
     private val activeTrackDetailsGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var remotePositionTickerJob: Job? = null
@@ -2111,11 +2115,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             albumGuardPreviewJob?.cancel()
             albumGuardPreviewJob = null
             albumGuardPreviewGen.incrementAndGet()
-            libraryTracksJob?.cancel()
-            libraryTracksJob = null
-            libraryTracksActionJob?.cancel()
-            libraryTracksActionJob = null
-            libraryTracksGen.incrementAndGet()
+            libraryTracks.reset()
             librarySnapshotGen.incrementAndGet()
             discoveryMetaJob?.cancel()
             discoveryMetaJob = null
@@ -2456,7 +2456,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.value.libraryTracks.isNotEmpty()
             refreshLibrarySnapshot(refreshTracks = !shouldReloadTracks)
             if (shouldReloadTracks) {
-                loadLibraryTracks(reset = true)
+                libraryTracks.reload()
             }
             val activeQuery = _uiState.value.searchQuery.trim()
             if (activeQuery.isNotEmpty()) {
@@ -5370,6 +5370,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         startPositionMs: Long = 0,
     ) {
         if (tracks.isEmpty()) return
+        libraryTracks.dropQueue()
         if (_uiState.value.isRemoteControlling && sendRemoteLoadQueue(
                 songIds = tracks.map { it.id },
                 startIndex = startIndex.coerceIn(0, tracks.lastIndex),
@@ -8349,236 +8350,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // =========================================================================
 
     fun setLibraryCategory(category: LibraryCategory) {
-        var shouldLoadTracks = false
-        _uiState.update { state ->
-            val needLoad = category == LibraryCategory.TRACKS &&
-                state.libraryTracks.isEmpty() &&
-                !state.libraryTracksLoading
-            shouldLoadTracks = needLoad
-            state.copy(
-                libraryCategory = category,
-                libraryTracksLoading = if (needLoad) true else state.libraryTracksLoading,
-                libraryTracksError = if (needLoad) null else state.libraryTracksError,
-            )
-        }
-        if (shouldLoadTracks) {
-            loadLibraryTracks(reset = true)
-        }
+        _uiState.update { it.copy(libraryCategory = category) }
+        if (category == LibraryCategory.TRACKS) libraryTracks.open()
     }
 
-    fun loadLibraryTracks(reset: Boolean = true, debounceMs: Long = 0L) {
-        libraryTracksJob?.cancel()
-        val gen = libraryTracksGen.incrementAndGet()
-        val snapshot = _uiState.value
-        val startOffset = if (reset) 0 else snapshot.libraryTracksNextOffset
-        val query = snapshot.libraryTrackQuery.trim().takeIf { it.isNotEmpty() }
-        val sort = snapshot.libraryTrackSort
-        val ascending = snapshot.libraryTrackSortAsc
-        val offlineOnly = snapshot.config.offlineOnly
-
-        _uiState.update {
-            it.copy(
-                libraryTracksLoading = true,
-                libraryTracksError = null,
-            )
-        }
-
-        libraryTracksJob = viewModelScope.launch {
-            if (debounceMs > 0L) {
-                delay(debounceMs)
-                if (libraryTracksGen.get() != gen) return@launch
-            }
-            val core = coreClientProvider()
-            if (core == null) {
-                if (libraryTracksGen.get() == gen) {
-                    _uiState.update {
-                        it.copy(
-                            libraryOpenFailed = true,
-                            libraryTracksLoading = false,
-                            libraryTracksHasMore = false,
-                        )
-                    }
-                }
-                return@launch
-            }
-            val result = withContext(ioDispatcher) {
-                runCatching {
-                    core.listTracks(
-                        query = query,
-                        sort = sort,
-                        ascending = ascending,
-                        offlineOnly = offlineOnly,
-                        starredOnly = false,
-                        limit = 100u,
-                        offset = startOffset.toUInt(),
-                    )
-                }
-            }
-            if (libraryTracksGen.get() != gen) return@launch
-            result.fold(
-                onSuccess = { page ->
-                    val total = page.totalCount.toLong()
-                    val nextOffset = startOffset + page.tracks.size
-                    val hasMore = page.tracks.isNotEmpty() && nextOffset.toLong() < total
-                    _uiState.update { state ->
-                        val merged = if (reset) {
-                            page.tracks
-                        } else {
-                            (state.libraryTracks + page.tracks).distinctBy { it.id }
-                        }
-                        state.copy(
-                            libraryTracks = merged,
-                            libraryTracksTotal = total,
-                            libraryTracksNextOffset = nextOffset,
-                            libraryTracksHasMore = hasMore,
-                            libraryTracksLoading = false,
-                            libraryTracksError = null,
-                        )
-                    }
-                },
-                onFailure = { err ->
-                    _uiState.update {
-                        it.copy(
-                            libraryTracksNextOffset = if (reset) 0 else it.libraryTracksNextOffset,
-                            libraryTracksLoading = false,
-                            libraryTracksHasMore = false,
-                            libraryTracksError = err.localizedMessage ?: "Failed to load tracks",
-                        )
-                    }
-                },
-            )
-        }
-    }
-
-    fun loadMoreLibraryTracks() {
+    /** Plays the Tracks list from one of its songs on. */
+    fun playLibraryTrack(trackId: String) {
         val state = _uiState.value
-        if (state.libraryTracksLoading || !state.libraryTracksHasMore || state.libraryTracksError != null) return
-        loadLibraryTracks(reset = false)
+        if (!state.libraryTracksSettled) return
+        val index = state.libraryTracks.indexOfFirst { it.id == trackId }
+        val label = appContext.getString(R.string.android_library_cat_tracks)
+        if (index >= 0) playQueue(state.libraryTracks, startIndex = index, sourceLabel = label)
     }
 
-    fun retryLibraryTracks() {
-        val state = _uiState.value
-        if (state.libraryTracksLoading) return
-        loadLibraryTracks(reset = state.libraryTracks.isEmpty() || state.libraryTracksNextOffset == 0)
-    }
-
-    fun setLibraryTrackSort(sort: FfiTrackSort) {
-        val current = _uiState.value
-        val nextAsc = if (current.libraryTrackSort == sort) {
-            !current.libraryTrackSortAsc
-        } else {
-            defaultAscendingForTrackSort(sort)
+    private fun playLibraryTracks(tracks: List<FfiTrack>, queue: LibraryTracksQueue, cutShort: Boolean) {
+        if (cutShort) {
+            val count = NumberFormat.getIntegerInstance().format(tracks.size)
+            showNotice(appContext.resources.getQuantityString(R.plurals.library_queue_cut_short, tracks.size, count))
         }
-        _uiState.update {
-            it.copy(
-                libraryTrackSort = sort,
-                libraryTrackSortAsc = nextAsc,
-            )
-        }
-        loadLibraryTracks(reset = true)
-    }
-
-    fun toggleLibraryTrackSortOrder() {
-        _uiState.update { it.copy(libraryTrackSortAsc = !it.libraryTrackSortAsc) }
-        loadLibraryTracks(reset = true)
-    }
-
-    fun setLibraryTrackQuery(query: String) {
-        _uiState.update { it.copy(libraryTrackQuery = query) }
-        loadLibraryTracks(reset = true, debounceMs = if (query.isBlank()) 0L else 200L)
-    }
-
-    private suspend fun fetchAllMatchingLibraryTracks(
-        core: CoreClient,
-        state: AppUiState,
-        maxTracks: Int = 5000,
-    ): List<FfiTrack> {
-        val query = state.libraryTrackQuery.trim().takeIf { it.isNotEmpty() }
-        val collected = ArrayList<FfiTrack>()
-        val seen = HashSet<String>()
-        var offset = 0
-        while (collected.size < maxTracks) {
-            val remaining = maxTracks - collected.size
-            val pageLimit = remaining.coerceAtMost(500).toUInt()
-            val page = core.listTracks(
-                query = query,
-                sort = state.libraryTrackSort,
-                ascending = state.libraryTrackSortAsc,
-                offlineOnly = state.config.offlineOnly,
-                starredOnly = false,
-                limit = pageLimit,
-                offset = offset.toUInt(),
-            )
-            if (page.tracks.isEmpty()) break
-            for (track in page.tracks) {
-                if (seen.add(track.id)) {
-                    collected.add(track)
-                }
-            }
-            offset += page.tracks.size
-            if (offset.toLong() >= page.totalCount.toLong() || page.tracks.size < pageLimit.toInt()) {
-                break
-            }
-        }
-        return collected
-    }
-
-    fun playAllLibraryTracks() {
-        val state = _uiState.value
-        if (state.libraryTracksTotal <= 0L) return
-        if (!state.libraryTracksHasMore &&
-            state.libraryTracks.size.toLong() >= state.libraryTracksTotal &&
-            state.libraryTracks.isNotEmpty()
-        ) {
-            libraryTracksActionJob?.cancel()
-            playQueue(state.libraryTracks, startIndex = 0, sourceLabel = "Tracks")
-            return
-        }
-        libraryTracksActionJob?.cancel()
-        libraryTracksActionJob = viewModelScope.launch {
-            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
-            val tracks = withContext(Dispatchers.IO) {
-                runCatching { fetchAllMatchingLibraryTracks(core, state, maxTracks = 5000) }
-                    .getOrDefault(state.libraryTracks)
-            }
-            if (tracks.isNotEmpty()) {
-                playQueue(tracks, startIndex = 0, sourceLabel = "Tracks")
-            }
-        }
-    }
-
-    fun playShuffledLibraryTracks() {
-        val state = _uiState.value
-        if (state.libraryTracksTotal <= 0L) return
-        if (!state.libraryTracksHasMore &&
-            state.libraryTracks.size.toLong() >= state.libraryTracksTotal &&
-            state.libraryTracks.isNotEmpty()
-        ) {
-            libraryTracksActionJob?.cancel()
-            playQueue(
-                tracks = state.libraryTracks,
-                startIndex = state.libraryTracks.indices.random(),
-                sourceLabel = "Tracks",
-                shuffle = true,
-            )
-            return
-        }
-        libraryTracksActionJob?.cancel()
-        libraryTracksActionJob = viewModelScope.launch {
-            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
-            val tracks = withContext(Dispatchers.IO) {
-                runCatching { fetchAllMatchingLibraryTracks(core, state, maxTracks = 5000) }
-                    .getOrDefault(state.libraryTracks)
-            }
-            if (tracks.isNotEmpty()) {
-                playQueue(
-                    tracks = tracks,
-                    startIndex = tracks.indices.random(),
-                    sourceLabel = "Tracks",
-                    shuffle = true,
-                )
-            }
-        }
+        val shuffle = queue == LibraryTracksQueue.SHUFFLE
+        playQueue(
+            tracks = tracks,
+            startIndex = if (shuffle) tracks.indices.random() else 0,
+            sourceLabel = appContext.getString(R.string.android_library_cat_tracks),
+            shuffle = if (shuffle) true else null,
+        )
     }
 
     fun playAllStarredTracks(sourceLabel: String) {
@@ -10256,48 +10052,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .take(12)
 
             val trackSnap = _uiState.value
-            val shouldRefreshTracks = refreshTracks &&
-                !trackSnap.libraryTracksLoading &&
-                (trackSnap.libraryCategory == LibraryCategory.TRACKS || trackSnap.libraryTracks.isNotEmpty())
-            val tracksGenBefore = libraryTracksGen.get()
-            val refreshedTracks: Triple<List<FfiTrack>, Long, Int>? = if (shouldRefreshTracks) {
-                val targetWindow = maxOf(trackSnap.libraryTracksNextOffset, trackSnap.libraryTracks.size)
-                    .coerceIn(100, 2000)
-                runCatching {
-                    val query = trackSnap.libraryTrackQuery.trim().takeIf { it.isNotEmpty() }
-                    val collected = ArrayList<FfiTrack>()
-                    val seen = HashSet<String>()
-                    var offset = 0
-                    var total = 0L
-                    while (offset < targetWindow) {
-                        val remaining = targetWindow - offset
-                        val pageLimit = remaining.coerceAtMost(500).toUInt()
-                        val page = core.listTracks(
-                            query = query,
-                            sort = trackSnap.libraryTrackSort,
-                            ascending = trackSnap.libraryTrackSortAsc,
-                            offlineOnly = trackSnap.config.offlineOnly,
-                            starredOnly = false,
-                            limit = pageLimit,
-                            offset = offset.toUInt(),
-                        )
-                        total = page.totalCount.toLong()
-                        if (page.tracks.isEmpty()) break
-                        for (track in page.tracks) {
-                            if (seen.add(track.id)) {
-                                collected.add(track)
-                            }
-                        }
-                        offset += page.tracks.size
-                        if (offset.toLong() >= total || page.tracks.size < pageLimit.toInt()) {
-                            break
-                        }
-                    }
-                    Triple(collected.toList(), total, offset)
-                }.getOrNull()
-            } else {
-                null
-            }
+            val rereadTracks = if (refreshTracks) libraryTracks.reread(core) else null
 
             // 1. Reload open selectedContainer from SQLite so playlist/album/artist sheets stay live.
             val openContainer = trackSnap.selectedContainer
@@ -10591,32 +10346,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     state.albumDownloadStates
                 }
-                val tracksToApply = refreshedTracks?.takeIf {
-                    !state.libraryTracksLoading && libraryTracksGen.get() == tracksGenBefore
-                }
-                val applyTracks = tracksToApply != null
-                val updatedTracks = tracksToApply?.first ?: state.libraryTracks
-                val updatedTotal = tracksToApply?.second ?: state.libraryTracksTotal
-                val updatedNextOffset = tracksToApply?.third ?: state.libraryTracksNextOffset
-                val updatedHasMore = if (applyTracks) {
-                    updatedTracks.isNotEmpty() && updatedNextOffset.toLong() < updatedTotal
-                } else {
-                    state.libraryTracksHasMore
-                }
                 val sameActiveTrack = activeLocalTrackId != null &&
                     state.playback.currentTrackId == activeLocalTrackId
-                state.copy(
+                libraryTracks.apply(state, rereadTracks).copy(
                     hasLoadedLibrarySnapshot = true,
                     libraryOpenFailed = false,
                     quickResume = if (quickRevision == resumeRevision.get()) quickItems else state.quickResume,
                     playlists = playlists,
                     artists = artists,
                     albums = albums,
-                    libraryTracks = updatedTracks,
-                    libraryTracksTotal = updatedTotal,
-                    libraryTracksNextOffset = updatedNextOffset,
-                    libraryTracksHasMore = updatedHasMore,
-                    libraryTracksError = if (applyTracks) null else state.libraryTracksError,
                     starredTracks = starred,
                     discoveryTracks = discovery,
                     triageDeck = deck,

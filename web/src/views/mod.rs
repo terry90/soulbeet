@@ -7,6 +7,7 @@ mod discover_cards;
 mod discover_vibe;
 mod home;
 mod library;
+mod library_songs;
 mod login;
 mod mix_detail;
 mod not_found;

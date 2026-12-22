@@ -74,7 +74,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -96,7 +95,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -112,6 +110,7 @@ import org.soulbeet.app.ui.components.DotsMenu
 import org.soulbeet.app.ui.components.MenuDivider
 import org.soulbeet.app.ui.components.MenuEntry
 import org.soulbeet.app.ui.components.MenuTone
+import org.soulbeet.app.ui.components.reachesOver
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiTransferAction
 import org.soulbeet.core.FfiTransferGroup
@@ -302,14 +301,6 @@ private fun SectionHeading(section: FfiTransferSection, onClearHistory: () -> Un
         }
         hint?.let { Text(text = stringResource(it), style = type.bodySm, color = colors.textSecondary) }
     }
-}
-
-/** Reaches over what is around it, so a large target takes no more room than what is seen of it. */
-private fun Modifier.reachesOver(start: Dp, end: Dp, vertical: Dp) = layout { measurable, constraints ->
-    val (left, y) = start.roundToPx() to vertical.roundToPx()
-    val sides = left + end.roundToPx()
-    val placeable = measurable.measure(constraints.offset(sides, 2 * y))
-    layout(placeable.width - sides, placeable.height - 2 * y) { placeable.placeRelative(-left, -y) }
 }
 
 private data class ActionFace(@StringRes val label: Int, val icon: ImageVector, @StringRes val hint: Int? = null)
