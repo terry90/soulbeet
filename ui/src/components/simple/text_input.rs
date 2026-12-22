@@ -13,6 +13,8 @@ pub enum FieldLook {
     Compact,
     /// The login form's field.
     Login,
+    /// A field on a card, as high as the buttons beside it.
+    Card,
     /// A borderless field that fills a row of the search bar. Its text
     /// colour comes from the added classes.
     Bar,
@@ -24,6 +26,7 @@ impl FieldLook {
             FieldLook::Form => FIELD_CLASS,
             FieldLook::Compact => "w-full min-h-[36px] h-[36px] px-3 rounded-[8px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-sm text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
             FieldLook::Login => "w-full min-h-[44px] h-[44px] px-[13px] rounded-[8px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-[14px] text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
+            FieldLook::Card => "w-full min-h-[44px] h-[44px] px-[12px] rounded-[8px] bg-beet-canvas border border-beet-border-default focus:border-beet-leaf-solid focus:outline-none text-[14px] text-beet-text-primary read-only:cursor-wait transition-colors",
             FieldLook::Bar => "flex-1 min-w-0 h-[44px] p-0 bg-transparent border-0 rounded-none outline-none appearance-none text-sm text-beet-text-primary placeholder:text-beet-text-tertiary [&::-webkit-search-cancel-button]:hidden",
         }
     }
@@ -112,6 +115,9 @@ pub struct TextInputProps {
     /// Automatically enabled for password fields and fields with `autofill`.
     #[props(default)]
     pub no_autocorrect: bool,
+    /// Keeps the text and the focus while nothing may be typed.
+    #[props(default)]
+    pub readonly: bool,
     /// What the Enter key on a phone keyboard says, such as "search".
     #[props(default)]
     pub enterkeyhint: Option<&'static str>,
@@ -150,6 +156,7 @@ pub fn TextInput(props: TextInputProps) -> Element {
             autocapitalize: disable_autocorrect.then_some("none"),
             "autocorrect": disable_autocorrect.then_some("off"),
             spellcheck: disable_autocorrect.then_some("false"),
+            readonly: props.readonly,
             placeholder: props.placeholder,
             aria_label: props.aria_label,
             value: props.value,

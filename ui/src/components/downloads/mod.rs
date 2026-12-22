@@ -24,8 +24,8 @@ pub use diagnostics::{DiagnosticsLoader, JobDiagnosticsPanel};
 pub use discard::{
     read_discard, read_preview, DiscardAnswer, DiscardRequests, DiscardReview, DiscardTarget,
 };
-pub use list::{ImportHandler, ListHandlers, MatchesShown, StopHandler, TransferList};
-pub use picker::{ChoicesLoader, MatchPicker};
+pub use list::{ImportHandler, ListHandlers, StopHandler, TransferList};
+pub use picker::{edit_draft as edit_match_draft, ChoicesLoader, MatchPicker, PickerBody, Reload};
 pub use rows::{
     problem_text, refusal_text, transfer_row, AcquireStage, AcquireTransferRow, ImportTarget,
     ListRow, RowEnd,
@@ -68,8 +68,6 @@ pub struct TransferRequests {
     pub clear: Callback<Vec<String>>,
     /// None asks the server of the page.
     pub diagnostics: Option<DiagnosticsLoader>,
-    /// Shows the matches in place of the shared picker.
-    pub matches: Option<Callback<MatchesShown, Element>>,
 }
 
 /// What the page does with an Instant Play request, by its key.
@@ -137,7 +135,6 @@ pub fn use_hosted_list(
             stop: Some(requests.stop),
             load_choices: requests.load_choices,
             import: requests.import,
-            matches: requests.matches,
             sources: None,
         },
         requests,
@@ -227,7 +224,6 @@ fn use_page_requests(mut downloads: Panel) -> TransferRequests {
             clear_history(&mut downloads.write(), &items);
         }),
         diagnostics: None,
-        matches: None,
     }
 }
 
