@@ -21,6 +21,7 @@ struct Server {
     says: Arc<Mutex<VecDeque<Value>>>,
     /// What became of each file whose answer got lost. An older server cannot say.
     knows: Arc<Mutex<Option<Value>>>,
+    questions: Arc<Mutex<usize>>,
 }
 
 struct Told(mpsc::UnboundedSender<Option<FfiPickQueued>>);
@@ -113,6 +114,7 @@ impl Server {
         let files = body["req"]["files"].as_array().unwrap();
         assert_eq!(body["req"]["search_id"], "slskd");
         assert_eq!(files[0]["item"], "slskd/Tidal Memory.flac");
+        *server.questions.lock().unwrap() += 1;
         match server.knows.lock().unwrap().clone() {
             Some(states) => Json(states).into_response(),
             None => StatusCode::NOT_FOUND.into_response(),
@@ -142,6 +144,14 @@ struct Opened {
 }
 
 async fn open(found: Option<(String, Vec<DownloadableGroup>)>, among: &[&str]) -> Opened {
+    open_among(Pages::default(), found, among).await
+}
+
+async fn open_among(
+    pages: Pages,
+    found: Option<(String, Vec<DownloadableGroup>)>,
+    among: &[&str],
+) -> Opened {
     let server = Server::default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -163,9 +173,12 @@ async fn open(found: Option<(String, Vec<DownloadableGroup>)>, among: &[&str]) -
         .into(),
         found,
         among.iter().map(|id| id.to_string()).collect(),
-        Some(client),
-        known,
-        Handle::current(),
+        App {
+            server: Some(client),
+            transfers: known,
+            pages,
+            runtime: Handle::current(),
+        },
         Box::new(Told(tell)),
     );
     Opened {
@@ -196,6 +209,11 @@ impl Opened {
     fn ahead(&self, ms: i64) {
         let ahead_ms = &self.page.ahead_ms;
         ahead_ms.store(ms, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn states(&self) -> Vec<FfiPickSongState> {
+        let view = FfiPickView::from(self.page.view());
+        view.cards[0].songs.iter().map(|song| song.state).collect()
     }
 
     fn send_all_of(&self, card: &str) {
@@ -304,7 +322,7 @@ async fn a_reply_that_got_lost_is_asked_for() {
     assert_eq!(opened.answer().await, None);
 
     // An older server knows no answer, so nobody can say.
-    opened.ahead(3_600_000);
+    opened.ahead(11_000);
     opened.page.look();
     tokio::time::sleep(Duration::from_millis(300)).await;
     let view = FfiPickView::from(opened.page.view());
@@ -314,7 +332,7 @@ async fn a_reply_that_got_lost_is_asked_for() {
     let unknown = serde_json::to_value(shared::download::SentFileState::Unknown).unwrap();
     let queued = serde_json::to_value(shared::download::SentFileState::Queued).unwrap();
     *opened.server.knows.lock().unwrap() = Some(json!([queued, unknown, queued]));
-    opened.ahead(3_700_000);
+    opened.ahead(100_000);
     opened.page.look();
     assert_eq!(opened.answer().await, None);
     let view = FfiPickView::from(opened.page.view());
@@ -344,6 +362,77 @@ async fn a_page_that_was_let_go_of_still_tells_of_the_songs_on_their_way() {
     // Its listener goes with it.
     assert_eq!(opened.told.recv().await, None);
     assert!(page.upgrade().is_none());
+}
+
+#[tokio::test]
+async fn an_older_server_is_left_alone_after_ten_minutes_and_asked_again_with_the_page() {
+    let mut opened = open(None, &[]).await;
+    let view = opened.searched().await;
+    opened.send_all_of(&view.cards[0].key);
+    assert_eq!(opened.answer().await, None);
+    let questions = opened.server.questions.clone();
+    let asked = || *questions.lock().unwrap();
+    for minute in 1..=60 {
+        opened.ahead(minute * 60_000 + 1_000);
+        opened.page.look();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!((9..=11).contains(&asked()), "{}", asked());
+    assert_eq!(opened.states(), [FfiPickSongState::NotConfirmed; 3]);
+
+    let queued = serde_json::to_value(shared::download::SentFileState::Queued).unwrap();
+    *opened.server.knows.lock().unwrap() = Some(json!([queued, queued, queued]));
+    opened.page.opened_again();
+    assert_eq!(opened.answer().await.unwrap().queued, 3);
+}
+
+#[tokio::test]
+async fn a_song_queued_on_its_own_page_is_queued_on_the_album_page_too() {
+    let pages = Pages::default();
+    let mut album = open_among(pages.clone(), None, &[]).await;
+    let view = album.searched().await;
+    let gone = refused("transfer_rejected_not_shared", "other_source");
+    album.server.says(json!(["Enqueued", gone, "Enqueued"]));
+    album.send_all_of(&view.cards[0].key);
+    assert_eq!(album.answer().await, None);
+
+    let mut song = open_among(pages.clone(), None, &["archive"]).await;
+    song.searched().await;
+    use FfiPickSongState::{Open, Queued};
+    assert_eq!(song.states(), [Queued, Open, Queued]);
+    song.server.says(json!(["Enqueued"]));
+    song.send_all_of("archive::archive_peer::archive");
+    assert_eq!(song.answer().await.unwrap().queued, 1);
+    assert_eq!(song.server.sent(), [["archive/Rust and Salt.flac"]]);
+
+    assert_eq!(album.states(), [Queued; 3]);
+    album.page.choose_other_source();
+    album.ahead(500);
+    album.page.download();
+    assert_eq!(album.server.sent().len(), 1);
+    drop(song);
+    assert_eq!(pages.all().len(), 1, "a page that is closed is forgotten");
+}
+
+#[tokio::test]
+async fn a_song_that_failed_later_can_be_sent_again_when_the_page_is_opened_again() {
+    let mut opened = open(None, &[]).await;
+    let view = opened.searched().await;
+    opened
+        .server
+        .says(json!(["Enqueued", "Enqueued", "Enqueued"]));
+    opened.send_all_of(&view.cards[0].key);
+    assert_eq!(opened.answer().await.unwrap().queued, 3);
+
+    let failed = refused("peer_offline", "other_source")["Failed"].clone();
+    *opened.server.knows.lock().unwrap() =
+        Some(json!(["queued", { "refused": failed }, "undecided"]));
+    opened.page.opened_again();
+    use FfiPickSongState::{Open, Queued};
+    let sent = opened.until(|view| view.cards[0].songs[1].state == Open);
+    sent.await;
+    assert_eq!(opened.states(), [Queued, Open, Queued]);
 }
 
 fn candidate(service: &str, with_files: bool) -> FfiAcquireChoiceCandidate {

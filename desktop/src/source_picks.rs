@@ -7,7 +7,7 @@ use shared::download::DownloadQuery;
 use shared::source_pick::{SendRequest, Unanswered};
 use ui::{
     use_pick_held, use_pick_notice, use_player, use_source_pick, Pending, PickHandle, PickHeld,
-    PickMessage, PickNotice, PickServer,
+    PickNotice, PickServer,
 };
 
 use crate::desktop_state::{album_download_key, use_desktop_studio, DesktopStudio};
@@ -38,18 +38,14 @@ pub fn use_source_picks(transfers_open: Signal<bool>) -> SourcePicks {
     let mut studio = use_desktop_studio();
     let player = use_player();
     let notice = use_pick_notice();
-    let server = pick_server(studio);
-    let on_message = use_callback(move |message: PickMessage| {
-        if message.all_queued {
-            let query = message.opened_for.as_ref();
-            if let Some(album) = query.and_then(|query| query.album.as_ref()) {
-                let key = album_download_key(&album.id, &album.artist, &album.title);
-                studio.show_album_queued(key);
-            }
+    let server = use_pick_server(studio);
+    let on_queued = use_callback(move |query: DownloadQuery| {
+        if let Some(album) = query.album {
+            let key = album_download_key(&album.id, &album.artist, &album.title);
+            studio.show_album_queued(key);
         }
-        notice.show(message);
     });
-    let pick = use_source_pick(server, false, on_message);
+    let pick = use_source_pick(server, false, notice, on_queued);
     let held = use_pick_held(
         move || player.offline_only(),
         move || studio.transfers_snapshot.read().connected,
@@ -82,7 +78,12 @@ where
     answer.ok()
 }
 
-fn pick_server(studio: DesktopStudio) -> PickServer {
+fn use_pick_server(studio: DesktopStudio) -> PickServer {
+    let mut changes = use_hook(|| CopyValue::new(0));
+    use_effect(move || {
+        studio.transfers_snapshot.read();
+        *changes.write() += 1;
+    });
     PickServer {
         services: use_callback(move |()| -> Pending<Vec<String>> {
             Box::pin(async move {
@@ -129,5 +130,6 @@ fn pick_server(studio: DesktopStudio) -> PickServer {
             let rows = snapshot.cards.iter().flat_map(|card| card.rows.iter());
             rows.cloned().collect()
         }),
+        transfers_change: use_callback(move |()| changes()),
     }
 }

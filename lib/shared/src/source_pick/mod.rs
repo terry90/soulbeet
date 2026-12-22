@@ -23,7 +23,7 @@ mod view;
 
 pub use answer::{Doubt, Help, Refusal, RefusalReason, SongAnswer};
 pub use facts::{named_quality, song_quality, SourceSort};
-pub use fate::Unanswered;
+pub use fate::{OnTheirWay, Unanswered};
 pub use result::{answer_for_song, Heading, HeadingKind, PickResult, Reason, ReasonKind};
 pub use services::{services_to_ask, Asked, LeftOut};
 pub use view::{
@@ -95,8 +95,11 @@ struct Try {
     answered_at_ms: i64,
     /// The answer did not come with the reply, so what Transfers shows later counts more.
     learnt: bool,
-    /// When the server is asked for the answer that never came.
-    ask_at_ms: i64,
+    /// When the server is asked what became of it, if it is.
+    ask_at_ms: Option<i64>,
+    asked_since_ms: i64,
+    /// The server knows such questions.
+    heard: bool,
 }
 
 /// A song that was sent, from its first source and from each one tried after it.
@@ -107,6 +110,8 @@ struct Sent {
     pending: bool,
     /// Told as queued before, so the bar no longer counts it.
     settled: bool,
+    /// Another page sent it.
+    from_elsewhere: bool,
 }
 
 impl Sent {
@@ -131,6 +136,11 @@ impl Sent {
         self.is_accepted() || self.answer() == Some(SongAnswer::Unconfirmed(Doubt::NoAnswer))
     }
 
+    /// It failed after it was told as queued, so it is like a song that was never sent.
+    fn is_over(&self) -> bool {
+        self.settled && !self.pending && matches!(self.answer(), Some(SongAnswer::Refused(_)))
+    }
+
     fn is_surely(&self, song: &Identity) -> bool {
         self.tries
             .iter()
@@ -138,11 +148,12 @@ impl Sent {
     }
 
     fn needs_other_source(&self) -> bool {
-        matches!(self.answer(), Some(SongAnswer::Refused(refusal)) if refusal.help == Help::OtherSource)
+        !self.settled
+            && matches!(self.answer(), Some(SongAnswer::Refused(refusal)) if refusal.help == Help::OtherSource)
     }
 
     fn wait(&self, now_ms: i64) -> Option<u32> {
-        let Some(SongAnswer::Refused(refusal)) = self.answer() else {
+        let Some(SongAnswer::Refused(refusal)) = self.answer().filter(|_| !self.settled) else {
             return None;
         };
         let until = self.last().answered_at_ms + i64::from(refusal.retry_after_seconds?) * 1000;
@@ -252,9 +263,14 @@ impl SourcePick {
         self.search_mut(whose).preparing = true;
     }
 
-    /// The listener searches for the same once more. What was sent is still known, as nothing of it
-    /// may be sent twice.
+    /// The listener searches for the same once more.
     pub fn search_anew(&mut self) {
+        self.put_away();
+        self.search_opened(SearchFor::Page);
+    }
+
+    /// Forgets everything but what was sent, as nothing of it may be sent twice.
+    pub fn put_away(&mut self) {
         *self = Self {
             sent: std::mem::take(&mut self.sent),
             listed_before: std::mem::take(&mut self.listed_before),
@@ -262,7 +278,10 @@ impl SourcePick {
             folder_missing: self.folder_missing,
             ..Self::default()
         };
-        self.search_opened(SearchFor::Page);
+    }
+
+    pub fn has_sent(&self) -> bool {
+        self.sent.iter().any(|song| !song.from_elsewhere)
     }
 
     /// `backends` are asked now, for the first time or again.
@@ -515,11 +534,16 @@ impl SourcePick {
                 let song = self.missing_song(&next.identity, &sending);
                 sending.push(song.unwrap_or(self.sent.len()));
                 match song {
-                    Some(song) => self.sent[song].tries.push(next),
+                    Some(song) => {
+                        let sent = &mut self.sent[song];
+                        sent.tries.push(next);
+                        (sent.settled, sent.from_elsewhere) = (false, false);
+                    }
                     None => self.sent.push(Sent {
                         tries: vec![next],
                         pending: false,
                         settled: false,
+                        from_elsewhere: false,
                     }),
                 }
             }
@@ -535,7 +559,10 @@ impl SourcePick {
                 .filter(|(at, sent)| !sent.is_spoken_for() && !taken.contains(at))
         };
         (missing().find(|(_, sent)| sent.is_surely(song)))
-            .or_else(|| missing().find(|(_, sent)| song.stands_for(&sent.tries[0].identity)))
+            .or_else(|| {
+                let is_it = |sent: &Sent| song.stands_for(&sent.tries[0].identity);
+                missing().find(|(_, sent)| !sent.is_over() && is_it(sent))
+            })
             .map(|(at, _)| at)
     }
 
@@ -552,7 +579,7 @@ impl SourcePick {
         self.compare_with_transfers(listed.iter().copied(), now_ms);
         let again = |song: &Sent| match song.answer() {
             Some(SongAnswer::Refused(refusal)) => {
-                refusal.help == Help::Retry && song.wait(now_ms).is_none()
+                !song.settled && refusal.help == Help::Retry && song.wait(now_ms).is_none()
             }
             _ => false,
         };
@@ -612,8 +639,7 @@ impl SourcePick {
             let sent = &mut self.sent[song];
             sent.pending = false;
             if let Some(last) = sent.tries.last_mut() {
-                (last.answer, last.answered_at_ms) = (Some(answer), now_ms);
-                (last.learnt, last.ask_at_ms) = (false, fate::first_ask_ms(now_ms));
+                last.is_answered(answer, now_ms);
             }
         }
         if !self.is_sending() {
@@ -635,8 +661,8 @@ impl SourcePick {
             return;
         };
         let sent = &self.sent;
-        other.songs.retain(|&song| !sent[song].is_accepted());
-        other.ticked.retain(|&song, _| !sent[song].is_accepted());
+        other.songs.retain(|&song| !sent[song].is_spoken_for());
+        other.ticked.retain(|&song, _| !sent[song].is_spoken_for());
         if other.songs.is_empty() {
             self.other = None;
         }
@@ -669,10 +695,14 @@ impl SourcePick {
                 .map(str::to_string),
             services: names_of(queued.iter().map(|item| item.backend.as_str())),
         };
+        self.settle();
+        Some(done)
+    }
+
+    fn settle(&mut self) {
         for song in &mut self.sent {
             song.settled = true;
         }
-        Some(done)
     }
 
     // Another source
@@ -790,7 +820,7 @@ impl SourcePick {
 
     /// The last time a file was sent, and its song.
     fn try_of(&self, key: &str) -> Option<(&Sent, &Try)> {
-        self.sent.iter().find_map(|sent| {
+        (self.sent.iter().filter(|sent| !sent.is_over())).find_map(|sent| {
             let tried = sent.tries.iter().rev().find(|tried| tried.key == key)?;
             Some((sent, tried))
         })
@@ -876,7 +906,8 @@ impl SourcePick {
 
     fn missing(&self, other: &OtherSource) -> Missing {
         let is_missing = |at: usize| other.songs.contains(&at);
-        let others = || (0..self.sent.len()).filter(|&at| !is_missing(at));
+        let others =
+            || (0..self.sent.len()).filter(|&at| !is_missing(at) && !self.sent[at].settled);
         let all_queued = others().all(|at| self.sent[at].is_accepted());
         Missing {
             title: match other.songs[..] {
@@ -1094,7 +1125,9 @@ impl Try {
             answer: None,
             answered_at_ms: 0,
             learnt: false,
-            ask_at_ms: 0,
+            ask_at_ms: None,
+            asked_since_ms: 0,
+            heard: false,
         }
     }
 }

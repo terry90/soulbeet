@@ -40,6 +40,11 @@ impl PickNotice {
         self.hide_later.call(id);
     }
 
+    /// What is told now.
+    pub fn message(self) -> Option<PickMessage> {
+        self.slot.read().1.clone()
+    }
+
     pub fn is_shown(self) -> bool {
         self.slot.read().1.is_some()
     }
@@ -53,7 +58,7 @@ impl PickNotice {
 #[component]
 pub fn PickNoticeCard(notice: PickNotice, on_view_transfers: EventHandler) -> Element {
     let t = use_i18n();
-    let Some(message) = notice.slot.read().1.clone() else {
+    let Some(message) = notice.message() else {
         return rsx! {};
     };
     rsx! {

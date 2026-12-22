@@ -8,7 +8,7 @@ use shared::failure::Failure;
 use shared::source_pick::{request_failure, SendRequest, Unanswered};
 use ui::{
     use_pick_held, use_pick_notice, use_player, use_source_pick, Pending, PickHandle, PickHeld,
-    PickMessage, PickNotice, PickServer,
+    PickNotice, PickServer,
 };
 
 use api::models::user_settings::LossyFallback;
@@ -58,9 +58,9 @@ pub fn use_source_picks() -> SourcePicks {
     let studio = use_studio();
     let player = use_player();
     let notice = use_pick_notice();
-    let on_message = use_callback(move |message: PickMessage| notice.show(message));
-    let album = use_pick(false, on_message);
-    let direct = use_pick(true, on_message);
+    let album = use_pick(false, notice);
+    let direct = use_pick(true, notice);
+    use_hook(|| album.stand_beside(direct));
     let held = use_pick_held(
         move || player.offline_only(),
         move || (studio.ws_connected)(),
@@ -77,9 +77,14 @@ pub fn use_source_picks() -> SourcePicks {
     })
 }
 
-fn use_pick(stays: bool, on_message: EventHandler<PickMessage>) -> PickHandle {
+fn use_pick(stays: bool, notice: PickNotice) -> PickHandle {
     let auth = use_auth();
     let studio = use_studio();
+    let mut changes = use_hook(|| CopyValue::new(0));
+    use_effect(move || {
+        studio.downloads.read();
+        *changes.write() += 1;
+    });
     let server = PickServer {
         services: use_callback(move |()| -> Pending<Vec<String>> {
             Box::pin(async move {
@@ -131,8 +136,9 @@ fn use_pick(stays: bool, on_message: EventHandler<PickMessage>) -> PickHandle {
             },
         ),
         transfers: use_callback(move |()| studio.downloads.peek().values().cloned().collect()),
+        transfers_change: use_callback(move |()| changes()),
     };
-    use_source_pick(server, stays, on_message)
+    use_source_pick(server, stays, notice, use_callback(|_| {}))
 }
 
 /// Why the server refused a whole request. None when it may have been carried out.

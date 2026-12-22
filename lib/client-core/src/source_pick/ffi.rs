@@ -6,11 +6,12 @@ use shared::backends;
 use shared::download::{DirectSearchScope, DownloadQuery, DownloadableGroup, DownloadableItem};
 use shared::metadata::{Album, Track};
 use shared::source_pick::{
-    named_quality, AllQueued, AllTicked, Doubt, HeadingKind, LeftOut, Missing, PickBar, PickCard, PickResult,
-    PickSong, PickView, Reason, ReasonKind, RefusalReason, SongAnswer, SongState, SourceSort,
+    named_quality, AllQueued, AllTicked, Doubt, HeadingKind, LeftOut, Missing, PickBar, PickCard,
+    PickResult, PickSong, PickView, Reason, ReasonKind, RefusalReason, SongAnswer, SongState,
+    SourceSort,
 };
 
-use super::Controller;
+use super::{App, Controller};
 use crate::ffi::{FfiAcquireChoiceCandidate, FfiTransferProblem, SoulbeetCoreHandle};
 
 /// What sources are looked for.
@@ -199,15 +200,13 @@ impl SoulbeetCoreHandle {
     ) -> Arc<SourcePickHandle> {
         let known = known_from(found);
         let core = self.core();
-        let page = Controller::open(
-            target.into(),
-            known.sources,
-            known.among,
-            core.sources().ok().cloned(),
-            core.transfers_client().subscribe_snapshot(),
-            self.runtime_handle(),
-            listener,
-        );
+        let app = App {
+            server: core.sources().ok().cloned(),
+            transfers: core.transfers_client().subscribe_snapshot(),
+            pages: self.pages.clone(),
+            runtime: self.runtime_handle(),
+        };
+        let page = Controller::open(target.into(), known.sources, known.among, app, listener);
         Arc::new(SourcePickHandle {
             page,
             earlier: known.earlier,
@@ -253,6 +252,11 @@ impl SourcePickHandle {
 
     pub fn search_again(&self) {
         self.page.search_again();
+    }
+
+    /// The listener opens the page once more.
+    pub fn opened_again(&self) {
+        self.page.opened_again();
     }
 
     pub fn download(&self) {

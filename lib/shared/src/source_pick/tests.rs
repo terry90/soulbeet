@@ -1,8 +1,9 @@
 use super::test_support::{song, source};
 use super::*;
-use crate::download::{DownloadState, EnqueueStatus, SentFile, SentFileState};
+use crate::download::{DownloadState, EnqueueStatus, SentFile, SentFileState, MAX_SENT_FILES};
 use crate::transfers::TransferProblem;
 
+mod kept;
 mod once;
 
 const ARCHIVE: &str = crate::archive::BACKEND_ID;
@@ -634,6 +635,53 @@ fn the_server_is_asked_what_became_of_a_song_it_never_answered_for() {
     );
     let refused = told(SentFileState::Refused(gone));
     assert_eq!(result(&refused, 0).other_source, 1);
+}
+
+#[test]
+fn an_older_server_is_not_asked_for_ever() {
+    let mut pick = unanswered();
+    let mut last = 0;
+    while let Some(at) = pick.asks_at_ms() {
+        assert!(pick.waits(at));
+        pick.ask(at);
+        last = at;
+    }
+    assert!((600_000..=660_000).contains(&last), "{last}");
+    assert!(!pick.waits(last));
+    assert_eq!(states(&pick, PEER)[2], UNSURE);
+
+    // One that says it is not decided yet is asked until it is.
+    let mut pick = unanswered();
+    while let Some(at) = pick.asks_at_ms().filter(|&at| at < 3_600_000) {
+        let asked = pick.ask(at);
+        pick.told(&asked[0], &[SentFileState::Undecided], at);
+    }
+    assert!(pick.waits(3_600_000));
+}
+
+#[test]
+fn a_file_that_runs_outside_soulbeet_means_the_same_later_as_at_once() {
+    let mut pick = unanswered();
+    let asked = pick.ask(10_000);
+    assert!(pick.told(&asked[0], &[SentFileState::AlreadyInFlight], 10_100));
+    let in_flight = SongState::Answered(SongAnswer::Unconfirmed(Doubt::InFlight));
+    assert_eq!(states(&pick, PEER)[2], in_flight);
+    assert!(!pick.choose_other_source());
+    assert!(!pick.waits(10_100), "nobody can say more");
+}
+
+#[test]
+fn more_files_than_one_question_takes_are_asked_for_in_two() {
+    let ids: Vec<String> = (0..MAX_SENT_FILES + 1).map(|n| n.to_string()).collect();
+    let files = ids.iter().map(|id| song("peer", id)).collect();
+    let mut pick = SourcePick::with_found("s", vec![source(1.0, files)]);
+    pick.toggle_all(PEER);
+    let requests = pick.send_ticked(0, []);
+    pick.answered(&requests[0], Err(None), 0);
+    let asked = pick.ask(10_000);
+    let files: Vec<usize> = asked.iter().map(|asked| asked.files.len()).collect();
+    assert_eq!(files, [MAX_SENT_FILES, 1]);
+    assert!(pick.told(&asked[1], &[SentFileState::Queued], 10_100));
 }
 
 #[test]
