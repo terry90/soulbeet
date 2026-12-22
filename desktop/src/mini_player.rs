@@ -291,7 +291,7 @@ fn MiniPlayerBody(props: MiniPlayerProps) -> Element {
                                 song: DecisionSong::from(&track),
                                 size: DecisionSize::Mini,
                                 on_decide: move |decision| {
-                                    let _ = tx_decide.send(MiniPlayerAction::Decide(track.clone(), decision));
+                                    let _ = tx_decide.send(MiniPlayerAction::Decide(Box::new(track.clone()), decision));
                                 },
                             }
                         }

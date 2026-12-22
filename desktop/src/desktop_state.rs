@@ -670,7 +670,7 @@ pub enum MiniPlayerAction {
     Next,
     Previous,
     Seek(f64),
-    Decide(PlayerTrack, SongDecision),
+    Decide(Box<PlayerTrack>, SongDecision),
     RestoreStudio,
     Closed(u64),
 }
@@ -10094,7 +10094,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                         st.handle_player_command(p_ctx, PlayerCommand::Seek(pos));
                     }
                     MiniPlayerAction::Decide(track, decision) => {
-                        st.decide(p_ctx, track, decision);
+                        st.decide(p_ctx, *track, decision);
                     }
                     MiniPlayerAction::RestoreStudio => {
                         st.close_mini_player();
