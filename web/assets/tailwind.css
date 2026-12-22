@@ -3584,6 +3584,9 @@
   .pr-\[12px\] {
     padding-right: 12px;
   }
+  .pr-\[14px\] {
+    padding-right: 14px;
+  }
   .pr-\[44px\] {
     padding-right: 44px;
   }
@@ -3754,6 +3757,9 @@
   }
   .pl-\[5px\] {
     padding-left: 5px;
+  }
+  .pl-\[8px\] {
+    padding-left: 8px;
   }
   .pl-\[12px\] {
     padding-left: 12px;
@@ -5577,8 +5583,8 @@
   .has-\[\[data-status\]\]\:sticky:has(:is([data-status])) {
     position: sticky;
   }
-  .has-\[\[data-status\]\]\:top-0:has(:is([data-status])) {
-    top: 0px;
+  .has-\[\[data-status\]\]\:-top-6:has(:is([data-status])) {
+    top: calc(var(--spacing) * -6);
   }
   .aria-busy\:pointer-events-none[aria-busy="true"] {
     pointer-events: none;
@@ -6648,8 +6654,8 @@
       padding-inline: calc(var(--spacing) * 3);
     }
   }
-  @container (width < 400px) {
-    .\@max-\[400px\]\:sr-only {
+  @container (width < 560px) {
+    .\@max-\[560px\]\:sr-only {
       position: absolute;
       width: 1px;
       height: 1px;
@@ -6659,6 +6665,12 @@
       clip-path: inset(50%);
       white-space: nowrap;
       border-width: 0;
+    }
+    .\@max-\[560px\]\:line-clamp-1 {
+      overflow: hidden;
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 1;
     }
   }
   @container (width < 310px) {

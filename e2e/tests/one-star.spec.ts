@@ -304,6 +304,10 @@ test.describe('on a phone', () => {
     await row.tap();
     await expect(page.getByText('Couldn’t save.')).toBeInViewport({ ratio: 1 });
     await expect(page.getByRole('button', { name: 'Retry' })).toBeInViewport({ ratio: 1 });
+    // The rows go under the heading, none is seen above it.
+    const above = await heading.evaluate((el) =>
+      el.closest('[class*="sticky"]')!.getBoundingClientRect().top - el.closest('main')!.getBoundingClientRect().top);
+    expect(Math.abs(above)).toBeLessThanOrEqual(1);
     expect(await row.boundingBox()).toEqual(place);
     await expect(row).not.toBeChecked();
   });

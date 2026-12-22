@@ -87,7 +87,7 @@ pub fn SettingsSection(
     children: Element,
 ) -> Element {
     let (wrap, in_view) = if status.is_some() {
-        ("", "z-10 -mt-[8px] mb-[4px] py-[8px] bg-beet-canvas has-[[data-status]]:sticky has-[[data-status]]:top-0")
+        ("", "z-10 -mt-[8px] mb-[4px] py-[8px] bg-beet-canvas has-[[data-status]]:sticky has-[[data-status]]:-top-6")
     } else {
         ("flex-wrap", "")
     };

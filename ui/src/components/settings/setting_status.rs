@@ -46,8 +46,11 @@ pub fn SettingStatus(
                 } else if let Some(problem) = problem {
                     div { role: "alert", title: "{reason}", class: "flex min-w-0 items-center gap-[6px] text-beet-crimson-text",
                         IconAlertCircle { size: 16, class: "shrink-0" }
-                        span { class: "min-w-0 truncate @max-[190px]:sr-only", "{problem}" }
-                        span { class: "min-w-0 truncate text-beet-text-secondary @max-[400px]:sr-only", "{reason}" }
+                        // With the reason two lines, as high as Retry beside them.
+                        p { class: "min-w-0 leading-[16px] line-clamp-2 @max-[560px]:line-clamp-1 @max-[190px]:sr-only",
+                            "{problem} "
+                            span { class: "text-beet-text-secondary @max-[560px]:sr-only", "{reason}" }
+                        }
                     }
                     if let Some(retry) = on_retry {
                         button {

@@ -58,7 +58,7 @@ pub(super) fn WarningSnackbar(
                 button {
                     r#type: "button",
                     "data-undo": "true",
-                    class: "shrink-0 px-[14px] text-[14px] leading-[20px] font-semibold text-beet-leaf-text hover:bg-beet-leaf-surface transition-colors duration-150 cursor-pointer",
+                    class: "shrink-0 pl-[8px] pr-[14px] text-[14px] leading-[20px] font-semibold text-beet-leaf-text hover:bg-beet-leaf-surface transition-colors duration-150 cursor-pointer",
                     onclick: move |_| on_undo.call(notice.key.clone()),
                     "{t.modal_undo()}"
                 }
