@@ -175,7 +175,7 @@ test('a menu without room above or below becomes a sheet and goes back', async (
   const last = page.getByRole('menuitem', { name: 'Delete Album' });
   await expect(last).toBeFocused();
 
-  for (const [width, height, sheet] of [[390, 360, true], [844, 390, true], [390, 844, false]] as const) {
+  for (const [width, height, sheet] of [[390, 300, true], [844, 300, true], [390, 844, false]] as const) {
     await page.setViewportSize({ width, height });
     const dialog = page.getByRole('dialog', { name: 'Hollow Pines Night Garden' });
     await expect(dialog).toHaveCount(sheet ? 1 : 0);
@@ -187,7 +187,9 @@ test('a menu without room above or below becomes a sheet and goes back', async (
       expect(box.y).toBeGreaterThanOrEqual(14);
       if (width < 768) expect(box.y + box.height).toBe(height);
       await expect(dialog.getByRole('button', { name: 'Close' }).locator('svg')).toBeInViewport({ ratio: 1 });
-      await page.getByRole('menu').evaluate((menu) => menu.scrollTo(0, menu.scrollHeight));
+      await page.keyboard.press('Home');
+      await page.keyboard.press('End');
+      await expect(last).toBeFocused();
       const row = (await last.boundingBox())!;
       expect(row.height).toBe(48);
       // The line under the title is inset like the one above the last entry.

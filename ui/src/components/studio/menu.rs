@@ -113,7 +113,7 @@ pub fn StudioMenu(
                     aria_label: "{aria_label}",
                     tabindex: "-1",
                     // The room under the last entry is as high as the fade that says there is more.
-                    class: "min-h-0 outline-none [--menu-end:calc(16px+env(safe-area-inset-bottom,0px))] md:[--menu-end:16px] group-data-[form=sheet]/menu:pb-[var(--menu-end)] group-data-[form=sheet]/menu:[mask-image:linear-gradient(to_bottom,black_calc(100%-var(--menu-end)),transparent)] group-data-[form=sheet]/menu:overflow-y-auto studio-scrollbar",
+                    class: "min-h-0 outline-none [--menu-end:calc(16px+env(safe-area-inset-bottom,0px))] md:[--menu-end:16px] group-data-[form=sheet]/menu:pb-[var(--menu-end)] group-data-[form=sheet]/menu:scroll-pb-[var(--menu-end)] group-data-[form=sheet]/menu:[mask-image:linear-gradient(to_bottom,black_calc(100%-var(--menu-end)),transparent)] group-data-[form=sheet]/menu:overflow-y-auto studio-scrollbar",
                     {children}
                 }
             }

@@ -4300,6 +4300,9 @@
   :is(:where(.group\/menu)[data-form="sheet"] .group-data-\[form\=sheet\]\/menu\:inline-flex) {
     display: inline-flex;
   }
+  :is(:where(.group\/menu)[data-form="sheet"] .group-data-\[form\=sheet\]\/menu\:scroll-pb-\[var\(--menu-end\)\]) {
+    scroll-padding-bottom: var(--menu-end);
+  }
   :is(:where(.group\/menu)[data-form="sheet"] .group-data-\[form\=sheet\]\/menu\:overflow-y-auto) {
     overflow-y: auto;
   }
