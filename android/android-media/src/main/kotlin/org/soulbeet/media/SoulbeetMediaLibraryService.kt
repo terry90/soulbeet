@@ -2285,14 +2285,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             if (action == AutoCustomActions.ACTION_HOLD_QUEUE_BEHIND_PICKS ||
                 action == AutoCustomActions.ACTION_LEAVE_PICKS
             ) {
-                val active = player ?: return@future SessionResult(SessionError.ERROR_INVALID_STATE)
-                when {
-                    action == AutoCustomActions.ACTION_HOLD_QUEUE_BEHIND_PICKS ->
-                        behindPicks.hold(active, effectivePositionMs(active))
-                    behindPicks.isWaiting(active) && behindPicks.playsOnlyPicks(active) -> bringBackQueueBehindPicks(active)
-                    else -> active.pause()
-                }
-                return@future SessionResult(SessionResult.RESULT_SUCCESS)
+                return@future handlePicks(leave = action == AutoCustomActions.ACTION_LEAVE_PICKS)
             }
             if (isSleepTimerCustomAction(action)) {
                 return@future handleSleepTimerCustomCommand(action, args, customCommand.customExtras)
@@ -3945,6 +3938,18 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         queueCuts[key] = KeptCut(cut, deal, endlessEdition)
         if (pick is QueuePick.Copies) behindPicks.forget(pick.trackId)
         if (behindPicks.hasEnded(currentPlayer)) bringBackQueueBehindPicks(currentPlayer)
+    }
+
+    /** New picks start, or the one that plays was tapped again. */
+    internal fun handlePicks(leave: Boolean): SessionResult {
+        val currentPlayer = player ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
+        when {
+            !leave -> behindPicks.hold(currentPlayer, effectivePositionMs(currentPlayer))
+            behindPicks.isWaiting(currentPlayer) && behindPicks.playsOnlyPicks(currentPlayer) ->
+                bringBackQueueBehindPicks(currentPlayer)
+            else -> currentPlayer.pause()
+        }
+        return SessionResult(SessionResult.RESULT_SUCCESS)
     }
 
     private fun bringBackQueueBehindPicks(currentPlayer: ExoPlayer) {
