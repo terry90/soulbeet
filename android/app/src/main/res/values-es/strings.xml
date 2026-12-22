@@ -960,6 +960,31 @@
     <string name="android_widget_tap_play_resume">Toca Reproducir para continuar</string>
     <string name="android_widget_your_library">Tu biblioteca</string>
     <string name="app_name">Soulbeet</string>
+    <string name="auth_address_needed">Introduce la dirección de tu servidor, por ejemplo https://music.example.com.</string>
+    <string name="auth_browser_stopped">El acceso en el navegador se interrumpió o tardó demasiado. Vuelve a empezar.</string>
+    <string name="auth_code_incomplete">Introduce los 8 caracteres del código.</string>
+    <string name="auth_code_refused">Este código ya no funciona. Genera uno nuevo e inténtalo de nuevo.</string>
+    <string name="auth_code_unreadable">No es un código de enlace de Soulbeet.</string>
+    <string name="auth_key_refused">Soulbeet no acepta esta clave. Compruébala e inténtalo de nuevo.</string>
+    <string name="auth_no_answer">Soulbeet no responde en esta dirección. Compruébala e inténtalo de nuevo.</string>
+    <string name="auth_options_failed">No se pudieron cargar las otras opciones de acceso</string>
+    <string name="auth_refused">Soulbeet no puede iniciar tu sesión aquí. Habla con quien administra este servidor.</string>
+    <string name="auth_retry_options">Volver a cargar</string>
+    <string name="auth_sso_conflict">Este usuario está vinculado a otra identidad de inicio de sesión único.</string>
+    <string name="auth_sso_denied">El inicio de sesión se canceló o el proveedor lo rechazó.</string>
+    <string name="auth_sso_disabled">El inicio de sesión único no está configurado en este servidor.</string>
+    <string name="auth_sso_link_first">Este acceso aún no está vinculado a una cuenta de Soulbeet. Inicia sesión con tu contraseña y vincúlalo en Ajustes &gt; Cuenta.</string>
+    <string name="auth_try_again">Reintentar</string>
+    <string name="auth_unavailable">Ahora mismo no se puede iniciar sesión. Inténtalo de nuevo en un momento.</string>
+    <string name="auth_wait_a_while">Demasiados intentos. Espera unos minutos e inténtalo de nuevo.</string>
+    <plurals name="auth_wait_minutes">
+        <item quantity="one">Demasiados intentos. Inténtalo de nuevo en %1$d minuto.</item>
+        <item quantity="other">Demasiados intentos. Inténtalo de nuevo en %1$d minutos.</item>
+    </plurals>
+    <plurals name="auth_wait_seconds">
+        <item quantity="one">Demasiados intentos. Inténtalo de nuevo en %1$d segundo.</item>
+        <item quantity="other">Demasiados intentos. Inténtalo de nuevo en %1$d segundos.</item>
+    </plurals>
     <string name="downloads_adding_to_library">Añadiendo a la biblioteca</string>
     <string name="downloads_already_in">%1$d ya en tu biblioteca</string>
     <string name="downloads_batch_cancelled">%1$d canceladas</string>
@@ -1039,8 +1064,10 @@
     <string name="downloads_state_waiting">Esperando</string>
     <string name="downloads_state_waiting_ahead">Esperando a la biblioteca (%1$s delante)</string>
     <string name="downloads_still_downloading">%1$d aún en descarga</string>
+    <string name="errors_invalid_credentials">Usuario o contraseña incorrectos</string>
     <string name="errors_server_unreachable">No se pudo conectar con el servidor. Comprueba tu conexión.</string>
     <string name="errors_session_expired">La sesión ha caducado. Inicia sesión de nuevo.</string>
+    <string name="errors_sso_failed">Error en el inicio de sesión único. Inténtalo de nuevo o inicia sesión con tu contraseña.</string>
     <string name="errors_try_again">Algo salió mal. Inténtalo de nuevo.</string>
     <plurals name="guard_album_protected_body">
         <item quantity="one">El álbum seguirá en la biblioteca. Quitarás %1$d canción de tus favoritos y le darás 1 estrella.</item>
@@ -1092,6 +1119,8 @@
     <string name="settings_tab_general">General</string>
     <string name="settings_tab_library">Mi biblioteca</string>
     <string name="settings_tab_system">Sistema</string>
+    <string name="setup_default_password_error">Esta cuenta sigue usando la contraseña predeterminada. Cámbiala primero en Soulbeet Web y vuelve a iniciar sesión aquí.</string>
+    <string name="setup_default_password_pair_error">Esta cuenta sigue usando la contraseña predeterminada. Cámbiala primero en Soulbeet Web y vuelve a enlazar.</string>
     <plurals name="share_added_n_queue">
         <item quantity="one">%1$d canción añadida a la cola</item>
         <item quantity="other">%1$d canciones añadidas a la cola</item>

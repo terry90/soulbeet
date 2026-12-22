@@ -171,6 +171,23 @@ pub fn rate_limited_error<E: std::fmt::Display>(e: E) -> ServerFnError {
     }
 }
 
+/// A sign-in on hold for `wait` after too many attempts. The seconds go along
+/// as `details`, so a client can name them without showing the message.
+#[cfg(feature = "server")]
+pub(crate) fn sign_in_wait_error<E: std::fmt::Display>(
+    e: E,
+    wait: std::time::Duration,
+) -> ServerFnError {
+    let seconds = crate::oauth::limits::retry_after_seconds(wait);
+    ServerFnError::ServerError {
+        message: e.to_string(),
+        code: RATE_LIMITED_CODE,
+        details: Some(serde_json::json!(shared::sign_in::SignInRefusal::Wait {
+            seconds
+        })),
+    }
+}
+
 #[cfg(feature = "server")]
 pub(crate) fn is_cross_site_fetch(headers: &axum::http::HeaderMap) -> bool {
     headers

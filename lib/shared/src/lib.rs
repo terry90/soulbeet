@@ -22,6 +22,7 @@ pub mod recommendation;
 pub mod replaygain;
 pub mod resume;
 pub mod search_norm;
+pub mod sign_in;
 pub mod slskd;
 pub mod system;
 pub mod transfers;

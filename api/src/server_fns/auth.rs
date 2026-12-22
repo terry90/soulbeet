@@ -6,9 +6,12 @@ use crate::{
     auth::{self, PasswordProof, RegistrationMode, NO_PASSWORD},
     base_url::{explain_request_with_proxy, BaseUrl, BaseUrlError, SchemeSource},
     config::CONFIG,
-    login_limiter::{Budget, LoginLimiter, LOGIN_LIMITER},
+    login_limiter::{Budget, LoginBlock, LoginLimiter, LOGIN_LIMITER},
     models,
-    server_fns::{rate_limited_error, refusal_error, server_error, unauthorized_error},
+    server_fns::{
+        rate_limited_error, refusal_error, refusal_error_with, server_error, sign_in_wait_error,
+        unauthorized_error,
+    },
     AuthSession, PasswordChangeSession,
 };
 
@@ -189,9 +192,10 @@ impl SessionCookie {
         let session = Self::for_request_with_proxy(headers, uri, public_url, trust_proxy)?;
         let proxied_https = trust_proxy && request_forwarded_https(headers);
         if session.secure && browser_on_plain_http(headers) && !proxied_https {
-            return Err(refusal_error(format!(
-                "This server requires HTTPS for sign-in cookies. Open {base} instead, or update PUBLIC_URL for local HTTP access."
-            )));
+            return Err(refusal_error_with(
+                format!("This server requires HTTPS for sign-in cookies. Open {base} instead, or update PUBLIC_URL for local HTTP access."),
+                shared::sign_in::SignInRefusal::HttpsRequired,
+            ));
         }
         Ok(session)
     }
@@ -404,6 +408,11 @@ enum Credentials {
     },
 }
 
+#[cfg(feature = "server")]
+fn on_hold(block: LoginBlock) -> ServerFnError {
+    sign_in_wait_error(block, block.retry_after())
+}
+
 /// Decides a sign-in. The limiter admits the attempt by name, then counts it
 /// against the server's budget for names with or without an account before
 /// Navidrome is asked; a failed verification is recorded, and a success
@@ -440,7 +449,7 @@ async fn authenticate_in(
     }
     let attempt = limiter
         .begin(username, clock())
-        .map_err(rate_limited_error)?;
+        .map_err(on_hold)?;
 
     let user = match models::user::User::find_by_name_in(db, username)
         .await
@@ -459,7 +468,7 @@ async fn authenticate_in(
         Some(_) => Budget::Account,
         None => Budget::NoAccount,
     };
-    let attempt = attempt.count(budget, clock()).map_err(rate_limited_error)?;
+    let attempt = attempt.count(budget, clock()).map_err(on_hold)?;
 
     let result = navidrome.await;
     if matches!(result, NavidromeAuthResult::Success) {
@@ -1530,6 +1539,13 @@ mod tests {
         }
     }
 
+    fn details(e: &ServerFnError) -> Option<serde_json::Value> {
+        match e {
+            ServerFnError::ServerError { details, .. } => details.clone(),
+            other => panic!("unexpected error {other:?}"),
+        }
+    }
+
     async fn sign_in(
         db: &sqlx::SqlitePool,
         limiter: &LoginLimiter,
@@ -1739,6 +1755,11 @@ mod tests {
         .unwrap();
         assert_eq!(code(&held), RATE_LIMITED_CODE);
         assert!(held.to_string().contains("for this account"), "{held}");
+        // The seconds alone: a client learns no more about the name.
+        assert_eq!(
+            details(&held),
+            Some(serde_json::json!({"reason": "wait", "seconds": 2}))
+        );
 
         for i in FREE_FAILURES + 1..NO_ACCOUNT_FAILURES_PER_MINUTE {
             let err = sign_in(
@@ -3033,6 +3054,10 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(code(&untrusted), REFUSAL_CODE);
+        assert_eq!(
+            details(&untrusted),
+            Some(serde_json::json!({"reason": "https_required"}))
+        );
 
         // Forwarded header with proto=https when proxy headers are trusted.
         let forwarded = headers(&[

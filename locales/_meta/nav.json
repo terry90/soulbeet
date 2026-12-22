@@ -185,6 +185,162 @@
     "context": "Browser document title for forced password change screen",
     "protected_terms": ["Soulbeet"]
   },
+  "auth.try_again": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Main sign-in button after an attempt failed",
+    "android": "app"
+  },
+  "auth.sign_in_to_continue": {
+    "slot": "sign_in_message",
+    "max_chars": 48,
+    "context": "Calm note above the sign-in button when a session ended or a link needs an account"
+  },
+  "auth.unavailable": {
+    "slot": "sign_in_message",
+    "max_chars": 80,
+    "context": "Sign-in failed because the server had a problem, not because of the password",
+    "android": "app"
+  },
+  "auth.no_answer": {
+    "slot": "sign_in_message",
+    "max_chars": 88,
+    "context": "Sign-in failed because nothing answers at the typed server address",
+    "android": "app"
+  },
+  "auth.wait_seconds": {
+    "slot": "sign_in_message",
+    "max_chars": 80,
+    "context": "Sign-in is on hold after too many attempts",
+    "android": "app"
+  },
+  "auth.wait_minutes": {
+    "slot": "sign_in_message",
+    "max_chars": 80,
+    "context": "Sign-in is on hold after too many attempts",
+    "android": "app"
+  },
+  "auth.wait_a_while": {
+    "slot": "sign_in_message",
+    "max_chars": 80,
+    "context": "Sign-in is on hold after too many attempts and the server gave no time",
+    "android": "app"
+  },
+  "auth.needs_https": {
+    "slot": "sign_in_message",
+    "max_chars": 80,
+    "context": "The server only accepts sign-ins over a secure address"
+  },
+  "auth.refused": {
+    "slot": "sign_in_message",
+    "max_chars": 88,
+    "context": "The server refused this sign-in for a reason only its owner can change. Never says whether an account exists",
+    "android": "app"
+  },
+  "auth.options_failed": {
+    "slot": "sign_in_message",
+    "max_chars": 56,
+    "context": "Beside the button that loads the other ways to sign in again",
+    "android": "app"
+  },
+  "auth.retry_options": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Button that loads the other ways to sign in again",
+    "android": "app"
+  },
+  "auth.sso_denied": {
+    "slot": "sign_in_message",
+    "max_chars": 72,
+    "context": "Single sign-on came back without a sign-in",
+    "android": "app"
+  },
+  "auth.sso_link_first": {
+    "slot": "sign_in_message",
+    "max_chars": 152,
+    "context": "Single sign-on worked but belongs to no Soulbeet account. Never says whether an account of that name exists",
+    "android": "app"
+  },
+  "auth.sso_conflict": {
+    "slot": "sign_in_message",
+    "max_chars": 80,
+    "context": "Single sign-on was refused because the name belongs to another identity",
+    "android": "app"
+  },
+  "auth.sso_disabled": {
+    "slot": "sign_in_message",
+    "max_chars": 72,
+    "context": "Single sign-on was asked for but the server has none",
+    "android": "app"
+  },
+  "auth.checking": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Retry button while Soulbeet checks whether the server answers again"
+  },
+  "auth.address_needed": {
+    "slot": "sign_in_message",
+    "max_chars": 88,
+    "context": "The server address is missing or not an address",
+    "android": "app"
+  },
+  "auth.code_incomplete": {
+    "slot": "sign_in_message",
+    "max_chars": 56,
+    "context": "The typed pairing code is too short or has other characters",
+    "android": "app"
+  },
+  "auth.code_refused": {
+    "slot": "sign_in_message",
+    "max_chars": 80,
+    "context": "The server turned the pairing code down",
+    "android": "app"
+  },
+  "auth.code_unreadable": {
+    "slot": "sign_in_message",
+    "max_chars": 56,
+    "context": "The scanned QR code or pasted link is something else",
+    "android": "app"
+  },
+  "auth.key_refused": {
+    "slot": "sign_in_message",
+    "max_chars": 80,
+    "context": "The typed access key was turned down",
+    "android": "app"
+  },
+  "auth.browser_stopped": {
+    "slot": "sign_in_message",
+    "max_chars": 104,
+    "context": "Browser sign-in came back too late or without an answer the app can use",
+    "android": "app"
+  },
+  "auth.music_server_refused": {
+    "slot": "sign_in_message",
+    "max_chars": 88,
+    "context": "Direct music server details were turned down on desktop"
+  },
+  "auth.music_server_no_answer": {
+    "slot": "sign_in_message",
+    "max_chars": 88,
+    "context": "Nothing usable answers at the direct music server address on desktop"
+  },
+  "auth.local_files_failed": {
+    "slot": "sign_in_message",
+    "max_chars": 112,
+    "context": "The app cannot open its own library after a sign-in on desktop"
+  },
+  "setup.default_password_error": {
+    "slot": "sign_in_message",
+    "max_chars": 160,
+    "context": "Sign-in on desktop and Android refused until the default password is changed on the web",
+    "android": "app"
+  },
+  "setup.default_password_pair_error": {
+    "slot": "sign_in_message",
+    "max_chars": 160,
+    "context": "Pairing on desktop and Android refused until the default password is changed on the web",
+    "android": "app"
+  },
   "setup.tab_browser": {
     "slot": "compact_pill",
     "max_chars": 18,

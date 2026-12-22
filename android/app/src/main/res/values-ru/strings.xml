@@ -998,6 +998,35 @@
     <string name="android_widget_tap_play_resume">Нажмите «Играть», чтобы продолжить</string>
     <string name="android_widget_your_library">Ваша медиатека</string>
     <string name="app_name">Soulbeet</string>
+    <string name="auth_address_needed">Введите адрес сервера, например https://music.example.com.</string>
+    <string name="auth_browser_stopped">Вход в браузере прервался или занял слишком много времени. Начните заново.</string>
+    <string name="auth_code_incomplete">Введите все 8 символов кода.</string>
+    <string name="auth_code_refused">Этот код больше не действует. Получите новый и попробуйте ещё раз.</string>
+    <string name="auth_code_unreadable">Это не код привязки Soulbeet.</string>
+    <string name="auth_key_refused">Soulbeet не принимает этот ключ. Проверьте его и попробуйте ещё раз.</string>
+    <string name="auth_no_answer">По этому адресу Soulbeet не отвечает. Проверьте его и попробуйте ещё раз.</string>
+    <string name="auth_options_failed">Не удалось загрузить другие способы входа</string>
+    <string name="auth_refused">Войти здесь не получится. Обратитесь к тому, кто управляет этим сервером.</string>
+    <string name="auth_retry_options">Загрузить снова</string>
+    <string name="auth_sso_conflict">Это имя пользователя связано с другой учётной записью единого входа.</string>
+    <string name="auth_sso_denied">Вход отменён или отклонён провайдером.</string>
+    <string name="auth_sso_disabled">Единый вход на этом сервере не настроен.</string>
+    <string name="auth_sso_link_first">С этим входом пока не связан аккаунт Soulbeet. Войдите с паролем и привяжите его в разделе «Настройки &gt; Аккаунт».</string>
+    <string name="auth_try_again">Повторить</string>
+    <string name="auth_unavailable">Сейчас войти не получается. Попробуйте ещё раз чуть позже.</string>
+    <string name="auth_wait_a_while">Слишком много попыток. Подождите несколько минут и попробуйте снова.</string>
+    <plurals name="auth_wait_minutes">
+        <item quantity="one">Слишком много попыток. Повторите через %1$d минуту.</item>
+        <item quantity="few">Слишком много попыток. Повторите через %1$d минуты.</item>
+        <item quantity="many">Слишком много попыток. Повторите через %1$d минут.</item>
+        <item quantity="other">Слишком много попыток. Повторите через %1$d минуты.</item>
+    </plurals>
+    <plurals name="auth_wait_seconds">
+        <item quantity="one">Слишком много попыток. Повторите через %1$d секунду.</item>
+        <item quantity="few">Слишком много попыток. Повторите через %1$d секунды.</item>
+        <item quantity="many">Слишком много попыток. Повторите через %1$d секунд.</item>
+        <item quantity="other">Слишком много попыток. Повторите через %1$d секунды.</item>
+    </plurals>
     <string name="downloads_adding_to_library">Добавление в медиатеку</string>
     <string name="downloads_already_in">Уже в медиатеке: %1$d</string>
     <string name="downloads_batch_cancelled">Отменено: %1$d</string>
@@ -1087,8 +1116,10 @@
     <string name="downloads_state_waiting">Ожидание</string>
     <string name="downloads_state_waiting_ahead">Ожидание медиатеки (%1$s впереди)</string>
     <string name="downloads_still_downloading">Еще загружается: %1$d</string>
+    <string name="errors_invalid_credentials">Неверное имя пользователя или пароль</string>
     <string name="errors_server_unreachable">Не удалось подключиться к серверу. Проверьте соединение.</string>
     <string name="errors_session_expired">Сессия истекла. Войдите снова.</string>
+    <string name="errors_sso_failed">Ошибка единого входа. Попробуйте ещё раз или войдите с паролем.</string>
     <string name="errors_try_again">Что-то пошло не так. Попробуйте ещё раз.</string>
     <plurals name="guard_album_protected_body">
         <item quantity="one">Альбом останется в медиатеке. Вы уберёте из избранного %1$d трек и поставите ему 1 звезду.</item>
@@ -1144,6 +1175,8 @@
     <string name="settings_tab_general">Общие</string>
     <string name="settings_tab_library">Моя медиатека</string>
     <string name="settings_tab_system">Система</string>
+    <string name="setup_default_password_error">В этом аккаунте всё ещё используется пароль по умолчанию. Сначала смените его в веб-версии Soulbeet, а затем войдите здесь.</string>
+    <string name="setup_default_password_pair_error">В этом аккаунте всё ещё используется пароль по умолчанию. Сначала смените его в веб-версии Soulbeet, а затем повторите привязку.</string>
     <plurals name="share_added_n_queue">
         <item quantity="one">Добавлен %1$d трек в очередь</item>
         <item quantity="few">Добавлено %1$d трека в очередь</item>

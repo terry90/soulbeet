@@ -960,6 +960,31 @@
     <string name="android_widget_tap_play_resume">Touchez Lecture pour reprendre</string>
     <string name="android_widget_your_library">Votre bibliothèque</string>
     <string name="app_name">Soulbeet</string>
+    <string name="auth_address_needed">Saisissez l\'adresse de votre serveur, par exemple https://music.example.com.</string>
+    <string name="auth_browser_stopped">La connexion dans le navigateur a été interrompue ou a pris trop de temps. Recommencez.</string>
+    <string name="auth_code_incomplete">Saisissez les 8 caractères du code.</string>
+    <string name="auth_code_refused">Ce code n\'est plus valable. Générez-en un nouveau et réessayez.</string>
+    <string name="auth_code_unreadable">Ce n\'est pas un code d\'association Soulbeet.</string>
+    <string name="auth_key_refused">Soulbeet n\'accepte pas cette clé. Vérifiez-la et réessayez.</string>
+    <string name="auth_no_answer">Soulbeet ne répond pas à cette adresse. Vérifiez-la et réessayez.</string>
+    <string name="auth_options_failed">Impossible de charger les autres options de connexion</string>
+    <string name="auth_refused">Soulbeet ne peut pas vous connecter ici. Contactez la personne qui gère ce serveur.</string>
+    <string name="auth_retry_options">Recharger</string>
+    <string name="auth_sso_conflict">Ce nom d\'utilisateur est lié à une autre identité de connexion unique.</string>
+    <string name="auth_sso_denied">La connexion a été annulée ou refusée par le fournisseur.</string>
+    <string name="auth_sso_disabled">La connexion unique n\'est pas configurée sur ce serveur.</string>
+    <string name="auth_sso_link_first">Aucun compte Soulbeet n\'est encore lié à cette connexion. Connectez-vous avec votre mot de passe, puis liez-la dans Paramètres &gt; Compte.</string>
+    <string name="auth_try_again">Réessayer</string>
+    <string name="auth_unavailable">Connexion impossible pour le moment. Réessayez dans un instant.</string>
+    <string name="auth_wait_a_while">Trop de tentatives. Patientez quelques minutes, puis réessayez.</string>
+    <plurals name="auth_wait_minutes">
+        <item quantity="one">Trop de tentatives. Réessayez dans %1$d minute.</item>
+        <item quantity="other">Trop de tentatives. Réessayez dans %1$d minutes.</item>
+    </plurals>
+    <plurals name="auth_wait_seconds">
+        <item quantity="one">Trop de tentatives. Réessayez dans %1$d seconde.</item>
+        <item quantity="other">Trop de tentatives. Réessayez dans %1$d secondes.</item>
+    </plurals>
     <string name="downloads_adding_to_library">Ajout à la bibliothèque</string>
     <string name="downloads_already_in">%1$d déjà dans votre bibliothèque</string>
     <string name="downloads_batch_cancelled">%1$d annulé(s)</string>
@@ -1039,8 +1064,10 @@
     <string name="downloads_state_waiting">En attente</string>
     <string name="downloads_state_waiting_ahead">En attente de la bibliothèque (%1$s avant)</string>
     <string name="downloads_still_downloading">%1$d encore en téléchargement</string>
+    <string name="errors_invalid_credentials">Nom d\'utilisateur ou mot de passe incorrect</string>
     <string name="errors_server_unreachable">Impossible de joindre le serveur. Vérifiez votre connexion.</string>
     <string name="errors_session_expired">Session expirée. Veuillez vous reconnecter.</string>
+    <string name="errors_sso_failed">Échec de la connexion unique. Réessayez ou connectez-vous avec votre mot de passe.</string>
     <string name="errors_try_again">Une erreur est survenue. Réessayez.</string>
     <plurals name="guard_album_protected_body">
         <item quantity="one">L’album reste dans la bibliothèque. Vous retirerez %1$d titre de vos favoris et lui donnerez 1 étoile.</item>
@@ -1092,6 +1119,8 @@
     <string name="settings_tab_general">Général</string>
     <string name="settings_tab_library">Ma bibliothèque</string>
     <string name="settings_tab_system">Système</string>
+    <string name="setup_default_password_error">Ce compte utilise encore le mot de passe par défaut. Modifiez-le d\'abord dans Soulbeet Web, puis reconnectez-vous ici.</string>
+    <string name="setup_default_password_pair_error">Ce compte utilise encore le mot de passe par défaut. Modifiez-le d\'abord dans Soulbeet Web, puis associez à nouveau.</string>
     <plurals name="share_added_n_queue">
         <item quantity="one">%1$d titre ajouté à la file</item>
         <item quantity="other">%1$d titres ajoutés à la file</item>
