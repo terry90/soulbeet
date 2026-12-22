@@ -81,7 +81,6 @@
     <string name="android_common_add_to_playlist">Добавить в плейлист</string>
     <string name="android_common_add_to_queue">В очередь</string>
     <string name="android_common_all_caught_up">Всё разобрано</string>
-    <string name="android_common_apply">Применить</string>
     <string name="android_common_cancel">Отмена</string>
     <string name="android_common_clear">Очистить</string>
     <string name="android_common_close">Закрыть</string>
@@ -126,7 +125,6 @@
     <string name="android_common_tune">Настроить</string>
     <string name="android_common_unknown_artist">Неизвестный исполнитель</string>
     <string name="android_common_untitled_track">Трек без названия</string>
-    <string name="android_common_use">Выбрать</string>
     <string name="android_common_view">Открыть</string>
     <string name="android_comp_acquire_upper">ЗАГРУЗИТЬ</string>
     <string name="android_comp_acquiring_upper">ЗАГРУЗКА...</string>
@@ -1028,17 +1026,11 @@
     <string name="android_track_sound_title">Звуковой профиль и похожие</string>
     <string name="android_transfers_connecting">ПОДКЛЮЧЕНИЕ</string>
     <string name="android_transfers_connecting_msg">Подключение к передачам...</string>
-    <string name="android_transfers_differs">Отличия: %1$s</string>
     <string name="android_transfers_disconnected">ОТКЛЮЧЕНО</string>
     <string name="android_transfers_disconnected_sub">Обновления в реальном времени на паузе. Переподключитесь для проверки загрузок.</string>
     <string name="android_transfers_disconnected_title">Нет связи с передачами</string>
     <string name="android_transfers_empty_sub">Загрузки из Поиска, Обзора или веб-версии будут отображаться здесь в реальном времени.</string>
     <string name="android_transfers_empty_title">Нет активных передач</string>
-    <string name="android_transfers_match_picker">Выбор совпадения</string>
-    <string name="android_transfers_match_picker_sub">Выберите правильный релиз или импортируйте с текущими тегами.</string>
-    <string name="android_transfers_matched_tracks">%1$s/%2$s треков</string>
-    <string name="android_transfers_mb_placeholder">Ссылка или ID MusicBrainz</string>
-    <string name="android_transfers_no_auto_matches">Автоматические совпадения не найдены. Вставьте ссылку/ID MusicBrainz ниже или выберите «Импортировать с текущими тегами».</string>
     <string name="android_transfers_offline_sub">Выйдите в сеть, чтобы видеть активные загрузки и проверять совпадения.</string>
     <string name="android_transfers_reconnect">Переподключить</string>
     <string name="android_transfers_title">Загрузки</string>
@@ -1114,6 +1106,7 @@
     <string name="downloads_adding_to_library">Добавление в медиатеку</string>
     <string name="downloads_already_in">Уже в медиатеке: %1$d</string>
     <string name="downloads_batch_cancelled">Отменено: %1$d</string>
+    <string name="downloads_batch_failed">С ошибкой: %1$d</string>
     <string name="downloads_cancel_album">Отменить загрузки альбома</string>
     <string name="downloads_cancel_download">Отменить загрузку</string>
     <string name="downloads_check_gone">Soulbeet больше не может проверить этот трек. Поищите его в медиатеке.</string>

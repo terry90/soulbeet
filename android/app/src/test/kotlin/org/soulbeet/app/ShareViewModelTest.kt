@@ -52,6 +52,7 @@ import org.soulbeet.core.FfiHttpHeader
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiImportControl
 import org.soulbeet.core.FfiImportRefusal
+import org.soulbeet.core.FfiImportTags
 import org.soulbeet.core.FfiLibraryStats
 import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiMatchKind
@@ -1005,7 +1006,10 @@ class ShareViewModelTest {
         override fun setActiveLocale(bcp47: String) = Unit
         override suspend fun setLocalePreference(locale: String?) = Unit
         override suspend fun fetchImportChoices(item: String): FfiMatchChoices =
-            FfiMatchChoices(kind = FfiMatchKind.TRACK, candidates = emptyList(), missingTags = false)
+            FfiMatchChoices(
+                kind = FfiMatchKind.TRACK, candidates = emptyList(), missingTags = false, canSeparate = false,
+                tags = FfiImportTags(artist = "", title = "", album = null, year = null),
+            )
         override suspend fun getAlbum(albumId: String): FfiAlbum? = null
         override suspend fun getArtist(artistId: String): FfiArtist? = null
         override suspend fun getOrFetchCoverArt(coverArtId: String, size: UInt?): String = ""

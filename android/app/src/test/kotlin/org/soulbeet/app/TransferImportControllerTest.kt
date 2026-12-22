@@ -10,14 +10,18 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.soulbeet.app.data.ImportWay
+import org.soulbeet.app.data.MatchDraft
+import org.soulbeet.app.data.MatchPickerUiState
 import org.soulbeet.app.data.TransferImportController
 import org.soulbeet.app.data.TransferRefusal
 import org.soulbeet.app.data.TransferRequest
+import org.soulbeet.app.data.key
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiMatchChoices
-import org.soulbeet.core.FfiMatchKind
 import org.soulbeet.core.FfiTransferRefusal
 import org.soulbeet.corebindings.CoreClient
 
@@ -25,7 +29,8 @@ import org.soulbeet.corebindings.CoreClient
 class TransferImportControllerTest {
     private val kept = "Hollow Pines/Night Garden/01.flac"
     private val other = "Low Water.flac"
-    private val choices = FfiMatchChoices(FfiMatchKind.ALBUM, emptyList(), missingTags = false)
+    private val choices = matches(edition("r1"), edition("r2"))
+    private val first = FfiImportChoice.Candidate("MusicBrainz", "r1")
 
     private val reasons = mapOf(
         R.string.downloads_refused_moved_on to "moved on",
@@ -40,6 +45,7 @@ class TransferImportControllerTest {
     )
 
     private inner class Harness(scope: TestScope) {
+        private val testScheduler = scope.testScheduler
         val asked = mutableListOf<String>()
         val refused = mutableListOf<String>()
         val finds = ArrayDeque<suspend () -> FfiMatchChoices>()
@@ -65,30 +71,45 @@ class TransferImportControllerTest {
             onRefused = { refused += it },
             ioDispatcher = StandardTestDispatcher(scope.testScheduler),
         )
-        val picker get() = state.value.matchPickerState
+        val picker get() = state.value.matchPickers[kept]
+        val draft get() = picker?.draft
+
+        /** The matches of [item] are found and the first one is chosen. */
+        fun choose(item: String = kept, found: FfiMatchChoices = choices) {
+            finds += suspend { found }
+            controller.findMatches(item)
+            testScheduler.advanceUntilIdle()
+            controller.edit(item) { it.copy(picked = found.candidates.first().key) }
+        }
         val refusals get() = state.value.transferRefusals
     }
 
     @Test
-    fun matchesAreLookedUpOnceAndStayOpenWhileOneIsImported() = runTest {
+    fun matchesAreLookedUpOnceAndStayWhileOneIsImportedOnce() = runTest {
         val h = Harness(this)
         h.finds += suspend { choices }
         h.imports += suspend { }
         h.controller.findMatches(kept)
         h.controller.findMatches(kept)
+        assertEquals(MatchPickerUiState(isFinding = true), h.picker)
         advanceUntilIdle()
-        assertEquals(MatchPickerUiState(kept, choices = choices), h.picker)
+        assertEquals(MatchPickerUiState(MatchDraft.of(choices), isOpen = true), h.picker)
 
-        h.controller.import(kept, FfiImportChoice.AsIs)
-        h.controller.import(kept, FfiImportChoice.AsIs)
-        assertEquals(MatchPickerUiState(kept, choices = choices), h.picker)
+        h.controller.edit(kept) { it.copy(picked = choices.candidates[0].key) }
+        h.controller.import(kept, first)
+        h.controller.import(kept, first)
+        // What is on its way cannot be changed any more.
+        h.controller.edit(kept) { it.copy(picked = choices.candidates[1].key) }
+        h.controller.findMatches(kept)
         advanceUntilIdle()
         assertEquals(listOf("find $kept", "import $kept"), h.asked)
-        assertNull(h.picker)
+        // The card itself says how it goes on, with the matches as they were.
+        assertEquals(choices.candidates[0].key, h.draft?.picked)
+        assertTrue(h.picker!!.isOpen)
     }
 
     @Test
-    fun aRefusalIsReadOnTheCardInPlainWords() = runTest {
+    fun aRefusalIsReadOnTheCardInPlainWordsAndTakesNothingAway() = runTest {
         for ((error, reason) in listOf(
             FfiException.TransferRefused(FfiTransferRefusal.MOVED_ON, gone = false) to "moved on",
             FfiException.TransferRefused(FfiTransferRefusal.FILES_GONE, gone = false) to "files gone",
@@ -109,18 +130,79 @@ class TransferImportControllerTest {
             assertNull(h.picker)
             assertEquals(mapOf(kept to TransferRefusal(TransferRequest.FIND_MATCHES, reason)), h.refusals)
 
-            h.finds += suspend { choices }
-            h.controller.findMatches(kept)
+            h.choose()
             assertEquals(emptyMap<String, TransferRefusal>(), h.refusals)
-            advanceUntilIdle()
+            h.controller.edit(kept) { it.copy(link = "https://musicbrainz.org/release/x", waysOpen = true) }
+            val chosen = h.draft!!
             h.imports += suspend { throw error }
-            h.controller.import(kept, FfiImportChoice.AsIs)
+            h.controller.import(kept, first)
             advanceUntilIdle()
-            // The matches stay for another choice.
-            assertEquals(MatchPickerUiState(kept, choices = choices), h.picker)
+            // Everything stays for another try, and the reason belongs to the button that asked.
+            assertEquals(chosen.copy(asked = ImportWay.MATCH), h.draft)
+            assertTrue(h.picker!!.isOpen)
             assertEquals(mapOf(kept to TransferRefusal(TransferRequest.IMPORT, reason)), h.refusals)
             assertEquals(emptyList<String>(), h.refused)
         }
+    }
+
+    @Test
+    fun aReasonIsGoneOnceSomethingElseIsChosen() = runTest {
+        val h = Harness(this)
+        h.choose()
+        h.imports += suspend { throw FfiException.TransferRefused(FfiTransferRefusal.MATCH_UNUSABLE, gone = false) }
+        h.controller.import(kept, first)
+        advanceUntilIdle()
+        h.controller.edit(kept) { it.copy(waysOpen = true) }
+        assertEquals(1, h.refusals.size)
+        h.controller.edit(kept) { it.copy(picked = choices.candidates[1].key) }
+        assertEquals(emptyMap<String, TransferRefusal>(), h.refusals)
+    }
+
+    @Test
+    fun hidingTheMatchesKeepsWhatWasChosenAndStopsAskingForThem() = runTest {
+        val h = Harness(this)
+        h.choose()
+        val again = CompletableDeferred<FfiMatchChoices>()
+        h.finds += suspend { again.await() }
+        h.controller.findMatches(kept)
+        advanceUntilIdle()
+        assertTrue(h.picker!!.isOpen && h.picker!!.isFinding)
+        h.controller.close(kept)
+        again.complete(choices)
+        advanceUntilIdle()
+        assertEquals(false, h.picker!!.isOpen || h.picker!!.isFinding)
+        assertEquals(choices.candidates[0].key, h.draft?.picked)
+
+        // Shown again, they are looked up again and the choice is still there.
+        h.finds += suspend { matches(edition("r3"), edition("r1")) }
+        h.controller.findMatches(kept)
+        advanceUntilIdle()
+        assertTrue(h.picker!!.isOpen)
+        assertEquals(choices.candidates[0].key, h.draft?.picked)
+    }
+
+    @Test
+    fun matchesThatDoNotLoadAgainStayAndSayWhy() = runTest {
+        val h = Harness(this)
+        h.choose()
+        h.finds += suspend { throw FfiException.Http("connection reset") }
+        h.controller.findMatches(kept)
+        advanceUntilIdle()
+        assertEquals("offline", h.picker?.reloadRefusal)
+        assertEquals(choices.candidates[0].key, h.draft?.picked)
+        assertEquals(emptyMap<String, TransferRefusal>(), h.refusals)
+    }
+
+    @Test
+    fun aChoiceThatIsNoLongerFoundIsTakenBackAndSaid() = runTest {
+        val h = Harness(this)
+        h.choose()
+        h.finds += suspend { matches(edition("r2")) }
+        h.controller.findMatches(kept)
+        advanceUntilIdle()
+        assertNull(h.draft?.picked)
+        assertEquals(mapOf(kept to TransferRefusal(TransferRequest.IMPORT, "no fit")), h.refusals)
+        assertEquals(ImportWay.MATCH, h.draft?.asked)
     }
 
     @Test
@@ -149,7 +231,7 @@ class TransferImportControllerTest {
             h.refusals,
         )
         assertEquals(emptyList<String>(), h.refused)
-        assertEquals(MatchPickerUiState(other, choices = choices), h.picker)
+        assertEquals(true, h.state.value.matchPickers[other]?.isOpen)
     }
 
     @Test
@@ -162,7 +244,7 @@ class TransferImportControllerTest {
         h.controller.findMatches(kept)
         advanceUntilIdle()
         h.controller.import(kept, FfiImportChoice.Auto)
-        assertNull(h.picker)
+        assertEquals(MatchPickerUiState(), h.picker)
         found.completeExceptionally(FfiException.TransferRefused(FfiTransferRefusal.MOVED_ON, gone = true))
         advanceUntilIdle()
         taken.complete(Unit)
@@ -195,6 +277,7 @@ class TransferImportControllerTest {
         late.completeExceptionally(FfiException.TransferRefused(FfiTransferRefusal.MOVED_ON, gone = true))
         advanceUntilIdle()
         assertEquals(listOf("moved on"), h.refused)
-        assertEquals(MatchPickerUiState(other, choices = choices), h.picker)
+        assertNull(h.picker)
+        assertEquals(true, h.state.value.matchPickers[other]?.isOpen)
     }
 }

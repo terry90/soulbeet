@@ -797,18 +797,6 @@
     "context": "Generic Clear button label",
     "android": "app"
   },
-  "android_common_apply": {
-    "slot": "android_button",
-    "max_chars": 16,
-    "context": "Generic Apply button label",
-    "android": "app"
-  },
-  "android_common_use": {
-    "slot": "android_button",
-    "max_chars": 14,
-    "context": "Use match candidate button label",
-    "android": "app"
-  },
   "android_common_view": {
     "slot": "android_button",
     "max_chars": 14,
@@ -4123,48 +4111,6 @@
     "slot": "android_button",
     "max_chars": 20,
     "context": "Reconnect button in TransfersSheet",
-    "android": "app"
-  },
-  "android_transfers_match_picker": {
-    "slot": "android_section_title",
-    "max_chars": 32,
-    "context": "Match picker card heading",
-    "android": "app"
-  },
-  "android_transfers_match_picker_sub": {
-    "slot": "android_subtitle",
-    "max_chars": 84,
-    "context": "Match picker instructions",
-    "android": "app"
-  },
-  "android_transfers_no_auto_matches": {
-    "slot": "android_empty_state",
-    "max_chars": 128,
-    "context": "No automatic MusicBrainz matches message",
-    "android": "app",
-    "protected_terms": [
-      "MusicBrainz"
-    ]
-  },
-  "android_transfers_mb_placeholder": {
-    "slot": "android_input_placeholder",
-    "max_chars": 36,
-    "context": "Manual MusicBrainz release ID placeholder",
-    "android": "app",
-    "protected_terms": [
-      "MusicBrainz"
-    ]
-  },
-  "android_transfers_matched_tracks": {
-    "slot": "android_subtitle",
-    "max_chars": 32,
-    "context": "Matched track ratio on release candidate",
-    "android": "app"
-  },
-  "android_transfers_differs": {
-    "slot": "android_subtitle",
-    "max_chars": 44,
-    "context": "Fields that differ on release match candidate",
     "android": "app"
   },
   "android_share_send_to": {

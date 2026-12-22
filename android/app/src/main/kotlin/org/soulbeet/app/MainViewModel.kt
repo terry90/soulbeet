@@ -62,6 +62,8 @@ import org.soulbeet.app.data.LibraryImportActions
 import org.soulbeet.app.data.LibraryImportController
 import org.soulbeet.app.data.LibraryImportsUiState
 import org.soulbeet.app.data.LivingMixFilterTab
+import org.soulbeet.app.data.MatchDraft
+import org.soulbeet.app.data.MatchPickerUiState
 import org.soulbeet.app.data.NativeAuthExchangeResult
 import org.soulbeet.app.data.NativeOidcController
 import org.soulbeet.app.data.NativeOidcUiState
@@ -128,7 +130,6 @@ import org.soulbeet.core.FfiEndlessSync
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiManualReason
-import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.core.FfiOnlineArtistMatch
 import org.soulbeet.core.FfiOnlineTrackMatch
@@ -428,12 +429,6 @@ data class ShareHistoryUiState(
     val error: String? = null,
 )
 
-data class MatchPickerUiState(
-    val itemKey: String,
-    /** Its matches, once they are found. */
-    val choices: FfiMatchChoices? = null,
-)
-
 /**
  * Tracks the authoritative origin of the currently loaded playback queue so sleeve animations
  * never false-positive when an Album, Artist, or Track shares a name with a Mix (e.g. "Rainy Day",
@@ -699,7 +694,8 @@ data class AppUiState(
     val showTransfersSheet: Boolean = false,
     val transferSnapshot: FfiTransferSnapshot? = null,
     val isConnectingTransfersWs: Boolean = false,
-    val matchPickerState: MatchPickerUiState? = null,
+    /** By the item of the kept import. */
+    val matchPickers: Map<String, MatchPickerUiState> = emptyMap(),
     /** The items the server was asked to stop. */
     val stoppingTransfers: Set<String> = emptySet(),
     /** By item. */
@@ -2394,7 +2390,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 transferSnapshot = if (next) null else state.transferSnapshot,
                 libraryImports = if (next) LibraryImportsUiState() else state.libraryImports,
                 isConnectingTransfersWs = if (next) false else state.isConnectingTransfersWs,
-                matchPickerState = if (next) null else state.matchPickerState,
+                matchPickers = if (next) emptyMap() else state.matchPickers,
                 stoppingTransfers = if (next) emptySet() else state.stoppingTransfers,
                 transferRefusals = if (next) emptyMap() else state.transferRefusals,
                 discardReview = if (next) null else state.discardReview,
@@ -2929,10 +2925,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val cfg = _uiState.value.config
         val onlineConfigured = cfg.isConfigured && !cfg.offlineOnly
         val willCheckDial = show && onlineConfigured && _uiState.value.transferSnapshot?.connected != true
+        if (!show) transferImportController.closeAll()
         _uiState.update {
             it.copy(
                 showTransfersSheet = show,
-                matchPickerState = if (show) it.matchPickerState else null,
                 isConnectingTransfersWs = if (willCheckDial) true else it.isConnectingTransfersWs,
             )
         }
@@ -2995,7 +2991,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun findTransferMatches(item: String) = transferImportController.findMatches(item)
 
-    fun closeMatchPicker() = transferImportController.close()
+    fun closeMatchPicker(item: String) = transferImportController.close(item)
+
+    fun editMatchDraft(item: String, change: (MatchDraft) -> MatchDraft) = transferImportController.edit(item, change)
 
     fun resolveImportChoice(item: String, choice: FfiImportChoice) = transferImportController.import(item, choice)
 

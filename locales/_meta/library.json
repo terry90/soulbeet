@@ -517,6 +517,10 @@
   "downloads.adding_to_library": {
     "android": "app"
   },
+  "downloads.batch_failed": {
+    "context": "Songs of an album",
+    "android": "app"
+  },
   "downloads.batch_cancelled": {
     "context": "Songs of an album",
     "android": "app"
