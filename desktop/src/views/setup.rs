@@ -140,6 +140,23 @@ fn field_to_correct(place: Place, failure: SignInFailure) -> Option<&'static str
     }
 }
 
+/// What the browser tab says while the browser has the sign-in.
+fn waiting_words(t: Translator, provider: Option<&str>) -> SignInMessage {
+    SignInMessage::Waiting {
+        title: t.setup_browser_waiting_title().to_string(),
+        text: match provider {
+            Some(name) => t.setup_browser_waiting_provider_body(name),
+            None => t.setup_browser_waiting_body().to_string(),
+        },
+    }
+}
+
+/// Room for these words, also for a provider's name before the options loaded.
+fn waiting_room(t: Translator, provider: Option<&str>) -> Vec<SignInMessage> {
+    let name = provider.unwrap_or("Single Sign-On");
+    vec![waiting_words(t, None), waiting_words(t, Some(name))]
+}
+
 /// The message and the button of one way to sign in.
 #[component]
 fn SignInPlace(
@@ -323,15 +340,6 @@ pub fn SetupView() -> Element {
         } else {
             "h-[44px] min-w-0 px-[8px] rounded-[8px] bg-beet-surface-low border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface text-[13px] font-medium inline-flex items-center justify-center gap-[8px] cursor-pointer transition-colors"
         }
-    };
-
-    let waiting = |text: &str| SignInMessage::Waiting {
-        title: t.setup_browser_waiting_title().to_string(),
-        text: text.to_string(),
-    };
-    let waiting_words = match &sso_provider {
-        Some(name) => waiting(&t.setup_browser_waiting_provider_body(name)),
-        None => waiting(t.setup_browser_waiting_body()),
     };
 
     let sign_in_with_browser = move |()| {
@@ -579,8 +587,9 @@ pub fn SetupView() -> Element {
                             failure: failure_at(BROWSER),
                             cleartext,
                             no_browser_sign_in,
-                            waiting: (busy() == Some(BROWSER)).then(|| waiting_words.clone()),
-                            waiting_room: vec![waiting(t.setup_browser_waiting_body()), waiting_words],
+                            waiting: (busy() == Some(BROWSER))
+                                .then(|| waiting_words(t, sso_provider.as_deref())),
+                            waiting_room: waiting_room(t, sso_provider.as_deref()),
                             if busy() == Some(BROWSER) {
                                 button {
                                     r#type: "button",
@@ -953,6 +962,16 @@ mod tests {
         }
         for place in PLACES {
             assert!(place.failures().contains(&SignInFailure::LocalFiles));
+        }
+    }
+
+    #[test]
+    fn the_browser_place_has_room_for_a_name_before_it_is_known() {
+        for locale in ui::Locale::ALL {
+            let t = Translator(*locale);
+            let named = waiting_words(t, Some("Single Sign-On"));
+            assert!(waiting_room(t, None).contains(&named), "{locale:?}");
+            assert!(waiting_room(t, Some("House Login")).contains(&waiting_words(t, None)));
         }
     }
 }
