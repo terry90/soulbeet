@@ -11,6 +11,7 @@ import type { BrowserContext, Locator, Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 import { basename, dirname, relative } from 'node:path';
 import {
+  addedWords,
   detail,
   disableBackgroundDownloads,
   downloadsPanel,
@@ -142,7 +143,7 @@ function downloadedCopies(release: FixtureRelease): string[] {
 }
 
 const moreActions = (row: Locator) => row.getByRole('button', { name: /^Actions for / });
-const inLibrary = (row: Locator) => row.getByText('In library', { exact: true });
+const inLibrary = (row: Locator) => row.getByText(addedWords);
 const importSelected = (row: Locator) => row.getByRole('button', { name: 'Import selected song' });
 const suggestions = (row: Locator) => row.getByRole('radiogroup', { name: 'Choose match' });
 
