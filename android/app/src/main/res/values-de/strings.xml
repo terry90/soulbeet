@@ -65,17 +65,13 @@
     <string name="android_comp_cancel_dl_cd">Download abbrechen</string>
     <string name="android_comp_cancel_dl_target_cd">Offline-Download für %1$s abbrechen</string>
     <string name="android_comp_cancel_queued_dl_cd">Eingereihten Download für %1$s abbrechen</string>
-    <string name="android_comp_deleting_track">„%1$s“ wird aus der Mediathek gelöscht</string>
     <string name="android_comp_download_target_cd">%1$s für offline laden</string>
     <string name="android_comp_downloading">Lädt...</string>
     <string name="android_comp_downloading_progress">Lade %1$s/%2$s</string>
     <string name="android_comp_drop_discovery_cd">Entdecken-Titel verwerfen</string>
     <string name="android_comp_drop_upper">VERWERFEN</string>
-    <string name="android_comp_dropped_track">„%1$s“ verworfen</string>
-    <string name="android_comp_dropped_track_from">„%1$s“ aus %2$s verworfen</string>
     <string name="android_comp_go_to_album">Zum Album</string>
     <string name="android_comp_go_to_artist">Zum Künstler</string>
-    <string name="android_comp_hiding_track">„%1$s“ wird aus deinen Mixen ausgeblendet</string>
     <string name="android_comp_keep_discovery_cd">Entdecken-Titel behalten</string>
     <string name="android_comp_keep_upper">BEHALTEN</string>
     <string name="android_comp_not_cached">%1$s · Nicht offline</string>
@@ -90,7 +86,6 @@
     <string name="android_comp_share_household">Im Haushalt teilen</string>
     <string name="android_comp_start_radio">Radio starten</string>
     <string name="android_comp_track_options_cd">Titel-Optionen</string>
-    <string name="android_comp_undo_upper">RÜCKGÄNGIG</string>
     <string name="android_connect_action_control">Steuern</string>
     <string name="android_connect_action_transfer">Übertragen</string>
     <string name="android_connect_badge_active">AKTIV</string>
@@ -179,16 +174,9 @@
     <string name="android_discover_weather_city_label">Wetter-Stadt (leer = Auto per IP)</string>
     <string name="android_discover_weather_city_placeholder">z. B. Berlin</string>
     <string name="android_endless_description">Ähnliche Titel am Listenende einreihen</string>
-    <string name="android_endless_disc_badge">ENTD.</string>
     <string name="android_endless_feel_adventurous">Entdecker</string>
     <string name="android_endless_feel_balanced">Ausgewogen</string>
     <string name="android_endless_feel_tight">Vertraut</string>
-    <string name="android_endless_loading">Suche Titel für Endlos...</string>
-    <string name="android_endless_paused_repeat">Pausiert, solange Wiederholen aktiv ist</string>
-    <string name="android_endless_promote_cd">%1$s zu Nächste Titel hinzufügen</string>
-    <string name="android_endless_refresh_cd">Endlos-Titel aktualisieren</string>
-    <string name="android_endless_title">Endlos</string>
-    <string name="android_endless_title_count">Endlos · %1$d</string>
     <string name="android_guard_active_upper">LÖSCHSCHUTZ AKTIV</string>
     <string name="android_guard_album_blocked_body">Dieses Album kann derzeit nicht gelöscht werden. Alle Dateien bleiben unberührt.</string>
     <string name="android_guard_album_delete_all_body">Bestätigen löscht %1$s von %2$s Titeln%3$s dauerhaft von der Festplatte und aus Beets. Dies kann nicht rückgängig gemacht werden.</string>
@@ -550,6 +538,10 @@
         <item quantity="one">%1$s passender Titel</item>
         <item quantity="other">%1$s passende Titel</item>
     </plurals>
+    <plurals name="android_plural_more_tracks">
+        <item quantity="one">+ %1$d weiterer Titel</item>
+        <item quantity="other">+ %1$d weitere Titel</item>
+    </plurals>
     <plurals name="android_plural_notif_new_shared">
         <item quantity="one">%1$d neuer geteilter Inhalt</item>
         <item quantity="other">%1$d neue geteilte Inhalte</item>
@@ -605,15 +597,7 @@
     <string name="android_qr_tab_code">Code eingeben</string>
     <string name="android_qr_tab_scan">QR scannen</string>
     <string name="android_qr_title">Dieses Telefon verbinden</string>
-    <string name="android_queue_clear">Liste leeren</string>
-    <string name="android_queue_empty">Warteschlange ist leer</string>
     <string name="android_queue_loading">Liste wird geladen...</string>
-    <string name="android_queue_loading_upper">LISTE WIRD GELADEN...</string>
-    <string name="android_queue_move_down_cd">In der Liste nach unten</string>
-    <string name="android_queue_move_up_cd">In der Liste nach oben</string>
-    <string name="android_queue_remove_cd">Aus der Liste entfernen</string>
-    <string name="android_queue_remove_item_cd">%1$s aus der Liste entfernen</string>
-    <string name="android_queue_shuffled_upper">ZUFÄLLIG</string>
     <string name="android_queue_up_next">Nächste Titel</string>
     <string name="android_search_acquire">Holen</string>
     <string name="android_search_albums_upper">ALBEN</string>
@@ -800,6 +784,7 @@
     <string name="android_share_cannot_track">Dieser Titel kann nicht geteilt werden</string>
     <string name="android_share_checking_shared">Prüfe auf geteilte Musik...</string>
     <string name="android_share_clear_all">Keine</string>
+    <string name="android_share_collection_stats">%1$s · %2$s in Mediathek · %3$s neu</string>
     <string name="android_share_connect_to_view">Verbinde dich mit deinem Server, um geteilte Musik zu sehen.</string>
     <string name="android_share_count_existing_upper">%1$d VORHANDEN</string>
     <string name="android_share_count_failed_upper">%1$d FEHLER</string>
@@ -817,8 +802,12 @@
     <string name="android_share_finishing_library">Wird in deiner Mediathek fertiggestellt...</string>
     <string name="android_share_from_user">Von %1$s</string>
     <string name="android_share_has_of_total">Hat %1$s von %2$s</string>
+    <string name="android_share_import_playlist">Als Playlist importieren</string>
+    <string name="android_share_importing">Importiert...</string>
     <string name="android_share_inbox_empty_body">Wenn jemand in deinem Haushalt Musik mit dir teilt, erscheint sie hier.</string>
     <string name="android_share_ineligible_fallback">Dieses Element kann nicht aus deiner persönlichen Mediathek geteilt werden.</string>
+    <string name="android_share_kind_album">Album</string>
+    <string name="android_share_kind_playlist">Playlist</string>
     <string name="android_share_load_error">Geteilte Musik konnte nicht geladen werden.</string>
     <string name="android_share_loading_history">Verlauf geteilter Musik wird geladen...</string>
     <string name="android_share_loading_recipients">Haushaltsmitglieder werden geladen...</string>
@@ -856,6 +845,7 @@
     <string name="android_share_summary_failed">%1$d fehlgeschlagen</string>
     <string name="android_share_summary_shared">%1$d geteilt</string>
     <string name="android_share_track_title">Titel teilen</string>
+    <string name="android_share_unsupported_link">Dieser Link scheint privat oder nicht unterstützt zu sein. Teile einen öffentlichen Titel, ein Album oder eine Playlist von Spotify, YouTube Music, Deezer oder ListenBrainz.</string>
     <string name="android_share_your_household">deinem Haushalt</string>
     <string name="android_sleep_timer_active_cd">Sleep-Timer aktiv, %1$s</string>
     <string name="android_sleep_timer_end_of_track">Titelende</string>
@@ -1043,100 +1033,55 @@
     <string name="guard_protected_body">Der Song bleibt in der Mediathek. Du entfernst ihn aus deinen Favoriten und bewertest ihn mit 1 Stern.</string>
     <string name="library_added_to_playlist_toast">Zu „%1$s“ hinzugefügt</string>
     <string name="library_created_playlist_toast">Playlist „%1$s“ erstellt</string>
-    <string name="library_imported_playlist_toast">„%1$s“ importiert: %2$s in Mediathek, %3$s eingereiht.</string>
     <string name="modal_applying">Wird angewendet...</string>
-    <string name="modal_back">Zurück</string>
-    <string name="playlists_checking_library">Mediathek wird geprüft...</string>
-    <string name="playlists_enter_name">Gib einen Namen für die Playlist ein.</string>
-    <string name="playlists_folder_missing_banner">Wähle vor dem Import unter Einstellungen &gt; Meine Mediathek einen Musikordner aus.</string>
-    <string name="playlists_import_title">Playlist importieren</string>
-    <string name="playlists_importing">Importiere...</string>
-    <string name="playlists_name_label">Playlist-Name</string>
-    <string name="playlists_name_placeholder">Meine Playlist</string>
-    <string name="playlists_preview_btn">Vorschau</string>
-    <string name="playlists_public_only_hint">Nur öffentliche Playlists. Vorhandene Titel werden sofort hinzugefügt und fehlende automatisch eingereiht.</string>
-    <string name="playlists_review_check_again">Erneut prüfen</string>
-    <string name="playlists_review_clear">Auswahl aufheben</string>
-    <string name="playlists_review_fact_library">%1$d in deiner Mediathek</string>
-    <string name="playlists_review_fact_queued">%1$d eingereiht</string>
-    <string name="playlists_review_fact_running">%1$d im Download</string>
-    <string name="playlists_review_failed">Der Import konnte nicht starten. Versuche es erneut.</string>
-    <plurals name="playlists_review_first_songs">
-        <item quantity="one">Nur der erste Titel</item>
-        <item quantity="other">Nur die ersten %1$d Titel</item>
+    <string name="modal_cancel">Abbrechen</string>
+    <string name="modal_done">Fertig</string>
+    <string name="modal_edit">Bearbeiten</string>
+    <string name="modal_retry">Erneut versuchen</string>
+    <string name="modal_saving">Speichern...</string>
+    <string name="modal_undo">Rückgängig</string>
+    <string name="player_add_to_up_next">Zu Als Nächstes hinzufügen</string>
+    <string name="player_available_offline">Offline verfügbar</string>
+    <string name="player_clear_up_next">Folgende entfernen</string>
+    <plurals name="player_cleared_songs">
+        <item quantity="one">%1$d Titel entfernt</item>
+        <item quantity="other">%1$d Titel entfernt</item>
     </plurals>
-    <plurals name="playlists_review_import">
-        <item quantity="one">%1$d Titel importieren</item>
-        <item quantity="other">%1$d Titel importieren</item>
-    </plurals>
-    <string name="playlists_review_import_none">Titel importieren</string>
-    <string name="playlists_review_library_away">Soulbeet konnte deine Mediathek nicht prüfen.</string>
-    <string name="playlists_review_link_away">Der Musikdienst antwortet nicht. Versuche es gleich noch einmal.</string>
-    <string name="playlists_review_link_unusable">Dieser Link lässt sich nicht öffnen. Prüfe, ob er vollständig und öffentlich ist.</string>
-    <string name="playlists_review_match_note">Am ähnlichsten in der Mediathek: %1$s. Der Import lädt vielleicht eine andere Version.</string>
-    <string name="playlists_review_name_taken">Du hast schon eine Playlist mit diesem Namen. Wähle einen anderen Namen.</string>
-    <string name="playlists_review_no_answer">Keine Antwort vom Server. Der Import läuft vielleicht schon. Erneut prüfen importiert nie doppelt.</string>
-    <string name="playlists_review_none_started">Kein Titel konnte starten</string>
-    <string name="playlists_review_offline">„Nur offline“ ist an. Schalte es zum Importieren aus.</string>
-    <plurals name="playlists_review_open_refused">
-        <item quantity="one">Titel prüfen</item>
-        <item quantity="other">Titel prüfen</item>
-    </plurals>
-    <string name="playlists_review_others_continue">Die anderen laufen weiter.</string>
-    <string name="playlists_review_reason_library">Deine Mediathek hat für diesen Titel nicht geantwortet.</string>
-    <string name="playlists_review_reason_limit">Du hast zu viele offene Downloads. Versuche es erneut, wenn einige fertig sind.</string>
-    <string name="playlists_review_reason_other">Soulbeet konnte diesen Titel nicht starten.</string>
-    <plurals name="playlists_review_refused">
-        <item quantity="one">%1$d Titel konnte nicht starten</item>
-        <item quantity="other">%1$d Titel konnten nicht starten</item>
-    </plurals>
-    <plurals name="playlists_review_refused_hint">
-        <item quantity="one">Prüfe den Titel, bevor du es erneut versuchst.</item>
-        <item quantity="other">Prüfe die Titel, bevor du es erneut versuchst.</item>
-    </plurals>
-    <plurals name="playlists_review_retry">
-        <item quantity="one">%1$d Titel erneut laden</item>
-        <item quantity="other">%1$d Titel erneut laden</item>
-    </plurals>
-    <string name="playlists_review_retry_failed">Das hat nicht geklappt. Versuche es erneut.</string>
-    <string name="playlists_review_retry_gone">Dieser Import ist nicht mehr gespeichert. Suche die Titel, um sie hinzuzufügen.</string>
-    <string name="playlists_review_retry_none">Titel erneut laden</string>
-    <string name="playlists_review_retry_note">Jeder Titel behält seinen Platz in der Playlist.</string>
-    <string name="playlists_review_retrying">Neuer Versuch...</string>
-    <string name="playlists_review_select_all">Alle auswählen</string>
-    <plurals name="playlists_review_selected">
-        <item quantity="one">%1$d ausgewählt</item>
-        <item quantity="other">%1$d ausgewählt</item>
-    </plurals>
-    <plurals name="playlists_review_songs">
+    <string name="player_disc_badge">ENTD</string>
+    <string name="player_earlier">Zuvor</string>
+    <string name="player_endless_finding">Suche nächste Titel...</string>
+    <string name="player_endless_finding_short">Suche Titel…</string>
+    <string name="player_endless_label">Endlos-Modus</string>
+    <string name="player_endless_paused_repeat">Pausiert, solange Wiederholung aktiv ist</string>
+    <string name="player_endless_paused_short">Pause wegen Wiederholung</string>
+    <string name="player_endless_toggle_aria">Automatisch weiterspielen</string>
+    <string name="player_move_down">Nach unten</string>
+    <string name="player_move_song">%1$s verschieben</string>
+    <string name="player_move_up">Nach oben</string>
+    <string name="player_on_device_badge">Auf %1$s</string>
+    <string name="player_queue_empty_hint">Spiele einen Titel, um eine neue Warteschlange zu starten.</string>
+    <string name="player_queue_empty_remote_hint">Spiele einen Titel, ein Album oder einen Mix für die Wiedergabe auf %1$s.</string>
+    <string name="player_queue_empty_remote_title">Warteschlange auf %1$s ist leer</string>
+    <string name="player_queue_empty_title">Warteschlange ist leer</string>
+    <string name="player_refresh_songs">Neue Titel suchen</string>
+    <string name="player_remove_from_queue">Aus Warteschlange entfernen</string>
+    <string name="player_remove_track_from_queue_aria">%1$s aus Warteschlange entfernen</string>
+    <string name="player_removed_song">%1$s entfernt</string>
+    <string name="player_shuffle">Zufall</string>
+    <plurals name="player_song_count">
         <item quantity="one">%1$d Titel</item>
         <item quantity="other">%1$d Titel</item>
     </plurals>
-    <plurals name="playlists_review_started">
-        <item quantity="one">%2$s von %1$d Titel hinzugefügt oder eingereiht</item>
-        <item quantity="other">%2$s von %1$d Titeln hinzugefügt oder eingereiht</item>
+    <string name="player_song_place">%1$s, %2$s von %3$d</string>
+    <string name="player_up_next">Als Nächstes</string>
+    <string name="playlists_name_label">Playlist-Name</string>
+    <string name="playlists_offline_save_hint">Deaktiviere den Nur-Offline-Modus, um Playlists zu speichern.</string>
+    <string name="playlists_queue_playlist_default">Warteschlangen-Playlist</string>
+    <string name="playlists_save_playlist_btn">Playlist speichern</string>
+    <plurals name="playlists_songs_in_order">
+        <item quantity="one">%1$d Titel in dieser Reihenfolge</item>
+        <item quantity="other">%1$d Titel in dieser Reihenfolge</item>
     </plurals>
-    <string name="playlists_review_state_download">Wird geladen</string>
-    <string name="playlists_review_state_library">In Mediathek</string>
-    <string name="playlists_review_state_match">Version prüfen</string>
-    <string name="playlists_review_state_unchecked">Nicht geprüft</string>
-    <string name="playlists_review_toast_failed">„%1$s“ konnte nicht importiert werden. Versuche es erneut.</string>
-    <plurals name="playlists_review_toast_refused">
-        <item quantity="one">„%2$s“ importiert. %1$d Titel konnte nicht starten.</item>
-        <item quantity="other">„%2$s“ importiert. %1$d Titel konnten nicht starten.</item>
-    </plurals>
-    <string name="playlists_review_toast_unknown">Keine Antwort zu „%1$s“. Sieh in deinen Playlists nach, bevor du sie erneut importierst.</string>
-    <string name="playlists_review_total_download">%1$d zum Laden</string>
-    <string name="playlists_review_total_library">%1$d in Mediathek</string>
-    <plurals name="playlists_review_total_possible">
-        <item quantity="one">%1$d mögliche Übereinstimmung</item>
-        <item quantity="other">%1$d mögliche Übereinstimmungen</item>
-    </plurals>
-    <string name="playlists_review_total_unchecked">%1$d nicht geprüft</string>
-    <string name="playlists_select_one_track">Wähle mindestens einen Titel zum Importieren aus.</string>
-    <string name="playlists_url_label">Playlist-URL</string>
-    <string name="playlists_url_placeholder">Playlist-Link von Spotify, YouTube Music, Deezer oder ListenBrainz einfügen</string>
-    <string name="playlists_view_activity">Aktivität anzeigen</string>
     <string name="settings_advanced_changed">Geänderte Einstellungen anzeigen</string>
     <string name="settings_advanced_mixes">Entdecken-Mixe</string>
     <string name="settings_advanced_queue">Warteschlange und Radio</string>
@@ -1169,6 +1114,7 @@
     <string name="settings_language_label">Anzeigesprache</string>
     <string name="settings_language_section">Sprache</string>
     <string name="settings_queue_summary">%2$s Titel übrig → %1$s hinzufügen</string>
+    <string name="settings_save">Speichern</string>
     <string name="settings_scope_account">Dein Konto</string>
     <string name="settings_scope_device">Dieses Gerät</string>
     <string name="settings_tab_account">Konto</string>
@@ -1187,9 +1133,12 @@
         <item quantity="other">%1$d Titel als Nächstes hinzugefügt</item>
     </plurals>
     <string name="share_added_queue_single">Zur Warteschlange hinzugefügt</string>
-    <string name="share_capture_edit_link">Link ändern</string>
     <string name="share_playing_next_single">Läuft als Nächstes</string>
     <string name="share_target_label">In Soulbeet importieren</string>
+    <string name="undo_deleting">„%1$s“ wird aus der Mediathek gelöscht</string>
+    <string name="undo_dropped">„%1$s“ verworfen</string>
+    <string name="undo_hiding">„%1$s“ wird aus deinen Mixen ausgeblendet</string>
+    <string name="undo_restored">„%1$s“ wiederhergestellt</string>
     <plurals name="vibe_modal_song_count">
         <item quantity="one">%1$d Titel</item>
         <item quantity="other">%1$d Titel</item>

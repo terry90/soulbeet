@@ -10,6 +10,9 @@ pub mod lyrics;
 pub mod menu;
 pub mod playback_failure;
 pub mod player_bar;
+mod queue_move;
+mod queue_panel;
+mod queue_row;
 pub mod right_drawer;
 pub mod share_modal;
 pub mod shared_music;
@@ -51,4 +54,4 @@ pub use shell::{
     SidebarPlaylistItem, StudioMobileNav, StudioNavSection, StudioSidebar, StudioTopBar,
 };
 pub use shortcuts_modal::ShortcutsModal;
-pub use undo_queue::{PendingDropItem, PendingDropQueue};
+pub use undo_queue::{PendingDropItem, PendingDropQueue, Removal, UNDO_REMOVALS};

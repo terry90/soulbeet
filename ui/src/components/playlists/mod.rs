@@ -4,6 +4,7 @@ mod import_review;
 mod library_buttons;
 pub mod manage_modals;
 mod review_view;
+pub mod save_queue;
 #[cfg(test)]
 mod testing;
 
@@ -15,3 +16,4 @@ pub use import_review::{use_playlist_review, PlaylistReview, ReviewStage};
 pub use library_buttons::PlaylistLibraryButtons;
 pub use manage_modals::{AddToPlaylistModal, CreateEditPlaylistModal, PlaylistTargetOption};
 pub use review_view::{ReviewBody, ReviewFoot, ReviewSource};
+pub use save_queue::SaveQueueDialog;

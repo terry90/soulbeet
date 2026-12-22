@@ -60,11 +60,19 @@
   },
   "modal.done": {
     "slot": "button",
-    "max_chars": 20
+    "max_chars": 20,
+    "android": "app"
+  },
+  "modal.edit": {
+    "slot": "button",
+    "max_chars": 16,
+    "context": "Shows the controls for changing a list. Done closes them",
+    "android": "app"
   },
   "modal.retry": {
     "slot": "button",
-    "max_chars": 24
+    "max_chars": 24,
+    "android": "app"
   },
   "modal.try_again": {
     "slot": "button",
@@ -83,13 +91,55 @@
     "slot": "button",
     "max_chars": 20
   },
+  "modal.saving": {
+    "context": "Button while something is saved",
+    "android": "app"
+  },
   "modal.dismiss": {
     "slot": "button",
     "max_chars": 20
   },
   "modal.undo": {
     "slot": "button",
-    "max_chars": 18
+    "max_chars": 18,
+    "context": "Takes back what the notice beside it says, for five seconds",
+    "android": "app"
+  },
+  "undo.dropped": {
+    "slot": "android_toast",
+    "max_chars": 48,
+    "context": "Notice with Undo after a Discovery song was dropped",
+    "android": "app"
+  },
+  "undo.deleting": {
+    "slot": "android_toast",
+    "max_chars": 64,
+    "context": "Notice with Undo. The file is deleted when the five seconds are over",
+    "android": "app"
+  },
+  "undo.hiding": {
+    "slot": "android_toast",
+    "max_chars": 64,
+    "context": "Notice with Undo. The song loses its favorite and gets one star when the five seconds are over",
+    "android": "app"
+  },
+  "undo.restored": {
+    "slot": "android_toast",
+    "max_chars": 48,
+    "context": "Short message after Undo",
+    "android": "app"
+  },
+  "undo.drop_failed": {
+    "context": "The song is back in Discovery"
+  },
+  "undo.delete_failed": {
+    "context": "The file is still there"
+  },
+  "undo.hide_failed": {
+    "context": "The song keeps its favorite and stars"
+  },
+  "undo.drop_waiting": {
+    "context": "The connection failed after the five seconds. Nothing is lost"
   },
   "modal.ok": {
     "slot": "button",
@@ -186,6 +236,10 @@
     "protected_terms": [
       "Soulbeet"
     ]
+  },
+  "playlists.queue_playlist_default": {
+    "context": "Name in the field of Save playlist until another one is typed",
+    "android": "app"
   },
   "playlists.connect_save_hint": {
     "protected_terms": [
@@ -532,6 +586,10 @@
     "slot": "button",
     "max_chars": 24,
     "context": "Opens the imports on the Activity page after a playlist import",
+    "android": "app"
+  },
+  "playlists.offline_save_hint": {
+    "context": "Why Save cannot be pressed in Offline Only mode",
     "android": "app"
   },
   "care.title": {
@@ -1619,5 +1677,17 @@
   },
   "library.previous_tracks_aria": {
     "context": "Spoken name of the list while a new search runs or after it failed"
+  },
+  "playlists.save_playlist_btn": {
+    "slot": "button",
+    "max_chars": 26,
+    "context": "Saves the queue in the order it plays",
+    "android": "app"
+  },
+  "playlists.songs_in_order": {
+    "slot": "status_subtitle",
+    "max_chars": 48,
+    "context": "Under Save playlist",
+    "android": "app"
   }
 }

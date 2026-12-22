@@ -48,8 +48,8 @@ use ui::{
     classify_guard_mode, classify_local_playlist_category, discovery_days_remaining,
     percent_encode_param, AcquireStageBadge, DrawerTab, GuardModalMode, PendingDropItem,
     PendingDropQueue, PlaybackFailure, PlaybackStatus, PlayerCommand, PlayerContext, PlayerState,
-    PlayerTrack, RepeatMode, ShareModalTarget, SidebarPlaylistItem, SignInFailure,
-    StudioNavSection,
+    PlayerTrack, Removal, RepeatMode, ShareModalTarget, SidebarPlaylistItem, SignInFailure,
+    StudioNavSection, UndoOffer, UNDO_REMOVALS,
 };
 use uuid::Uuid;
 
@@ -2501,6 +2501,7 @@ pub struct DesktopStudio {
     pub contextual_mixes: Signal<Vec<ContextualMixSummary>>,
     pub discovery_progress: Signal<Option<DiscoveryProgress>>,
     pub pending_drops: Signal<PendingDropQueue>,
+    pub undo: ui::UndoHost,
     pub in_flight_triage: Signal<HashSet<String>>,
     pub optimistic_kept: Signal<HashSet<String>>,
     pub discovery_generating: Signal<bool>,
@@ -2699,6 +2700,36 @@ fn spawn_studio_task<T: 'static>(
     task: impl std::future::Future<Output = ()> + 'static,
 ) {
     dioxus::core::Runtime::current().in_scope(owner.origin_scope(), || spawn(task));
+}
+
+async fn enqueue_removal(
+    core: &SoulbeetCore,
+    item: &PendingDropItem,
+    removal: Removal,
+) -> Result<(), CoreError> {
+    let song_id = item.song_id.clone();
+    if removal == Removal::Hide {
+        core.enqueue_mutation(OutboxMutation::Star {
+            song_id: song_id.clone(),
+            starred: false,
+            discovery_track_id: None,
+        })
+        .await?;
+        core.enqueue_mutation(OutboxMutation::Rate {
+            song_id,
+            rating: 1,
+            discovery_track_id: None,
+        })
+        .await?;
+        return Ok(());
+    }
+    core.enqueue_mutation(OutboxMutation::Drop {
+        song_id,
+        discovery_track_id: item.discovery_track_id.clone(),
+        confirm_delete: removal == Removal::Delete,
+    })
+    .await?;
+    Ok(())
 }
 
 fn clear_triage_keys(
@@ -4006,6 +4037,9 @@ impl DesktopStudio {
             | PlayerCommand::AppendEndless { .. }
             | PlayerCommand::RefreshEndless
             | PlayerCommand::PromoteToManual(_)
+            | PlayerCommand::ClearUpNext
+            | PlayerCommand::RestoreToQueue(_)
+            | PlayerCommand::ReleaseEndless
             | PlayerCommand::SetEndlessLoading(_) => {}
         }
     }
@@ -4371,28 +4405,7 @@ impl DesktopStudio {
                     && next_state.queue.len() > prev_queue_len
                     && !tracks.is_empty();
                 if appended {
-                    if *self.resume_on_endless_append.peek() {
-                        self.resume_on_endless_append.set(false);
-                        let mut adv_pos = *player.position_signal().peek();
-                        let mut adv_dur = *player.duration_signal().peek();
-                        let advanced = {
-                            let mut st_sig = player.state_signal();
-                            let ok = st_sig
-                                .write()
-                                .advance_after_endless_append(&mut adv_pos, &mut adv_dur);
-                            ok
-                        };
-                        if advanced {
-                            player.set_progress(adv_pos, adv_dur);
-                            if let Some(track) = player.current_track() {
-                                self.load_current_track_in_mpv(player, track, false, None);
-                            }
-                        } else {
-                            self.schedule_gapless_prefetch(player);
-                        }
-                    } else {
-                        self.schedule_gapless_prefetch(player);
-                    }
+                    self.play_on_or_prefetch(player);
                 } else {
                     publish_connect_now = false;
                 }
@@ -4403,8 +4416,21 @@ impl DesktopStudio {
                 self.schedule_gapless_prefetch(player);
                 self.maybe_trigger_endless_refill(player);
             }
-            PlayerCommand::PromoteToManual(_) => {
+            PlayerCommand::PromoteToManual(_) | PlayerCommand::ClearUpNext => {
                 self.schedule_gapless_prefetch(player);
+            }
+            PlayerCommand::RestoreToQueue(_) => {
+                match next_track {
+                    Some(track) if prev_track_id.is_none() => {
+                        self.load_current_track_in_mpv(player, track, true, None);
+                    }
+                    _ => self.play_on_or_prefetch(player),
+                }
+                self.maybe_trigger_endless_refill(player);
+            }
+            PlayerCommand::ReleaseEndless => {
+                publish_connect_now = false;
+                self.maybe_trigger_endless_refill(player);
             }
             PlayerCommand::SetEndlessLoading(_) => {
                 publish_connect_now = false;
@@ -4418,6 +4444,27 @@ impl DesktopStudio {
         if publish_connect_now {
             self.publish_connect_snapshot(player);
         }
+    }
+
+    /// Songs were added behind the current one: go on with them if it has already ended.
+    fn play_on_or_prefetch(&mut self, mut player: PlayerContext) {
+        if *self.resume_on_endless_append.peek() {
+            self.resume_on_endless_append.set(false);
+            let mut pos = *player.position_signal().peek();
+            let mut dur = *player.duration_signal().peek();
+            let advanced = player
+                .state_signal()
+                .write()
+                .advance_after_endless_append(&mut pos, &mut dur);
+            if advanced {
+                player.set_progress(pos, dur);
+                if let Some(track) = player.current_track() {
+                    self.load_current_track_in_mpv(player, track, false, None);
+                }
+                return;
+            }
+        }
+        self.schedule_gapless_prefetch(player);
     }
 
     /// Proactively fetches the next batch of Endless tracks when local queue depth drops at or
@@ -4451,6 +4498,7 @@ impl DesktopStudio {
             let st_sig = player.state_signal();
             let st = st_sig.peek();
             if !st.endless
+                || st.endless_held
                 || st.repeat != RepeatMode::Off
                 || st.remote_device_id.is_some()
                 || (!waiting_eof && matches!(st.status, PlaybackStatus::Idle | PlaybackStatus::Error(_)))
@@ -6179,172 +6227,118 @@ impl DesktopStudio {
         });
     }
 
-    /// Pending Discovery drops stage behind the 5-second `UndoSnackbar` and skip immediately;
-    /// Permanent Library removals open the Multi-Listener Delete Guard sheet (failing closed while loading).
+    /// A Discovery song leaves at once and can be brought back for five seconds. For a library
+    /// song the delete guard asks first, and allows nothing while it is still loading.
     pub fn drop_track(&mut self, player: PlayerContext, track: PlayerTrack) {
         if track.is_discovery {
-            let displaced = self.pending_drops.write().stage_drop(
-                track.id.clone(),
-                track.discovery_track_id.clone(),
-                track.title.clone(),
-                track.artist.clone(),
-            );
-            if let Some(prev) = displaced {
-                self.commit_pending_drop_item(prev);
-            }
-            if !track.id.is_empty() {
-                player.remove_track_from_queue(&track.id);
-            }
-        } else {
-            self.guard_preview.set(Some(fail_closed_guard_preview(
-                track.id.clone(),
-                "Inspecting household listener protection…".into(),
-            )));
-            self.guard_modal_track.set(Some(track.clone()));
-            self.audit_delete_guard(track.id);
+            self.remove_with_undo(player, track, Removal::Drop);
+            return;
         }
+        self.guard_preview.set(Some(fail_closed_guard_preview(
+            track.id.clone(),
+            self.settings_translator()
+                .guard_inspecting_protection()
+                .into(),
+        )));
+        self.guard_modal_track.set(Some(track.clone()));
+        self.audit_delete_guard(track.id);
     }
 
-    pub fn undo_active_drop(&mut self) {
-        if let Some(item) = self.pending_drops.write().undo_active() {
-            self.notices.show(format!("Restored \"{}\"", item.title));
-        }
-    }
-
-    pub fn expire_active_drop(&mut self, key: String) {
-        let committed = self.pending_drops.write().commit_active_if_key(&key);
-        if let Some(item) = committed {
-            self.commit_pending_drop_item(item);
-        }
-    }
-
-    pub fn commit_pending_drop_item(&mut self, item: PendingDropItem) {
+    /// Hides the song and takes it out of the queue. The outbox gets it when Undo is over.
+    fn remove_with_undo(&mut self, player: PlayerContext, track: PlayerTrack, removal: Removal) {
         let Some(core) = self.core.peek().clone() else {
-            self.pending_drops.write().restore_failed(&item);
             return;
         };
         let mut studio = *self;
-        spawn_studio_task(self.core, async move {
-            if !studio.is_current_core(&core) {
-                return;
-            }
-            let res = core
-                .enqueue_mutation(OutboxMutation::Drop {
-                    song_id: item.song_id.clone(),
-                    discovery_track_id: item.discovery_track_id.clone(),
-                    confirm_delete: true,
-                })
-                .await;
-            if !studio.is_current_core(&core) {
-                return;
-            }
-            match res {
-                Ok(_) => {
-                    studio.pending_drops.write().finish_committed(&item);
-                    studio.finish_curation(&core, &[]).await;
+        let item = PendingDropItem {
+            song_id: track.id.clone(),
+            discovery_track_id: track.discovery_track_id,
+            title: track.title,
+        };
+        let cut = player.remove_track_from_queue(&track.id);
+        self.pending_drops.write().hide(item.clone());
+
+        let (undone, left) = (item.clone(), item.clone());
+        let last_core = core.clone();
+        self.undo.offer(
+            UndoOffer::new(
+                item.undo_key(),
+                removal.notice(self.settings_translator(), &item.title),
+            )
+            .group(UNDO_REMOVALS)
+            .alone()
+            .on_undo(move || {
+                studio.pending_drops.write().show(&undone);
+                if let Some(cut) = cut {
+                    player.restore_to_queue(cut);
                 }
-                Err(err) => {
-                    studio.pending_drops.write().restore_failed(&item);
-                    studio.notices.show(format!("Failed to drop \"{}\": {err}", item.title));
-                }
-            }
-        });
+                let t = studio.settings_translator();
+                studio.notices.show(t.undo_restored(&undone.title));
+            })
+            .on_commit(move || studio.send_removal(player, core, item, removal))
+            .on_leave(move || {
+                tokio::task::block_in_place(|| {
+                    tokio::runtime::Handle::current().block_on(async {
+                        if let Err(err) = enqueue_removal(&last_core, &left, removal).await {
+                            tracing::warn!("Failed to keep a removal while closing: {err}");
+                        }
+                    })
+                });
+            }),
+        );
     }
 
-    /// Commits a library track removal strictly according to [`GuardModalMode`]:
-    /// - `ListenerProtected`: unstars & sets rating=1 (ZERO TOCTOU disk-deletion risk!)
-    /// - `PermanentDelete`: enqueues `OutboxMutation::Drop { confirm_delete: true }`
-    /// - `HardBlocked`: closes cleanly with zero mutation.
+    async fn send_removal(
+        mut self,
+        player: PlayerContext,
+        core: Arc<SoulbeetCore>,
+        item: PendingDropItem,
+        removal: Removal,
+    ) {
+        let sent = enqueue_removal(&core, &item, removal).await;
+        if !self.is_current_core(&core) {
+            return;
+        }
+        self.pending_drops.write().show(&item);
+        match sent {
+            Ok(()) => {
+                if removal == Removal::Hide {
+                    player
+                        .state_signal()
+                        .write()
+                        .apply_curation_update(&item.song_id, Some(false), Some(1), false);
+                    self.push_mini_snapshot(player);
+                }
+                self.finish_curation(&core, &[]).await;
+            }
+            Err(err) => {
+                let t = self.settings_translator();
+                self.notices
+                    .show(removal.failure(t, &item.title, &err.to_string()));
+            }
+        }
+    }
+
+    /// Carries out what the delete guard found for the song. Songs other listeners keep are only
+    /// lowered for this one, so nothing can reach the file.
     pub fn confirm_library_remove(
         &mut self,
         player: PlayerContext,
-        track: PlayerTrack,
+        mut track: PlayerTrack,
         preview: DeleteGuardPreview,
     ) {
         self.guard_modal_track.set(None);
-        let mode = classify_guard_mode(&preview);
-        if mode == GuardModalMode::HardBlocked {
-            return;
-        }
-        if !track.id.is_empty() {
-            player.remove_track_from_queue(&track.id);
-        }
-        let Some(core) = self.core.peek().clone() else {
-            return;
+        let removal = match classify_guard_mode(&preview) {
+            GuardModalMode::HardBlocked => return,
+            GuardModalMode::ListenerProtected => Removal::Hide,
+            GuardModalMode::PermanentDelete => Removal::Delete,
+            GuardModalMode::PendingDiscovery => Removal::Drop,
         };
-        let mut studio = *self;
-
-        if mode == GuardModalMode::ListenerProtected {
-            player
-                .state_signal()
-                .write()
-                .apply_curation_update(&track.id, Some(false), Some(1), false);
-            studio.push_mini_snapshot(player);
-            spawn(async move {
-                let _ = core
-                    .enqueue_mutation(OutboxMutation::Star {
-                        song_id: track.id.clone(),
-                        starred: false,
-                        discovery_track_id: None,
-                    })
-                    .await;
-                let res = core
-                    .enqueue_mutation(OutboxMutation::Rate {
-                        song_id: track.id.clone(),
-                        rating: 1,
-                        discovery_track_id: None,
-                    })
-                    .await;
-                match res {
-                    Ok(_) => {
-                        studio.notices.show(format!(
-                            "Kept file for other listeners: unstarred & hidden \"{}\"",
-                            track.title
-                        ));
-                        studio.bump_library();
-                        studio.refresh_outbox_counts().await;
-                        if !core.is_offline_only() {
-                            let _ = core.drain_outbox().await;
-                            studio.refresh_outbox_counts().await;
-                        }
-                    }
-                    Err(err) => {
-                        studio.notices.show(format!("Failed to hide track: {err}"));
-                    }
-                }
-            });
-            return;
-        }
-
-        let disc_id = if mode == GuardModalMode::PendingDiscovery {
-            preview.discovery_track_id.clone()
-        } else {
-            None
+        track.discovery_track_id = match removal {
+            Removal::Drop => preview.discovery_track_id,
+            Removal::Delete | Removal::Hide => None,
         };
-
-        spawn(async move {
-            let res = core
-                .enqueue_mutation(OutboxMutation::Drop {
-                    song_id: track.id.clone(),
-                    discovery_track_id: disc_id,
-                    confirm_delete: true,
-                })
-                .await;
-            match res {
-                Ok(_) => {
-                    studio.notices.show(format!("Queued removal for \"{}\"", track.title));
-                    studio.bump_library();
-                    studio.refresh_outbox_counts().await;
-                    if !core.is_offline_only() {
-                        let _ = core.drain_outbox().await;
-                        studio.refresh_outbox_counts().await;
-                    }
-                }
-                Err(err) => {
-                    studio.notices.show(format!("Remove failed: {err}"));
-                }
-            }
-        });
+        self.remove_with_undo(player, track, removal);
     }
 
     pub fn start_local_radio(&mut self, player: PlayerContext, seed: PlayerTrack) {
@@ -8170,7 +8164,8 @@ impl DesktopStudio {
                     studio.collections.clear();
                     studio.in_flight_triage.write().clear();
                     studio.optimistic_kept.write().clear();
-                    studio.pending_drops.set(PendingDropQueue::new());
+                    studio.undo.withdraw_group(UNDO_REMOVALS);
+                    studio.pending_drops.set(PendingDropQueue::default());
                     studio.endless_sync.set(EndlessSync::Loading);
                     studio.core.set(Some(core.clone()));
                     studio.adopt_history(&core);
@@ -8283,8 +8278,9 @@ impl DesktopStudio {
         self.notices.clear();
         self.endless_sync.set(EndlessSync::Unavailable);
         self.endless_settings_gen.peek().fetch_add(1, Ordering::SeqCst);
-        // An undoable drop must not enter the shared outbox during a switch of accounts.
-        self.pending_drops.set(PendingDropQueue::new());
+        // What can still be undone must not enter the shared outbox during a switch of accounts.
+        self.undo.withdraw_group(UNDO_REMOVALS);
+        self.pending_drops.set(PendingDropQueue::default());
         self.in_flight_triage.write().clear();
         self.optimistic_kept.write().clear();
         self.acquiring_tracks.write().clear();
@@ -8405,8 +8401,9 @@ impl DesktopStudio {
         comment: Option<String>,
         public: Option<bool>,
         song_ids: Option<Vec<String>>,
-        select_after_create: bool,
         on_success: Option<EventHandler<()>>,
+        // Gets the reason for a failure in place of a notice.
+        on_failure: Option<EventHandler<String>>,
     ) {
         if *self.playlist_mutating.peek() {
             return;
@@ -8421,7 +8418,15 @@ impl DesktopStudio {
         };
         let core_opt = self.core.peek().clone();
         self.playlist_mutating.set(true);
+        // Without songs it is opened, to be filled.
+        let open_it = song_ids.is_none();
         let mut studio = *self;
+        let failed = move |reason: String| match on_failure {
+            Some(on_failure) => on_failure.call(reason),
+            None => studio
+                .notices
+                .show(format!("Could not create playlist: {reason}")),
+        };
 
         spawn(async move {
             let url = format!("{}/api/playlists/create", base.trim_end_matches('/'));
@@ -8454,7 +8459,7 @@ impl DesktopStudio {
                                     studio.bump_library();
                                 }
                             }
-                            if select_after_create
+                            if open_it
                                 && studio.selected_album_id.peek().is_none()
                                 && studio.selected_artist_id.peek().is_none()
                             {
@@ -8481,11 +8486,9 @@ impl DesktopStudio {
                     let status = resp.status().as_u16();
                     let body = resp.text().await.unwrap_or_default();
                     let (msg, _) = parse_server_error_message(&body, status);
-                    studio.notices.show(format!("Could not create playlist: {msg}"));
+                    failed(msg);
                 }
-                Err(err) => {
-                    studio.notices.show(format!("Could not create playlist: {err}"));
-                }
+                Err(err) => failed(err.to_string()),
             }
             studio.playlist_mutating.set(false);
         });
@@ -9896,7 +9899,8 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let playlists = use_signal(Vec::<DesktopPlaylist>::new);
     let contextual_mixes = use_signal(Vec::<ContextualMixSummary>::new);
     let discovery_progress = use_signal(|| None::<DiscoveryProgress>);
-    let pending_drops = use_signal(PendingDropQueue::new);
+    let pending_drops = use_signal(PendingDropQueue::default);
+    let undo = ui::use_undo_host();
     let in_flight_triage = use_signal(HashSet::<String>::new);
     let optimistic_kept = use_signal(HashSet::<String>::new);
     let discovery_generating = use_signal(|| false);
@@ -10080,6 +10084,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         contextual_mixes,
         discovery_progress,
         pending_drops,
+        undo,
         in_flight_triage,
         optimistic_kept,
         discovery_generating,
@@ -10168,11 +10173,13 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         on_command,
     )
     .with_queue_notices(notices, controlled_device_id);
+    ui::use_queue_undo_host(player_ctx, undo);
 
     // The desktop event loop exits with the last window. Drain the final SQLite
     // write here, including when Clear or a paused seek immediately preceded Close.
     use_drop(move || {
         let mut st = studio;
+        st.undo.leave();
         st.close_mini_player();
         st.finish_session(player_ctx);
     });
@@ -10181,6 +10188,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     #[cfg(target_os = "macos")]
     dioxus_desktop::use_wry_event_handler(move |event, _| {
         if matches!(event, dioxus_desktop::tao::event::Event::LoopDestroyed) {
+            studio.undo.leave();
             studio.finish_session(player_ctx);
         }
     });
@@ -12576,18 +12584,19 @@ mod tests {
         let keys = triage_guard_keys(Some("discovery"), "song");
         let (kept, in_flight, mut drops, displaced) = dom.in_scope(ScopeId::APP, || {
             let guards: HashSet<_> = keys.iter().cloned().collect();
-            let mut queue = PendingDropQueue::new();
-            assert!(queue
-                .stage_drop("first".into(), None, "One".into(), "Artist".into())
-                .is_none());
-            let first = queue
-                .stage_drop("second".into(), None, "Two".into(), "Artist".into())
-                .unwrap();
+            let drop = |id: &str| PendingDropItem {
+                song_id: id.into(),
+                discovery_track_id: None,
+                title: id.into(),
+            };
+            let mut queue = PendingDropQueue::default();
+            queue.hide(drop("first"));
+            queue.hide(drop("second"));
             (
                 Signal::new(guards.clone()),
                 Signal::new(guards),
                 Signal::new(queue),
-                first,
+                drop("first"),
             )
         });
         let (release, wait) = tokio::sync::oneshot::channel();
@@ -12595,7 +12604,7 @@ mod tests {
             spawn_studio_task(kept, async move {
                 wait.await.unwrap();
                 clear_triage_keys(&keys, kept, in_flight);
-                drops.write().finish_committed(&displaced);
+                drops.write().show(&displaced);
             });
         });
         dom.process_events();
@@ -12743,6 +12752,45 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(remaining, ["b"]);
+    }
+
+    #[tokio::test]
+    async fn only_a_confirmed_removal_asks_for_the_file_to_be_deleted() {
+        let mut sent = Vec::new();
+        for removal in [Removal::Delete, Removal::Drop, Removal::Hide] {
+            let tmp = tempfile::tempdir().unwrap();
+            let cfg = test_client_config(tmp.path());
+            let core = SoulbeetCore::init(cfg).await.unwrap();
+            let item = PendingDropItem {
+                song_id: "song-1".into(),
+                discovery_track_id: None,
+                title: "Moth Lantern".into(),
+            };
+            enqueue_removal(&core, &item, removal).await.unwrap();
+            for row in core.pending_outbox().await.unwrap() {
+                sent.push(serde_json::from_str::<OutboxMutation>(&row.payload_json).unwrap());
+            }
+        }
+        let song_id = String::from("song-1");
+        let dropped = |confirm_delete| OutboxMutation::Drop {
+            song_id: song_id.clone(),
+            discovery_track_id: None,
+            confirm_delete,
+        };
+        let hidden = [
+            OutboxMutation::Star {
+                song_id: song_id.clone(),
+                starred: false,
+                discovery_track_id: None,
+            },
+            OutboxMutation::Rate {
+                song_id: song_id.clone(),
+                rating: 1,
+                discovery_track_id: None,
+            },
+        ];
+        assert_eq!(sent[..2], [dropped(true), dropped(false)]);
+        assert_eq!(sent[2..], hidden);
     }
 
     #[tokio::test]

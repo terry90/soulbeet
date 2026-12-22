@@ -96,7 +96,6 @@
 
     /* Bottom Chrome Clearance (Mobile Nav + Player Bar; adjusts at md/lg breakpoints) */
     --beet-bottom-chrome-h: 164px;
-    --beet-snackbar-stack-h: 68px;
 }
 
 @media (min-width: 48rem) {
@@ -679,8 +678,59 @@ body {
     overflow-wrap: anywhere;
 }
 
+/* The notice with Undo, 16px above whatever is lowest and fixed. It stands in the column of the
+   window right before the player bar and takes no room there. A page with a bar of its own sets
+   --beet-page-bar-h on :root to the height of that bar. */
+.beet-undo-page {
+    position: relative;
+    z-index: 60;
+    flex: none;
+    height: 0;
+}
+.beet-undo-page > * {
+    position: absolute;
+    inset-inline: 14px;
+    bottom: calc(16px + var(--beet-page-bar-h, 0px));
+    max-width: 448px;
+    margin-inline: auto;
+}
+
+/* A row of the queue shows its tools in the places of its number and length: under a mouse, with
+   keyboard focus, and in every row while editing. A finger never makes them appear by itself. */
+.beet-queue-cell { display: grid; }
+.beet-queue-cell > * { grid-area: 1 / 1; }
+.beet-queue-tool { opacity: 0; pointer-events: none; }
+
+[data-editing="true"] .beet-queue-tool,
+.beet-queue-row:has(:focus-visible) .beet-queue-tool { opacity: 1; pointer-events: auto; }
+[data-editing="true"] .beet-queue-fact:has(+ .beet-queue-tool),
+.beet-queue-row:has(:focus-visible) .beet-queue-fact:has(+ .beet-queue-tool) { opacity: 0; }
+
+@media (hover: hover) {
+    .beet-queue-row:hover .beet-queue-tool { opacity: 1; pointer-events: auto; }
+    .beet-queue-row:hover .beet-queue-fact:has(+ .beet-queue-tool) { opacity: 0; }
+}
+
+/* The queue of another device has no Edit, so Remove stays in reach of a finger. */
+@media (hover: none) {
+    [data-remote="true"] .beet-queue-tool { opacity: 1; pointer-events: auto; }
+    [data-remote="true"] .beet-queue-fact:has(+ .beet-queue-tool) { opacity: 0; }
+}
+
+[data-dragging="true"] { cursor: grabbing; user-select: none; }
+[data-dragged="true"] {
+    z-index: 10;
+    background: var(--beet-surface-high);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+}
+
 @media (prefers-reduced-motion: no-preference) {
     .beet-notice { animation: beet-notice-arrive 160ms ease-out; }
+    .beet-undo-in { animation: beet-undo-arrive 160ms ease-out; }
+}
+
+@keyframes beet-undo-arrive {
+    from { opacity: 0; transform: translateY(8px); }
 }
 
 @property --fade-bottom {

@@ -108,7 +108,6 @@ pub struct GuardModalState {
     pub track: PlayerTrack,
     /// What the check found, `None` while it runs.
     pub preview: Option<DeleteGuardPreview>,
-    pub busy: bool,
 }
 
 /// Active playlist management modal state (Create, Edit, or Add Tracks).
@@ -126,6 +125,10 @@ pub enum PlaylistModalState {
     },
     AddTracks {
         item_label: String,
+        song_ids: Vec<String>,
+    },
+    /// The queue as it was when the dialog opened, in playback order.
+    SaveQueue {
         song_ids: Vec<String>,
     },
 }

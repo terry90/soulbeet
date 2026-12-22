@@ -36,7 +36,7 @@ use ui::{
     IconCheck, IconDisc3, IconListMusic, IconLoader, IconMusic, IconPlus, IconShare2, Modal,
     MultiListenerGuardModal, PaletteCategory, PaletteCommand, PickNoticeCard, ShareButton,
     ShareModalTarget, ShortcutsModal, StudioMobileNav, StudioNavSection, StudioPlayerBar,
-    StudioRightDrawer, StudioSidebar, StudioTopBar, UndoSnackbar,
+    StudioRightDrawer, StudioSidebar, StudioTopBar,
 };
 
 use crate::assets::StudioAssets;
@@ -168,7 +168,6 @@ fn DesktopShell() -> Element {
     let connect_devices = studio.connect_devices.read().clone();
     let controlled_device_id = studio.controlled_device_id.read().clone();
     let mini_open = (studio.mini_player_open)();
-    let pending_drop_active = studio.pending_drops.read().active().cloned();
     let guard_modal_track = studio.guard_modal_track.read().clone();
     let guard_preview = studio.guard_preview.read().clone();
     let guard_loading = (studio.guard_loading)();
@@ -648,6 +647,7 @@ fn DesktopShell() -> Element {
                 return_focus_to: transfers_toggle,
                 on_open_activity: move |()| studio.open_activity(ActivityTab::Transfers),
             }
+            ui::UndoNotices { place: ui::UndoPlace::Page, class: "beet-undo-page" }
 
             // Persistent 84px Studio Bottom Player Bar (+ Desktop Mini-Player Pop-Out)
             StudioPlayerBar {
@@ -715,24 +715,6 @@ fn DesktopShell() -> Element {
                 on_navigate: navigate,
             }
 
-            // Keep the actionable Undo control separate from passive confirmations.
-            if let Some(pending) = pending_drop_active {
-                {
-                    let key_id = pending.key.clone();
-                    let msg = pending.snackbar_message();
-                    rsx! {
-                        div { class: "fixed bottom-[152px] lg:bottom-24 left-1/2 -translate-x-1/2 z-50 px-4 w-full max-w-md",
-                            UndoSnackbar {
-                                message: msg,
-                                duration_ms: 5000,
-                                key_id: Some(key_id.clone()),
-                                on_undo: move |_| studio.undo_active_drop(),
-                                on_dismiss: move |_| studio.expire_active_drop(key_id.clone()),
-                            }
-                        }
-                    }
-                }
-            }
             ui::FloatingNotice { notices: studio.notices }
 
             // Shared Add-to-Playlist Picker Modal
@@ -770,7 +752,7 @@ fn DesktopShell() -> Element {
 
             // Save Queue as Playlist Modal
             if let Some(ids) = save_queue_ids.read().clone() {
-                SaveQueuePlaylistModal {
+                SaveQueue {
                     song_ids: ids,
                     on_close: move |_| save_queue_ids.set(None),
                 }
@@ -1280,8 +1262,8 @@ fn AddToPlaylistModal(songs: PlaylistAddition, on_close: EventHandler<()>) -> El
                                         None,
                                         Some(false),
                                         Some(ids_create.clone()),
-                                        false,
                                         Some(on_close),
+                                        None,
                                     );
                                 }
                             },
@@ -1360,99 +1342,43 @@ fn AddToPlaylistModal(songs: PlaylistAddition, on_close: EventHandler<()>) -> El
 }
 
 #[component]
-fn SaveQueuePlaylistModal(song_ids: Vec<String>, on_close: EventHandler<()>) -> Element {
+fn SaveQueue(song_ids: Vec<String>, on_close: EventHandler<()>) -> Element {
     let t = use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
-    let offline_only = player.offline_only();
     let has_server = studio
         .config
         .read()
         .soulbeet_base_url
         .as_deref()
         .is_some_and(|u| !u.trim().is_empty());
-    let mut name = use_signal(move || t.playlists_queue_playlist_default().to_string());
-    let mut is_public = use_signal(|| false);
-    let mutating = (studio.playlist_mutating)();
-    let can_submit = !offline_only && has_server && !mutating && !name().trim().is_empty();
-    let track_count = song_ids.len();
+    let blocked = if !has_server {
+        Some(t.playlists_connect_save_hint())
+    } else if player.offline_only() {
+        Some(t.playlists_offline_save_hint())
+    } else {
+        None
+    };
+    let mut error = use_signal(|| None::<String>);
 
     rsx! {
-        Modal {
-            on_close: move |_| on_close.call(()),
-            header: rsx! {
-                div { class: "min-w-0",
-                    h2 { class: "text-base font-semibold text-beet-text-primary",
-                        "{t.playlists_save_queue_title()}"
-                    }
-                    p { class: "text-[12px] text-beet-text-secondary mt-0.5",
-                        "{t.playlists_tracks_in_queue(track_count as u64)}"
-                    }
-                }
+        ui::SaveQueueDialog {
+            song_count: song_ids.len(),
+            saving: (studio.playlist_mutating)(),
+            error: error(),
+            blocked: blocked.map(str::to_string),
+            on_save: move |name| {
+                error.set(None);
+                studio.create_playlist(
+                    name,
+                    None,
+                    Some(false),
+                    Some(song_ids.clone()),
+                    Some(on_close),
+                    Some(EventHandler::new(move |problem| error.set(Some(problem)))),
+                );
             },
-            footer: rsx! {
-                div { class: "flex justify-end gap-2.5",
-                    button {
-                        r#type: "button",
-                        class: "px-4 py-2 text-sm font-medium rounded-[10px] bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary transition-colors cursor-pointer",
-                        onclick: move |_| on_close.call(()),
-                        "{t.modal_cancel()}"
-                    }
-                    button {
-                        r#type: "button",
-                        disabled: !can_submit,
-                        class: "px-4 py-2 text-sm font-semibold rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none transition-[filter] cursor-pointer",
-                        onclick: move |_| {
-                            let trimmed = name().trim().to_string();
-                            if !trimmed.is_empty() {
-                                studio.create_playlist(
-                                    trimmed,
-                                    None,
-                                    Some(is_public()),
-                                    Some(song_ids.clone()),
-                                    false,
-                                    Some(on_close),
-                                );
-                            }
-                        },
-                        if mutating { "{t.modal_saving()}" } else { "{t.playlists_save_playlist_btn()}" }
-                    }
-                }
-            },
-            div { class: "space-y-4",
-                if !has_server {
-                    div { class: "p-3 rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 text-[12px] text-beet-crimson-text",
-                        "{t.playlists_connect_save_hint()}"
-                    }
-                } else if offline_only {
-                    div { class: "p-3 rounded-[10px] bg-beet-surface-high border border-beet-border-default text-[12px] text-beet-text-secondary",
-                        "{t.playlists_offline_save_hint()}"
-                    }
-                }
-
-                label { class: "block space-y-1.5",
-                    span { class: "text-[12px] text-beet-text-secondary", "{t.playlists_name_label()}" }
-                    input {
-                        r#type: "text",
-                        value: "{name}",
-                        placeholder: t.playlists_queue_playlist_default(),
-                        disabled: mutating,
-                        class: "w-full h-10 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[14px] text-beet-text-primary placeholder:text-beet-text-disabled focus:border-beet-leaf-solid outline-none disabled:opacity-50",
-                        oninput: move |evt| name.set(evt.value()),
-                    }
-                }
-
-                label { class: "inline-flex items-center gap-2.5 text-[13px] text-beet-text-secondary cursor-pointer",
-                    input {
-                        r#type: "checkbox",
-                        checked: is_public(),
-                        disabled: mutating,
-                        class: "accent-beet-leaf-solid cursor-pointer",
-                        onchange: move |evt| is_public.set(evt.checked()),
-                    }
-                    span { "{t.playlists_public_desktop_label()}" }
-                }
-            }
+            on_close,
         }
     }
 }

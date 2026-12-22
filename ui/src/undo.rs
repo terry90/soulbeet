@@ -1,0 +1,580 @@
+//! Actions that can be taken back for five seconds.
+//!
+//! The host keeps every open action by key with its own deadline, so leaving a page or replacing
+//! the visible notice never extends, repeats or loses one.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+
+use dioxus::prelude::*;
+use futures::future::{join_all, FutureExt, Shared};
+
+use crate::sleep_ms;
+
+pub const UNDO_MS: u64 = 5_000;
+
+/// A clock that never jumps when the wall clock is corrected.
+#[cfg(target_arch = "wasm32")]
+pub fn monotonic_ms() -> u64 {
+    web_sys::window()
+        .and_then(|w| w.performance())
+        .map_or(0, |p| p.now() as u64)
+}
+
+/// A clock that never jumps when the wall clock is corrected.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn monotonic_ms() -> u64 {
+    static START: std::sync::LazyLock<std::time::Instant> =
+        std::sync::LazyLock::new(std::time::Instant::now);
+    let start = *START;
+    tokio::time::Instant::now()
+        .into_std()
+        .saturating_duration_since(start)
+        .as_millis() as u64
+}
+
+/// What the listener sees of an open action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UndoNotice {
+    pub key: String,
+    pub message: String,
+    /// On the clock of [`monotonic_ms`].
+    pub deadline_ms: u64,
+}
+
+impl UndoNotice {
+    /// How much of the five seconds is gone, for a rail that starts in the middle.
+    pub fn elapsed_ms(&self, now: u64) -> u64 {
+        UNDO_MS - self.deadline_ms.saturating_sub(now).min(UNDO_MS)
+    }
+}
+
+/// The open actions, oldest first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UndoStack(Vec<(UndoNotice, Option<&'static str>)>);
+
+impl UndoStack {
+    /// Opens an action and returns the keys that have to be committed first: an earlier one with
+    /// the same key, and for one that stands `alone` the rest of its group.
+    pub fn open(
+        &mut self,
+        key: String,
+        message: String,
+        group: Option<&'static str>,
+        alone: bool,
+        now: u64,
+    ) -> Vec<String> {
+        let displaced =
+            self.drain_where(|notice, other| notice.key == key || (alone && other == group));
+        let deadline_ms = now + UNDO_MS;
+        self.0.push((
+            UndoNotice {
+                key,
+                message,
+                deadline_ms,
+            },
+            group,
+        ));
+        displaced
+    }
+
+    /// Takes an action back. False once its deadline has passed, even if its timer is late.
+    pub fn undo(&mut self, key: &str, now: u64) -> bool {
+        let Some(at) = self
+            .0
+            .iter()
+            .position(|(n, _)| n.key == key && now < n.deadline_ms)
+        else {
+            return false;
+        };
+        self.0.remove(at);
+        true
+    }
+
+    /// Closes the action. False if it is no longer open.
+    pub fn close(&mut self, key: &str) -> bool {
+        !self.drain_where(|notice, _| notice.key == key).is_empty()
+    }
+
+    pub fn close_group(&mut self, group: &'static str) -> Vec<String> {
+        self.drain_where(|_, other| other == Some(group))
+    }
+
+    pub fn close_all(&mut self) -> Vec<String> {
+        self.drain_where(|_, _| true)
+    }
+
+    /// The newest open action.
+    pub fn latest(&self) -> Option<&UndoNotice> {
+        self.0.last().map(|(notice, _)| notice)
+    }
+
+    pub fn is_open(&self, key: &str) -> bool {
+        self.0.iter().any(|(notice, _)| notice.key == key)
+    }
+
+    fn drain_where(
+        &mut self,
+        mut matches: impl FnMut(&UndoNotice, Option<&'static str>) -> bool,
+    ) -> Vec<String> {
+        let mut closed = Vec::new();
+        self.0.retain(|(notice, group)| {
+            let hit = matches(notice, *group);
+            if hit {
+                closed.push(notice.key.clone());
+            }
+            !hit
+        });
+        closed
+    }
+}
+
+/// Where the notice stands. A later one lies in front of the ones before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum UndoPlace {
+    Page,
+    Drawer,
+    NowPlaying,
+}
+
+type Work = Pin<Box<dyn Future<Output = ()>>>;
+
+/// One action and what happens to it. Exactly one of `undo`, `commit` and `leave` runs, once.
+pub struct UndoOffer {
+    key: String,
+    message: String,
+    group: Option<&'static str>,
+    alone: bool,
+    undo: Box<dyn FnOnce()>,
+    commit: Box<dyn FnOnce() -> Work>,
+    leave: Option<Box<dyn FnOnce()>>,
+}
+
+impl UndoOffer {
+    pub fn new(key: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            message: message.into(),
+            group: None,
+            alone: false,
+            undo: Box::new(|| {}),
+            commit: Box::new(|| Box::pin(async {})),
+            leave: None,
+        }
+    }
+
+    /// Actions that lose their meaning together, see [`UndoHost::withdraw_group`].
+    pub fn group(mut self, group: &'static str) -> Self {
+        self.group = Some(group);
+        self
+    }
+
+    /// Commits whatever else is open in the group at once.
+    pub fn alone(mut self) -> Self {
+        self.alone = true;
+        self
+    }
+
+    pub fn on_undo(mut self, undo: impl FnOnce() + 'static) -> Self {
+        self.undo = Box::new(undo);
+        self
+    }
+
+    /// Runs when the deadline passes, and is awaited by [`UndoHost::flush`].
+    pub fn on_commit<F: Future<Output = ()> + 'static>(
+        mut self,
+        commit: impl FnOnce() -> F + 'static,
+    ) -> Self {
+        self.commit = Box::new(move || Box::pin(commit()));
+        self
+    }
+
+    /// Replaces `on_commit` when the window closes, where nothing can be awaited any more.
+    pub fn on_leave(mut self, leave: impl FnOnce() + 'static) -> Self {
+        self.leave = Some(Box::new(leave));
+        self
+    }
+}
+
+/// Holds the open actions. Put it above everything that changes with the page.
+#[derive(Clone, Copy, PartialEq)]
+pub struct UndoHost {
+    stack: Signal<UndoStack>,
+    offers: CopyValue<HashMap<String, UndoOffer>>,
+    running: CopyValue<Vec<Shared<Work>>>,
+    settle: Callback<Vec<String>>,
+    watch: Callback<UndoNotice>,
+    places: Signal<Vec<UndoPlace>>,
+}
+
+/// Creates the host and hands it to everything below.
+pub fn use_undo_host() -> UndoHost {
+    let mut stack = use_signal(UndoStack::default);
+    let mut offers = use_hook(|| CopyValue::new(HashMap::<String, UndoOffer>::new()));
+    let mut running = use_hook(|| CopyValue::new(Vec::<Shared<Work>>::new()));
+
+    // Callbacks run in this scope, so neither a timer nor a commit ends with the page that asked.
+    let settle = use_callback(move |keys: Vec<String>| {
+        for key in keys {
+            let Some(offer) = offers.write().remove(&key) else {
+                continue;
+            };
+            let work = (offer.commit)().shared();
+            running.write().push(work.clone());
+            spawn(async move {
+                work.clone().await;
+                running.write().retain(|other| !other.ptr_eq(&work));
+            });
+        }
+    });
+    let watch = use_callback(move |notice: UndoNotice| {
+        spawn(async move {
+            // Timers may fire a little early against the monotonic clock.
+            for _ in 0..3 {
+                let left = notice.deadline_ms.saturating_sub(monotonic_ms());
+                if left == 0 {
+                    break;
+                }
+                sleep_ms(left.min(UNDO_MS) as u32).await;
+            }
+            let still_open = stack.peek().0.iter().any(|(open, _)| *open == notice);
+            if still_open {
+                stack.write().close(&notice.key);
+                settle.call(vec![notice.key]);
+            }
+        });
+    });
+
+    let places = use_signal(Vec::new);
+    let host = use_context_provider(|| UndoHost {
+        stack,
+        offers,
+        running,
+        settle,
+        watch,
+        places,
+    });
+    use_drop(move || host.leave());
+    host
+}
+
+pub fn use_undo() -> UndoHost {
+    use_context::<UndoHost>()
+}
+
+impl UndoHost {
+    pub fn offer(mut self, offer: UndoOffer) {
+        let key = offer.key.clone();
+        let displaced = self.stack.write().open(
+            key.clone(),
+            offer.message.clone(),
+            offer.group,
+            offer.alone,
+            monotonic_ms(),
+        );
+        self.settle.call(displaced);
+        self.offers.write().insert(key, offer);
+        let notice = self.stack.peek().latest().cloned();
+        if let Some(notice) = notice {
+            self.watch.call(notice);
+        }
+    }
+
+    /// Takes the action back. After the deadline this only commits what the timer still holds.
+    pub fn undo(mut self, key: &str) -> bool {
+        if !self.stack.peek().is_open(key) {
+            return false;
+        }
+        let in_time = self.stack.write().undo(key, monotonic_ms());
+        if !in_time {
+            self.commit(key);
+            return false;
+        }
+        let offer = self.offers.write().remove(key);
+        if let Some(offer) = offer {
+            (offer.undo)();
+        }
+        in_time
+    }
+
+    /// Ends the five seconds now.
+    pub fn commit(mut self, key: &str) {
+        if self.stack.peek().is_open(key) {
+            self.stack.write().close(key);
+            self.settle.call(vec![key.to_string()]);
+        }
+    }
+
+    /// Drops an action that lost its meaning: neither taken back nor committed.
+    pub fn withdraw(mut self, key: &str) {
+        if self.stack.peek().is_open(key) {
+            self.stack.write().close(key);
+            self.offers.write().remove(key);
+        }
+    }
+
+    pub fn withdraw_group(mut self, group: &'static str) {
+        if self.stack.peek().0.iter().any(|(_, g)| *g == Some(group)) {
+            let keys = self.stack.write().close_group(group);
+            let mut offers = self.offers.write();
+            for key in keys {
+                offers.remove(&key);
+            }
+        }
+    }
+
+    /// Commits everything and waits for it, also for what was already on its way.
+    pub async fn flush(mut self) {
+        let keys = self.stack.write().close_all();
+        self.settle.call(keys);
+        let running = self.running.peek().clone();
+        join_all(running).await;
+    }
+
+    /// The window closes: whatever is still open is handed over without waiting.
+    pub fn leave(mut self) {
+        let Ok(mut stack) = self.stack.try_write() else {
+            return;
+        };
+        let keys = stack.close_all();
+        drop(stack);
+        for key in keys {
+            let offer = self.offers.write().remove(&key);
+            if let Some(leave) = offer.and_then(|offer| offer.leave) {
+                leave();
+            }
+        }
+    }
+
+    /// The newest open action. Reading it subscribes the component.
+    pub fn latest(self) -> Option<UndoNotice> {
+        self.stack.read().latest().cloned()
+    }
+
+    pub fn is_open(self, key: &str) -> bool {
+        self.stack.read().is_open(key)
+    }
+
+    /// The place in front, where the notice is shown.
+    pub fn place(self) -> Option<UndoPlace> {
+        self.places.read().iter().max().copied()
+    }
+
+    pub(crate) fn enter(mut self, place: UndoPlace) {
+        self.places.write().push(place);
+    }
+
+    pub(crate) fn exit(mut self, place: UndoPlace) {
+        let Ok(mut places) = self.places.try_write() else {
+            return;
+        };
+        if let Some(at) = places.iter().position(|other| *other == place) {
+            places.remove(at);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    fn open(stack: &mut UndoStack, key: &str, group: Option<&'static str>, now: u64) -> Vec<String> {
+        stack.open(key.into(), format!("Removed {key}"), group, group.is_some(), now)
+    }
+
+    #[test]
+    fn newest_is_shown_while_older_deadlines_run_on() {
+        let mut stack = UndoStack::default();
+        assert!(open(&mut stack, "a", None, 1_000).is_empty());
+        assert!(open(&mut stack, "b", None, 3_000).is_empty());
+        let shown = stack.latest().unwrap();
+        assert_eq!((shown.key.as_str(), shown.elapsed_ms(4_000)), ("b", 1_000));
+
+        assert!(stack.undo("b", 4_000));
+        let shown = stack.latest().unwrap();
+        assert_eq!((shown.key.as_str(), shown.elapsed_ms(4_000)), ("a", 3_000));
+        assert!(!stack.undo("a", 6_000), "the deadline of a did not move");
+        assert!(stack.is_open("a"), "a late click leaves the commit to the timer");
+    }
+
+    #[test]
+    fn a_group_and_a_repeated_key_hand_the_older_action_back() {
+        let mut stack = UndoStack::default();
+        open(&mut stack, "queue", None, 0);
+        open(&mut stack, "drop-1", Some("drop"), 0);
+        assert_eq!(open(&mut stack, "drop-2", Some("drop"), 10), ["drop-1"]);
+        assert_eq!(open(&mut stack, "queue", None, 20), ["queue"]);
+        assert_eq!(stack.close_group("drop"), ["drop-2"]);
+        assert_eq!(stack.close_all(), ["queue"]);
+    }
+
+    type Log = Rc<RefCell<Vec<String>>>;
+
+    fn logged(log: &Log, key: &str) -> UndoOffer {
+        let (undo, commit, leave) = (log.clone(), log.clone(), log.clone());
+        let (a, b, c) = (key.to_string(), key.to_string(), key.to_string());
+        UndoOffer::new(key, format!("Removed {key}"))
+            .on_undo(move || undo.borrow_mut().push(format!("undo {a}")))
+            .on_commit(move || async move {
+                commit.borrow_mut().push(format!("send {b}"));
+                sleep_ms(300).await;
+                commit.borrow_mut().push(format!("sent {b}"));
+            })
+            .on_leave(move || leave.borrow_mut().push(format!("leave {c}")))
+    }
+
+    /// Runs `script` against a host whose pages come and go, on a clock that only the test moves.
+    fn with_host<F: Future<Output = ()> + 'static>(
+        script: impl FnOnce(UndoHost, Log, Signal<bool>) -> F + 'static,
+    ) -> Vec<String> {
+        #[component]
+        fn Page() -> Element {
+            rsx! { "page" }
+        }
+        type Script = Rc<RefCell<Option<Box<dyn FnOnce(UndoHost, Signal<bool>) -> Work>>>>;
+        type Done = Rc<RefCell<Option<futures::channel::oneshot::Sender<()>>>>;
+
+        let log = Log::default();
+        let seen = log.clone();
+        let run: Script = Rc::new(RefCell::new(Some(Box::new(move |host, page| {
+            Box::pin(script(host, seen, page)) as Work
+        }))));
+        let (done, mut finished) = futures::channel::oneshot::channel::<()>();
+        let done = Rc::new(RefCell::new(Some(done)));
+
+        monotonic_ms();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            let mut dom = VirtualDom::new_with_props(
+                |(script, done): (Script, Done)| {
+                    let host = use_undo_host();
+                    let page = use_signal(|| true);
+                    use_hook(|| {
+                        let script = script.borrow_mut().take().unwrap();
+                        let done = done.borrow_mut().take().unwrap();
+                        spawn(async move {
+                            script(host, page).await;
+                            let _ = done.send(());
+                        });
+                    });
+                    rsx! { if page() { Page {} } }
+                },
+                (run, done),
+            );
+            dom.rebuild_in_place();
+            loop {
+                tokio::select! {
+                    _ = &mut finished => break,
+                    () = dom.wait_for_work() => {}
+                }
+                dom.render_immediate(&mut dioxus::core::NoOpMutations);
+            }
+        });
+        log.take()
+    }
+
+    #[test]
+    fn undo_in_time_sends_nothing_and_a_late_click_changes_nothing() {
+        let log = with_host(|host, log, _| async move {
+            host.offer(logged(&log, "a"));
+            sleep_ms(4_900).await;
+            assert!(host.undo("a"));
+            assert!(!host.undo("a"));
+            sleep_ms(6_000).await;
+
+            host.offer(logged(&log, "b"));
+            sleep_ms(5_400).await;
+            assert!(!host.undo("b"));
+        });
+        assert_eq!(log, ["undo a", "send b", "sent b"]);
+    }
+
+    #[test]
+    fn independent_actions_keep_their_own_deadline() {
+        let log = with_host(|host, log, _| async move {
+            host.offer(logged(&log, "a"));
+            sleep_ms(2_000).await;
+            host.offer(logged(&log, "b"));
+            assert_eq!(host.latest().unwrap().key, "b");
+            sleep_ms(3_100).await;
+            assert!(!host.is_open("a"));
+            assert!(host.undo("b"));
+            sleep_ms(1_000).await;
+        });
+        assert_eq!(log, ["send a", "undo b", "sent a"]);
+    }
+
+    #[test]
+    fn the_next_action_of_a_group_commits_the_first_at_once() {
+        let log = with_host(|host, log, _| async move {
+            host.offer(logged(&log, "drop-1").group("drop").alone());
+            sleep_ms(100).await;
+            host.offer(logged(&log, "drop-2").group("drop").alone());
+            sleep_ms(400).await;
+            assert!(host.undo("drop-2"));
+        });
+        assert_eq!(log, ["send drop-1", "sent drop-1", "undo drop-2"]);
+    }
+
+    #[test]
+    fn changing_the_page_neither_loses_nor_repeats_an_action() {
+        let log = with_host(|host, log, mut page| async move {
+            host.offer(logged(&log, "a"));
+            sleep_ms(1_000).await;
+            page.set(false);
+            sleep_ms(2_000).await;
+            page.set(true);
+            assert_eq!(host.latest().unwrap().elapsed_ms(monotonic_ms()), 3_000);
+            sleep_ms(4_000).await;
+        });
+        assert_eq!(log, ["send a", "sent a"]);
+    }
+
+    #[test]
+    fn signing_out_waits_for_open_actions_and_for_those_on_their_way() {
+        let log = with_host(|host, log, _| async move {
+            host.offer(logged(&log, "a"));
+            sleep_ms(4_900).await;
+            host.offer(logged(&log, "b"));
+            sleep_ms(150).await;
+            host.flush().await;
+            log.borrow_mut().push("signed out".into());
+            sleep_ms(6_000).await;
+        });
+        assert_eq!(log, ["send a", "send b", "sent a", "sent b", "signed out"]);
+    }
+
+    #[test]
+    fn closing_the_window_hands_over_only_what_is_still_open() {
+        let log = with_host(|host, log, _| async move {
+            host.offer(logged(&log, "a"));
+            host.offer(logged(&log, "b"));
+            assert!(host.undo("a"));
+            host.leave();
+            host.leave();
+            sleep_ms(6_000).await;
+        });
+        assert_eq!(log, ["undo a", "leave b"]);
+    }
+
+    #[test]
+    fn a_withdrawn_action_disappears_without_a_word() {
+        let log = with_host(|host, log, _| async move {
+            host.offer(logged(&log, "a").group("queue"));
+            host.offer(logged(&log, "b").group("queue"));
+            assert!(host.is_open("a"));
+            host.withdraw_group("queue");
+            assert!(host.latest().is_none());
+            assert!(!host.undo("a") && !host.undo("b"));
+            sleep_ms(6_000).await;
+        });
+        assert!(log.is_empty());
+    }
+}

@@ -89,7 +89,7 @@ The web player uses the connection details returned by `/api/client/bootstrap` t
 ### Studio workspace highlights
 
 - **URL-synced tabs and navigation:** Library (`/library?tab=...`), Discover (`/discover?panel=...`), Activity (`/activity?tab=...`), and Settings (`/settings?tab=...`) stay synchronized with browser history so Back/Forward and bookmarks always land on the exact view.
-- **Persistent desktop right drawer:** Keep **Up Next / Endless Queue** (`Q`), **synced karaoke Lyrics** (`L`), or the **Track Inspector** (`I`) docked alongside browsing on desktop viewports.
+- **Persistent desktop right drawer:** Keep the **Queue** (`Q`), **synced karaoke Lyrics** (`L`), or the **Track Inspector** (`I`) docked alongside browsing on desktop viewports.
 - **Unified Transfers drawer & Activity hub:** Track live downloads, 1-tap Acquire & Play stages, library imports, archival FLAC upgrades, and history in one place.
 - **Inline star rating & fast curation:** Rate tracks inline or with `1` to `5`, favorite with `S`, triage pending Discovery tracks with `P` (Keep) and `X` (Drop with 5-second undo), and inspect or retag tracks in place from **Library > Library Care**.
 - **Discover Studio:** Switch between **For You**, **Play a Mood**, **Living Mixes**, and **Your Sound**, or open any track's **Sound Profile & Similar** (`Sounds Like This` / `Drift From Here`). See [Discovery](discovery.md).
@@ -133,10 +133,10 @@ Global shortcuts are active across both Web and Desktop whenever focus is outsid
 | `S` | Favorite / Unfavorite current track |
 | `1` to `5` | Rate current track (1 to 5 stars) |
 | `P` | Keep (promote) active Discovery track |
-| `X` | Drop current track (5-second undo for pending Discovery tracks, deletion guard preview for library tracks) |
+| `X` | Drop current track (5-second undo, and library tracks show a deletion preview first) |
 | `R` | Start unified Radio from current track |
 | `L` | Toggle Lyrics drawer (synced karaoke lyrics) |
-| `Q` | Toggle Up Next / Endless Queue drawer |
+| `Q` | Toggle Queue drawer |
 | `I` | Toggle Track Inspector drawer |
 | `Escape` | Close modal, Command Palette, Transfers drawer, or active right-hand drawer |
 
@@ -151,12 +151,15 @@ All clients stay synchronized without manual page refreshes via monotonic server
 
 ### Endless Queue & Unified Start Radio
 
-Endless continuous playback is enabled by default in the Web Studio Player, Desktop app, and Android app. Opening the Queue drawer (`Q`) or Queue sheet displays two sections:
+Endless continuous playback is enabled by default in the Web Studio Player, Desktop app, and Android app. Below the current song, the queue (`Q`) shows:
 
-- **`Up Next`:** Tracks you explicitly queued (`Manual`).
-- **`Endless`** shows automatic suggestions and why each song was picked. You can turn it off, adjust music variety or refresh the suggestions.
+- **Up next**, the songs you queued. **Edit** shows handles to move them and a minus to remove them.
+- **Endless**, automatic suggestions and why each song was picked. You can turn it off, adjust music variety or refresh the suggestions.
+- **Earlier**, what already played.
 
-Dragging or moving an Endless track upward into `Up Next` promotes it to a manual queue item. Skipping a track early steers upcoming picks away from its sound neighborhood and artist. All **Start Radio** buttons (track menus, album/artist headers, `R`, and Command Palette) use the unified engine (`POST /api/radio/start`). See [Endless](endless.md) for full details.
+Removing a song and **Clear up next** can be undone for five seconds. See [the queue](endless.md#the-queue).
+
+Moving an Endless song up among your own keeps it in the queue when you refresh Endless or turn it off. Skipping a track early steers upcoming picks away from its sound neighborhood and artist. All **Start Radio** buttons (track menus, album/artist headers, `R`, and Command Palette) use the unified engine (`POST /api/radio/start`). See [Endless](endless.md) for full details.
 
 ### Soulbeet Connect
 

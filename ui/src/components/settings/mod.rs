@@ -34,5 +34,4 @@ pub use panel::{
 };
 pub use remote_access::RemoteAccessPanel;
 pub use security_status::SecurityStatusPanel;
-pub use toggle::Toggle;
 pub use user_manager::{AccountPanel, UserManager};

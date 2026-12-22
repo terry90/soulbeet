@@ -431,7 +431,7 @@ pub fn LyricsPanel(
 
     if loading {
         return rsx! {
-            div { class: "p-5 space-y-3",
+            div { class: "p-[16px] space-y-3",
                 div { class: "flex items-center gap-2 text-[12px] tabular-nums-mono text-beet-accent-text",
                     IconLoader { size: 14 }
                     span { "{t.player_lyrics_fetching()}" }
@@ -501,7 +501,7 @@ pub fn LyricsPanel(
     }
 
     rsx! {
-        div { class: "p-4 space-y-4",
+        div { class: "p-[16px] space-y-4",
             div { class: "flex items-center justify-between gap-2 pb-2 border-b border-beet-border-subtle",
                 span { class: "inline-flex items-center gap-1.5 tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
                     if is_synced {

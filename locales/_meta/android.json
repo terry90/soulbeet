@@ -563,40 +563,10 @@
     "context": "Short minutes unit label on sleep timer preset tiles",
     "android": "app"
   },
-  "android_endless_title": {
-    "slot": "android_section_title",
-    "max_chars": 20,
-    "context": "Queue sheet Endless playback section title",
-    "android": "app"
-  },
-  "android_endless_title_count": {
-    "slot": "android_section_title",
-    "max_chars": 28,
-    "context": "Queue sheet Endless playback title with track count",
-    "android": "app"
-  },
-  "android_endless_paused_repeat": {
-    "slot": "android_hint",
-    "max_chars": 48,
-    "context": "Hint shown when Endless playback is paused because Repeat is enabled",
-    "android": "app"
-  },
   "android_endless_description": {
     "slot": "android_hint",
     "max_chars": 64,
     "context": "Short description of Endless playback when disabled",
-    "android": "app"
-  },
-  "android_endless_loading": {
-    "slot": "android_hint",
-    "max_chars": 48,
-    "context": "Loading status while fetching Endless tracks",
-    "android": "app"
-  },
-  "android_endless_refresh_cd": {
-    "slot": "android_a11y",
-    "max_chars": 36,
-    "context": "Accessibility description for refreshing Endless tracks",
     "android": "app"
   },
   "android_endless_feel_tight": {
@@ -621,18 +591,6 @@
     "slot": "android_sheet_title",
     "max_chars": 20,
     "context": "Up Next queue sheet title",
-    "android": "app"
-  },
-  "android_queue_clear": {
-    "slot": "android_button",
-    "max_chars": 20,
-    "context": "Button to clear the playback queue",
-    "android": "app"
-  },
-  "android_queue_empty": {
-    "slot": "android_empty_state",
-    "max_chars": 28,
-    "context": "Empty state text when the queue has no tracks",
     "android": "app"
   },
   "android_connect_title": {
@@ -4680,36 +4638,6 @@
     "context": "Accessibility label for star rating button",
     "android": "app"
   },
-  "android_comp_dropped_track": {
-    "slot": "android_toast",
-    "max_chars": 48,
-    "context": "Undo banner message for dropped discovery track",
-    "android": "app"
-  },
-  "android_comp_dropped_track_from": {
-    "slot": "android_toast",
-    "max_chars": 64,
-    "context": "Undo banner message for dropped track with source",
-    "android": "app"
-  },
-  "android_comp_deleting_track": {
-    "slot": "android_toast",
-    "max_chars": 64,
-    "context": "Undo banner message for hard library delete",
-    "android": "app"
-  },
-  "android_comp_hiding_track": {
-    "slot": "android_toast",
-    "max_chars": 64,
-    "context": "Undo banner message for unstar & hide",
-    "android": "app"
-  },
-  "android_comp_undo_upper": {
-    "slot": "android_button",
-    "max_chars": 14,
-    "context": "Undo action button in drop undo banner",
-    "android": "app"
-  },
   "android_comp_cancel_queued_dl_cd": {
     "slot": "android_a11y",
     "max_chars": 64,
@@ -5126,58 +5054,10 @@
     "context": "Button label in Lyrics panel to fetch lyrics for the current track",
     "android": "app"
   },
-  "android_queue_shuffled_upper": {
-    "slot": "android_badge",
-    "max_chars": 18,
-    "context": "Uppercase suffix in Up Next queue subtitle when shuffle is active",
-    "android": "app"
-  },
-  "android_queue_loading_upper": {
-    "slot": "android_status",
-    "max_chars": 30,
-    "context": "Uppercase Up Next queue subtitle while queue tracks are loading",
-    "android": "app"
-  },
   "android_queue_loading": {
     "slot": "android_status",
     "max_chars": 30,
     "context": "Loading message inside Up Next queue sheet body",
-    "android": "app"
-  },
-  "android_queue_move_up_cd": {
-    "slot": "android_a11y",
-    "max_chars": 36,
-    "context": "Accessibility description for moving a track up in the playback queue",
-    "android": "app"
-  },
-  "android_queue_move_down_cd": {
-    "slot": "android_a11y",
-    "max_chars": 36,
-    "context": "Accessibility description for moving a track down in the playback queue",
-    "android": "app"
-  },
-  "android_queue_remove_cd": {
-    "slot": "android_a11y",
-    "max_chars": 36,
-    "context": "Accessibility description for removing a track from the playback queue",
-    "android": "app"
-  },
-  "android_endless_disc_badge": {
-    "slot": "android_badge",
-    "max_chars": 12,
-    "context": "Short uppercase pill badge marking a staged Discovery track in Endless queue",
-    "android": "app"
-  },
-  "android_endless_promote_cd": {
-    "slot": "android_a11y",
-    "max_chars": 48,
-    "context": "Accessibility description for promoting an Endless track into the manual Up Next queue",
-    "android": "app"
-  },
-  "android_queue_remove_item_cd": {
-    "slot": "android_a11y",
-    "max_chars": 48,
-    "context": "Accessibility description for removing a named track from the queue",
     "android": "app"
   },
   "android_connect_status_connected": {

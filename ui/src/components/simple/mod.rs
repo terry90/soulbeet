@@ -9,6 +9,8 @@ mod row_action;
 #[cfg(test)]
 mod testing;
 mod text_input;
+mod text_tabs;
+mod toggle;
 
 pub use button::{button_classes, Button, ButtonShape, ButtonSize, ButtonVariant};
 pub use changing_words::ChangingWords;
@@ -22,10 +24,12 @@ pub use list_message::ListMessage;
 pub use row_action::{RowAction, RowActionVariant};
 #[cfg(test)]
 pub(crate) use testing::{
-    change, click, click_and_find, listeners, opening_tag, press_escape, resize, settle,
+    change, click, click_and_find, element_with, listeners, opening_tag, press_escape, resize, settle,
     settle_and_find, submit_form,
 };
 pub use text_input::{submitted_text, Autofill, FieldKind, FieldLook, TextInput, FIELD_CLASS};
+pub use text_tabs::{tab_after_key, TextTabs};
+pub use toggle::Toggle;
 
 /// What a small control looks like when it has keyboard focus.
 pub const FOCUS_RING: &str =

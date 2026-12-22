@@ -17,6 +17,7 @@ use views::{
 #[cfg(any(feature = "web", test))]
 mod audio_bridge;
 mod auth;
+mod beacon;
 #[cfg(feature = "server")]
 mod compression;
 mod fonts;

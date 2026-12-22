@@ -1534,8 +1534,8 @@ pub fn LibraryView() -> Element {
                                     comment_opt,
                                     public,
                                     (!song_ids.is_empty()).then_some(song_ids),
-                                    true,
                                     Some(close_editor),
+                                    None,
                                 );
                             }
                             PlaylistFormMode::Edit { playlist_id, .. } => {

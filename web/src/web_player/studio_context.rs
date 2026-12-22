@@ -83,7 +83,7 @@ pub struct WebStudioContext {
     pub deleted_song_ids: Signal<Vec<String>>,
     pub deleted_album_ids: Signal<Vec<String>>,
     pub playlist_modal: Signal<Option<PlaylistModalState>>,
-    pub dropped_queue_backup: Signal<Option<(String, usize, PlayerTrack)>>,
+    pub undo: ui::UndoHost,
     pub share_modal: Signal<Option<ShareModalTarget>>,
     pub inspected_track: Signal<Option<PlayerTrack>>,
     pub drawer_tab: Signal<Option<DrawerTab>>,
@@ -533,6 +533,7 @@ impl WebStudioContext {
         self.playlists.set(Vec::new());
         self.recent_albums.set(Vec::new());
         self.starred_tracks.set(Vec::new());
+        self.pending_drops.set(PendingDropQueue::default());
         self.triage_tracks.set(Vec::new());
         self.triage_loaded_for.set(None);
         self.active_play.set(None);

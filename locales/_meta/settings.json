@@ -85,7 +85,8 @@
   "settings.save": {
     "slot": "button",
     "max_chars": 16,
-    "context": "Primary save button in settings forms"
+    "context": "Primary save button in settings forms",
+    "android": "app"
   },
   "settings.saved": {
     "slot": "status_chip",

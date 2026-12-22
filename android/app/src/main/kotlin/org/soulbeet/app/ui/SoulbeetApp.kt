@@ -107,8 +107,6 @@ import org.soulbeet.app.LibraryTracksQueue
 import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.PlaybackOrigin
 import org.soulbeet.app.R
-import org.soulbeet.app.data.friendlyDiscoveryProfileLabel
-import org.soulbeet.app.data.rollingMixFor
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -128,7 +126,7 @@ import org.soulbeet.app.ui.components.SeamLightBar
 import org.soulbeet.app.ui.components.SoulbeetPixelLogo
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.FloatingNotice
-import org.soulbeet.app.ui.components.UndoDropSnackbar
+import org.soulbeet.app.ui.components.UndoNoticeBar
 import org.soulbeet.app.ui.components.hidesSongTools
 import org.soulbeet.app.ui.components.playControl
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
@@ -145,6 +143,7 @@ import org.soulbeet.app.ui.screens.LibraryScreen
 import org.soulbeet.app.ui.screens.MixDetailSheet
 import org.soulbeet.app.ui.screens.NotificationsInboxSheet
 import org.soulbeet.app.ui.screens.NowPlayingSheet
+import org.soulbeet.app.ui.screens.QueueActions
 import org.soulbeet.app.ui.screens.OnboardingScreen
 import org.soulbeet.app.ui.screens.RemoteAlbumDetailSheet
 import org.soulbeet.app.ui.screens.RemoteArtistDetailSheet
@@ -404,13 +403,6 @@ private fun MainStudioShell(
         bottomBar = {
             Column(Modifier.fillMaxWidth()) {
                 val safeEdges = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
-                if (state.pendingDrop != null) {
-                    UndoDropSnackbar(
-                        pending = state.pendingDrop,
-                        onUndo = viewModel::undoPendingDrop,
-                        modifier = Modifier.windowInsetsPadding(safeEdges).padding(bottom = 8.dp),
-                    )
-                }
                 pickNotice?.takeIf { !hasOpenOverlay }?.let { notice ->
                     PickNoticeCard(
                         notice = notice,
@@ -504,11 +496,7 @@ private fun MainStudioShell(
                         viewModel.dropDiscoveryTrackWithUndo(
                             trackId = songId,
                             title = card.discovery.title,
-                            artist = card.discovery.artist,
                             discoveryTrackId = card.discovery.id,
-                            sourceLabel = state.contextualMixes
-                                .rollingMixFor(card.discovery.profileSlug, card.discovery.mixSlug)?.title
-                                ?: friendlyDiscoveryProfileLabel(card.discovery.profileSlug, card.discovery.mixSlug),
                         )
                     },
                     onOpenCultureEditor = { viewModel.setShowCultureEditor(true) },
@@ -617,7 +605,7 @@ private fun MainStudioShell(
                     },
                     onDropDiscovery = { disc ->
                         val songId = disc.songId ?: return@LibraryScreen
-                        viewModel.dropDiscoveryTrackWithUndo(songId, disc.title, disc.artist, disc.id)
+                        viewModel.dropDiscoveryTrackWithUndo(songId, disc.title, disc.id)
                     },
                     onLibraryTrackQueryChange = viewModel.libraryTracks::type,
                     onSelectLibraryTrackSort = viewModel.libraryTracks::sortBy,
@@ -634,6 +622,13 @@ private fun MainStudioShell(
                     onTriggerSync = { viewModel.triggerManualSync() },
                 )
             }
+            UndoNoticeBar(
+                notice = state.undoNotice.takeUnless { state.showNowPlayingSheet },
+                onUndo = viewModel::undo,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(start = 16.dp, end = 16.dp, bottom = contentPadding.calculateBottomPadding() + 16.dp),
+            )
         }
     }
 
@@ -662,9 +657,7 @@ private fun MainStudioShell(
                 viewModel.dropDiscoveryTrackWithUndo(
                     trackId = id,
                     title = pb.title,
-                    artist = pb.artist,
                     discoveryTrackId = state.effectiveDiscoveryInfo?.id,
-                    sourceLabel = pb.sourceLabel ?: "Discovery",
                 )
             },
             onStarToggle = {
@@ -709,19 +702,29 @@ private fun MainStudioShell(
             onFetchLyrics = viewModel::fetchCurrentTrackLyrics,
             onOpenQueue = { viewModel.setShowQueueSheet(true) },
             onDismissQueue = { viewModel.setShowQueueSheet(false) },
-            onPlayQueueIndex = viewModel::playQueueIndex,
-            onRemoveQueueIndex = viewModel::removeQueueItemAt,
-            onMoveQueueItem = viewModel::moveQueueItem,
-            onClearQueue = viewModel::clearQueue,
-            onSetEndlessEnabled = viewModel::setEndlessEnabled,
-            onSetEndlessFeel = viewModel::setEndlessFeel,
-            onRefreshEndless = viewModel::refreshEndlessQueue,
-            onPromoteEndlessItem = viewModel::promoteEndlessItem,
+            queueActions = remember(viewModel) {
+                QueueActions(
+                    onPlay = { index ->
+                        viewModel.playQueueIndex(index)
+                        viewModel.setShowQueueSheet(false)
+                    },
+                    onRemove = viewModel::removeQueueItemAt,
+                    onMove = viewModel::moveQueueItem,
+                    onPromote = viewModel::promoteEndlessItem,
+                    onClearUpNext = viewModel::clearUpNext,
+                    onUndo = viewModel::undo,
+                    onOpenSave = viewModel::startSavingQueue,
+                    onSave = viewModel::saveQueue,
+                    onCloseSave = viewModel::closeSaveQueue,
+                    onSetEndless = viewModel::setEndlessEnabled,
+                    onSetEndlessFeel = viewModel::setEndlessFeel,
+                    onRefreshEndless = viewModel::refreshEndlessQueue,
+                )
+            },
             onOpenConnect = { viewModel.setShowConnectSheet(true) },
             onClaimActiveDevice = viewModel::claimActiveConnectDevice,
             onSetRemoteVolume = viewModel::setRemoteVolume,
             onToggleRemoteMute = viewModel::toggleRemoteMute,
-            onUndoPendingDrop = viewModel::undoPendingDrop,
             onDismissNotice = viewModel::dismissNotice,
             onSelectSleepTimerMinutes = viewModel::setSleepTimerMinutes,
             onSelectSleepTimerEndOfTrack = viewModel::setSleepTimerEndOfTrack,
@@ -1167,7 +1170,7 @@ private fun MainStudioShell(
         )
     }
 
-    if (!hasOpenOverlay && state.pendingDrop == null && state.foregroundShareBanner == null) {
+    if (!hasOpenOverlay && state.foregroundShareBanner == null) {
         FloatingNotice(state.notice, viewModel::dismissNotice)
     }
 
