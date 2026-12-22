@@ -250,7 +250,11 @@ fn song_result(row: &DownloadProgress) -> Option<SongResult<'_>> {
     if let Some(failure) = failure {
         return Some(SongResult::Failure(failure));
     }
-    if let Some(said) = row.error.as_deref().filter(|_| !row.in_flight()) {
+    let said = match &row.state {
+        DownloadState::Failed(said) => row.error.as_ref().or(Some(said)),
+        _ => row.error.as_ref().filter(|_| !row.in_flight()),
+    };
+    if let Some(said) = said {
         return Some(SongResult::Said(said));
     }
     match song_status(row) {

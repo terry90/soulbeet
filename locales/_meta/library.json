@@ -267,6 +267,70 @@
     "context": "Closes the releases to choose from",
     "android": "app"
   },
+  "downloads.pick_source": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Opens the places a song can be downloaded from",
+    "android": "app"
+  },
+  "downloads.try_again": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Asks once more for a failed import or song",
+    "android": "app"
+  },
+  "downloads.match_again": {
+    "slot": "android_menu_item",
+    "max_chars": 40,
+    "context": "Looks up the release of downloaded files once more",
+    "android": "app"
+  },
+  "downloads.match_again_hint": {
+    "context": "Under Try matching again",
+    "android": "app"
+  },
+  "downloads.diag_details": {
+    "slot": "android_menu_item",
+    "max_chars": 40,
+    "context": "Opens the technical side of a download",
+    "android": "app"
+  },
+  "downloads.details_for": {
+    "context": "Title of a dialog. name is a song or an album",
+    "android": "app"
+  },
+  "downloads.label_result": {
+    "context": "How a download ended, in front of it",
+    "android": "app"
+  },
+  "downloads.label_service": {
+    "context": "The download service, such as Soulseek, in front of it",
+    "android": "app"
+  },
+  "downloads.label_source": {
+    "context": "Who shared the files, in front of the name",
+    "android": "app"
+  },
+  "downloads.label_size": {
+    "context": "The size of the files, in front of it",
+    "android": "app"
+  },
+  "downloads.label_speed": {
+    "context": "How fast it downloads, in front of it",
+    "android": "app"
+  },
+  "downloads.label_file": {
+    "context": "The name of the file, in front of it",
+    "android": "app"
+  },
+  "downloads.label_kept_in": {
+    "context": "The folder the files are kept in, in front of it",
+    "android": "app"
+  },
+  "downloads.importer_output": {
+    "context": "Heading over what the importer wrote",
+    "android": "app"
+  },
   "downloads.current_tags": {
     "slot": "android_menu_item",
     "max_chars": 40,

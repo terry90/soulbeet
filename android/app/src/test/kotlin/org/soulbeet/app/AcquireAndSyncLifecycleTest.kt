@@ -30,10 +30,12 @@ import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
+import org.soulbeet.app.ui.noTransferDetails
 import org.soulbeet.app.ui.screens.formatFriendlySourceLabel
 import org.soulbeet.app.ui.screens.isLosslessQuality
 import org.soulbeet.app.ui.screens.normalizeQualityBadge
 import org.json.JSONObject
+import org.soulbeet.core.FfiTransferAction
 import org.soulbeet.media.PlaybackContinuation
 import org.soulbeet.core.FfiAcquireAndPlayEvent
 import org.soulbeet.core.FfiAcquireAndPlayStage
@@ -539,7 +541,10 @@ class AcquireAndSyncLifecycleTest {
             needsAttentionCount = 0u,
             completedCount = 0u,
             keptItem = null,
-            canImport = false,
+            main = null,
+            menu = emptyList(),
+            opensDetails = true,
+            details = noTransferDetails,
             removable = emptyList(),
             stillDownloading = 0u,
         )
@@ -866,7 +871,10 @@ class AcquireAndSyncLifecycleTest {
                     needsAttentionCount = 0u,
                     completedCount = 0u,
                     keptItem = null,
-                    canImport = false,
+                    main = null,
+                    menu = emptyList(),
+                    opensDetails = true,
+                    details = noTransferDetails,
                     removable = emptyList(),
                     stillDownloading = 0u,
                 ),
@@ -884,7 +892,10 @@ class AcquireAndSyncLifecycleTest {
                     needsAttentionCount = 0u,
                     completedCount = 0u,
                     keptItem = null,
-                    canImport = false,
+                    main = null,
+                    menu = emptyList(),
+                    opensDetails = true,
+                    details = noTransferDetails,
                     removable = emptyList(),
                     stillDownloading = 0u,
                 ),
@@ -902,7 +913,10 @@ class AcquireAndSyncLifecycleTest {
                     needsAttentionCount = 1u,
                     completedCount = 0u,
                     keptItem = "alb-3",
-                    canImport = true,
+                    main = FfiTransferAction.CHOOSE_MATCH,
+                    menu = emptyList(),
+                    opensDetails = false,
+                    details = noTransferDetails,
                     removable = emptyList(),
                     stillDownloading = 0u,
                 ),

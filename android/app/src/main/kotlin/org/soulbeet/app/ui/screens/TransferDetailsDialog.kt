@@ -1,0 +1,138 @@
+package org.soulbeet.app.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import org.soulbeet.app.R
+import org.soulbeet.app.data.FormattingUtils.formatBytes
+import org.soulbeet.app.theme.LocalSoulbeetColors
+import org.soulbeet.app.theme.LocalSoulbeetTypography
+import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.core.FfiSongResult
+import org.soulbeet.core.FfiTransferGroup
+import org.soulbeet.core.FfiTransferResult
+
+/** The technical side of a download, which the list itself leaves out. What is not known is left out here. */
+@Composable
+internal fun TransferDetailsDialog(group: FfiTransferGroup, onClose: () -> Unit) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    val details = group.details
+    val bytes = { bytes: Long -> listOf(formatBytes(bytes)).takeIf { bytes > 0 }.orEmpty() }
+    val lines = listOf(
+        R.string.downloads_label_result to details.results.flatMap { resultLines(it, alone = details.results.size == 1) },
+        R.string.downloads_label_service to listOfNotNull(details.service),
+        R.string.downloads_label_source to listOf(details.sources.joinToString()).filter { it.isNotEmpty() },
+        R.string.downloads_label_size to bytes(details.sizeBytes.toLong()),
+        R.string.downloads_label_speed to bytes(details.speedBps.toLong()).map { "$it/s" },
+        R.string.downloads_label_file to listOfNotNull(details.file),
+        R.string.downloads_label_kept_in to listOfNotNull(details.keptIn),
+    ).filter { (_, values) -> values.isNotEmpty() }.map { (label, values) -> stringResource(label) to values }
+
+    AlertDialog(
+        onDismissRequest = onClose,
+        containerColor = colors.surfaceHigh,
+        title = {
+            Text(
+                text = stringResource(R.string.downloads_details_for, group.title),
+                style = type.titleMd,
+                color = colors.textPrimary,
+            )
+        },
+        text = {
+            BoxWithConstraints(Modifier.verticalScroll(rememberScrollState())) {
+                val measurer = rememberTextMeasurer()
+                val widest = lines.maxOfOrNull { (label, _) ->
+                    measurer.measure(label, type.bodySm, softWrap = false).size.width
+                } ?: 0
+                val labels = with(LocalDensity.current) { widest.toDp() }.coerceAtMost(maxWidth * 2 / 5)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    lines.forEach { (label, values) ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            Text(
+                                text = label,
+                                style = type.bodySm,
+                                color = colors.textSecondary,
+                                modifier = Modifier.width(labels),
+                            )
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                values.forEach {
+                                    Text(
+                                        text = it,
+                                        style = type.bodySm.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.textPrimary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    details.output?.let { output ->
+                        Column(
+                            modifier = Modifier.padding(top = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.downloads_importer_output),
+                                style = type.bodySm,
+                                color = colors.textSecondary,
+                            )
+                            Surface(
+                                color = colors.sunken,
+                                shape = SoulbeetShapes.sm,
+                                border = BorderStroke(1.dp, colors.borderSubtle),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = output,
+                                    style = type.monoSm.copy(fontSize = 11.sp, lineHeight = 16.sp),
+                                    color = colors.textSecondary,
+                                    modifier = Modifier
+                                        .heightIn(max = 192.dp)
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(12.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            CloseButton(stringResource(R.string.android_common_close), onClose, Modifier.fillMaxWidth())
+        },
+    )
+}
+
+/** In plain words, then in those of the server, under the names of its songs when an album has more than one. */
+@Composable
+private fun resultLines(of: FfiTransferResult, alone: Boolean): List<String> {
+    val result = of.result
+    val plain = stringResource(
+        when (result) {
+            is FfiSongResult.Problem -> problemText(result.problem)
+            FfiSongResult.InLibrary -> R.string.downloads_state_in_library
+            FfiSongResult.Cancelled -> R.string.downloads_state_cancelled
+        },
+    )
+    val said = (result as? FfiSongResult.Problem)?.said?.trim().orEmpty()
+    return listOf(if (alone) plain else "${of.songs.joinToString()}: $plain", said).filter { it.isNotEmpty() }
+}

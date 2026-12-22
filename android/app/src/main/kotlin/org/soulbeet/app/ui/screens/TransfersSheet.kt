@@ -31,11 +31,13 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
@@ -55,6 +57,7 @@ import org.soulbeet.app.UiNotice
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiMatchCandidate
 import org.soulbeet.core.FfiMatchChoices
+import org.soulbeet.core.FfiTransferGroup
 import org.soulbeet.core.FfiTransferItem
 import org.soulbeet.core.FfiTransferSection
 
@@ -89,6 +92,12 @@ fun TransfersSheet(
         snapshot?.connected != true
     val groups = snapshot?.groups.orEmpty()
     val open = groups.filter { it.section != FfiTransferSection.COMPLETED }
+
+    // They stay, as they were last known, until they are closed.
+    var detailedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastDetailed by remember { mutableStateOf<FfiTransferGroup?>(null) }
+    val detailed = groups.find { it.groupId == detailedId } ?: lastDetailed?.takeIf { it.groupId == detailedId }
+    SideEffect { lastDetailed = detailed }
 
     // A discarded import leaves the list with the button that opened its review.
     var reviewed by remember { mutableIntStateOf(-1) }
@@ -203,12 +212,15 @@ fun TransfersSheet(
                             findMatches = onFindMatches,
                             closeMatches = onCloseMatchPicker,
                             import = onResolveImportChoice,
+                            showDetails = { detailedId = it },
                         ),
                     )
                 }
             }
         }
     }
+
+    detailed?.let { TransferDetailsDialog(it, onClose = { detailedId = null }) }
 
     state.discardReview?.let { review ->
         DiscardReviewDialog(

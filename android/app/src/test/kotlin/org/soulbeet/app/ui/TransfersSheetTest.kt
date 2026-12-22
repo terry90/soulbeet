@@ -51,17 +51,26 @@ import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiMatchCandidate
 import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiMatchKind
+import org.soulbeet.core.FfiSongResult
 import org.soulbeet.core.FfiTrackFit
+import org.soulbeet.core.FfiTransferAction
+import org.soulbeet.core.FfiTransferDetails
 import org.soulbeet.core.FfiTransferGroup
 import org.soulbeet.core.FfiTransferItem
 import org.soulbeet.core.FfiTransferNote
 import org.soulbeet.core.FfiTransferProblem
 import org.soulbeet.core.FfiTransferRefusal
+import org.soulbeet.core.FfiTransferResult
 import org.soulbeet.core.FfiTransferSection
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiTransferState
 import org.soulbeet.corebindings.CoreClient
 import java.io.File
+
+internal val noTransferDetails = FfiTransferDetails(
+    results = emptyList(), service = null, sources = emptyList(), sizeBytes = 0uL, speedBps = 0.0,
+    file = null, keptIn = null, output = null,
+)
 
 /** SOULBEET_SCREENSHOT_DIR saves the sheet and its review. */
 @RunWith(RobolectricTestRunner::class)
@@ -101,14 +110,34 @@ class TransfersSheetTest {
         percent: Int = 100,
         kept: FfiTransferItem? = items.firstOrNull { it.state == FfiTransferState.NEEDS_MATCH },
         removable: List<String> = emptyList(),
+        details: FfiTransferDetails = noTransferDetails,
     ) = FfiTransferGroup(
         groupId = title, batchId = title, isAlbum = items.size > 1, title = title, artist = items.first().artist,
         section = section, note = note, percent = percent.toUByte(), items = items.toList(),
         activeCount = items.count { it.isActive }.toUInt(),
         needsAttentionCount = items.count { it.needsAttention }.toUInt(),
         completedCount = items.count { it.state == FfiTransferState.IN_LIBRARY }.toUInt(),
-        keptItem = kept?.item, canImport = kept != null, removable = removable,
+        keptItem = kept?.item, removable = removable,
         stillDownloading = if (items.any { it.needsAttention }) items.count { it.canCancel }.toUInt() else 0u,
+        main = when {
+            section >= FfiTransferSection.IN_PROGRESS -> null
+            kept == null -> FfiTransferAction.REMOVE_FROM_LIST.takeIf { removable.isNotEmpty() }
+            section == FfiTransferSection.FAILED -> FfiTransferAction.TRY_AGAIN
+            else -> FfiTransferAction.CHOOSE_MATCH
+        },
+        menu = if (section >= FfiTransferSection.IN_PROGRESS) emptyList() else listOfNotNull(
+            when {
+                kept == null -> null
+                section == FfiTransferSection.FAILED -> FfiTransferAction.CHOOSE_MATCH
+                else -> FfiTransferAction.MATCH_AGAIN
+            },
+            FfiTransferAction.CURRENT_TAGS.takeIf { kept != null },
+            FfiTransferAction.STOP_DOWNLOADS.takeIf { items.any { it.canCancel } },
+            FfiTransferAction.DETAILS,
+            FfiTransferAction.DISCARD.takeIf { kept != null },
+        ),
+        opensDetails = items.size == 1 && section >= FfiTransferSection.IN_PROGRESS,
+        details = details,
     )
 
     private val nightGarden = group(
@@ -467,7 +496,10 @@ class TransfersSheetTest {
         val kept = group(
             "Low Water", FfiTransferSection.NEEDS_MATCH, item("Low Water", "Tidal Glass", FfiTransferState.NEEDS_MATCH),
         )
-        val lost = lowWater.copy(keptItem = null, canImport = false, removable = listOf("Low Water.flac"))
+        val lost = lowWater.copy(
+            keptItem = null, removable = listOf("Low Water.flac"),
+            main = FfiTransferAction.REMOVE_FROM_LIST, menu = listOf(FfiTransferAction.DETAILS),
+        )
         var answer = CompletableDeferred<Nothing>()
         val core = object : CoreClient by ConnectRemoteControlTest.StubCoreClient(emptyMap()) {
             override suspend fun fetchImportChoices(item: String): FfiMatchChoices = answer.await()
@@ -533,10 +565,126 @@ class TransfersSheetTest {
         compose.onNodeWithText("Discard downloaded files…").performClick()
         compose.runOnIdle { assertEquals(listOf("review Cold Frame.flac Night Garden"), asked) }
 
+        for ((label, choice) in listOf(
+            "Import with current tags" to FfiImportChoice.AsIs,
+            "Try matching again" to FfiImportChoice.Auto,
+        )) {
+            compose.onNodeWithContentDescription("More options for Night Garden").performClick()
+            compose.focusSheet()
+            compose.onNodeWithText(label).performClick()
+            compose.runOnIdle { assertEquals("import Cold Frame.flac $choice", asked.last()) }
+        }
+    }
+
+    private fun assertMenuEndsWithTheCard(title: String, button: String) {
+        val content = compose.onNodeWithText(button).performScrollTo().getUnclippedBoundsInRoot()
+        val dots = compose.onNodeWithContentDescription(title).getUnclippedBoundsInRoot()
+        compose.onNodeWithContentDescription(title).performClick()
+        compose.focusSheet()
+        val menu = compose.runOnIdle {
+            val view = WindowInspector.getGlobalWindowViews().last()
+            val at = view.layoutParams as WindowManager.LayoutParams
+            listOf(at.x, at.y, at.x + view.width, at.y + view.height).map { it / 2f }
+        }
+        val (left, top, right, bottom) = menu
+        assertEquals("width of the menu", 280f, right - left, 0f)
+        assertEquals("right edge of the menu", content.right.value, right, 0f)
+        if (top > dots.top.value) {
+            assertEquals("under the dots", 4f, top - dots.bottom.value, 0f)
+        } else {
+            assertEquals("over the dots", 4f, dots.top.value - bottom, 0f)
+        }
+    }
+
+    @Test
+    fun theMenuEndsOnTheMarginOfItsCardRightAtTheDots() {
+        show(nightGarden, lowWater, quietAntenna, copperSeason, paperLanterns, nightSwim)
+        assertMenuEndsWithTheCard("More options for Night Garden", "Choose match")
+    }
+
+    @Test
+    @Config(qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun theMenuOfALowCardOpensAboveItsDots() {
+        show(lowWater)
+        assertMenuEndsWithTheCard("More options for Low Water", "Try again")
+    }
+
+    @Test
+    @Config(qualifiers = "en-w1280dp-h800dp-xhdpi")
+    fun theMenuStaysInsideTheSheetOnAWideScreen() {
+        show(nightGarden, quietAntenna, copperSeason, paperLanterns, nightSwim)
+        val dots = compose.onNodeWithContentDescription("More options for Night Garden").getUnclippedBoundsInRoot()
         compose.onNodeWithContentDescription("More options for Night Garden").performClick()
         compose.focusSheet()
-        compose.onNodeWithText("Import with current tags").performClick()
-        compose.runOnIdle { assertEquals("import Cold Frame.flac ${FfiImportChoice.AsIs}", asked.last()) }
+        val right = compose.runOnIdle {
+            val view = WindowInspector.getGlobalWindowViews().last()
+            (view.layoutParams as WindowManager.LayoutParams).x + view.width
+        }
+        assertTrue("$right $dots", right / 2f < dots.right.value)
+    }
+
+    @Test
+    fun aFailedImportIsTriedAgainFirstAndCanStillBeMatched() {
+        show(lowWater)
+        compose.onNodeWithText("Try again").assertHeightIsAtLeast(48.dp).performClick()
+        compose.runOnIdle { assertEquals(listOf("import Low Water.flac ${FfiImportChoice.Auto}"), asked) }
+        compose.onNodeWithContentDescription("More options for Low Water").performClick()
+        compose.focusSheet()
+        save("menu-failed")
+        val order = tops("Choose match", "Import with current tags", "Details", "Discard downloaded files…")
+        assertEquals(order.sorted(), order)
+        compose.onNodeWithText("Choose match").performClick()
+        picker(MatchPickerUiState(itemKey = "Low Water.flac", loading = true))
+        compose.onNodeWithText("Finding matches…").assertIsDisplayed()
+        compose.runOnIdle { assertEquals("match Low Water.flac", asked.last()) }
+    }
+
+    @Test
+    fun theDetailsSayWhatTheListLeavesOutUntilTheyAreClosed() {
+        val said = "beets: skipped, 2 candidates below the threshold"
+        val failed = group(
+            "Night Garden", FfiTransferSection.FAILED,
+            item(names[0], "Hollow Pines", FfiTransferState.FAILED, "Night Garden"),
+            item(names[1], "Hollow Pines", FfiTransferState.IN_LIBRARY, "Night Garden"),
+            note = FfiTransferNote.Problem(FfiTransferProblem.NOT_ADDED), kept = item(names[0], "", FfiTransferState.FAILED),
+            details = FfiTransferDetails(
+                results = listOf(
+                    FfiTransferResult(FfiSongResult.Problem(FfiTransferProblem.NOT_ADDED, said), listOf(names[0])),
+                    FfiTransferResult(FfiSongResult.InLibrary, listOf(names[1])),
+                ),
+                service = "Soulseek", sources = listOf("vinyl_attic"), sizeBytes = 64_000_000uL, speedBps = 0.0,
+                file = null, keptIn = "/downloads/Night Garden", output = "Skipping.",
+            ),
+        )
+        show(failed)
+        compose.onNodeWithText(said).assertDoesNotExist()
+        compose.onNodeWithContentDescription("More options for Night Garden").performClick()
+        compose.focusSheet()
+        compose.onNodeWithText("Details").performClick()
+        compose.focusSheet()
+        // It is about the download, not about the place it has on the list.
+        compose.runOnIdle { state.value = listing(paperLanterns) }
+        compose.focusSheet()
+        save("details")
+        for (text in listOf(
+            "Details for Night Garden", "Cold Frame: Could not be added to your library", said,
+            "Greenhouse Radio: In library", "Soulseek", "vinyl_attic", "61 MB", "/downloads/Night Garden", "Skipping.",
+        )) {
+            compose.onNodeWithText(text).assertExists()
+        }
+        // What is not known is left out.
+        compose.onNodeWithText("Speed").assertDoesNotExist()
+        compose.onNodeWithText("File").assertDoesNotExist()
+        compose.onNodeWithText("Close").assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithText("Details for Night Garden").assertDoesNotExist()
+    }
+
+    @Test
+    fun aSongThatLoadsOpensItsDetails() {
+        show(quietAntenna, nightGarden)
+        compose.onNodeWithText("Quiet Antenna").performClick()
+        compose.focusSheet()
+        compose.onNodeWithText("Details for Quiet Antenna").assertIsDisplayed()
     }
 
     @Test

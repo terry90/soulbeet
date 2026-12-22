@@ -158,16 +158,7 @@ fun DiscardReviewDialog(
             ) { isFirst, label, width ->
                 when {
                     isFirst -> {
-                        OutlinedButton(
-                            onClick = onClose,
-                            enabled = !deleting,
-                            shape = SoulbeetShapes.full,
-                            border = BorderStroke(1.dp, colors.borderDefault),
-                            contentPadding = ButtonPadding,
-                            modifier = width
-                                .heightIn(min = 48.dp)
-                                .focusRequester(keep),
-                        ) { Label(label, if (deleting) colors.textMuted else colors.textPrimary) }
+                        CloseButton(label, onClose, width.focusRequester(keep), enabled = !deleting)
                         LaunchedEffect(deleting) { if (!deleting) keep.requestFocus() }
                     }
                     files != null -> Button(
@@ -202,6 +193,19 @@ fun DiscardReviewDialog(
             }
         },
     )
+}
+
+@Composable
+internal fun CloseButton(label: String, onClick: () -> Unit, modifier: Modifier, enabled: Boolean = true) {
+    val colors = LocalSoulbeetColors.current
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        shape = SoulbeetShapes.full,
+        border = BorderStroke(1.dp, colors.borderDefault),
+        contentPadding = ButtonPadding,
+        modifier = modifier.heightIn(min = 48.dp),
+    ) { Label(label, if (enabled) colors.textPrimary else colors.textMuted) }
 }
 
 @Composable

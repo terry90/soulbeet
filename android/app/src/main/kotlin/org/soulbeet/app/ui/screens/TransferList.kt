@@ -24,8 +24,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
+import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
@@ -34,13 +37,14 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -85,9 +89,16 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import kotlin.math.roundToInt
 import org.soulbeet.app.MatchPickerUiState
 import org.soulbeet.app.R
@@ -95,6 +106,7 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.core.FfiImportChoice
+import org.soulbeet.core.FfiTransferAction
 import org.soulbeet.core.FfiTransferGroup
 import org.soulbeet.core.FfiTransferItem
 import org.soulbeet.core.FfiTransferNote
@@ -118,7 +130,23 @@ internal class TransferListActions(
     val findMatches: (item: String) -> Unit,
     val closeMatches: () -> Unit,
     val import: (item: String, choice: FfiImportChoice) -> Unit,
+    val showDetails: (groupId: String) -> Unit,
 )
+
+private fun TransferListActions.start(action: FfiTransferAction, group: FfiTransferGroup) {
+    val kept = group.keptItem
+    when (action) {
+        FfiTransferAction.TRY_AGAIN, FfiTransferAction.MATCH_AGAIN -> kept?.let { import(it, FfiImportChoice.Auto) }
+        FfiTransferAction.CHOOSE_MATCH -> kept?.let(findMatches)
+        FfiTransferAction.CURRENT_TAGS -> kept?.let { import(it, FfiImportChoice.AsIs) }
+        FfiTransferAction.STOP_DOWNLOADS -> stop(group.items.filter { it.canCancel })
+        FfiTransferAction.DETAILS -> showDetails(group.groupId)
+        FfiTransferAction.REMOVE_FROM_LIST -> remove(group.removable)
+        FfiTransferAction.DISCARD -> kept?.let { reviewDiscard(it, group.title) }
+        // Picked in Search.
+        FfiTransferAction.PICK_SOURCE -> {}
+    }
+}
 
 /** What needs its listener, then what is moving, then what is over. The groups come in this order. */
 @Composable
@@ -143,7 +171,7 @@ internal fun TransferList(
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     SectionHeading(section, listWidth, actions.clearHistory)
                     // Rows with a button stand by themselves, the others share a card.
-                    shareCards(rows) { it.value.mainAction() == null }.forEach { card ->
+                    shareCards(rows) { it.value.main == null }.forEach { card ->
                         key(card.first().value.groupId) {
                             Surface(
                                 color = LocalSoulbeetColors.current.surface,
@@ -262,19 +290,25 @@ private fun Modifier.reachesOver(start: Dp, end: Dp, vertical: Dp) = layout { me
     layout(placeable.width - sides, placeable.height - 2 * y) { placeable.placeRelative(-left, -y) }
 }
 
-private enum class MainAction(@StringRes val label: Int) {
-    CHOOSE_MATCH(R.string.downloads_choose_match),
-    REMOVE(R.string.downloads_dismiss),
-}
+private data class ActionFace(@StringRes val label: Int, val icon: ImageVector, @StringRes val hint: Int? = null)
 
-private fun FfiTransferGroup.needsAttention() =
-    section < FfiTransferSection.IN_PROGRESS
-
-private fun FfiTransferGroup.mainAction(): MainAction? = when {
-    !needsAttention() -> null
-    canImport -> MainAction.CHOOSE_MATCH
-    removable.isNotEmpty() -> MainAction.REMOVE
-    else -> null
+private fun face(action: FfiTransferAction): ActionFace = when (action) {
+    FfiTransferAction.PICK_SOURCE -> ActionFace(R.string.downloads_pick_source, Icons.Outlined.Tune)
+    FfiTransferAction.TRY_AGAIN -> ActionFace(R.string.downloads_try_again, Icons.Outlined.Refresh)
+    FfiTransferAction.MATCH_AGAIN ->
+        ActionFace(R.string.downloads_match_again, Icons.Outlined.Refresh, R.string.downloads_match_again_hint)
+    FfiTransferAction.CHOOSE_MATCH ->
+        ActionFace(R.string.downloads_choose_match, Icons.AutoMirrored.Outlined.QueueMusic)
+    FfiTransferAction.CURRENT_TAGS -> ActionFace(
+        R.string.downloads_current_tags,
+        Icons.AutoMirrored.Outlined.DriveFileMove,
+        R.string.downloads_current_tags_hint,
+    )
+    FfiTransferAction.STOP_DOWNLOADS -> ActionFace(R.string.downloads_cancel_album, Icons.Outlined.Close)
+    FfiTransferAction.DETAILS -> ActionFace(R.string.downloads_diag_details, Icons.Outlined.Info)
+    FfiTransferAction.REMOVE_FROM_LIST -> ActionFace(R.string.downloads_dismiss, Icons.Outlined.Close)
+    FfiTransferAction.DISCARD ->
+        ActionFace(R.string.downloads_discard_files, Icons.Outlined.DeleteOutline, R.string.downloads_discard_files_hint)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -294,17 +328,17 @@ private fun TransferRow(
     // What is seen ends as far from the right edge of the card as it starts from the left one.
     val margin = if (isWide) 16.dp else 14.dp
     val rowWidth = listWidth - margin * 2
-    val button: (@Composable (Modifier) -> Unit)? = group.mainAction()?.let { action ->
+    // While its matches load or show, the button is about them.
+    val main = group.main?.let {
+        if (matchPicker?.loading == true || matchPicker?.choices != null) FfiTransferAction.CHOOSE_MATCH else it
+    }
+    val button: (@Composable (Modifier) -> Unit)? = main?.let { action ->
         { width ->
             MainButton(
                 action = action,
                 picker = matchPicker,
                 onClick = {
-                    when {
-                        action == MainAction.REMOVE -> actions.remove(group.removable)
-                        matchPicker?.choices != null -> actions.closeMatches()
-                        else -> group.keptItem?.let(actions.findMatches)
-                    }
+                    if (matchPicker?.choices != null) actions.closeMatches() else actions.start(action, group)
                 },
                 modifier = width,
             )
@@ -322,7 +356,15 @@ private fun TransferRow(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .then(if (group.isAlbum) Modifier.opensSongs(songsOpen, onSongsOpen) else Modifier),
+                        .then(
+                            when {
+                                group.isAlbum -> Modifier.opensSongs(songsOpen, onSongsOpen)
+                                group.opensDetails -> Modifier
+                                    .clip(SoulbeetShapes.sm)
+                                    .clickable(role = Role.Button) { actions.showDetails(group.groupId) }
+                                else -> Modifier
+                            },
+                        ),
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
@@ -379,7 +421,7 @@ private fun TransferRow(
                 }
                 if (isWide) button?.invoke(Modifier.widthIn(min = 168.dp))
                 RowEnd(group, rowWidth, actions.stop)
-                RowMenu(group, margin, actions)
+                RowMenu(group.title, group.menu.filter { it != main }, margin) { actions.start(it, group) }
             }
             if (!isWide && button != null) {
                 Spacer(Modifier.size(14.dp))
@@ -428,16 +470,17 @@ private fun Modifier.opensSongs(open: Boolean, onChange: (Boolean) -> Unit) = th
 
 @Composable
 private fun MainButton(
-    action: MainAction,
+    action: FfiTransferAction,
     picker: MatchPickerUiState?,
     onClick: () -> Unit,
     modifier: Modifier,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    val isOpen = action == MainAction.CHOOSE_MATCH && picker?.choices != null
+    val isOpen = picker?.choices != null
     val isBusy = picker?.isBusy == true
-    val isGold = action == MainAction.CHOOSE_MATCH && !isOpen
+    val asks = action == FfiTransferAction.CHOOSE_MATCH || action == FfiTransferAction.PICK_SOURCE
+    val isGold = asks && !isOpen
     Button(
         // It keeps its colours, and the focus, while it waits.
         onClick = { if (!isBusy) onClick() },
@@ -463,7 +506,7 @@ private fun MainButton(
                 when {
                     isOpen -> R.string.downloads_hide_matches
                     picker?.loading == true -> R.string.downloads_finding_matches
-                    else -> action.label
+                    else -> face(action).label
                 },
             ),
             style = type.body.copy(fontWeight = FontWeight.SemiBold),
@@ -666,7 +709,7 @@ private fun noteText(note: FfiTransferNote): String = when (note) {
 }
 
 @StringRes
-private fun problemText(problem: FfiTransferProblem): Int = when (problem) {
+internal fun problemText(problem: FfiTransferProblem): Int = when (problem) {
     FfiTransferProblem.SOURCE_OFFLINE -> R.string.downloads_problem_source_offline
     FfiTransferProblem.SOURCE_REFUSED -> R.string.downloads_problem_source_refused
     FfiTransferProblem.TOOK_TOO_LONG -> R.string.downloads_problem_too_long
@@ -681,18 +724,11 @@ private fun problemText(problem: FfiTransferProblem): Int = when (problem) {
 
 /** The dots, not their target, end where the text of other rows does. The target stays inside the card. */
 @Composable
-private fun RowMenu(group: FfiTransferGroup, margin: Dp, actions: TransferListActions) {
-    if (!group.needsAttention()) return
-    val kept = group.keptItem
-    val stoppable = group.items.filter { it.canCancel }
-    if (kept == null && stoppable.isEmpty()) return
+private fun RowMenu(title: String, menu: List<FfiTransferAction>, margin: Dp, onPick: (FfiTransferAction) -> Unit) {
+    if (menu.isEmpty()) return
     val colors = LocalSoulbeetColors.current
     val touches = remember { MutableInteractionSource() }
     var expanded by remember { mutableStateOf(false) }
-    val pick = { action: () -> Unit ->
-        expanded = false
-        action()
-    }
     Box(Modifier.reachesOver(start = 12.dp, end = margin, vertical = TargetReach)) {
         Box(
             contentAlignment = Alignment.CenterEnd,
@@ -711,52 +747,63 @@ private fun RowMenu(group: FfiTransferGroup, margin: Dp, actions: TransferListAc
             ) {
                 Icon(
                     imageVector = Icons.Filled.MoreVert,
-                    contentDescription = stringResource(R.string.android_common_more_options_item_cd, group.title),
+                    contentDescription = stringResource(R.string.android_common_more_options_item_cd, title),
                     tint = if (expanded) colors.textPrimary else colors.textSecondary,
                     modifier = Modifier.size(20.dp),
                 )
             }
         }
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            shape = SoulbeetShapes.md,
-            containerColor = colors.surfaceHigh,
-            modifier = Modifier.width(280.dp),
-        ) {
-            if (kept != null && group.canImport) {
-                RowMenuItem(
-                    icon = Icons.AutoMirrored.Outlined.DriveFileMove,
-                    label = R.string.downloads_current_tags,
-                    hint = R.string.downloads_current_tags_hint,
-                    color = colors.textPrimary,
-                    iconColor = colors.textSecondary,
-                    onClick = { pick { actions.import(kept, FfiImportChoice.AsIs) } },
-                )
-            }
-            if (stoppable.isNotEmpty()) {
-                RowMenuItem(
-                    icon = Icons.Outlined.Close,
-                    label = R.string.downloads_cancel_album,
-                    color = colors.textPrimary,
-                    iconColor = colors.textSecondary,
-                    onClick = { pick { actions.stop(stoppable) } },
-                )
-            }
-            if (kept != null) {
-                if (group.canImport || stoppable.isNotEmpty()) {
-                    HorizontalDivider(color = colors.borderDefault, modifier = Modifier.padding(vertical = 6.dp))
+        if (expanded) {
+            val density = LocalDensity.current
+            Popup(
+                popupPositionProvider = remember(margin, density) {
+                    with(density) { MenuPlace(end = margin.roundToPx(), gap = 4.dp.roundToPx()) }
+                },
+                onDismissRequest = { expanded = false },
+                properties = PopupProperties(focusable = true),
+            ) {
+                Surface(
+                    color = colors.surfaceHigh,
+                    shape = SoulbeetShapes.md,
+                    border = BorderStroke(1.dp, colors.borderDefault),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier.width(280.dp),
+                ) {
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(5.dp)) {
+                        menu.forEach { action ->
+                            if (action == FfiTransferAction.DISCARD && menu.size > 1) {
+                                HorizontalDivider(
+                                    color = colors.borderDefault,
+                                    modifier = Modifier.padding(vertical = 6.dp),
+                                )
+                            }
+                            RowMenuItem(action) {
+                                expanded = false
+                                onPick(action)
+                            }
+                        }
+                    }
                 }
-                RowMenuItem(
-                    icon = Icons.Outlined.DeleteOutline,
-                    label = R.string.downloads_discard_files,
-                    hint = R.string.downloads_discard_files_hint,
-                    color = colors.crimsonText,
-                    iconColor = colors.crimsonText,
-                    onClick = { pick { actions.reviewDiscard(kept, group.title) } },
-                )
             }
         }
+    }
+}
+
+/** Ends where the content of its card does, under the dots or, without room there, above them. */
+private class MenuPlace(private val end: Int, private val gap: Int) : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize,
+    ): IntOffset {
+        val lowest = windowSize.height - popupContentSize.height
+        val under = anchorBounds.bottom + gap
+        val above = anchorBounds.top - gap - popupContentSize.height
+        return IntOffset(
+            x = (anchorBounds.right - end - popupContentSize.width).coerceAtLeast(0),
+            y = if (under > lowest && above >= 0) above else under.coerceIn(0, lowest.coerceAtLeast(0)),
+        )
     }
 }
 
@@ -766,33 +813,39 @@ private val DotsCircle = 24.dp
 private val DotsHalfWidth = 1.67.dp
 
 @Composable
-private fun RowMenuItem(
-    icon: ImageVector,
-    @StringRes label: Int,
-    color: Color,
-    iconColor: Color,
-    onClick: () -> Unit,
-    @StringRes hint: Int? = null,
-) {
+private fun RowMenuItem(action: FfiTransferAction, onClick: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    DropdownMenuItem(
-        text = {
-            Column {
-                Text(stringResource(label), style = type.body.copy(fontSize = 14.sp, lineHeight = 20.sp), color = color)
-                hint?.let {
-                    Text(
-                        text = stringResource(it),
-                        style = type.bodySm.copy(fontSize = 12.sp, lineHeight = 17.sp),
-                        color = colors.textSecondary,
-                    )
-                }
+    val face = face(action)
+    val deletes = action == FfiTransferAction.DISCARD
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(SoulbeetShapes.sm)
+            .clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 10.dp, vertical = if (face.hint == null) 14.dp else 10.dp),
+    ) {
+        Icon(
+            imageVector = face.icon,
+            contentDescription = null,
+            tint = if (deletes) colors.crimsonText else colors.textSecondary,
+            modifier = Modifier.size(20.dp),
+        )
+        Column {
+            Text(
+                text = stringResource(face.label),
+                style = type.body.copy(fontSize = 14.sp, lineHeight = 20.sp),
+                color = if (deletes) colors.crimsonText else colors.textPrimary,
+            )
+            face.hint?.let {
+                Text(
+                    text = stringResource(it),
+                    style = type.bodySm.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                    color = colors.textSecondary,
+                )
             }
-        },
-        leadingIcon = {
-            Icon(imageVector = icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(20.dp))
-        },
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-        onClick = onClick,
-    )
+        }
+    }
 }
