@@ -26,7 +26,7 @@ use crate::desktop_state::{
     use_desktop_studio, RemoteAlbumDownloadState,
 };
 use crate::local_album::{play_local_album, LocalAlbumCard, LocalAlbumDetail};
-use crate::source_picks::{open_transfers, SourcePicks};
+use crate::source_picks::SourcePicks;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SearchFilter {
@@ -136,7 +136,8 @@ pub fn SearchView() -> Element {
     let mut studio = use_desktop_studio();
     let player = use_player();
     let offline_only = player.offline_only();
-    let SourcePicks { pick, held, .. } = use_context();
+    let picks: SourcePicks = use_context();
+    let SourcePicks { pick, held, .. } = picks;
     let SearchPlace {
         mut query,
         details: mut detail_stack,
@@ -400,7 +401,7 @@ pub fn SearchView() -> Element {
                 DownloadOptions {
                     pick,
                     held: held(),
-                    on_view_transfers: move |_| open_transfers(studio),
+                    on_view_transfers: move |_| picks.view_transfers(),
                 }
             }
         };
@@ -541,6 +542,9 @@ pub fn SearchView() -> Element {
                             album_id: album_id,
                             on_open_artist: move |(artist_id, artist_name): (String, String)| {
                                 open_local_artist(artist_id, artist_name);
+                            },
+                            on_gone: move |()| {
+                                detail_stack.write().pop();
                             },
                         }
                     }
@@ -771,7 +775,7 @@ pub fn SearchView() -> Element {
                                     .map(|t| local_track_to_player_track(t, cached, disc))
                                     .collect();
                                 (
-                                    tracks,
+                                    studio.without_leaving(tracks),
                                     res.local_albums.clone(),
                                     res.local_artists.clone(),
                                     res.elapsed_ms,
@@ -1463,7 +1467,7 @@ fn LocalArtistDetailPanel(
     let artist_name = artist.name;
     let art_url = desktop_cover_art_url(artist.cover_art_id.as_deref());
     let explore_name = artist_name.clone();
-    let tracks = std::rc::Rc::new(tracks);
+    let tracks = std::rc::Rc::new(studio.without_leaving(tracks));
     let album_label = t.library_album_count_upper(albums.len() as u64);
     let track_label = t.library_track_count_upper(tracks.len() as u64);
     let play_tracks = tracks.clone();
@@ -1621,7 +1625,7 @@ fn LocalArtistDetailPanel(
 }
 
 #[component]
-fn RemoteAlbumDetailPanel(
+pub(crate) fn RemoteAlbumDetailPanel(
     detail: RemoteAlbumDetail,
     acquiring_map: HashMap<String, AcquireStageBadge>,
     downloading_albums: HashMap<String, RemoteAlbumDownloadState>,

@@ -248,12 +248,11 @@ pub enum AudioEngineEvent {
     },
     #[serde(rename_all = "camelCase")]
     TrackRepeated { gen: u64, track_id: String },
+    /// The engine loads the same song again by itself.
     #[serde(rename_all = "camelCase")]
-    Error {
-        gen: u64,
-        track_id: String,
-        code: u16,
-    },
+    Recovering { gen: u64, track_id: String },
+    #[serde(rename_all = "camelCase")]
+    Error { gen: u64, track_id: String },
     #[serde(rename_all = "camelCase")]
     PlayRejected {
         gen: u64,
@@ -493,15 +492,6 @@ pub fn build_media_actions(state: &PlayerState, remote_controlled: bool) -> Brid
         nexttrack: has_next,
         seekto: timeline_active,
         stop: timeline_active,
-    }
-}
-
-pub fn media_error_message(code: u16) -> String {
-    match code {
-        2 => "Network error while streaming track".to_string(),
-        3 => "Audio decoding error".to_string(),
-        4 => "Unsupported audio source or unreachable Navidrome".to_string(),
-        _ => "Playback error".to_string(),
     }
 }
 
@@ -988,11 +978,6 @@ mod tests {
 
         let snap_default: BridgeEngineSnapshot = serde_json::from_str(r#"{"gen":1}"#).unwrap();
         assert!(!snap_default.using_fallback);
-
-        assert!(media_error_message(2).contains("Network"));
-        assert!(media_error_message(3).contains("decoding"));
-        assert!(media_error_message(4).contains("Unsupported"));
-        assert_eq!(media_error_message(99), "Playback error");
     }
 
     #[test]

@@ -5,13 +5,17 @@ import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -85,8 +89,8 @@ class DropCleanupViewModelTest {
     @Test
     fun confirmGuardedRemovalPurgesTrackFromQueueForBothLibraryAndDiscovery() = runTest(testDispatcher) {
         val (vm, _) = newViewModel()
-        val removedAll = mutableListOf<String>()
-        vm.removeTrackFromQueueAction = { removedAll.add(it) }
+        val cuts = FakeQueueCuts()
+        vm.queueCuts = cuts
 
         vm.confirmGuardedRemoval(
             DeleteGuardPreviewUi(
@@ -117,7 +121,7 @@ class DropCleanupViewModelTest {
             ),
         )
 
-        assertEquals(listOf("lib-queued-1", "disc-queued-2"), removedAll)
+        assertEquals(listOf("lib-queued-1", "disc-queued-2"), cuts.copies)
     }
 
     @Test
@@ -130,22 +134,16 @@ class DropCleanupViewModelTest {
             PendingDropAction(
                 trackId = "disc-song-1",
                 title = "Discovery Track",
-                artist = "Artist",
                 discoveryTrackId = "dt-1",
                 mode = PendingDropMode.DropDiscovery,
-                sourceLabel = "Discovery",
-                createdAtMs = 0L,
             ),
         )
         vm.commitDropMutation(
             PendingDropAction(
                 trackId = "lib-song-2",
                 title = "Library Track",
-                artist = "Artist",
                 discoveryTrackId = null,
                 mode = PendingDropMode.DeleteFromLibrary,
-                sourceLabel = "Library",
-                createdAtMs = 0L,
             ),
         )
         advanceUntilIdle()
@@ -177,22 +175,22 @@ class DropCleanupViewModelTest {
         val repo = SoulbeetMediaRepository()
         vm.mediaRepository = repo
         val seenPendingDuringQueueRemoval = mutableListOf<Set<String>>()
-        vm.removeTrackFromQueueAction = { _ ->
-            seenPendingDuringQueueRemoval.add(repo.pendingDropTrackIds.value)
-        }
+        val cuts = FakeQueueCuts { seenPendingDuringQueueRemoval.add(repo.pendingDropTrackIds.value) }
+        vm.queueCuts = cuts
 
         vm.dropDiscoveryTrackWithUndo(
             trackId = "disc-undo-1",
             title = "Preview Song",
-            artist = "Artist",
             discoveryTrackId = "dt-undo-1",
         )
         // Must already be registered BEFORE queue removal so immediate Endless refill cannot re-add it.
         assertEquals(listOf(setOf("disc-undo-1")), seenPendingDuringQueueRemoval)
         assertTrue(repo.pendingDropTrackIds.value.contains("disc-undo-1"))
 
-        vm.undoPendingDrop()
+        runCurrent()
+        vm.undo(checkNotNull(vm.uiState.value.undoNotice).key)
         assertFalse(repo.pendingDropTrackIds.value.contains("disc-undo-1"))
+        assertEquals(listOf("removal:disc-undo-1"), cuts.restored)
 
         // Staging guarded library removal registers track ID and commitDropMutation clears it after commit.
         vm.confirmGuardedRemoval(
@@ -212,17 +210,15 @@ class DropCleanupViewModelTest {
         assertTrue(repo.pendingDropTrackIds.value.contains("lib-undo-2"))
 
         // Undo clears pending timer first, then simulate commit clearing a staged ID.
-        vm.undoPendingDrop()
+        runCurrent()
+        vm.undo(checkNotNull(vm.uiState.value.undoNotice).key)
         repo.addPendingDropTrackId("lib-undo-2")
         vm.commitDropMutation(
             PendingDropAction(
                 trackId = "lib-undo-2",
                 title = "Library Track",
-                artist = "Artist",
                 discoveryTrackId = null,
                 mode = PendingDropMode.DeleteFromLibrary,
-                sourceLabel = "Library",
-                createdAtMs = 0L,
             ),
         )
         advanceUntilIdle()
@@ -306,4 +302,72 @@ class DropCleanupViewModelTest {
                 remoteCommands,
             )
         }
+
+    private fun asked(songId: String, mode: PendingDropMode) = DeleteGuardPreviewUi(
+        songId = songId,
+        trackTitle = songId,
+        trackArtist = "Artist",
+        isPendingDiscovery = mode == PendingDropMode.DropDiscovery,
+        discoveryTrackId = null,
+        canDelete = mode == PendingDropMode.DeleteFromLibrary,
+        soleOwner = mode == PendingDropMode.DeleteFromLibrary,
+        otherListeners = emptyList(),
+        ownPlaylists = emptyList(),
+        blockReason = null,
+    )
+
+    @Test
+    fun aSongThatWaitsForUndoCannotBeRemovedAgain() = runTest(testDispatcher) {
+        val (vm, core) = newViewModel()
+        val cuts = FakeQueueCuts()
+        vm.queueCuts = cuts
+        for (mode in PendingDropMode.entries) {
+            vm.confirmGuardedRemoval(asked("song-${mode.name}", mode))
+            advanceTimeBy(2_000)
+            for (again in PendingDropMode.entries) vm.confirmGuardedRemoval(asked("song-${mode.name}", again))
+            vm.dropDiscoveryTrackWithUndo("song-${mode.name}", "Again")
+            runCurrent()
+            assertEquals(emptyList<FfiOutboxMutation>(), core.enqueuedMutations)
+            assertEquals("song-${mode.name}", cuts.copies.single())
+
+            vm.undo(checkNotNull(vm.uiState.value.undoNotice).key)
+            runCurrent()
+            assertNull(vm.uiState.value.undoNotice)
+            cuts.copies.clear()
+        }
+        advanceUntilIdle()
+        assertEquals(emptyList<FfiOutboxMutation>(), core.enqueuedMutations)
+    }
+
+    @Test
+    fun aDeletionKeepsItsFiveSecondsWhateverFollows() = runTest(testDispatcher) {
+        val (vm, core) = newViewModel()
+        vm.queueCuts = FakeQueueCuts()
+        vm.confirmGuardedRemoval(asked("first", PendingDropMode.DeleteFromLibrary))
+        advanceTimeBy(1_000)
+        vm.confirmGuardedRemoval(asked("second", PendingDropMode.DeleteFromLibrary))
+        vm.dropDiscoveryTrackWithUndo("third", "Third", "d3")
+        advanceTimeBy(1_000)
+        vm.dropDiscoveryTrackWithUndo("fourth", "Fourth", "d4")
+        advanceTimeBy(1_000)
+        assertEquals("only the older Drop is sent early", listOf("third"), songsSent(core, 1))
+
+        vm.undo("removal:first")
+        advanceUntilIdle()
+        assertEquals(setOf("third", "second", "fourth"), songsSent(core, 3).toSet())
+        assertEquals(3, core.enqueuedMutations.size)
+    }
+
+    /** Waits until [count] songs were sent. A commit starts on a real thread, outside the test scheduler. */
+    private fun TestScope.songsSent(core: ConnectRemoteControlTest.StubCoreClient, count: Int): List<String> {
+        val end = System.nanoTime() + 5_000_000_000
+        runCurrent()
+        while (core.enqueuedMutations.size < count && System.nanoTime() < end) {
+            Thread.sleep(5)
+            runCurrent()
+        }
+        return core.enqueuedMutations.map(::songOf)
+    }
+
+    private fun songOf(mutation: FfiOutboxMutation) = (mutation as FfiOutboxMutation.Drop).songId
 }

@@ -9,7 +9,7 @@
 
 import type { BrowserContext, Locator, Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
-import { basename } from 'node:path';
+import { basename, dirname, relative } from 'node:path';
 import {
   detail,
   disableBackgroundDownloads,
@@ -25,7 +25,7 @@ import {
   transferRow,
   uniqueUser,
 } from '../helpers/app.js';
-import { mbRequests, resetStubs, setMbMode, stubState } from '../helpers/control.js';
+import { mbRequests, removeStubDownloads, resetStubs, setMbMode, stubState } from '../helpers/control.js';
 import { downloadsDirOnHost, navidromeEnabled } from '../helpers/env.js';
 import { createNavidromeUser, subsonicAs } from '../helpers/navidrome.js';
 import {
@@ -394,8 +394,8 @@ test('a typed MusicBrainz recording link imports with it, and a release link is 
   const asked = (await mbRequests()).length;
   await field.fill(`https://musicbrainz.org/release/${thimbleHymn.releaseMbid}`);
   await importButton.click();
-  // The refusal shows on the row, which still needs a match.
-  await expect(row.getByRole('status')).toHaveText(
+  // The refusal shows once, beside the button. The row still needs a match.
+  await expect(row.getByRole('status').filter({ hasText: /\S/ })).toHaveText(
     'That link does not fit. A track needs a MusicBrainz recording, an album a release.',
   );
   await expect(row.getByRole('button', { name: 'Hide matches' })).toBeVisible();
@@ -437,6 +437,24 @@ test('discarding a skipped download deletes the files it lists, once confirmed',
   await expect(row).toHaveCount(0);
   // The copies kept for other accounts stay.
   expect(downloadedCopies(ashLullaby)).toEqual(others);
+});
+
+test('a skipped row whose file is gone says so when it is imported', async ({ context, page }) => {
+  const others = downloadedCopies(ashLullaby);
+  const { row } = await skippedRow(context, page, ashLullaby, 'imports-gone');
+  const kept = downloadedCopies(ashLullaby).filter((path) => !others.includes(path));
+  expect(kept).toHaveLength(1);
+  await removeStubDownloads(dirname(relative(downloadsDirOnHost, kept[0]!)));
+  expect(downloadedCopies(ashLullaby)).toEqual(others);
+
+  await pickRowAction(row, 'Import with current tags');
+  // The row starts over among the failed ones, so it has no place for the reason.
+  await expect(page.locator('#soulbeet-notice')).toHaveText(
+    'The downloaded files are gone or have changed. Download the music again.',
+  );
+  const [share] = sharesOf(ashLullaby);
+  await expect(transferRow(page, share!.remotePath, 'failed')).toBeVisible();
+  await expect(row.getByRole('button', { name: 'Choose match' })).toHaveCount(0);
 });
 
 test('playlist decisions use the kept download even without the Transfers socket', async ({

@@ -114,8 +114,14 @@ test('an album only YouTube Music has is offered as lossy, and the pick imports'
   await downloadSource(page, sourceCards(page, YOUTUBE).filter({ hasText: morseBloomAlbum.title }));
 
   await openDownloadsPanel(page);
+  // The mark stands on the row of the album, through its import.
+  const mark = page
+    .getByTestId('transfer-row')
+    .filter({ hasText: morseBloomAlbum.title })
+    .getByText('LOSSY · YOUTUBE MUSIC', { exact: true });
   for (const track of morseBloomAlbum.tracks) {
     await revealTransferRow(page, track.title, 60_000);
+    await expect(mark).toBeVisible();
   }
   for (const track of morseBloom.tracks) {
     const imported = importedAlbumTrackPath(

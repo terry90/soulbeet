@@ -67,7 +67,7 @@ for (const locale of ['en', 'de', 'es', 'fr', 'ru']) {
       await expect(tabs.nth(0)).toContainText('12');
       await expect(tabs.nth(1)).toContainText('12');
 
-      for (const width of [320, 360, 390, 767, 1280]) {
+      for (const width of [320, 360, 390, 640, 767, 1280]) {
         await page.setViewportSize({ width, height: 700 });
         for (const selected of [0, 3]) {
           await tabs.nth(selected).click();
@@ -98,8 +98,39 @@ for (const locale of ['en', 'de', 'es', 'fr', 'ru']) {
         await tabs.nth(0).click();
       }
     });
+
+    if (locale === 'en' || locale === 'de') {
+      test('a phone 360 px wide has room for every name', async ({ context, page }) => {
+        await page.setViewportSize({ width: 360, height: 700 });
+        await page.route('**/api/playlists/import/jobs', (route) =>
+          route.fulfill({ json: [{ job_id: 'j', batch_id: 'b', artist: 'Mira Vale', title: 'Low Water', state: 'failed' }] }));
+        (await openTransfers(context, page))([row('Quiet Antenna.flac', 'InProgress')]);
+        const tabs = page.getByRole('tablist').getByRole('tab');
+        await expect(tabs.nth(0)).toContainText('1');
+        await expect(tabs.nth(1)).toContainText('1');
+        for (const [nth, tab] of ['transfers', 'imports', 'upgrades', 'history'].entries()) {
+          await expect(tabs.nth(nth)).not.toHaveAttribute('title');
+          const name = tabs.nth(nth).getByText(texts(locale)[`activity.tab_${tab}`]!, { exact: true });
+          expect((await name.boundingBox())!.width).toBeGreaterThan(1);
+        }
+      });
+    }
   });
 }
+
+test('the arrow keys go through all tabs of Activity', async ({ context, page }) => {
+  await openTransfers(context, page);
+  const tab = (name: string) => page.getByRole('tab', { name });
+  await tab('Transfers').focus();
+  for (const [key, name] of [
+    ['ArrowRight', 'Imports'], ['ArrowRight', 'Upgrades'], ['ArrowRight', 'History'], ['ArrowRight', 'Transfers'],
+    ['End', 'History'], ['ArrowLeft', 'Upgrades'], ['Home', 'Transfers'],
+  ] as const) {
+    await page.keyboard.press(key);
+    await expect(tab(name)).toBeFocused();
+    await expect(tab(name)).toHaveAttribute('aria-selected', 'true');
+  }
+});
 
 /** Where what is seen of a row starts and ends, from the edges of its card. */
 async function lines(
@@ -178,6 +209,123 @@ for (const width of [320, 390, 1280]) {
   });
 }
 
+test('the menu of the last download opens above it and shows every entry', async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const send = await openTransfers(context, page);
+  send(['Amber', 'Low Water'].map((name) => row(`${name}.flac`, 'ImportSkipped', undecided)));
+  const last = section(page, 'needs-match').getByRole('group', { name: 'Low Water', exact: true });
+  const dots = last.getByRole('button', { name: /^Actions for / });
+  await dots.click();
+  const entries = last.getByRole('menuitem');
+  await expect(entries).toHaveCount(4);
+  await expect(entries.first()).toBeFocused();
+  // Nothing lies over an entry, such as the player at the bottom.
+  const seen = await entries.evaluateAll((entries) => entries.every((entry) => {
+    const { left, top, width, height } = entry.getBoundingClientRect();
+    return entry.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+  }));
+  expect(seen).toBe(true);
+  const [menu, target] = await Promise.all([last.getByRole('menu').boundingBox(), dots.boundingBox()]);
+  expect(menu!.y + menu!.height).toBeLessThanOrEqual(target!.y);
+});
+
+test('the list takes the focus of a download that moves to another section or leaves', async ({
+  context,
+  page,
+}) => {
+  const send = await openTransfers(context, page);
+  const low = (state: unknown, over = {}) => row('Low Water.flac', state, over);
+  send([row('Amber.flac', 'InProgress'), low('ImportSkipped', undecided)]);
+  const choose = section(page, 'needs-match').getByRole('button', { name: /^Choose match/ });
+  await choose.focus();
+  send([row('Amber.flac', 'InProgress'), low({ Failed: 'beets' }, { ...undecided, skip: null })]);
+  await expect(section(page, 'failed')).toBeVisible();
+  const list = page.getByRole('main').locator('[data-focus-list]');
+  await expect(list).toBeFocused();
+
+  send([low({ Failed: 'peer offline' }, { retryable: false, skip: null })]);
+  await section(page, 'failed').getByRole('button', { name: /^Remove from list/ }).click();
+  await expect(section(page, 'failed')).toBeHidden();
+  await expect(list).toBeFocused();
+});
+
+test('an import is sent once, whatever is pressed before the server answers', async ({ context, page }) => {
+  const asked: string[] = [];
+  const held: (() => Promise<void>)[] = [];
+  await page.route('**/api/downloads/retry-import', (route) => {
+    asked.push(route.request().postData() ?? '');
+    held.push(() => route.fulfill({ json: null }));
+  });
+  const send = await openTransfers(context, page);
+  send([row('Low Water.flac', 'ImportSkipped', undecided), row('Amber.flac', 'ImportSkipped', undecided)]);
+  const card = (name: string) => section(page, 'needs-match').getByRole('group', { name, exact: true });
+  const pick = async (name: string, entry: string) => {
+    await card(name).getByRole('button', { name: /^Actions for / }).click();
+    await card(name).getByRole('menuitem', { name: entry }).click();
+  };
+  await pick('Low Water', 'Import with current tags');
+  await expect(card('Low Water').getByRole('button', { name: /Importing/ })).toHaveAttribute('aria-disabled', 'true');
+  await pick('Amber', 'Import with current tags');
+  await expect.poll(() => asked.length).toBe(2);
+  await card('Low Water').getByRole('button', { name: /Importing/ }).click({ force: true });
+  for (const answer of held) await answer();
+  // The answer is not the end: until the server sends the song again there is nothing to ask.
+  await expect(card('Low Water').getByRole('button', { name: /Importing/ })).toBeVisible();
+  expect(asked.length).toBe(2);
+});
+
+/** What the server sends when it refuses a request. */
+const refusal = (code: string, message: string) => {
+  const details = {
+    code, stage: 'input', retry: 'not_retryable', message, cause: null, retry_after_seconds: null, user_action: null,
+  };
+  return {
+    message: `error running server function: ${message} (details: Some(Object {}))`,
+    code: 409,
+    data: { ServerError: { message, code: 409, details } },
+  };
+};
+
+test('why an import was refused comes into view under its button', async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 640 });
+  await page.route('**/api/downloads/import-choices', (route) =>
+    route.fulfill({ json: { kind: 'Album', candidates: [], missing_tags: false } }));
+  await page.route('**/api/downloads/retry-import', (route) =>
+    route.fulfill({ status: 409, json: refusal('import_choice_invalid', 'candidate a1 does not fit') }));
+  const send = await openTransfers(context, page);
+  send(album('Night Garden', [['Cold Frame', 'ImportSkipped', undecided], ['Moth Lantern', 'ImportSkipped', undecided]]));
+  const card = section(page, 'needs-match');
+  await card.getByRole('button', { name: texts('en')['downloads.choose_match']! }).click();
+  const button = card.getByRole('button', { name: texts('en')['downloads.picker_import_singletons']! });
+  await expect(button).toBeVisible();
+  // As far down as it goes: what comes under it is behind the player.
+  await button.evaluate((button) => button.scrollIntoView({ block: 'end' }));
+  await button.click();
+  await expect(card.getByText(texts('en')['downloads.refused_match']!)).toBeInViewport({ ratio: 1 });
+});
+
+test('a reason from before does not move the page', async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 640 });
+  await page.route('**/api/downloads/retry-import', (route) =>
+    route.fulfill({ status: 409, json: refusal('import_choice_invalid', 'candidate a1 does not fit') }));
+  const send = await openTransfers(context, page);
+  send(['Low Water', 'Amber', 'Fen Lights'].map((name) => row(`${name}.flac`, 'ImportSkipped', undecided)));
+  const last = section(page, 'needs-match').getByRole('group').last();
+  const reason = last.getByText(texts('en')['downloads.refused_match']!);
+  await last.getByRole('button', { name: /^Actions for / }).click();
+  await last.getByRole('menuitem', { name: 'Import with current tags' }).click();
+  await expect(reason).toBeInViewport({ ratio: 1 });
+  await page.getByRole('tab', { name: 'History' }).click();
+  await expect(reason).toHaveCount(0);
+  await page.getByRole('main').evaluate((main) => {
+    for (let box: Element | null = main; box; box = box.parentElement) box.scrollTop = 0;
+  });
+  await page.getByRole('tab', { name: 'Transfers' }).click();
+  await expect(reason).toBeAttached();
+  await expect(reason).not.toBeInViewport();
+  await expect(page.getByRole('heading', { name: 'Activity', exact: true }).first()).toBeInViewport();
+});
+
 /** Holds the answers to the requests that stop a download, and notes what they name. */
 async function holdStops(page: Page): Promise<{ asked: string[]; answer: (status?: number, json?: unknown) => Promise<void> }> {
   const asked: string[] = [];
@@ -229,16 +377,33 @@ test.describe('in German', () => {
     send([row('Low Water.flac', 'InProgress')]);
     const card = section(page, 'in-progress');
     await card.getByRole('button', { name: texts('de')['downloads.cancel_download']! }).click();
-    const failure = {
-      code: 'unknown_handle', stage: 'input', retry: 'not_retryable', message: 'Download not found',
-      cause: null, retry_after_seconds: null, user_action: null,
-    };
-    await stops.answer(409, {
-      message: 'error running server function: Download not found (details: Some(Object {}))',
-      code: 409,
-      data: { ServerError: { message: 'Download not found', code: 409, details: failure } },
-    });
+    await stops.answer(409, refusal('unknown_handle', 'Download not found'));
     await expect(card.getByText(texts('de')['downloads.refused_moved_on']!)).toBeVisible();
     await expect(page.getByText('Download not found')).toHaveCount(0);
+  });
+
+  test('the button of a row keeps its size through everything it says', async ({ context, page }) => {
+    const answers: (() => Promise<void>)[] = [];
+    await page.route('**/api/downloads/import-choices', (route) => {
+      answers.push(() => route.fulfill({ json: { kind: 'Track', candidates: [], missing_tags: false } }));
+    });
+    await page.route('**/api/downloads/retry-import', () => {});
+    const send = await openTransfers(context, page);
+    send([row('Low Water.flac', 'ImportSkipped', undecided)]);
+    const card = section(page, 'needs-match');
+    const says = async (key: string) => {
+      const button = card.getByRole('button', { name: texts('de')[key]!, exact: true });
+      await expect(button).toBeVisible();
+      const { x, width, height } = (await button.boundingBox())!;
+      return { x, width, height };
+    };
+    const rest = await says('downloads.choose_match');
+    await card.getByRole('button', { name: texts('de')['downloads.choose_match']!, exact: true }).click();
+    expect(await says('downloads.finding_matches')).toEqual(rest);
+    await answers[0]!();
+    expect(await says('downloads.hide_matches')).toEqual(rest);
+    await card.getByRole('button', { name: /^Aktionen/ }).click();
+    await card.getByRole('menuitem', { name: texts('de')['downloads.current_tags']! }).click();
+    expect(await says('downloads.importing')).toEqual(rest);
   });
 });

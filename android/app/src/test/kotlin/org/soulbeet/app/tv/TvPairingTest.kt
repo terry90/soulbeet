@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -32,6 +33,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.R
+import org.soulbeet.app.data.SignInFailure
 import org.soulbeet.app.theme.SoulbeetTheme
 
 @OptIn(ExperimentalTestApi::class, ExperimentalComposeUiApi::class)
@@ -58,7 +60,7 @@ class TvPairingTest {
     private fun key(key: Key) = compose.onRoot().performKeyInput { pressKey(key) }
 
     private val busy = mutableStateOf(false)
-    private val failed = mutableStateOf(false)
+    private val failure = mutableStateOf<SignInFailure?>(null)
     private val attempts = mutableListOf<Pair<String, String>>()
     private val server get() = compose.onNodeWithContentDescription(compose.activity.getString(R.string.android_qr_server_label))
 
@@ -67,8 +69,9 @@ class TvPairingTest {
             val input = LocalInputModeManager.current
             LaunchedEffect(Unit) { input.requestInputMode(InputMode.Keyboard) }
             SoulbeetTheme {
-                TvPairingContent(busy.value, failed.value) { address, code ->
+                TvPairingContent(busy.value, failure.value) { address, code ->
                     attempts.add(address to code)
+                    failure.value = null
                     busy.value = true
                 }
             }
@@ -112,7 +115,7 @@ class TvPairingTest {
         val url = "https://music.example.com/base"
         compose.runOnIdle {
             assertEquals(listOf(url to "99999990"), attempts)
-            failed.value = true
+            failure.value = SignInFailure.CodeRefused
             busy.value = false
         }
         compose.onNodeWithText(compose.activity.getString(R.string.android_tv_link_error)).assertIsDisplayed()
@@ -121,6 +124,41 @@ class TvPairingTest {
         "K7P4M9X2".forEach { compose.onNodeWithText(it.toString()).performClick() }
         link.performClick()
         compose.runOnIdle { assertEquals(listOf(url to "99999990", url to "K7P4M9X2"), attempts) }
+    }
+
+    @Test
+    fun aServerProblemKeepsTheCodeAndNothingMoves() {
+        showPairing()
+        server.performTextInput("music.example.com")
+        server.performImeAction()
+        "K7P4M9X2".forEach { compose.onNodeWithText(it.toString()).performClick() }
+        fun places() = listOf(
+            compose.onNodeWithText(compose.activity.getString(R.string.android_tv_link_title)),
+            compose.onNodeWithText("A"),
+            compose.onNodeWithContentDescription("Delete last character"),
+        ).map { it.getUnclippedBoundsInRoot() }
+        val rest = places()
+        compose.onNodeWithText("Link TV").performClick()
+        compose.onNodeWithText("Loading...").assertIsDisplayed()
+        assertEquals(rest, places())
+        // The remote may press on, but nothing changes while the TV asks.
+        key(Key.DirectionCenter)
+        compose.runOnIdle {
+            assertEquals(1, attempts.size)
+            failure.value = SignInFailure.Unavailable
+            busy.value = false
+        }
+        compose.onNodeWithText(compose.activity.getString(R.string.auth_unavailable)).assertIsDisplayed()
+        assertEquals(rest, places())
+        compose.onNodeWithText("Try again").assertIsFocused().performClick()
+        compose.runOnIdle {
+            assertEquals(List(2) { "https://music.example.com" to "K7P4M9X2" }, attempts)
+            failure.value = SignInFailure.CodeRefused
+            busy.value = false
+        }
+        compose.onNodeWithText(compose.activity.getString(R.string.android_tv_link_error)).assertIsDisplayed()
+        assertEquals(rest, places())
+        compose.onNodeWithText("Link TV").assertIsNotEnabled()
     }
 
     @Test

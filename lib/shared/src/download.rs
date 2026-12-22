@@ -506,6 +506,9 @@ pub struct DownloadProgress {
     /// For an imported row, whether Navidrome lists its file; None before its wait and without Navidrome
     #[serde(default)]
     pub index: Option<IndexState>,
+    /// This client asked for another import, and the server has not sent the row again since.
+    #[serde(skip)]
+    pub import_sent: bool,
 }
 
 /// Whether Navidrome lists an imported row's file.
@@ -572,6 +575,7 @@ impl DownloadProgress {
             job_id: None,
             request: None,
             index: None,
+            import_sent: false,
         }
     }
 
@@ -726,8 +730,34 @@ pub fn apply_snapshot(
     rows: Vec<DownloadProgress>,
 ) {
     panel.retain(|_, row| !row.in_flight());
+    // What became of an import asked for before is not known any more.
+    for row in panel.values_mut() {
+        row.import_sent = false;
+    }
     for row in rows {
         panel.insert(row.item.clone(), row);
+    }
+}
+
+/// Notes that an import of `item` is on its way. False when one is already, so that no second one
+/// is sent. A row the server sends again starts over.
+pub fn begin_import(
+    panel: &mut std::collections::HashMap<String, DownloadProgress>,
+    item: &str,
+) -> bool {
+    match panel.get_mut(item) {
+        Some(row) => !std::mem::replace(&mut row.import_sent, true),
+        None => true,
+    }
+}
+
+/// Takes back what `begin_import` noted, for an import the server did not take.
+pub fn undo_import(
+    panel: &mut std::collections::HashMap<String, DownloadProgress>,
+    item: &str,
+) {
+    if let Some(row) = panel.get_mut(item) {
+        row.import_sent = false;
     }
 }
 
@@ -896,6 +926,13 @@ pub enum KeptImport {
 pub struct ImportRefusal {
     pub failure: Failure,
     pub kept: KeptImport,
+}
+
+impl KeptImport {
+    /// Reads the details of a refusal, also when its failure is one this client does not know.
+    pub fn of(details: &serde_json::Value) -> Option<Self> {
+        Self::deserialize(details.get("kept")?).ok()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1789,6 +1826,26 @@ mod tests {
         );
         assert_eq!(panel["running.flac"], running);
         assert_eq!(panel["new.flac"], new);
+    }
+
+    #[test]
+    fn an_import_that_was_asked_for_is_not_asked_for_again_until_its_row_starts_over() {
+        let kept = DownloadProgress {
+            retryable: true,
+            ..DownloadProgress::queued("1".into(), "peer".into(), "a.flac".into(), 1)
+                .with_state(DownloadState::ImportSkipped)
+        };
+        let mut panel = std::collections::HashMap::from([(kept.item.clone(), kept.clone())]);
+        assert!(begin_import(&mut panel, "a.flac"));
+        assert!(!begin_import(&mut panel, "a.flac"));
+        undo_import(&mut panel, "a.flac");
+        assert!(begin_import(&mut panel, "a.flac"));
+        // Reconnected: the row is as it was, and what became of the import is not known.
+        apply_snapshot(&mut panel, vec![]);
+        assert!(begin_import(&mut panel, "a.flac"));
+        panel.insert(kept.item.clone(), kept);
+        assert!(begin_import(&mut panel, "a.flac"));
+        assert!(begin_import(&mut panel, "not on the list.flac"));
     }
 
     #[test]

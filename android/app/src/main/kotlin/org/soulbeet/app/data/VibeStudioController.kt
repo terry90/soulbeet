@@ -45,18 +45,15 @@ data class VibeStudioUiState(
     val discoverMode: DiscoverStudioMode = DiscoverStudioMode.FOR_YOU,
     val capabilities: VibeCapabilitiesUi? = null,
     val capabilitiesLoading: Boolean = false,
-    val capabilitiesError: String? = null,
+    val capabilitiesFailed: Boolean = false,
     val filter: VibeFilterUi = VibeFilterUi(),
-    val activePresetId: String? = null,
     val tuningMix: ContextualMixDefinitionUi? = null,
-    val preview: VibePreviewResponseUi? = null,
-    val previewLoading: Boolean = false,
-    val previewError: String? = null,
-    val playNowLoading: Boolean = false,
+    val moodPreview: MoodPreview = MoodPreview(),
+    val startingMood: VibeFilterUi? = null,
     val showSaveMixSheet: Boolean = false,
     val editingMix: ContextualMixDefinitionUi? = null,
     val saveMixInFlight: Boolean = false,
-    val saveMixError: String? = null,
+    val saveMixFailed: Boolean = false,
     val mixDefinitions: List<ContextualMixDefinitionUi> = emptyList(),
     val mixDefinitionsLoading: Boolean = false,
     val mixDefinitionsError: String? = null,
@@ -73,7 +70,18 @@ data class VibeStudioUiState(
     val portraitOffline: Boolean = false,
 ) {
     val effectiveTier: AudioAnalysisTierUi
-        get() = preview?.tier ?: capabilities?.tier ?: AudioAnalysisTierUi.LIBRARY_ONLY
+        get() = moodPreview.response?.tier ?: capabilities?.tier ?: AudioAnalysisTierUi.LIBRARY_ONLY
+
+    /** The named mood whose settings are exactly the ones on screen. */
+    val selectedPreset: VibePresetUi?
+        get() = capabilities?.presets?.firstOrNull { it.filter.sameRulesAs(filter) }
+
+    /** Without the lists of the library there is nothing to choose from, whatever the preview says. */
+    fun moodStage(online: Boolean): MoodStage = when {
+        capabilities != null -> moodPreview.stage(filter, online)
+        online && !capabilitiesFailed -> MoodStage.Checking
+        else -> MoodStage.FirstFailed
+    }
 
     val isSoundSheetOpen: Boolean
         get() = soundSheetSeed != null
@@ -103,6 +111,9 @@ class VibeStudioController(
     private val shuffleSeedCounter = AtomicLong(System.currentTimeMillis() and 0xFFFF_FFFFL)
 
     private var previewJob: Job? = null
+    private var connectedTo: String? = null
+    private var moodLibrary: String? = null
+    private var moodStarts = 0L
     private var soundProfileJob: Job? = null
     private var capabilitiesJob: Job? = null
     private var mixDefsJob: Job? = null
@@ -113,10 +124,9 @@ class VibeStudioController(
         when (mode) {
             DiscoverStudioMode.FOR_YOU -> Unit
             DiscoverStudioMode.PLAY_A_MOOD -> {
-                if (_state.value.capabilities == null && !_state.value.capabilitiesLoading) {
-                    loadCapabilities(config)
-                }
-                if (_state.value.preview == null && !_state.value.previewLoading) {
+                if (!_state.value.capabilitiesLoading) loadCapabilities(config)
+                val preview = _state.value.moodPreview
+                if (!preview.pending && (preview.response == null || preview.outdated || preview.failed != null)) {
                     requestPreview(config, _state.value.filter, immediate = true)
                 }
             }
@@ -129,81 +139,79 @@ class VibeStudioController(
         }
     }
 
-    fun loadCapabilities(config: PersistedAppConfig, force: Boolean = false) {
-        if (!force && _state.value.capabilities != null) return
-        if (config.offlineOnly || !config.isConfigured) {
-            _state.update {
-                it.copy(
-                    capabilities = it.capabilities ?: VibeCapabilitiesUi(
-                        tier = AudioAnalysisTierUi.LIBRARY_ONLY,
-                        statusNote = "Connect to your server to explore moods across your library.",
-                    ),
-                    capabilitiesLoading = false,
-                    capabilitiesError = null,
-                )
-            }
-            return
-        }
+    private fun loadCapabilities(config: PersistedAppConfig) {
+        if (!useLibrary(config)) return
         capabilitiesJob?.cancel()
         capabilitiesJob = scope.launch {
-            _state.update { it.copy(capabilitiesLoading = true, capabilitiesError = null) }
-            apiClient.fetchVibeCapabilities(config).fold(
-                onSuccess = { caps ->
-                    _state.update {
-                        it.copy(
-                            capabilities = caps,
-                            capabilitiesLoading = false,
-                            capabilitiesError = null,
-                        )
-                    }
-                },
-                onFailure = { err ->
-                    if (err is CancellationException) throw err
-                    _state.update {
-                        it.copy(
-                            capabilitiesLoading = false,
-                            capabilitiesError = err.localizedMessage ?: "Could not load mood options",
-                        )
-                    }
-                },
-            )
+            _state.update { it.copy(capabilitiesLoading = true, capabilitiesFailed = false) }
+            val loaded = apiClient.fetchVibeCapabilities(config)
+            if (loaded.exceptionOrNull() is CancellationException) throw CancellationException()
+            _state.update {
+                it.copy(
+                    capabilities = loaded.getOrNull() ?: it.capabilities,
+                    capabilitiesLoading = false,
+                    capabilitiesFailed = loaded.isFailure,
+                )
+            }
         }
+    }
+
+    /** Asks again with the filters as they are now. */
+    fun retryMood(config: PersistedAppConfig) {
+        if (_state.value.capabilities == null) loadCapabilities(config)
+        requestPreview(config, _state.value.filter, immediate = true)
+    }
+
+    fun onConnectionChanged(config: PersistedAppConfig) {
+        val before = connectedTo
+        val online = useLibrary(config)
+        if (online && before != connectedTo && _state.value.discoverMode == DiscoverStudioMode.PLAY_A_MOOD) {
+            retryMood(config)
+        }
+    }
+
+    /**
+     * Whether a library can answer. Replies on the way belong to the connection that asked for
+     * them: without one the last answer is history, and another server is another library.
+     */
+    private fun useLibrary(config: PersistedAppConfig): Boolean {
+        val library = config.serverUrl.takeIf { config.isConfigured && !config.offlineOnly }
+        if (library != connectedTo) {
+            connectedTo = library
+            val isOther = library != null && moodLibrary != null && library != moodLibrary
+            if (library != null) moodLibrary = library
+            previewReqSeq.incrementAndGet()
+            previewJob?.cancel()
+            capabilitiesJob?.cancel()
+            moodStarts++
+            _state.update {
+                it.copy(
+                    capabilities = it.capabilities.takeUnless { isOther },
+                    capabilitiesLoading = false,
+                    capabilitiesFailed = false,
+                    moodPreview = if (isOther) MoodPreview() else it.moodPreview.interrupted(),
+                    startingMood = null,
+                )
+            }
+        }
+        return library != null
     }
 
     fun updateFilter(
         filter: VibeFilterUi,
         config: PersistedAppConfig,
-        activePresetId: String? = null,
         immediate: Boolean = false,
     ) {
-        _state.update {
-            it.copy(
-                filter = filter,
-                activePresetId = activePresetId,
-                previewError = null,
-            )
-        }
+        _state.update { it.copy(filter = filter) }
         requestPreview(config, filter, immediate = immediate)
     }
 
     fun applyPreset(preset: VibePresetUi, config: PersistedAppConfig) {
-        _state.update { it.copy(tuningMix = null) }
-        updateFilter(
-            filter = preset.filter,
-            config = config,
-            activePresetId = preset.id,
-            immediate = true,
-        )
+        updateFilter(filter = preset.filter, config = config, immediate = true)
     }
 
     fun resetFilter(config: PersistedAppConfig) {
-        _state.update { it.copy(tuningMix = null) }
-        updateFilter(
-            filter = VibeFilterUi(),
-            config = config,
-            activePresetId = null,
-            immediate = true,
-        )
+        updateFilter(filter = VibeFilterUi(), config = config, immediate = true)
     }
 
     fun clearTuningMix() {
@@ -216,9 +224,7 @@ class VibeStudioController(
             it.copy(
                 discoverMode = DiscoverStudioMode.PLAY_A_MOOD,
                 filter = nextFilter,
-                activePresetId = null,
                 tuningMix = null,
-                previewError = null,
             )
         }
         if (_state.value.capabilities == null) {
@@ -235,9 +241,7 @@ class VibeStudioController(
             it.copy(
                 discoverMode = DiscoverStudioMode.PLAY_A_MOOD,
                 filter = nextFilter,
-                activePresetId = null,
                 tuningMix = null,
-                previewError = null,
             )
         }
         if (_state.value.capabilities == null) {
@@ -255,9 +259,7 @@ class VibeStudioController(
             it.copy(
                 discoverMode = DiscoverStudioMode.PLAY_A_MOOD,
                 filter = filter,
-                activePresetId = null,
                 tuningMix = mix,
-                previewError = null,
             )
         }
         if (_state.value.capabilities == null) {
@@ -271,80 +273,64 @@ class VibeStudioController(
         filter: VibeFilterUi,
         immediate: Boolean,
     ) {
+        if (!useLibrary(config)) return
         val reqId = previewReqSeq.incrementAndGet()
         previewJob?.cancel()
-        if (config.offlineOnly || !config.isConfigured) {
-            _state.update {
-                it.copy(
-                    previewLoading = false,
-                    previewError = "Connect to your server to preview moods.",
-                )
-            }
-            return
-        }
+        _state.update { it.copy(moodPreview = it.moodPreview.asking()) }
         previewJob = scope.launch {
-            _state.update { it.copy(previewLoading = true, previewError = null) }
             if (!immediate && previewDebounceMs > 0L) {
                 delay(previewDebounceMs)
             }
             if (reqId != previewReqSeq.get()) return@launch
-            apiClient.previewVibeMix(
+            val reply = apiClient.previewVibeMix(
                 config = config,
                 filter = filter,
                 limit = PREVIEW_TRACK_LIMIT,
                 shuffleSeed = null,
-            ).fold(
-                onSuccess = { response ->
-                    if (reqId != previewReqSeq.get()) return@fold
-                    _state.update {
-                        it.copy(
-                            preview = response,
-                            previewLoading = false,
-                            previewError = null,
-                        )
-                    }
-                },
-                onFailure = { err ->
-                    if (err is CancellationException) throw err
-                    if (reqId != previewReqSeq.get()) return@fold
-                    _state.update {
-                        it.copy(
-                            previewLoading = false,
-                            previewError = err.localizedMessage ?: "Could not preview matching songs",
-                        )
-                    }
-                },
             )
+            if (reply.exceptionOrNull() is CancellationException) throw CancellationException()
+            _state.update {
+                if (reqId != previewReqSeq.get()) it
+                else it.copy(moodPreview = it.moodPreview.answered(filter, reply.getOrNull()))
+            }
         }
     }
 
-    suspend fun fetchPlayNowTracks(
+    /**
+     * Loads the songs of the filters on screen, or of [preset]. A second mood takes over from the
+     * first, and [stillWanted] says whether the player is still free for the mix.
+     */
+    suspend fun startMood(
         config: PersistedAppConfig,
-        overrideFilter: VibeFilterUi? = null,
-        overrideTitle: String? = null,
-    ): Result<Pair<String, List<ContextualMixTrackUi>>> {
-        if (config.offlineOnly || !config.isConfigured) {
-            return Result.failure(IllegalStateException("Connect to your server to start a mood session."))
-        }
-        val activeFilter = overrideFilter ?: _state.value.filter
-        val seed = shuffleSeedCounter.incrementAndGet()
-        _state.update { it.copy(playNowLoading = true) }
-        return try {
-            apiClient.previewVibeMix(
+        preset: VibePresetUi? = null,
+        stillWanted: () -> Boolean = { true },
+    ): MoodStart {
+        val current = _state.value
+        val filter = preset?.filter ?: current.filter
+        val busy = if (preset == null) current.startingMood != null else current.startingMood == filter
+        if (busy || !useLibrary(config)) return MoodStart.Ignored
+        if (preset == null && !current.moodStage(online = true).playable) return MoodStart.Ignored
+        val press = ++moodStarts
+        _state.update { it.copy(startingMood = filter) }
+        try {
+            val reply = apiClient.previewVibeMix(
                 config = config,
-                filter = activeFilter,
-                limit = PLAY_NOW_TRACK_LIMIT,
-                shuffleSeed = seed,
-            ).map { resp ->
-                val title = overrideTitle?.takeIf { it.isNotBlank() }
-                    ?: _state.value.activePresetId?.let { presetId ->
-                        _state.value.capabilities?.presets?.firstOrNull { it.id == presetId }?.title
-                    }
-                    ?: resp.generatedTitle.ifBlank { activeFilter.suggestedTitle() }
-                title to resp.tracks
+                filter = filter,
+                limit = MOOD_PLAY_LIMIT,
+                shuffleSeed = shuffleSeedCounter.incrementAndGet(),
+            )
+            if (reply.exceptionOrNull() is CancellationException) throw CancellationException()
+            if (press != moodStarts || !stillWanted()) return MoodStart.Ignored
+            val songs = reply.getOrNull() ?: return MoodStart.Failed
+            if (songs.tracks.isEmpty()) {
+                requestPreview(config, _state.value.filter, immediate = true)
+                return MoodStart.Empty
             }
+            val named = preset ?: current.selectedPreset
+            val title = named?.title ?: songs.generatedTitle.ifBlank { filter.suggestedTitle() }
+            return MoodStart.Play(named, title, songs.tracks)
         } finally {
-            _state.update { it.copy(playNowLoading = false) }
+            if (press == moodStarts) _state.update { it.copy(startingMood = null) }
         }
     }
 
@@ -361,13 +347,13 @@ class VibeStudioController(
                 st.copy(
                     showSaveMixSheet = false,
                     editingMix = tuning.copy(selectionRules = updatedRules),
-                    saveMixError = null,
+                    saveMixFailed = false,
                 )
             } else {
                 st.copy(
                     showSaveMixSheet = true,
                     editingMix = null,
-                    saveMixError = null,
+                    saveMixFailed = false,
                 )
             }
         }
@@ -378,7 +364,7 @@ class VibeStudioController(
             it.copy(
                 showSaveMixSheet = false,
                 editingMix = mix,
-                saveMixError = null,
+                saveMixFailed = false,
             )
         }
     }
@@ -389,7 +375,7 @@ class VibeStudioController(
             it.copy(
                 showSaveMixSheet = false,
                 editingMix = null,
-                saveMixError = null,
+                saveMixFailed = false,
             )
         }
     }
@@ -444,9 +430,10 @@ class VibeStudioController(
         request: SaveVibeMixRequestUi,
     ): Result<ContextualMixDefinitionUi> {
         if (config.offlineOnly || !config.isConfigured) {
+            _state.update { it.copy(saveMixFailed = true) }
             return Result.failure(IllegalStateException("Connect to your server to save a Living Mix."))
         }
-        _state.update { it.copy(saveMixInFlight = true, saveMixError = null) }
+        _state.update { it.copy(saveMixInFlight = true, saveMixFailed = false) }
         val result = apiClient.saveVibeAsLivingMix(config, request)
         result.fold(
             onSuccess = { saved ->
@@ -457,7 +444,7 @@ class VibeStudioController(
                         showSaveMixSheet = false,
                         editingMix = null,
                         saveMixInFlight = false,
-                        saveMixError = null,
+                        saveMixFailed = false,
                     )
                 }
                 onMixesMutated()
@@ -467,7 +454,7 @@ class VibeStudioController(
                 _state.update {
                     it.copy(
                         saveMixInFlight = false,
-                        saveMixError = err.localizedMessage ?: "Could not save Living Mix",
+                        saveMixFailed = true,
                     )
                 }
             },
@@ -486,6 +473,7 @@ class VibeStudioController(
         accent: String?,
     ): Result<ContextualMixDefinitionUi> {
         if (config.offlineOnly || !config.isConfigured) {
+            _state.update { it.copy(saveMixFailed = true) }
             return Result.failure(IllegalStateException("Connect to your server to update Living Mixes."))
         }
         val cleanTitle = title.trim()
@@ -526,7 +514,7 @@ class VibeStudioController(
             syncToNavidrome = if (isDraftCopy) false else existing.syncToNavidrome,
             selectionRules = updatedRules,
         )
-        _state.update { it.copy(saveMixInFlight = true, saveMixError = null) }
+        _state.update { it.copy(saveMixInFlight = true, saveMixFailed = false) }
         val result = apiClient.upsertContextualMixDefinition(config, upsertReq)
         result.fold(
             onSuccess = { saved ->
@@ -542,7 +530,7 @@ class VibeStudioController(
                         tuningMix = if (st.tuningMix?.slug == saved.slug) null else st.tuningMix,
                         showSaveMixSheet = false,
                         saveMixInFlight = false,
-                        saveMixError = null,
+                        saveMixFailed = false,
                     )
                 }
                 onMixesMutated()
@@ -552,7 +540,7 @@ class VibeStudioController(
                 _state.update {
                     it.copy(
                         saveMixInFlight = false,
-                        saveMixError = err.localizedMessage ?: "Could not update Living Mix",
+                        saveMixFailed = true,
                     )
                 }
             },
@@ -594,7 +582,7 @@ class VibeStudioController(
             it.copy(
                 showSaveMixSheet = false,
                 editingMix = draft,
-                saveMixError = null,
+                saveMixFailed = false,
             )
         }
     }
@@ -803,13 +791,15 @@ class VibeStudioController(
         capabilitiesJob?.cancel()
         mixDefsJob?.cancel()
         portraitJob?.cancel()
+        connectedTo = null
+        moodLibrary = null
+        moodStarts++
         _state.value = VibeStudioUiState()
     }
 
     companion object {
         const val DEFAULT_PREVIEW_DEBOUNCE_MS = 140L
         const val PREVIEW_TRACK_LIMIT = 6
-        const val PLAY_NOW_TRACK_LIMIT = 50
         const val SIMILAR_TRACK_LIMIT = 8
 
         /**

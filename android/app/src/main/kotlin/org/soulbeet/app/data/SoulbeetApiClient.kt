@@ -3,28 +3,34 @@ package org.soulbeet.app.data
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Connection
+import okhttp3.EventListener
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import org.soulbeet.core.FfiNavidromeCredentials
+import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.media.SoulbeetHttp
 import org.soulbeet.media.isSoulbeetProxyUrl
 import java.io.IOException
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class LoginResult(
     val authKind: StoredAuthKind,
     val token: String,
     val username: String,
     val role: String = "user",
-    val passwordChangeRequired: Boolean = false,
 )
 
 data class ParsedTokenInput(
@@ -260,6 +266,23 @@ data class AlbumDeleteGuardPreviewUi(
     val isHardBlocked: Boolean get() = removableTracks == 0 && protectedTracks == 0
 }
 
+/** An audio release of an album, as [SoulbeetApiClient.fetchAlbumEditions] lists them. */
+data class AlbumEditionUi(
+    val id: String,
+    val title: String,
+    val year: String?,
+    val country: String?,
+    val disambiguation: String?,
+    val trackCount: Int,
+    val format: String?,
+) {
+    /** The catalog finds the songs of the edition by its release id. */
+    fun asAlbum(artist: String) = FfiOnlineAlbumMatch(
+        id = id, title = title, artist = artist, artistId = null, releaseDate = year, coverUrl = null,
+        mbid = id, releaseTypes = emptyList(), trackCount = trackCount.toUInt(), provider = "musicbrainz",
+    )
+}
+
 data class AlbumCurationResultUi(
     val albumId: String,
     val albumName: String,
@@ -295,7 +318,6 @@ data class NativeAuthExchangeResult(
     val userId: String,
     val username: String,
     val role: String,
-    val passwordChangeRequired: Boolean,
     val navidrome: FfiNavidromeCredentials?,
 )
 
@@ -309,6 +331,8 @@ data class SharePreviewTrackUi(
     val matchStatus: String = "missing",
     val matchedSongId: String? = null,
     val matchedLabel: String? = null,
+    /** The library did not answer for this song. */
+    val lookupFailed: Boolean = false,
 )
 
 sealed interface ResolvedShareUrlUi {
@@ -333,12 +357,7 @@ sealed interface ResolvedShareUrlUi {
         val truncatedNote: String? = null,
         val libraryChecked: Boolean = true,
         val tracks: List<SharePreviewTrackUi> = emptyList(),
-    ) : ResolvedShareUrlUi {
-        val inLibraryCount: Int
-            get() = tracks.count { it.matchStatus == "in_library" || it.matchStatus == "fuzzy" }
-        val toDownloadCount: Int
-            get() = tracks.count { it.matchStatus == "missing" }
-    }
+    ) : ResolvedShareUrlUi
 }
 
 data class CommitPlaylistImportResult(
@@ -349,6 +368,8 @@ data class CommitPlaylistImportResult(
     val queuedForDownload: Int,
     val alreadyRunning: Int,
     val refused: Int,
+    /** Empty when the server only counts. */
+    val outcomes: List<ImportOutcomeUi> = emptyList(),
 )
 
 /**
@@ -373,48 +394,71 @@ class SoulbeetApiClient(
         password: String,
     ): Result<LoginResult> = withContext(Dispatchers.IO) {
         runCatching {
-            val normalizedBase = normalizeBaseUrl(baseUrl)
             val bodyJson = JSONObject()
                 .put("username", username.trim())
                 .put("password", password)
                 .toString()
-
-            val request = Request.Builder()
-                .url("$normalizedBase/api/auth/login")
+            val request = signInRequest(baseUrl, "api/auth/login")
                 .post(bodyJson.toRequestBody(jsonMediaType))
-                .header("Accept", "application/json")
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val detail = extractErrorMessage(rawBody) ?: "HTTP ${response.code}"
-                    throw IOException("Sign-in failed: $detail")
+            sendSignIn(request) { response, rawBody ->
+                val parsedObj = JSONObject(rawBody)
+                if (parsedObj.optBoolean("password_change_required", false)) {
+                    throw SignInException(SignInFailure.DefaultPassword)
                 }
-
-                val parsedObj = runCatching { JSONObject(rawBody) }.getOrNull()
-                val passwordChangeRequired = parsedObj?.optBoolean("password_change_required", false) ?: false
-                if (passwordChangeRequired) {
-                    throw IOException(
-                        "Password change required: sign in on the Soulbeet web app or update your password from Settings.",
-                    )
-                }
-
-                val setCookies = response.headers("Set-Cookie")
-                val authCookie = extractAuthTokenFromCookies(setCookies)
-                    ?: throw IOException("Server succeeded but did not issue an auth_token session cookie.")
-
-                val parsedUser = parsedObj?.optNonNullString("username") ?: username.trim()
-                val parsedRole = parsedObj?.optNonNullString("role") ?: "user"
+                val authCookie = extractAuthTokenFromCookies(response.headers("Set-Cookie"))
+                    ?: throw SignInException(SignInFailure.Unavailable)
 
                 LoginResult(
                     authKind = StoredAuthKind.COOKIE,
                     token = authCookie,
-                    username = parsedUser,
-                    role = parsedRole,
-                    passwordChangeRequired = false,
+                    username = parsedObj.optNonNullString("username") ?: username.trim(),
+                    role = parsedObj.optNonNullString("role") ?: "user",
                 )
             }
+        }
+    }
+
+    private fun signInRequest(baseUrl: String, path: String): Request.Builder {
+        val url = runCatching { "${normalizeBaseUrl(baseUrl)}/$path".toHttpUrlOrNull() }.getOrNull()
+            ?: throw SignInException(SignInFailure.Address)
+        return Request.Builder().url(url).header("Accept", "application/json")
+    }
+
+    /**
+     * Sends a sign-in request and fails with a [SignInException] only: nothing the server or the
+     * network says about a failure gets past here. [refused] is what a status means for this request
+     * where that differs from a password sign-in.
+     */
+    private fun <T> sendSignIn(
+        request: Request,
+        refused: Map<Int, SignInFailure> = emptyMap(),
+        read: (Response, String) -> T,
+    ): T {
+        val reached = AtomicBoolean(false)
+        val client = httpClient.newBuilder()
+            .eventListener(
+                object : EventListener() {
+                    override fun connectionAcquired(call: Call, connection: Connection) = reached.set(true)
+                },
+            )
+            .build()
+        try {
+            client.newCall(request).execute().use { response ->
+                reached.set(true)
+                val rawBody = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw SignInException(refused[response.code] ?: SignInFailure.ofStatus(response.code, rawBody))
+                }
+                return read(response, rawBody)
+            }
+        } catch (e: SignInException) {
+            throw e
+        } catch (e: IOException) {
+            throw SignInException(if (reached.get()) SignInFailure.Unavailable else SignInFailure.NoAnswer)
+        } catch (e: JSONException) {
+            throw SignInException(SignInFailure.Unavailable)
         }
     }
 
@@ -830,6 +874,57 @@ class SoulbeetApiClient(
         }
     }
 
+    /** Fills a mix again and answers with how it is now. */
+    suspend fun refreshContextualMix(config: PersistedAppConfig, slug: String): Result<ContextualMixUi> =
+        postJson(config, "api/discovery/contextual/refresh", JSONObject().put("slug", slug)) { raw ->
+            parseContextualMix(JSONObject(raw).getJSONObject("summary"))
+        }
+
+    suspend fun fetchAlbumEditions(
+        config: PersistedAppConfig,
+        artist: String,
+        title: String,
+    ): Result<List<AlbumEditionUi>> {
+        val input = JSONObject().put("artist", artist).put("title", title)
+        return postJson(config, "api/metadata/editions", JSONObject().put("input", input)) { raw ->
+            val list = JSONArray(raw)
+            List(list.length()) { nth ->
+                val edition = list.getJSONObject(nth)
+                AlbumEditionUi(
+                    id = edition.getString("id"),
+                    title = edition.getString("title"),
+                    year = edition.optNonNullString("year"),
+                    country = edition.optNonNullString("country"),
+                    disambiguation = edition.optNonNullString("disambiguation"),
+                    trackCount = edition.optInt("track_count"),
+                    format = edition.optNonNullString("format"),
+                )
+            }
+        }
+    }
+
+    private suspend fun <T> postJson(
+        config: PersistedAppConfig,
+        path: String,
+        body: JSONObject,
+        read: (String) -> T,
+    ): Result<T> = withContext(Dispatchers.IO) {
+        runCatching {
+            val request = Request.Builder()
+                .url("${normalizeBaseUrl(config.serverUrl)}/$path")
+                .post(body.toString().toRequestBody(jsonMediaType))
+                .applyAuth(config)
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw IOException(extractErrorMessage(raw) ?: "HTTP ${response.code}")
+                }
+                read(raw)
+            }
+        }
+    }
+
     suspend fun fetchDiscoveryProgress(config: PersistedAppConfig): Result<DiscoveryProgressUi> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -1103,6 +1198,20 @@ class SoulbeetApiClient(
         return this
     }
 
+    /** Asks with the session of [config]: a POST when there is a [body], else a GET. */
+    internal suspend fun <T> askAs(
+        config: PersistedAppConfig,
+        path: String,
+        body: JSONObject?,
+        read: (status: Int, body: String) -> T,
+    ): T = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url("${normalizeBaseUrl(config.serverUrl)}/$path").applyAuth(config)
+        if (body != null) request.post(body.toString().toRequestBody(jsonMediaType))
+        httpClient.newCall(request.build()).execute().use { response ->
+            read(response.code, response.body?.string().orEmpty())
+        }
+    }
+
     internal fun parseContextualMix(obj: JSONObject): ContextualMixUi {
         val slug = obj.optNonNullString("slug").orEmpty()
         val i18nKey = obj.optNonNullString("i18n_key").orEmpty()
@@ -1219,19 +1328,7 @@ class SoulbeetApiClient(
 
     suspend fun getLoginOptions(baseUrl: String): Result<LoginOptionsResult> = withContext(Dispatchers.IO) {
         runCatching {
-            val normalizedBase = normalizeBaseUrl(baseUrl)
-            val request = Request.Builder()
-                .url("$normalizedBase/api/auth/options")
-                .get()
-                .header("Accept", "application/json")
-                .build()
-
-            httpClient.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val detail = extractErrorMessage(rawBody) ?: "HTTP ${response.code}"
-                    throw IOException("Could not check sign-in options: $detail")
-                }
+            sendSignIn(signInRequest(baseUrl, "api/auth/options").get().build()) { _, rawBody ->
                 val obj = JSONObject(rawBody)
                 LoginOptionsResult(
                     ssoProvider = obj.optNonNullString("sso_provider"),
@@ -1248,28 +1345,19 @@ class SoulbeetApiClient(
         deviceName: String? = null,
     ): Result<NativeAuthExchangeResult> = withContext(Dispatchers.IO) {
         runCatching {
-            val normalizedBase = normalizeBaseUrl(baseUrl)
             val bodyJson = JSONObject().apply {
                 if (!token.isNullOrBlank()) put("token", token.trim()) else put("token", JSONObject.NULL)
                 if (!manualCode.isNullOrBlank()) put("manual_code", manualCode.trim()) else put("manual_code", JSONObject.NULL)
                 if (!deviceName.isNullOrBlank()) put("device_name", deviceName.trim()) else put("device_name", JSONObject.NULL)
                 put("platform", "android")
             }.toString()
-
-            val request = Request.Builder()
-                .url("$normalizedBase/api/auth/pairing/redeem")
-                .post(bodyJson.toRequestBody(jsonMediaType))
-                .header("Accept", "application/json")
-                .build()
-
-            httpClient.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val detail = extractErrorMessage(rawBody) ?: "HTTP ${response.code}"
-                    throw IOException(detail)
-                }
-                parseNativeAuthExchangeResponse(normalizedBase, JSONObject(rawBody))
-            }
+            exchangeCode(
+                baseUrl = baseUrl,
+                path = "api/auth/pairing/redeem",
+                bodyJson = bodyJson,
+                usedUp = SignInFailure.CodeRefused,
+                defaultPassword = SignInFailure.DefaultPasswordToPair,
+            )
         }
     }
 
@@ -1280,108 +1368,155 @@ class SoulbeetApiClient(
         deviceName: String? = null,
     ): Result<NativeAuthExchangeResult> = withContext(Dispatchers.IO) {
         runCatching {
-            val normalizedBase = normalizeBaseUrl(baseUrl)
             val bodyJson = JSONObject().apply {
                 put("code", code.trim())
                 put("code_verifier", codeVerifier.trim())
                 if (!deviceName.isNullOrBlank()) put("device_name", deviceName.trim()) else put("device_name", JSONObject.NULL)
                 put("platform", "android")
             }.toString()
+            exchangeCode(
+                baseUrl = baseUrl,
+                path = "api/auth/handoff/exchange",
+                bodyJson = bodyJson,
+                usedUp = SignInFailure.BrowserStopped,
+                defaultPassword = SignInFailure.DefaultPassword,
+            )
+        }
+    }
 
-            val request = Request.Builder()
-                .url("$normalizedBase/api/auth/handoff/exchange")
-                .post(bodyJson.toRequestBody(jsonMediaType))
-                .header("Accept", "application/json")
-                .build()
-
-            httpClient.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val detail = extractErrorMessage(rawBody) ?: "HTTP ${response.code}"
-                    throw IOException(detail)
-                }
-                parseNativeAuthExchangeResponse(normalizedBase, JSONObject(rawBody))
-            }
+    /** Trades a one-time code for a session. No password was sent, so none is blamed. */
+    private fun exchangeCode(
+        baseUrl: String,
+        path: String,
+        bodyJson: String,
+        usedUp: SignInFailure,
+        defaultPassword: SignInFailure,
+    ): NativeAuthExchangeResult {
+        val request = signInRequest(baseUrl, path).post(bodyJson.toRequestBody(jsonMediaType)).build()
+        val refused = mapOf(401 to SignInFailure.Unavailable, 403 to defaultPassword, 409 to usedUp)
+        return sendSignIn(request, refused) { _, rawBody ->
+            val obj = JSONObject(rawBody)
+            if (obj.optBoolean("password_change_required", false)) throw SignInException(defaultPassword)
+            parseNativeAuthExchangeResponse(normalizeBaseUrl(baseUrl), obj)
         }
     }
 
     suspend fun resolveShareUrl(
         config: PersistedAppConfig,
         rawText: String,
-    ): Result<ResolvedShareUrlUi> = withContext(Dispatchers.IO) {
-        runCatching {
-            val base = normalizeBaseUrl(config.serverUrl)
-            val payload = JSONObject().put("raw_text", rawText).toString()
-            val request = Request.Builder()
-                .url("$base/api/share/resolve")
-                .post(payload.toRequestBody(jsonMediaType))
-                .applyAuth(config)
-                .header("Accept", "application/json")
-                .build()
-
-            httpClient.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val detail = extractErrorMessage(rawBody) ?: "HTTP ${response.code}"
-                    throw IOException(detail)
-                }
-                parseResolvedShareUrl(JSONObject(rawBody))
-            }
-        }
-    }
+    ): Result<ResolvedShareUrlUi> = askForImport(
+        config,
+        "/api/share/resolve",
+        JSONObject().put("raw_text", rawText),
+    ) { parseResolvedShareUrl(JSONObject(it)) }
 
     suspend fun commitPlaylistImport(
         config: PersistedAppConfig,
-        playlistName: String,
-        tracks: List<SharePreviewTrackUi>,
-    ): Result<CommitPlaylistImportResult> = withContext(Dispatchers.IO) {
-        runCatching {
-            val base = normalizeBaseUrl(config.serverUrl)
-            val targetObj = JSONObject()
-                .put("kind", "create")
-                .put("name", playlistName.trim())
-                .put("allow_duplicate_name", false)
-            val tracksArray = JSONArray()
-            for (t in tracks) {
-                val trackObj = JSONObject()
-                    .put("artist", t.artist)
-                    .put("title", t.title)
-                if (!t.album.isNullOrBlank()) trackObj.put("album", t.album)
-                if (t.durationSecs != null && t.durationSecs > 0L) trackObj.put("duration_s", t.durationSecs)
-                if (!t.recordingMbid.isNullOrBlank()) trackObj.put("recording_mbid", t.recordingMbid)
-                tracksArray.put(trackObj)
-            }
-            val innerReq = JSONObject()
-                .put("target", targetObj)
-                .put("tracks", tracksArray)
-            val payload = JSONObject().put("req", innerReq).toString()
+        request: PlaylistImportRequest,
+    ): Result<CommitPlaylistImportResult> {
+        val target = JSONObject()
+            .put("kind", "create")
+            .put("name", request.name)
+            .put("comment", request.comment)
+            .put("allow_duplicate_name", false)
+        val body = JSONObject()
+            .put("target", target)
+            .put("tracks", JSONArray(request.tracks.map(::importTrackJson)))
+            .put("request_id", request.id)
+        return askForImport(config, "/api/playlists/import/commit", JSONObject().put("req", body)) {
+            val obj = JSONObject(it)
+            CommitPlaylistImportResult(
+                batchId = obj.optNonNullString("batch_id"),
+                playlistId = obj.optNonNullString("playlist_id").orEmpty(),
+                playlistName = obj.optNonNullString("playlist_name").orEmpty().ifBlank { request.name },
+                alreadyInLibrary = obj.optInt("already_in_library", 0),
+                queuedForDownload = obj.optInt("queued_for_download", 0),
+                alreadyRunning = obj.optInt("already_running", 0),
+                refused = obj.optInt("refused", 0),
+                outcomes = parseImportOutcomes(obj.optJSONArray("outcomes")),
+            )
+        }
+    }
 
+    /** Asks again for refused songs of an import, each at the place it had in the playlist. */
+    suspend fun retryRefusedImports(
+        config: PersistedAppConfig,
+        batchId: String,
+        songs: List<RefusedSongUi>,
+    ): Result<List<ImportOutcomeUi>> {
+        val tracks = songs.map { importTrackJson(it.track).put("position", it.position) }
+        val body = JSONObject().put("batch_id", batchId).put("tracks", JSONArray(tracks))
+        return askForImport(config, "/api/playlists/import/retry-refused", JSONObject().put("req", body)) {
+            parseImportOutcomes(JSONArray(it))
+        }
+    }
+
+    /** Whether the account has a folder for new songs. */
+    suspend fun hasLibraryFolder(config: PersistedAppConfig): Result<Boolean> =
+        askForImport(config, "/api/folder", null) { it.trim() != "null" }
+
+    /** Every song of a long playlist is looked up before the server answers, so this waits longer. */
+    private suspend fun <T> askForImport(
+        config: PersistedAppConfig,
+        path: String,
+        body: JSONObject?,
+        read: (String) -> T,
+    ): Result<T> = withContext(Dispatchers.IO) {
+        runCatching {
             val request = Request.Builder()
-                .url("$base/api/playlists/import/commit")
-                .post(payload.toRequestBody(jsonMediaType))
+                .url(normalizeBaseUrl(config.serverUrl) + path)
+                .apply { if (body != null) post(body.toString().toRequestBody(jsonMediaType)) }
                 .applyAuth(config)
                 .header("Accept", "application/json")
                 .build()
-
-            httpClient.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
+            val patient = httpClient.newBuilder().readTimeout(180, TimeUnit.SECONDS).build()
+            patient.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    val detail = extractErrorMessage(rawBody) ?: "HTTP ${response.code}"
-                    throw IOException(detail)
+                    throw PlaylistImportException(ImportFailure.of(response.code, refusalCode(raw)))
                 }
-                val obj = JSONObject(rawBody)
-                CommitPlaylistImportResult(
-                    batchId = obj.optNonNullString("batch_id"),
-                    playlistId = obj.optNonNullString("playlist_id").orEmpty(),
-                    playlistName = obj.optNonNullString("playlist_name").orEmpty().ifBlank { playlistName },
-                    alreadyInLibrary = obj.optInt("already_in_library", 0),
-                    queuedForDownload = obj.optInt("queued_for_download", 0),
-                    alreadyRunning = obj.optInt("already_running", 0),
-                    refused = obj.optInt("refused", 0),
-                )
+                read(raw)
             }
         }
     }
+
+    private fun importTrackJson(track: SharePreviewTrackUi): JSONObject = JSONObject()
+        .put("artist", track.artist)
+        .put("title", track.title)
+        .apply {
+            if (!track.album.isNullOrBlank()) put("album", track.album)
+            if (track.durationSecs != null && track.durationSecs > 0L) put("duration_s", track.durationSecs)
+            if (!track.recordingMbid.isNullOrBlank()) put("recording_mbid", track.recordingMbid)
+        }
+
+    private fun parseImportOutcomes(array: JSONArray?): List<ImportOutcomeUi> =
+        (0 until (array?.length() ?: 0)).mapNotNull { array?.optJSONObject(it) }.map { outcome ->
+            ImportOutcomeUi(
+                position = outcome.optInt("position", -1),
+                status = when (outcome.optNonNullString("status")) {
+                    "in_library" -> ImportOutcomeStatus.IN_LIBRARY
+                    "queued" -> ImportOutcomeStatus.QUEUED
+                    "already_running" -> ImportOutcomeStatus.ALREADY_RUNNING
+                    "refused" -> ImportOutcomeStatus.REFUSED
+                    else -> ImportOutcomeStatus.UNKNOWN
+                },
+                reason = when (outcome.optNonNullString("reason")) {
+                    null -> null
+                    "download_limit" -> ImportRefusal.DOWNLOAD_LIMIT
+                    "library_check" -> ImportRefusal.LIBRARY_CHECK
+                    else -> ImportRefusal.OTHER
+                },
+                canRetry = outcome.optBoolean("can_retry", false),
+            )
+        }
+
+    /** The server's own reason for an error. A page of a proxy has none. */
+    private fun refusalCode(body: String): String? = runCatching {
+        JSONObject(body).optJSONObject("data")
+            ?.optJSONObject("ServerError")
+            ?.optJSONObject("details")
+            ?.optNonNullString("code")
+    }.getOrNull()
 
     internal fun parseNativeAuthExchangeResponse(
         normalizedServerBase: String,
@@ -1431,7 +1566,6 @@ class SoulbeetApiClient(
             username = obj.optNonNullString("username")
                 ?: bootstrapObj?.optNonNullString("username").orEmpty(),
             role = obj.optNonNullString("role") ?: "user",
-            passwordChangeRequired = obj.optBoolean("password_change_required", false),
             navidrome = navidrome,
         )
     }
@@ -1468,6 +1602,7 @@ class SoulbeetApiClient(
                                 matchStatus = item.optNonNullString("match_status") ?: "missing",
                                 matchedSongId = item.optNonNullString("matched_song_id"),
                                 matchedLabel = item.optNonNullString("matched_label"),
+                                lookupFailed = item.optBoolean("lookup_failed", false),
                             ),
                         )
                     }
@@ -2262,7 +2397,7 @@ class SoulbeetApiClient(
 
         fun normalizeBaseUrl(raw: String): String {
             val trimmed = raw.trim().trimEnd('/')
-            if (trimmed.isEmpty()) throw IOException("Server URL is required")
+            if (trimmed.isEmpty() || trimmed.endsWith(':')) throw IOException("Server URL is required")
             val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) ||
                 trimmed.startsWith("https://", ignoreCase = true)
             ) {

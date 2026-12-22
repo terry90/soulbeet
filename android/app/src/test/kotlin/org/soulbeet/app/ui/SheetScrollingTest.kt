@@ -27,6 +27,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.soulbeet.app.AlbumDeletionUi
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ContainerDetailUi
 import org.soulbeet.app.ContainerKind
@@ -34,6 +35,7 @@ import org.soulbeet.app.MixDetailUi
 import org.soulbeet.app.NotificationsInboxUiState
 import org.soulbeet.app.ShareSheetUiState
 import org.soulbeet.app.ShareTarget
+import org.soulbeet.app.SongRemovalUi
 import org.soulbeet.app.UiNotice
 import org.soulbeet.app.buildFallbackFfiTrack
 import org.soulbeet.app.data.AlbumDeleteGuardPreviewUi
@@ -84,7 +86,8 @@ class SheetScrollingTest {
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         val text = layouts.single()
         assertEquals(label, 1, text.lineCount)
-        assertTrue(label, !text.hasVisualOverflow && !text.isLineEllipsized(0))
+        val width = text.getLineRight(0) - text.getLineLeft(0)
+        assertTrue(label, !text.didOverflowHeight && !text.isLineEllipsized(0) && width <= text.size.width)
     }
 
     @Test
@@ -98,18 +101,18 @@ class SheetScrollingTest {
         )
         show {
             MultiListenerGuardSheet(
-                preview = preview,
+                removal = SongRemovalUi("1", "Glass Atlas", "Static Harbor", preview),
                 onDismiss = { actions += "cancel" },
                 onConfirm = { actions += "remove" },
             )
         }
         compose.onNodeWithText("Listener 15").performScrollTo().assertIsDisplayed()
-        val cancel = compose.onNodeWithText("Cancel").performScrollTo()
+        val cancel = compose.onNodeWithText("Cancel").assertIsDisplayed()
         val confirm = compose.onNodeWithText("Hide from my mixes").assertIsDisplayed()
         assertEquals(confirm.getUnclippedBoundsInRoot(), confirm.getBoundsInRoot())
         assertTrue(confirm.getBoundsInRoot().bottom <= cancel.getBoundsInRoot().top)
         assertSingleLine("Hide from my mixes")
-        compose.onNodeWithText("1 star", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("1 star", substring = true).performScrollTo().assertIsDisplayed()
         tap("Cancel", "cancel")
     }
 
@@ -126,7 +129,8 @@ class SheetScrollingTest {
         )
         show {
             AlbumDeleteGuardSheet(
-                preview = album, busy = busy.value, onDismiss = { actions += "cancel" },
+                deletion = AlbumDeletionUi(album.albumId, album.albumName, album.artist, album),
+                busy = busy.value, onDismiss = { actions += "cancel" },
                 onConfirm = {
                     actions += "hide"
                     busy.value = true
@@ -135,7 +139,6 @@ class SheetScrollingTest {
         }
         compose.onNodeWithText("all 4 songs", substring = true).assertIsDisplayed()
         compose.onNodeWithText("skipped", substring = true).assertDoesNotExist()
-        compose.onNodeWithText("Hide from my mixes").performScrollTo()
         assertSingleLine("Hide from my mixes")
         tap("Hide from my mixes", "hide")
         compose.onNodeWithText("Applying...").assertIsDisplayed()
@@ -152,12 +155,12 @@ class SheetScrollingTest {
         )
         show {
             MultiListenerGuardSheet(
-                preview = preview, onDismiss = { actions += "cancel" }, onConfirm = { actions += "hide" },
+                SongRemovalUi("1", "Glass Atlas", "Static Harbor", preview),
+                onDismiss = { actions += "cancel" }, onConfirm = { actions += "hide" },
             )
         }
         compose.onNodeWithText("Offline").assertIsDisplayed()
         compose.onNodeWithText("1 Stern", substring = true).assertExists()
-        compose.onNodeWithText("Aus Mixen ausblenden").performScrollTo()
         assertSingleLine("Aus Mixen ausblenden")
         tap("Aus Mixen ausblenden", "hide")
     }

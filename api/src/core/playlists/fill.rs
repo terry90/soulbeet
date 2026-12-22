@@ -12,6 +12,7 @@ use sqlx::SqlitePool;
 use tokio::sync::OwnedMutexGuard;
 use tracing::warn;
 
+use super::import_outcomes::is_open;
 use super::{
     create_held, editable, facts, failed, ids_of, lock, name_free, names_key, new_songs,
     owned_read, playlist_key, present_songs, write_tracks, NewPlaylist, PlaylistRefusal,
@@ -295,6 +296,25 @@ async fn library_ids(
     Ok(ids)
 }
 
+/// The lock of the playlist `ctx`'s batch `batch` fills, its id, and the order as it stands
+/// under that lock.
+async fn held_order(
+    db: &SqlitePool,
+    ctx: &UserCtx,
+    batch: &str,
+) -> Result<Option<(OwnedMutexGuard<()>, String, Vec<OrderEntry>)>, PlaylistRefusal> {
+    let user = ctx.id();
+    let stored = || async {
+        (store::playlist_of(db, batch, &user).await)
+            .map_err(|e| PlaylistRefusal::Failed(database_failure(Stage::Playlist, e)))
+    };
+    let Some(BatchPlaylist { playlist_id, .. }) = stored().await? else {
+        return Ok(None);
+    };
+    let held = lock(&playlist_key(&playlist_id)).await;
+    Ok((stored().await?).map(|now| (held, now.playlist_id, now.order)))
+}
+
 /// Under the playlist's lock: every item of `ctx`'s batch `batch` not settled whose job ended
 /// is ready, with the songs it ended with (none for a dismissed job) that Navidrome still lists
 /// with their files present: a song gone since never holds the others back. With none ready,
@@ -312,17 +332,9 @@ pub(crate) async fn fill_in(
     batch: &str,
 ) -> Result<u32, PlaylistRefusal> {
     let unstored = |e: String| PlaylistRefusal::Failed(database_failure(Stage::Playlist, e));
-    let stored =
-        (store::playlist_of(db, batch, &ctx.id()).await).map_err(|e| unstored(e.to_string()))?;
-    let Some(BatchPlaylist {
-        playlist_id,
-        mut order,
-        ..
-    }) = stored
-    else {
+    let Some((_playlist, playlist_id, mut order)) = held_order(db, ctx, batch).await? else {
         return Ok(0);
     };
-    let _playlist = lock(&playlist_key(&playlist_id)).await;
     let mut ready: Vec<(usize, Vec<String>)> = Vec::new();
     for (at, entry) in order.iter().enumerate() {
         let (false, Some(job)) = (entry.settled, &entry.job_id) else {
@@ -340,6 +352,68 @@ pub(crate) async fn fill_in(
     if ready.is_empty() {
         return Ok(0);
     }
+    let settled = ready.len() as u32;
+    let hidden_dropped = settle(navi, ctx, &playlist_id, &mut order, ready).await?;
+    (ledger
+        .set_playlist_order(batch, order, hidden_dropped)
+        .await)
+        .map_err(|e| unstored(e.to_string()))?;
+    if settled > 0 {
+        crate::events::notify_user(
+            &ctx.id(),
+            &[shared::events::StateDomain::Playlists],
+            None,
+            Some(playlist_id.to_string()),
+        );
+    }
+    Ok(settled)
+}
+
+/// Under the playlist's lock: the items at `places` that a call refused take the answers of a
+/// new one, a song in the library at its place in the playlist, a job to wait for. A refused
+/// answer leaves its place open, as does one another call took meanwhile.
+pub(crate) async fn put_back(
+    db: &SqlitePool,
+    ledger: &Ledger,
+    navi: &NavidromeClient,
+    ctx: &UserCtx,
+    batch: &str,
+    places: &[usize],
+    items: &[EnsureItem],
+) -> Result<(), PlaylistRefusal> {
+    let unstored = |e: String| PlaylistRefusal::Failed(database_failure(Stage::Playlist, e));
+    let Some((_playlist, playlist_id, mut order)) = held_order(db, ctx, batch).await? else {
+        return Err(unstored("the import is no longer kept".to_string()));
+    };
+    let mut ready: Vec<(usize, Vec<String>)> = Vec::new();
+    for (&at, answer) in places.iter().zip(order_of(items)) {
+        match order.get_mut(at) {
+            Some(entry) if is_open(entry) && !answer.song_ids.is_empty() => {
+                ready.push((at, answer.song_ids));
+            }
+            Some(entry) if is_open(entry) => *entry = answer,
+            _ => {}
+        }
+    }
+    let hidden_dropped = settle(navi, ctx, &playlist_id, &mut order, ready).await?;
+    (ledger
+        .set_playlist_order(batch, order, hidden_dropped)
+        .await)
+        .map_err(|e| unstored(e.to_string()))
+}
+
+/// Puts the songs of `ready` that Navidrome still lists and the playlist does not at their
+/// places in it, and settles their items in `order`. The hidden entries a whole rewrite dropped.
+async fn settle(
+    navi: &NavidromeClient,
+    ctx: &UserCtx,
+    playlist_id: &str,
+    order: &mut [OrderEntry],
+    mut ready: Vec<(usize, Vec<String>)>,
+) -> Result<u32, PlaylistRefusal> {
+    if ready.is_empty() {
+        return Ok(0);
+    }
     let all: Vec<String> = ready.iter().flat_map(|(_, songs)| songs.clone()).collect();
     let present = present_songs(navi, &all).await?;
     for (_, songs) in &mut ready {
@@ -347,9 +421,9 @@ pub(crate) async fn fill_in(
     }
     let mut hidden_dropped = 0;
     if ready.iter().any(|(_, songs)| !songs.is_empty()) {
-        let written = write_tracks(navi, ctx, &playlist_id, |_, tracks| {
+        let written = write_tracks(navi, ctx, playlist_id, |_, tracks| {
             let current = ids_of(tracks);
-            let mut placed = order.clone();
+            let mut placed = order.to_vec();
             let mut listed = current.clone();
             let mut fresh = Vec::new();
             for (at, songs) in &ready {
@@ -368,24 +442,11 @@ pub(crate) async fn fill_in(
         .await?;
         hidden_dropped = written.hidden_dropped;
     }
-    let settled = ready.len() as u32;
     for (at, songs) in ready {
         order[at].settled = true;
         order[at].song_ids = songs;
     }
-    (ledger
-        .set_playlist_order(batch, order, hidden_dropped)
-        .await)
-        .map_err(|e| unstored(e.to_string()))?;
-    if settled > 0 {
-        crate::events::notify_user(
-            &ctx.id(),
-            &[shared::events::StateDomain::Playlists],
-            None,
-            Some(playlist_id.to_string()),
-        );
-    }
-    Ok(settled)
+    Ok(hidden_dropped)
 }
 
 /// One fill of every batch `batches_to_fill` lists, through its user's Navidrome, storing each

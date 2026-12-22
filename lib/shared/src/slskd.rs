@@ -693,6 +693,7 @@ impl FileEntry {
             job_id: None,
             request: self.batch_id.as_deref().and_then(request_of_batch),
             index: None,
+            import_sent: false,
         };
         match failure {
             Some(failure) if pending => crate::download::DownloadProgress {

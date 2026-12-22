@@ -4,11 +4,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.tooling.preview.Preview
 import org.soulbeet.app.data.DevicePairingUiState
 import org.soulbeet.app.data.NativeOidcUiState
+import org.soulbeet.app.data.PlaylistReviewUi
 import org.soulbeet.app.data.ResolvedShareUrlUi
 import org.soulbeet.app.data.ShareCaptureUiState
 import org.soulbeet.app.data.SharePreviewTrackUi
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.OnboardingScreen
+import org.soulbeet.app.ui.screens.PlaylistImportActions
 import org.soulbeet.app.ui.screens.ShareCaptureSheet
 import org.soulbeet.app.ui.screens.SleepTimerSheet
 import org.soulbeet.media.SleepTimerMode
@@ -20,8 +22,8 @@ fun OnboardingV2Preview() {
     SoulbeetTheme(oledMode = false) {
         OnboardingScreen(
             initialServerUrl = "https://music.example.com",
-            isConnecting = false,
-            errorMessage = null,
+            connecting = null,
+            failed = null,
             pairingState = DevicePairingUiState(),
             oidcState = NativeOidcUiState(
                 probedServerUrl = "https://music.example.com",
@@ -56,7 +58,7 @@ fun ShareCaptureTrackPreview() {
             onPlayTrackNow = {},
             onAddOwnedTrackToQueue = {},
             onAddTrackToLibrary = {},
-            onImportCollection = { _, _ -> },
+            playlistImport = PlaylistImportActions(),
         )
     }
 }
@@ -69,14 +71,16 @@ fun ShareCapturePlaylistPreview() {
             state = ShareCaptureUiState(
                 isOpen = true,
                 rawText = "https://music.youtube.com/playlist?list=PL123",
-                resolved = ResolvedShareUrlUi.Collection(
-                    collectionKind = "playlist",
-                    platform = "you_tube_music",
-                    sourceUrl = "https://music.youtube.com/playlist?list=PL123",
-                    title = "Late Night Tokyo Jazz",
-                    tracks = listOf(
-                        SharePreviewTrackUi(0, "Ryo Fukui", "Scenery", matchStatus = "in_library"),
-                        SharePreviewTrackUi(1, "Casiopea", "Mint Jams", matchStatus = "missing"),
+                review = PlaylistReviewUi(
+                    ResolvedShareUrlUi.Collection(
+                        collectionKind = "playlist",
+                        platform = "you_tube_music",
+                        sourceUrl = "https://music.youtube.com/playlist?list=PL123",
+                        title = "Late Night Tokyo Jazz",
+                        tracks = listOf(
+                            SharePreviewTrackUi(0, "Ryo Fukui", "Scenery", matchStatus = "in_library"),
+                            SharePreviewTrackUi(1, "Casiopea", "Mint Jams", matchStatus = "missing"),
+                        ),
                     ),
                 ),
             ),
@@ -86,7 +90,7 @@ fun ShareCapturePlaylistPreview() {
             onPlayTrackNow = {},
             onAddOwnedTrackToQueue = {},
             onAddTrackToLibrary = {},
-            onImportCollection = { _, _ -> },
+            playlistImport = PlaylistImportActions(),
         )
     }
 }

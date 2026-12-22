@@ -109,6 +109,9 @@ object AutoCustomActions {
     const val ACTION_ENQUEUE_NEXT: String = "org.soulbeet.media.action.ENQUEUE_NEXT"
     const val ACTION_ENQUEUE_LAST: String = "org.soulbeet.media.action.ENQUEUE_LAST"
     const val ACTION_REPLACE_UPCOMING: String = "org.soulbeet.media.action.REPLACE_UPCOMING"
+    const val ACTION_CUT_QUEUE: String = "org.soulbeet.media.action.CUT_QUEUE"
+    const val ACTION_RESTORE_QUEUE_CUT: String = "org.soulbeet.media.action.RESTORE_QUEUE_CUT"
+    const val ACTION_FORGET_QUEUE_CUT: String = "org.soulbeet.media.action.FORGET_QUEUE_CUT"
     const val ACTION_PREPARE_PINNED_SHUFFLE: String = "org.soulbeet.media.action.PREPARE_PINNED_SHUFFLE"
     const val ACTION_SET_SLEEP_TIMER: String = "org.soulbeet.media.action.SET_SLEEP_TIMER"
     const val ACTION_EXTEND_SLEEP_TIMER: String = "org.soulbeet.media.action.EXTEND_SLEEP_TIMER"
@@ -121,6 +124,8 @@ object AutoCustomActions {
     const val EXTRA_INDEX: String = "org.soulbeet.extra.INDEX"
     const val EXTRA_FROM_INDEX: String = "org.soulbeet.extra.FROM_INDEX"
     const val EXTRA_TO_INDEX: String = "org.soulbeet.extra.TO_INDEX"
+    const val EXTRA_CUT_KEY: String = "org.soulbeet.extra.CUT_KEY"
+    const val EXTRA_CUT_UP_NEXT: String = "org.soulbeet.extra.CUT_UP_NEXT"
     const val EXTRA_MEDIA_ITEMS: String = "org.soulbeet.extra.MEDIA_ITEMS"
     const val EXTRA_START_INDEX: String = "org.soulbeet.extra.START_INDEX"
     const val EXTRA_EXPECTED_COUNT: String = "org.soulbeet.extra.EXPECTED_COUNT"
@@ -141,6 +146,9 @@ object AutoCustomActions {
     val COMMAND_ENQUEUE_NEXT: SessionCommand = SessionCommand(ACTION_ENQUEUE_NEXT, Bundle.EMPTY)
     val COMMAND_ENQUEUE_LAST: SessionCommand = SessionCommand(ACTION_ENQUEUE_LAST, Bundle.EMPTY)
     val COMMAND_REPLACE_UPCOMING: SessionCommand = SessionCommand(ACTION_REPLACE_UPCOMING, Bundle.EMPTY)
+    val COMMAND_CUT_QUEUE: SessionCommand = SessionCommand(ACTION_CUT_QUEUE, Bundle.EMPTY)
+    val COMMAND_RESTORE_QUEUE_CUT: SessionCommand = SessionCommand(ACTION_RESTORE_QUEUE_CUT, Bundle.EMPTY)
+    val COMMAND_FORGET_QUEUE_CUT: SessionCommand = SessionCommand(ACTION_FORGET_QUEUE_CUT, Bundle.EMPTY)
     val COMMAND_PREPARE_PINNED_SHUFFLE: SessionCommand = SessionCommand(ACTION_PREPARE_PINNED_SHUFFLE, Bundle.EMPTY)
     val COMMAND_SET_SLEEP_TIMER: SessionCommand = SessionCommand(ACTION_SET_SLEEP_TIMER, Bundle.EMPTY)
     val COMMAND_EXTEND_SLEEP_TIMER: SessionCommand = SessionCommand(ACTION_EXTEND_SLEEP_TIMER, Bundle.EMPTY)
@@ -157,6 +165,9 @@ object AutoCustomActions {
         COMMAND_ENQUEUE_NEXT,
         COMMAND_ENQUEUE_LAST,
         COMMAND_REPLACE_UPCOMING,
+        COMMAND_CUT_QUEUE,
+        COMMAND_RESTORE_QUEUE_CUT,
+        COMMAND_FORGET_QUEUE_CUT,
         COMMAND_PREPARE_PINNED_SHUFFLE,
         COMMAND_SET_SLEEP_TIMER,
         COMMAND_EXTEND_SLEEP_TIMER,

@@ -9,7 +9,11 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
 
 @UnstableApi
-internal class StreamPolicyException(message: String, dataSpec: DataSpec) :
+internal class StreamPolicyException(
+    message: String,
+    dataSpec: DataSpec,
+    val failure: PlaybackFailure = PlaybackFailure.LOAD,
+) :
     HttpDataSource.HttpDataSourceException(
         message,
         dataSpec,
@@ -36,7 +40,7 @@ internal object PlaybackErrorPolicy : DefaultLoadErrorHandlingPolicy() {
         error.cause !is StreamPolicyException &&
             (offline || error.cause is OfflineTrackUnavailableException || isNetworkFailure(error))
 
-    private fun isNetworkFailure(error: PlaybackException): Boolean =
+    internal fun isNetworkFailure(error: PlaybackException): Boolean =
         error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
             error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
             error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||

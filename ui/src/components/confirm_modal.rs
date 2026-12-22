@@ -81,7 +81,7 @@ mod tests {
     fn actions_render_in_modal_footer_with_canonical_button_variants() {
         let normal = render(false);
         let between = &normal[normal.find("Remove this item?").unwrap()..normal.find("Cancel").unwrap()];
-        assert!(between.contains("</div><div class=\"p-4 border-t"), "{normal}");
+        assert!(between.contains("</div><div class=\"px-[16px] md:px-[20px] py-[12px] border-t"), "{normal}");
         assert!(normal.contains("bg-beet-surface-high"), "{normal}");
         assert!(normal.contains("bg-beet-leaf-solid"), "{normal}");
         assert!(!normal.contains("rounded-[10px]"), "{normal}");

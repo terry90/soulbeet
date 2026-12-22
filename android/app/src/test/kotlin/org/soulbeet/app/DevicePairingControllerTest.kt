@@ -10,6 +10,7 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -18,6 +19,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.soulbeet.app.data.DevicePairingController
+import org.soulbeet.app.data.SignInFailure
 import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
 
@@ -165,9 +167,43 @@ class DevicePairingControllerTest {
         val controller = DevicePairingController(SoulbeetApiClient(client))
         val res = controller.redeemManualCode("https://music.example.com/", "k7p4 m9x2", "Pixel 9")
         assertTrue(res.isSuccess)
+        assertTrue("Works until the session is set up", controller.state.value.isRedeeming)
         assertEquals("K7P4-M9X2", capturedBody?.getString("manual_code"))
         assertEquals("android", capturedBody?.getString("platform"))
         assertEquals("Pixel 9", capturedBody?.getString("device_name"))
         assertEquals("https://music.example.com/api/navidrome-proxy", res.getOrThrow().second.navidrome?.baseUrl)
+    }
+    @Test
+    fun aFailedPairingSaysWhyAndStaysOnTheSheet() = runTest {
+        var status = 409
+        val client = OkHttpClient.Builder().addInterceptor(
+            Interceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(status)
+                    .message("x")
+                    .body("".toResponseBody("application/json".toMediaType()))
+                    .build()
+            },
+        ).build()
+        val controller = DevicePairingController(SoulbeetApiClient(client))
+        controller.openSheet()
+        suspend fun pair(server: String, code: String): SignInFailure? {
+            controller.redeemManualCode(server, code, "Pixel 9")
+            assertTrue(controller.state.value.isSheetOpen)
+            assertFalse(controller.state.value.isRedeeming)
+            return controller.state.value.failure
+        }
+        val server = "https://music.example.com"
+        assertEquals(SignInFailure.CodeRefused, pair(server, "K7P4-M9X2"))
+        assertEquals(SignInFailure.CodeIncomplete, pair(server, "K7P4"))
+        assertEquals(SignInFailure.Address, pair(" ", "K7P4-M9X2"))
+        status = 503
+        assertEquals(SignInFailure.Unavailable, pair(server, "K7P4-M9X2"))
+        controller.handleScannedQrPayload("https://music.example.com/song", "Pixel 9")
+        assertEquals(SignInFailure.CodeUnreadable, controller.state.value.failure)
+        controller.openSheet()
+        assertNull(controller.state.value.failure)
     }
 }

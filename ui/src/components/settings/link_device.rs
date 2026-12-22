@@ -1,44 +1,168 @@
-//! "Link a Device" QR pairing card and modal for Settings > Account.
-//!
-//! Generates a 90-second, single-use QR code and 8-character fallback code via
-//! `POST /api/auth/pairing/create`, polls `GET /api/auth/pairing/status` every 2s
-//! until redeemed or expired, and revokes any active pending code on close.
+//! Link a Device: signs in as this listener on a phone, computer or TV that scans or types a
+//! code. A code lasts 90 seconds, works once and is revoked when nobody sees it any longer.
+
+mod session;
+mod view;
+
+use std::cell::{Cell, RefCell};
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
 
 use api::{create_pairing_code, get_pairing_status, revoke_pairing_code};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
-use shared::handoff::{format_manual_code, CreatePairingResponse, PairingState};
-use soulbeet_i18n::RichSegment;
-
-use super::panel::{
-    SettingBadge, SettingList, SettingRow, SettingsSection, PRIMARY_BUTTON_CLASS,
-    SECONDARY_BUTTON_CLASS,
+use serde_json::Value;
+use shared::handoff::{
+    format_manual_code, is_public_http_address, CreatePairingResponse, PairingRefusal,
+    PairingStatusResponse,
 };
-use crate::auth::use_auth;
+
+use self::session::{Phase, Reading, Session, View};
+use self::view::LinkDeviceView;
+use super::panel::{SettingList, SettingRow, SettingsSection, SECONDARY_BUTTON_CLASS};
+use crate::auth::{use_auth, Auth};
 use crate::components::error_display::current_translator;
-use crate::{
-    friendly_error, sleep_ms, use_i18n, IconAlertTriangle, IconCheck, IconCopy, IconLoader,
-    IconQrCode, IconRefreshCw, Modal,
-};
+use crate::components::mcp_access::copy_text_to_clipboard;
+use crate::{sleep_ms, use_i18n, IconQrCode};
 
-const POLL_INTERVAL_MS: u32 = 2_000;
-const COUNTDOWN_TICK_MS: u32 = 1_000;
+const TICK_MS: u32 = 250;
+const COPIED_MS: u32 = 2_000;
+/// A finger on its way to a button when the dialog changed under it.
+const STRAY_PRESS_MS: i64 = 600;
+/// The window in which the server counts codes, for one that names no time.
+const USUAL_WAIT_SECS: u32 = 60;
 const RING_RADIUS: f64 = 16.0;
 const RING_CIRCUMFERENCE: f64 = 2.0 * std::f64::consts::PI * RING_RADIUS;
 
+/// Why a request about a code failed, for the listener's own language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairingFailure {
+    /// The next code is possible after these seconds.
+    TooMany { seconds: u32 },
+    /// The account still has the password it was given.
+    ChoosePassword,
+    SignedOut,
+    Unreachable,
+    /// The server does not know this code.
+    Gone,
+    Other,
+}
+
+impl PairingFailure {
+    /// The meaning of an answer with this status and its `details`.
+    pub fn from_status(status: u16, details: Option<&Value>) -> Self {
+        match status {
+            401 => Self::SignedOut,
+            403 => Self::ChoosePassword,
+            404 | 409 => Self::Gone,
+            429 => {
+                let refusal = details.and_then(|it| serde_json::from_value(it.clone()).ok());
+                match refusal {
+                    Some(PairingRefusal::Wait { seconds }) => Self::TooMany { seconds },
+                    None => Self::TooMany {
+                        seconds: USUAL_WAIT_SECS,
+                    },
+                }
+            }
+            _ => Self::Other,
+        }
+    }
+
+    fn from_error(error: &ServerFnError) -> Self {
+        match error {
+            ServerFnError::ServerError { code, details, .. } => {
+                Self::from_status(*code, details.as_ref())
+            }
+            ServerFnError::Request(dioxus::fullstack::RequestError::Status(_, code)) => {
+                Self::from_status(*code, None)
+            }
+            ServerFnError::Request(_) => Self::Unreachable,
+            _ => Self::Other,
+        }
+    }
+}
+
+pub type PairingAnswer<T> = Pin<Box<dyn Future<Output = Result<T, PairingFailure>>>>;
+
+/// How a client asks its server about codes. The server checks the session of every request.
+pub trait PairingRequests {
+    fn create(&self) -> PairingAnswer<CreatePairingResponse>;
+    fn status(&self, id: String) -> PairingAnswer<PairingStatusResponse>;
+    fn revoke(&self, id: String) -> PairingAnswer<()>;
+}
+
+#[derive(Clone)]
+pub struct PairingServer(Rc<dyn PairingRequests>);
+
+impl PairingServer {
+    pub fn new(requests: impl PairingRequests + 'static) -> Self {
+        Self(Rc::new(requests))
+    }
+}
+
+impl PartialEq for PairingServer {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+struct WebPairing(Auth);
+
+fn answer<T: 'static>(
+    auth: Auth,
+    request: impl Future<Output = Result<T, ServerFnError>> + 'static,
+) -> PairingAnswer<T> {
+    Box::pin(async move {
+        auth.call(request)
+            .await
+            .map_err(|error| PairingFailure::from_error(&error))
+    })
+}
+
+impl PairingRequests for WebPairing {
+    fn create(&self) -> PairingAnswer<CreatePairingResponse> {
+        answer(self.0, create_pairing_code())
+    }
+
+    fn status(&self, id: String) -> PairingAnswer<PairingStatusResponse> {
+        answer(self.0, get_pairing_status(id))
+    }
+
+    fn revoke(&self, id: String) -> PairingAnswer<()> {
+        answer(self.0, revoke_pairing_code(id))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopyState {
+    Idle,
+    Copied,
+    Failed,
+}
+
+/// The address the other device signs in at. Kept while there is no code, so its line and the
+/// warning about it stay where they are.
 #[derive(Clone, PartialEq)]
-enum PairingModalPhase {
-    Loading,
-    Active {
-        data: CreatePairingResponse,
-        remaining_secs: u64,
-    },
-    Redeemed {
-        device_name: Option<String>,
-    },
-    Expired,
-    Revoked,
-    Error(String),
+struct Place {
+    address: String,
+    is_open: bool,
+}
+
+impl Place {
+    fn new(address: String) -> Self {
+        Self {
+            is_open: is_public_http_address(&address),
+            address,
+        }
+    }
+
+    fn named_by(&self, code: &CreatePairingResponse) -> Self {
+        Self {
+            is_open: self.is_open || code.is_cleartext_public_http,
+            address: code.server_url.clone(),
+        }
+    }
 }
 
 fn format_countdown(secs: u64) -> String {
@@ -94,13 +218,13 @@ fn encode_svg_data_uri(svg: &str) -> String {
     out
 }
 
-/// Shown in Settings > Account so users can link Android or Desktop apps
-/// with a single-use QR code or 8-character pairing code.
+/// Shown in Settings > Account.
 #[component]
 pub fn LinkDevicePanel() -> Element {
     let auth = use_auth();
     let t = use_i18n();
     let mut modal_open = use_signal(|| false);
+    let server = use_hook(|| PairingServer::new(WebPairing(auth)));
     let username = auth
         .username()
         .unwrap_or_else(|| t.settings_session_your_account().to_string());
@@ -126,469 +250,225 @@ pub fn LinkDevicePanel() -> Element {
 
         if modal_open() {
             LinkDeviceModal {
+                server,
                 username,
+                address: page_address(),
                 on_close: move |_| modal_open.set(false),
             }
         }
     }
 }
 
-#[component]
-fn LinkDeviceModal(username: String, on_close: EventHandler<()>) -> Element {
-    let auth = use_auth();
-    let t = use_i18n();
-    let mut phase = use_signal(|| PairingModalPhase::Loading);
-    let mut active_pending_id = use_signal(|| None::<String>);
-    let mut session_gen = use_signal(|| 0u64);
-    let mut copied = use_signal(|| false);
+#[cfg(target_arch = "wasm32")]
+fn page_address() -> String {
+    web_sys::window()
+        .and_then(|window| window.location().origin().ok())
+        .unwrap_or_default()
+}
 
-    let mut revoke_pending = move || {
-        if let Some(id) = active_pending_id.write().take() {
-            spawn_forever(async move {
-                let _ = revoke_pairing_code(id).await;
-            });
+#[cfg(not(target_arch = "wasm32"))]
+fn page_address() -> String {
+    String::new()
+}
+
+/// One open dialog and its code. A code outlives neither: its requests run on after the dialog
+/// closed, so that also one that arrives late is revoked.
+#[derive(Clone)]
+struct Driver {
+    server: PairingServer,
+    /// Counts the codes asked for. What belongs to an earlier one is ignored.
+    run: Rc<Cell<u64>>,
+    session: Rc<RefCell<Session>>,
+    changed: Rc<Cell<Reading>>,
+    view: Signal<View>,
+    place: Signal<Place>,
+    copy: Signal<CopyState>,
+}
+
+impl Driver {
+    /// Leaves the code there is, if any.
+    fn stop(&self) -> u64 {
+        self.run.set(self.run.get() + 1);
+        if let Some(id) = self.session.borrow().open() {
+            self.revoke(id.clone());
         }
-    };
+        self.run.get()
+    }
 
-    let mut start_pairing = move || {
-        revoke_pending();
-        let next_gen = session_gen.peek().wrapping_add(1);
-        session_gen.set(next_gen);
-        copied.set(false);
-        phase.set(PairingModalPhase::Loading);
+    fn revoke(&self, id: String) {
+        let revoked = self.server.0.revoke(id);
+        spawn_forever(async move {
+            let _ = revoked.await;
+        });
+    }
 
-        spawn(async move {
-            match auth.call(create_pairing_code()).await {
-                Ok(resp) => {
-                    if *session_gen.peek() != next_gen {
-                        let id = resp.pairing_id;
-                        spawn_forever(async move {
-                            let _ = revoke_pairing_code(id).await;
-                        });
-                        return;
-                    }
-                    let pairing_id = resp.pairing_id.clone();
-                    let ttl = resp.ttl_secs.max(1);
-                    active_pending_id.set(Some(pairing_id.clone()));
-                    phase.set(PairingModalPhase::Active {
-                        data: resp,
-                        remaining_secs: ttl,
-                    });
-
-                    // 1-second live countdown loop.
-                    spawn(async move {
-                        let mut left = ttl;
-                        while left > 0 {
-                            sleep_ms(COUNTDOWN_TICK_MS).await;
-                            if *session_gen.peek() != next_gen {
-                                return;
-                            }
-                            if !matches!(*phase.peek(), PairingModalPhase::Active { .. }) {
-                                return;
-                            }
-                            left = left.saturating_sub(1);
-                            if left == 0 {
-                                active_pending_id.set(None);
-                                phase.set(PairingModalPhase::Expired);
-                                return;
-                            }
-                            if let PairingModalPhase::Active {
-                                ref mut remaining_secs,
-                                ..
-                            } = *phase.write()
-                            {
-                                *remaining_secs = left;
-                            }
-                        }
-                    });
-
-                    // 2-second status polling loop until redeemed, expired, or closed.
-                    spawn(async move {
-                        let mut consecutive_errors = 0u8;
-                        loop {
-                            sleep_ms(POLL_INTERVAL_MS).await;
-                            if *session_gen.peek() != next_gen {
-                                return;
-                            }
-                            if !matches!(*phase.peek(), PairingModalPhase::Active { .. }) {
-                                return;
-                            }
-                            match auth.call(get_pairing_status(pairing_id.clone())).await {
-                                Ok(status) => {
-                                    consecutive_errors = 0;
-                                    if *session_gen.peek() != next_gen {
-                                        return;
-                                    }
-                                    match status.state {
-                                        PairingState::Pending => {}
-                                        PairingState::Redeemed => {
-                                            active_pending_id.set(None);
-                                            phase.set(PairingModalPhase::Redeemed {
-                                                device_name: status.redeemed_device_name,
-                                            });
-                                            return;
-                                        }
-                                        PairingState::Expired => {
-                                            active_pending_id.set(None);
-                                            phase.set(PairingModalPhase::Expired);
-                                            return;
-                                        }
-                                        PairingState::Revoked => {
-                                            active_pending_id.set(None);
-                                            phase.set(PairingModalPhase::Revoked);
-                                            return;
-                                        }
-                                    }
-                                }
-                                Err(err) => {
-                                    consecutive_errors = consecutive_errors.saturating_add(1);
-                                    if consecutive_errors >= 5 {
-                                        if *session_gen.peek() == next_gen {
-                                            active_pending_id.set(None);
-                                            phase.set(PairingModalPhase::Error(friendly_error(
-                                                &err,
-                                            )));
-                                        }
-                                        return;
-                                    }
-                                }
-                            }
-                        }
-                    });
+    fn start(&self) {
+        let run = self.stop();
+        self.show(Session::creating(Reading::now()));
+        let me = self.clone();
+        spawn_forever(async move {
+            let sent = Reading::now();
+            let answer = me.server.0.create().await;
+            if me.run.get() != run {
+                if let Ok(code) = answer {
+                    me.revoke(code.pairing_id);
                 }
-                Err(err) => {
-                    if *session_gen.peek() == next_gen {
-                        phase.set(PairingModalPhase::Error(friendly_error(&err)));
-                    }
+                return;
+            }
+            let now = Reading::now();
+            me.show(match answer {
+                Ok(code) => {
+                    let named = me.place.peek().named_by(&code);
+                    let mut place = me.place;
+                    place.set(named);
+                    Session::created(code, sent, now)
+                }
+                // The session is fine, only this request was not understood.
+                Err(PairingFailure::Gone) => Session::failed(PairingFailure::Other, now),
+                Err(failure) => Session::failed(failure, now),
+            });
+            while me.session.borrow().runs(Reading::now()) {
+                sleep_ms(TICK_MS).await;
+                if me.run.get() != run {
+                    return;
+                }
+                let now = Reading::now();
+                let must_ask = me.session.borrow_mut().tick(now);
+                me.refresh(now);
+                if must_ask {
+                    me.ask(now);
                 }
             }
         });
-    };
+    }
 
-    // Mint the initial pairing code once when the modal mounts.
-    use_hook(move || {
-        start_pairing();
-    });
-
-    // If the user navigates away while the modal is open, stop polling and revoke any pending code.
-    use_drop(move || {
-        let next_gen = session_gen.peek().wrapping_add(1);
-        session_gen.set(next_gen);
-        revoke_pending();
-    });
-
-    let mut handle_close = move || {
-        let next_gen = session_gen.peek().wrapping_add(1);
-        session_gen.set(next_gen);
-        revoke_pending();
-        on_close.call(());
-    };
-
-    let current = phase.read().clone();
-    let is_loading = matches!(current, PairingModalPhase::Loading);
-    let is_redeemed = matches!(current, PairingModalPhase::Redeemed { .. });
-
-    let header = rsx! {
-        div { class: "space-y-1 min-w-0",
-            div { class: "flex items-center gap-2 flex-wrap",
-                h2 { class: "text-[18px] font-bold tracking-[-0.02em] text-beet-text-primary font-display",
-                    "{t.settings_link_device_title()}"
-                }
-                SettingBadge { label: t.settings_link_device_badge_single_use(), mono: true }
+    fn ask(&self, sent: Reading) {
+        let Some(id) = self.session.borrow().open().cloned() else {
+            return;
+        };
+        let (me, run) = (self.clone(), self.run.get());
+        spawn_forever(async move {
+            let answer = me.server.0.status(id.clone()).await;
+            if me.run.get() != run {
+                return;
             }
-            p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary [overflow-wrap:anywhere]",
-                for seg in t.settings_link_device_modal_subtitle(&username) {
-                    match seg {
-                        RichSegment::Text(text) | RichSegment::Link(text) => rsx! { "{text}" },
-                        RichSegment::Strong(text) => rsx! { span { class: "font-semibold text-beet-text-primary", "{text}" } },
-                        RichSegment::Code(text) => rsx! { code { "{text}" } },
-                    }
-                }
+            let now = Reading::now();
+            if me.session.borrow_mut().answered(sent, now, answer) {
+                me.revoke(id);
             }
+            me.refresh(now);
+        });
+    }
+
+    fn check_again(&self) {
+        let now = Reading::now();
+        if self.session.borrow_mut().check_again(now) {
+            self.ask(now);
         }
-    };
+        self.refresh(now);
+    }
 
-    let footer = if is_redeemed {
-        rsx! {
-            div { class: "flex flex-wrap items-center justify-end gap-2",
-                button {
-                    r#type: "button",
-                    class: SECONDARY_BUTTON_CLASS,
-                    onclick: move |_| start_pairing(),
-                    IconRefreshCw { size: 15 }
-                    span { "{t.settings_link_device_link_another()}" }
-                }
-                button {
-                    r#type: "button",
-                    class: PRIMARY_BUTTON_CLASS,
-                    onclick: move |_| handle_close(),
-                    "{t.settings_common_done()}"
-                }
-            }
+    fn show(&self, session: Session) {
+        self.session.replace(session);
+        let mut copy = self.copy;
+        if *copy.peek() != CopyState::Idle {
+            copy.set(CopyState::Idle);
         }
-    } else {
-        rsx! {
-            div { class: "flex flex-wrap items-center justify-between gap-2",
-                button {
-                    r#type: "button",
-                    disabled: is_loading,
-                    class: SECONDARY_BUTTON_CLASS,
-                    onclick: move |_| start_pairing(),
-                    IconRefreshCw { size: 15 }
-                    span { "{t.settings_link_device_generate_new()}" }
-                }
-                button {
-                    r#type: "button",
-                    class: SECONDARY_BUTTON_CLASS,
-                    onclick: move |_| handle_close(),
-                    "{t.settings_cancel()}"
-                }
-            }
-        }
-    };
+        self.refresh(Reading::now());
+    }
 
-    rsx! {
-        Modal {
-            on_close: move |_| handle_close(),
-            max_width_class: Some("max-w-[560px]".to_string()),
-            header,
-            footer: Some(footer),
-            LinkDeviceModalBody {
-                phase: current,
-                username,
-                copied: copied(),
-                on_copy: move |code: String| {
-                    if let Ok(js_val) = serde_json::to_string(&code) {
-                        let _ = dioxus::document::eval(&format!(
-                            "navigator.clipboard && navigator.clipboard.writeText({js_val})"
-                        ));
-                    }
-                    copied.set(true);
-                    let gen = *session_gen.peek();
-                    spawn(async move {
-                        sleep_ms(2_000).await;
-                        if *session_gen.peek() == gen {
-                            copied.set(false);
-                        }
-                    });
-                },
-                on_regenerate: move |_| start_pairing(),
-            }
+    fn refresh(&self, now: Reading) {
+        let view = self.session.borrow().view(now);
+        let mut shown = self.view;
+        if shown.peek().phase != view.phase {
+            self.changed.set(now);
         }
+        if *shown.peek() != view {
+            shown.set(view);
+        }
+    }
+
+    /// Whether the buttons have been what they are for long enough to be meant.
+    fn is_meant(&self) -> bool {
+        Reading::now().since(self.changed.get()) >= STRAY_PRESS_MS
+    }
+
+    fn copy_code(&self, code: String) {
+        let (me, run) = (self.clone(), self.run.get());
+        spawn(async move {
+            let copied = copy_text_to_clipboard(&code).await;
+            let is_shown = || me.run.get() == run && me.view.peek().phase == Phase::Live;
+            if !is_shown() {
+                return;
+            }
+            let mut copy = me.copy;
+            copy.set(if copied { CopyState::Copied } else { CopyState::Failed });
+            if copied {
+                sleep_ms(COPIED_MS).await;
+                if is_shown() && *copy.peek() == CopyState::Copied {
+                    copy.set(CopyState::Idle);
+                }
+            }
+        });
     }
 }
 
+/// `address` is where this client finds its server, until a code names it.
 #[component]
-fn LinkDeviceModalBody(
-    phase: PairingModalPhase,
+pub fn LinkDeviceModal(
+    server: PairingServer,
     username: String,
-    copied: bool,
-    on_copy: EventHandler<String>,
-    on_regenerate: EventHandler<()>,
+    address: String,
+    on_close: EventHandler<()>,
 ) -> Element {
-    let t = use_i18n();
-    match phase {
-        PairingModalPhase::Loading => rsx! {
-            div {
-                role: "status",
-                aria_live: "polite",
-                class: "py-12 flex flex-col items-center justify-center gap-3 text-center text-beet-text-secondary",
-                IconLoader { size: 22, class: "text-beet-leaf-text".to_string() }
-                p { class: "text-[13.5px]", "{t.settings_link_device_generating()}" }
-            }
-        },
-        PairingModalPhase::Active {
-            data,
-            remaining_secs,
-        } => {
-            let formatted_code = display_manual_code(&data.manual_code);
-            let copy_code = formatted_code.clone();
-            let countdown_text = format_countdown(remaining_secs);
-            let dash_offset = countdown_stroke_offset(remaining_secs, data.ttl_secs);
-            let qr_img_src =
-                is_safe_pairing_svg(&data.qr_svg).then(|| encode_svg_data_uri(&data.qr_svg));
+    let view = use_signal(|| Session::creating(Reading::now()).view(Reading::now()));
+    let place = use_signal(|| Place::new(address));
+    let copy = use_signal(|| CopyState::Idle);
+    let driver = use_hook(|| {
+        let now = Reading::now();
+        let driver = Driver {
+            server,
+            run: Rc::default(),
+            session: Rc::new(RefCell::new(Session::creating(now))),
+            changed: Rc::new(Cell::new(now)),
+            view,
+            place,
+            copy,
+        };
+        driver.start();
+        driver
+    });
+    {
+        let driver = driver.clone();
+        use_drop(move || {
+            driver.stop();
+        });
+    }
 
-            rsx! {
-                div { class: "space-y-3 sm:space-y-4",
-                    if data.is_cleartext_public_http {
-                        div {
-                            role: "alert",
-                            class: "flex items-start gap-2.5 p-3 rounded-[10px] bg-beet-gold-surface border border-beet-gold/35 text-beet-gold text-[12.5px] leading-[1.45]",
-                            IconAlertTriangle { size: 17, class: "mt-0.5 shrink-0".to_string() }
-                            span {
-                                "{t.settings_link_device_http_warning()}"
-                            }
-                        }
-                    }
+    let phase = use_memo(move || view.read().phase.clone());
+    use_effect(move || {
+        phase.read();
+        // The button that had focus can be gone with the code.
+        document::eval(
+            r#"if (document.activeElement === document.body) {
+                document.querySelector("dialog[open] [data-link-next]")?.focus({ preventScroll: true });
+            }"#,
+        );
+    });
 
-                    div { class: "grid grid-cols-1 sm:grid-cols-[208px_minmax(0,1fr)] gap-3.5 sm:gap-5 items-center",
-                        // High-contrast light quiet-zone card so phone cameras focus instantaneously
-                        div { class: "mx-auto sm:mx-0 w-[168px] h-[168px] sm:w-[208px] sm:h-[208px] rounded-[14px] bg-[#F6F2FB] p-3 sm:p-3.5 flex items-center justify-center shadow-[inset_0_0_0_1px_rgba(15,5,24,0.08)]",
-                            if let Some(src) = qr_img_src {
-                                img {
-                                    src: "{src}",
-                                    alt: t.settings_link_device_qr_alt(),
-                                    class: "w-[144px] h-[144px] sm:w-[180px] sm:h-[180px] block rounded-[4px]",
-                                }
-                            } else {
-                                span { class: "text-[12px] text-[#0F0518] text-center px-2",
-                                    "{t.settings_link_device_qr_fallback()}"
-                                }
-                            }
-                        }
-
-                        div { class: "min-w-0 space-y-3",
-                            // Live 90s countdown ring + status
-                            div { class: "flex items-center gap-3 p-3 rounded-[10px] bg-beet-sunken border border-beet-border-subtle",
-                                svg {
-                                    width: "40",
-                                    height: "40",
-                                    view_box: "0 0 40 40",
-                                    class: "shrink-0",
-                                    "aria-hidden": "true",
-                                    circle {
-                                        cx: "20",
-                                        cy: "20",
-                                        r: "16",
-                                        fill: "none",
-                                        stroke: "rgba(216,194,245,0.14)",
-                                        stroke_width: "3.2",
-                                    }
-                                    circle {
-                                        cx: "20",
-                                        cy: "20",
-                                        r: "16",
-                                        fill: "none",
-                                        stroke: "#00E58D",
-                                        stroke_width: "3.2",
-                                        stroke_linecap: "round",
-                                        stroke_dasharray: "{RING_CIRCUMFERENCE:.2}",
-                                        stroke_dashoffset: "{dash_offset:.2}",
-                                        transform: "rotate(-90 20 20)",
-                                    }
-                                }
-                                div { class: "min-w-0",
-                                    div {
-                                        aria_live: "off",
-                                        class: "tabular-nums-mono text-[13.5px] font-bold text-beet-leaf-text",
-                                        "{countdown_text}"
-                                    }
-                                    div { class: "text-[12px] text-beet-text-tertiary",
-                                        "{t.settings_link_device_waiting_scan()}"
-                                    }
-                                }
-                            }
-
-                            // 8-character manual fallback code with 1-tap Copy
-                            div { class: "space-y-1.5",
-                                p { class: "text-[11.5px] font-semibold text-beet-text-secondary",
-                                    "{t.settings_link_device_manual_code_hint()}"
-                                }
-                                div { class: "flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-[10px] bg-beet-sunken border border-beet-border-default min-w-0",
-                                    span { class: "tabular-nums-mono text-[19px] sm:text-[20px] font-bold tracking-[0.14em] text-beet-text-primary select-all truncate",
-                                        "{formatted_code}"
-                                    }
-                                    button {
-                                        r#type: "button",
-                                        class: "inline-flex items-center gap-1.5 h-8 min-h-[32px] px-2.5 rounded-[7px] bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0",
-                                        onclick: move |_| on_copy.call(copy_code.clone()),
-                                        if copied {
-                                            IconCheck { size: 14, class: "text-beet-leaf-text".to_string() }
-                                            span { class: "text-beet-leaf-text", "{t.settings_common_copied()}" }
-                                        } else {
-                                            IconCopy { size: 14 }
-                                            span { "{t.settings_common_copy()}" }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Server address line
-                            div { class: "flex items-center gap-1.5 text-[12px] text-beet-text-tertiary min-w-0",
-                                span { class: "shrink-0", "{t.settings_link_device_server_label()}" }
-                                span { class: "tabular-nums-mono text-beet-text-secondary truncate",
-                                    "{data.server_url}"
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+    let (again, done, check, copier) = (driver.clone(), driver.clone(), driver.clone(), driver);
+    rsx! {
+        LinkDeviceView {
+            view: view(),
+            username,
+            place: place(),
+            copy: copy(),
+            on_close,
+            on_again: move |_| if again.is_meant() { again.start() },
+            on_done: move |_| if done.is_meant() { on_close.call(()) },
+            on_check: move |_| check.check_again(),
+            on_copy: move |code| copier.copy_code(code),
         }
-        PairingModalPhase::Redeemed { device_name } => {
-            let connected_label = device_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|name| t.settings_link_device_connected_to(name))
-                .unwrap_or_else(|| t.settings_link_device_connected_generic().to_string());
-            rsx! {
-                div {
-                    role: "status",
-                    aria_live: "polite",
-                    class: "py-6 px-5 rounded-[14px] bg-beet-sunken border border-beet-leaf-solid/35 flex flex-col items-center text-center gap-3",
-                    div { class: "w-14 h-14 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/40 text-beet-leaf-text flex items-center justify-center",
-                        IconCheck { size: 26 }
-                    }
-                    div { class: "space-y-1",
-                        p { class: "text-[18px] font-bold text-beet-text-primary font-display",
-                            "{connected_label}"
-                        }
-                        p { class: "text-[13px] text-beet-text-secondary leading-[1.45] max-w-[42ch]",
-                            "{t.settings_link_device_redeemed_desc(&username)}"
-                        }
-                    }
-                }
-            }
-        }
-        PairingModalPhase::Expired => rsx! {
-            div { class: "py-6 px-5 rounded-[14px] bg-beet-sunken border border-beet-border-subtle flex flex-col items-center text-center gap-3",
-                p { class: "text-[16px] font-semibold text-beet-text-primary font-display",
-                    "{t.settings_link_device_expired_title()}"
-                }
-                p { class: "text-[13px] text-beet-text-secondary max-w-[40ch]",
-                    "{t.settings_link_device_expired_desc()}"
-                }
-                button {
-                    r#type: "button",
-                    class: PRIMARY_BUTTON_CLASS,
-                    onclick: move |_| on_regenerate.call(()),
-                    IconRefreshCw { size: 15 }
-                    span { "{t.settings_link_device_generate_new()}" }
-                }
-            }
-        },
-        PairingModalPhase::Revoked => rsx! {
-            div { class: "py-6 px-5 rounded-[14px] bg-beet-sunken border border-beet-border-subtle flex flex-col items-center text-center gap-3",
-                p { class: "text-[16px] font-semibold text-beet-text-primary font-display",
-                    "{t.settings_link_device_revoked_title()}"
-                }
-                p { class: "text-[13px] text-beet-text-secondary max-w-[40ch]",
-                    "{t.settings_link_device_revoked_desc()}"
-                }
-                button {
-                    r#type: "button",
-                    class: PRIMARY_BUTTON_CLASS,
-                    onclick: move |_| on_regenerate.call(()),
-                    IconRefreshCw { size: 15 }
-                    span { "{t.settings_link_device_generate_new()}" }
-                }
-            }
-        },
-        PairingModalPhase::Error(message) => rsx! {
-            div {
-                role: "alert",
-                class: "p-4 rounded-[12px] bg-beet-crimson-surface border border-beet-crimson-solid/35 space-y-3",
-                p { class: "text-[13px] text-beet-crimson-text leading-[1.45]", "{message}" }
-                button {
-                    r#type: "button",
-                    class: SECONDARY_BUTTON_CLASS,
-                    onclick: move |_| on_regenerate.call(()),
-                    IconRefreshCw { size: 15 }
-                    span { "{t.settings_common_try_again()}" }
-                }
-            }
-        },
     }
 }
 
@@ -596,40 +476,106 @@ fn LinkDeviceModalBody(
 mod tests {
     use super::*;
 
-    fn sample_pairing(cleartext: bool) -> CreatePairingResponse {
+    fn sample_pairing() -> CreatePairingResponse {
         CreatePairingResponse {
             pairing_id: "pair-123".into(),
-            server_url: if cleartext {
-                "http://music.example.com".into()
-            } else {
-                "https://music.example.com".into()
-            },
+            server_url: "https://music.example.com".into(),
             qr_uri: "soulbeet://pair?v=1&s=https%3A%2F%2Fmusic.example.com&t=abc".into(),
             qr_svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 25 25\"><rect width=\"1\" height=\"1\"/></svg>".into(),
             manual_code: "K7P4-M9X2".into(),
             expires_at: 1_800_000_090,
             ttl_secs: 90,
-            is_cleartext_public_http: cleartext,
+            is_cleartext_public_http: false,
         }
     }
 
-    fn render_body(phase: PairingModalPhase, copied: bool) -> String {
-        let mut dom = VirtualDom::new_with_props(
-            |(phase, copied): (PairingModalPhase, bool)| {
-                rsx! {
-                    LinkDeviceModalBody {
-                        phase,
-                        username: "alice".to_string(),
-                        copied,
-                        on_copy: |_| {},
-                        on_regenerate: |_| {},
-                    }
+    fn live(code: CreatePairingResponse, left_secs: u64) -> View {
+        View {
+            phase: Phase::Live,
+            code: Some(Rc::new(code)),
+            left_secs,
+            lasts_secs: 90,
+            unchecked: false,
+            asking: false,
+        }
+    }
+
+    fn without_code(phase: Phase) -> View {
+        View {
+            phase,
+            code: None,
+            left_secs: 0,
+            ..live(sample_pairing(), 0)
+        }
+    }
+
+    fn render_dialog(view: View, address: &str, copy: CopyState) -> String {
+        #[component]
+        fn Shown(view: View, place: Place, copy: CopyState) -> Element {
+            rsx! {
+                LinkDeviceView {
+                    view,
+                    username: "alice",
+                    place,
+                    copy,
+                    on_close: |_| {},
+                    on_again: |_| {},
+                    on_done: |_| {},
+                    on_check: |_| {},
+                    on_copy: |_| {},
                 }
-            },
-            (phase, copied),
-        );
+            }
+        }
+        let place = Place::new(address.to_string());
+        let mut dom = VirtualDom::new_with_props(Shown, ShownProps { view, place, copy });
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
+    }
+
+    fn render_at_home(view: View) -> String {
+        render_dialog(view, "https://music.example.com", CopyState::Idle)
+    }
+
+    /// The markup without what is kept only for its size.
+    fn seen(html: &str) -> String {
+        let mut out = String::new();
+        let mut skipped = 0;
+        for part in html.split_inclusive('>') {
+            let (text, tag) = part.split_at(part.rfind('<').unwrap_or(part.len()));
+            if skipped == 0 {
+                out.push_str(text);
+            }
+            let is_alone = tag.ends_with("/>");
+            if tag.starts_with("</") {
+                if skipped > 0 {
+                    skipped -= 1;
+                } else {
+                    out.push_str(tag);
+                }
+            } else if skipped > 0 || tag.contains("aria-hidden=\"true\"") {
+                skipped += usize::from(!is_alone);
+            } else {
+                out.push_str(tag);
+            }
+        }
+        out
+    }
+
+    /// Everything the two buttons at the bottom say, the main one last.
+    fn footer(html: &str) -> Vec<String> {
+        let seen = seen(html);
+        let start = seen.find("@container").expect("a footer");
+        seen[start..]
+            .split("<button")
+            .skip(1)
+            .map(|button| {
+                let inside = &button[button.find('>').unwrap() + 1..button.find("</button>").unwrap()];
+                inside
+                    .split('<')
+                    .map(|piece| piece.split_once('>').map_or(piece, |(_, text)| text))
+                    .collect::<String>()
+            })
+            .collect()
     }
 
     #[test]
@@ -650,7 +596,10 @@ mod tests {
         });
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
-        assert!(html.contains("sign in as alice"), "{html}");
+        assert!(
+            html.contains("sign in as alice on a phone, computer or TV"),
+            "{html}"
+        );
         assert_eq!(html.matches("Link a Device").count(), 1);
         assert!(!html.contains("Device pairing QR code"), "{html}");
     }
@@ -676,67 +625,328 @@ mod tests {
     }
 
     #[test]
-    fn active_modal_body_renders_qr_manual_code_and_cleartext_warning() {
-        let html = render_body(
-            PairingModalPhase::Active {
-                data: sample_pairing(true),
-                remaining_secs: 84,
-            },
-            false,
-        );
+    fn a_running_code_can_be_scanned_typed_and_copied() {
+        let html = render_at_home(live(sample_pairing(), 84));
+        let shown = seen(&html);
         for expected in [
+            "Open Soulbeet on a phone, computer or TV and scan or type this code",
             "01:24 remaining",
+            "Waiting for your device",
             "K7P4-M9X2",
-            "http://music.example.com",
-            "unencrypted HTTP connection",
-            "<img",
+            "https://music.example.com",
             "src=\"data:image/svg+xml;utf8,%3Csvg",
             "alt=\"Device pairing QR code\"",
-            "Copy",
+            "It works once.",
+            "aria-label=\"Copy\"",
         ] {
-            assert!(html.contains(expected), "missing {expected:?} in {html}");
+            assert!(shown.contains(expected), "missing {expected:?} in {shown}");
         }
         assert!(
             !html.contains("<rect width=\"1\" height=\"1\""),
             "QR SVG must be isolated in an img data URI rather than raw inline DOM: {html}"
         );
+        assert_eq!(footer(&html), ["Cancel", "Generate new code"]);
+        assert!(!html.contains("unencrypted HTTP connection"));
 
-        let https_html = render_body(
-            PairingModalPhase::Active {
-                data: sample_pairing(false),
-                remaining_secs: 45,
-            },
-            true,
+        let copied = render_dialog(
+            live(sample_pairing(), 45),
+            "https://music.example.com",
+            CopyState::Copied,
         );
-        assert!(!https_html.contains("unencrypted HTTP connection"));
-        assert!(https_html.contains("Copied"));
+        assert!(seen(&copied).contains("aria-label=\"Copied\""));
+    }
 
-        let mut unsafe_pairing = sample_pairing(false);
-        unsafe_pairing.qr_svg = "<svg><script>alert(1)</script></svg>".into();
-        let fallback_html = render_body(
-            PairingModalPhase::Active {
-                data: unsafe_pairing,
-                remaining_secs: 45,
-            },
-            false,
+    #[test]
+    fn a_code_without_its_picture_is_only_typed() {
+        for svg in ["", "<svg><script>alert(1)</script></svg>"] {
+            let code = CreatePairingResponse {
+                qr_svg: svg.into(),
+                ..sample_pairing()
+            };
+            let html = render_at_home(live(code, 45));
+            let shown = seen(&html);
+            assert!(shown.contains("Use the 8-character code instead."), "{shown}");
+            assert!(shown.contains("and type this code"), "{shown}");
+            assert!(!shown.contains("scan or type"), "{shown}");
+            assert!(!html.contains("data:image/svg+xml"));
+        }
+    }
+
+    #[test]
+    fn an_open_connection_is_named_from_the_start_and_as_soon_as_the_server_says_so() {
+        let warning = "unencrypted HTTP connection";
+        let waiting = render_dialog(
+            without_code(Phase::Creating),
+            "http://music.example.com",
+            CopyState::Idle,
         );
-        assert!(fallback_html.contains("Use the 8-character code instead."));
-        assert!(!fallback_html.contains("data:image/svg+xml"));
+        let shown = seen(&waiting);
+        let first = shown.find(warning).expect("the warning is there");
+        assert!(first < shown.find("No camera?").unwrap(), "{shown}");
+
+        let home = Place::new("https://music.example.com".into());
+        assert!(!home.is_open);
+        let open = CreatePairingResponse {
+            server_url: "http://music.example.com".into(),
+            is_cleartext_public_http: true,
+            ..sample_pairing()
+        };
+        let named = home.named_by(&open);
+        assert!(named.is_open);
+        assert_eq!(named.address, "http://music.example.com");
+        // What was said once is not taken back by an address without a warning.
+        assert!(named.named_by(&sample_pairing()).is_open);
     }
 
     #[test]
     fn redeemed_and_expired_modal_states_render_expected_copy() {
-        let redeemed = render_body(
-            PairingModalPhase::Redeemed {
-                device_name: Some("Pixel 8".into()),
-            },
-            false,
-        );
-        assert!(redeemed.contains("Connected to Pixel 8"), "{redeemed}");
-        assert!(redeemed.contains("This pairing code has been retired"));
+        for (phase, words, buttons) in [
+            (
+                Phase::Linked(Some("Pixel 8".into())),
+                ["Device linked", "Connected to Pixel 8", "This code can\u{27}t be used again."],
+                ["Link another device", "Done"],
+            ),
+            (
+                Phase::Linked(None),
+                ["Device linked", "Connected to your new device", "signed in as"],
+                ["Link another device", "Done"],
+            ),
+            (
+                Phase::Expired,
+                ["Pairing code expired", "Codes expire after 90 seconds.", "on another device."],
+                ["Cancel", "Generate new code"],
+            ),
+            (
+                Phase::Cancelled,
+                ["Pairing code cancelled", "This code no longer works.", "on another device."],
+                ["Cancel", "Generate new code"],
+            ),
+            (
+                Phase::Failed(PairingFailure::Unreachable),
+                ["Couldn\u{27}t create a code", "Could not reach the server.", "Check your connection."],
+                ["Cancel", "Try again"],
+            ),
+        ] {
+            let html = render_at_home(without_code(phase.clone()));
+            let shown = seen(&html).replace("&#39;", "'").replace("&#x27;", "'");
+            for expected in words {
+                assert!(shown.contains(expected), "missing {expected:?} in {shown}");
+            }
+            assert_eq!(footer(&html), buttons, "{phase:?}");
+            let green = "bg-beet-leaf-solid border-transparent";
+            assert_eq!(shown.matches(green).count(), 1, "{phase:?}");
+            for gone in ["remaining", "Waiting for your device", "No camera?", "<img", "scan or type", "Copy"] {
+                assert!(!shown.contains(gone), "{gone:?} after {phase:?} in {shown}");
+            }
+            assert!(!html.contains("link-device-code"), "{phase:?}");
+        }
+    }
 
-        let expired = render_body(PairingModalPhase::Expired, false);
-        assert!(expired.contains("Pairing code expired"), "{expired}");
-        assert!(expired.contains("Generate New Code"), "{expired}");
+    #[test]
+    fn every_state_keeps_the_room_of_all_others() {
+        let states = [
+            without_code(Phase::Creating),
+            live(sample_pairing(), 84),
+            without_code(Phase::Checking),
+            without_code(Phase::Linked(None)),
+            without_code(Phase::Expired),
+            without_code(Phase::Cancelled),
+            without_code(Phase::Failed(PairingFailure::Other)),
+        ];
+        for view in states {
+            let html = render_at_home(view.clone());
+            for title in [
+                "Link a Device",
+                "Device linked",
+                "Pairing code expired",
+                "Pairing code cancelled",
+            ] {
+                assert!(html.contains(title), "{title} in {:?}", view.phase);
+            }
+            assert_eq!(html.matches("size-[168px]").count(), 1, "{:?}", view.phase);
+            assert_eq!(html.matches("h-[52px]").count(), 1, "{:?}", view.phase);
+            assert!(html.contains("https://music.example.com"), "{:?}", view.phase);
+        }
+    }
+
+    #[test]
+    fn a_new_code_cannot_be_asked_for_twice_or_before_its_time() {
+        for (view, is_blocked) in [
+            (without_code(Phase::Creating), true),
+            (live(sample_pairing(), 84), false),
+            (
+                View {
+                    left_secs: 42,
+                    ..without_code(Phase::Failed(PairingFailure::TooMany { seconds: 60 }))
+                },
+                true,
+            ),
+            (
+                without_code(Phase::Failed(PairingFailure::TooMany { seconds: 60 })),
+                false,
+            ),
+        ] {
+            let html = render_at_home(view.clone());
+            assert_eq!(html.contains("aria-disabled=\"true\""), is_blocked, "{view:?}");
+            if view.left_secs == 42 {
+                assert!(seen(&html).contains("You can try again in 0:42."), "{html}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_check_that_failed_is_named_where_the_dialog_waited() {
+        let view = View {
+            unchecked: true,
+            ..live(sample_pairing(), 45)
+        };
+        let shown = seen(&render_at_home(view)).replace("&#39;", "'");
+        assert!(shown.contains("aria-label=\"Check again\""), "{shown}");
+        assert!(shown.contains("check this code."), "{shown}");
+        assert!(shown.contains("K7P4-M9X2"), "its time is not over: {shown}");
+        assert!(!shown.contains("Waiting for your device"), "{shown}");
+    }
+
+    #[test]
+    fn a_refused_clipboard_says_what_to_do_instead() {
+        let html = render_dialog(
+            live(sample_pairing(), 45),
+            "https://music.example.com",
+            CopyState::Failed,
+        );
+        let shown = seen(&html);
+        assert!(shown.contains("Select and copy the code manually."), "{shown}");
+        assert!(!shown.contains("No camera?"), "{shown}");
+        assert!(shown.contains("select-all"), "{shown}");
+    }
+
+    #[test]
+    fn a_failure_is_told_by_its_status_and_never_in_the_words_of_the_server() {
+        let wait = serde_json::json!({"reason": "wait", "seconds": 42});
+        for (status, details, failure) in [
+            (401, None, PairingFailure::SignedOut),
+            (403, None, PairingFailure::ChoosePassword),
+            (404, None, PairingFailure::Gone),
+            (409, None, PairingFailure::Gone),
+            (429, Some(&wait), PairingFailure::TooMany { seconds: 42 }),
+            (429, None, PairingFailure::TooMany { seconds: 60 }),
+            (500, None, PairingFailure::Other),
+        ] {
+            assert_eq!(PairingFailure::from_status(status, details), failure);
+        }
+        let lost = dioxus::fullstack::RequestError::Request("refused".into());
+        assert_eq!(
+            PairingFailure::from_error(&ServerFnError::Request(lost)),
+            PairingFailure::Unreachable
+        );
+    }
+
+    /// A server whose answers a test gives by hand.
+    #[derive(Clone, Default)]
+    struct ByHand {
+        created: Rc<RefCell<Vec<Answering<CreatePairingResponse>>>>,
+        asked: Rc<RefCell<Vec<Answering<PairingStatusResponse>>>>,
+        revoked: Rc<RefCell<Vec<String>>>,
+    }
+
+    type Answering<T> = futures::channel::oneshot::Sender<Result<T, PairingFailure>>;
+
+    fn by_hand<T: 'static>(waiting: &RefCell<Vec<Answering<T>>>) -> PairingAnswer<T> {
+        let (sender, answer) = futures::channel::oneshot::channel();
+        waiting.borrow_mut().push(sender);
+        Box::pin(async move { answer.await.unwrap_or(Err(PairingFailure::Unreachable)) })
+    }
+
+    impl PairingRequests for ByHand {
+        fn create(&self) -> PairingAnswer<CreatePairingResponse> {
+            by_hand(&self.created)
+        }
+
+        fn status(&self, _: String) -> PairingAnswer<PairingStatusResponse> {
+            by_hand(&self.asked)
+        }
+
+        fn revoke(&self, id: String) -> PairingAnswer<()> {
+            self.revoked.borrow_mut().push(id);
+            Box::pin(std::future::ready(Ok(())))
+        }
+    }
+
+    fn open_dialog(server: &ByHand) -> VirtualDom {
+        #[component]
+        fn Settings(server: PairingServer) -> Element {
+            let mut is_open = use_signal(|| true);
+            rsx! {
+                button { onclick: move |_| is_open.toggle(), "toggle" }
+                if is_open() {
+                    LinkDeviceModal {
+                        server,
+                        username: "alice",
+                        address: "https://music.example.com",
+                        on_close: move |_| is_open.set(false),
+                    }
+                }
+            }
+        }
+        dioxus::html::set_event_converter(Box::new(dioxus::html::SerializedHtmlEventConverter));
+        let server = PairingServer::new(server.clone());
+        VirtualDom::new_with_props(Settings, SettingsProps { server })
+    }
+
+    async fn settle(dom: &mut VirtualDom, ms: u64) {
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(ms), async {
+            loop {
+                dom.wait_for_work().await;
+                dom.render_immediate(&mut dioxus::core::NoOpMutations);
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_code_that_arrives_after_the_dialog_closed_is_revoked() {
+        let server = ByHand::default();
+        let mut dom = open_dialog(&server);
+        let toggle = crate::components::simple::listeners(&mut dom, "click")[0];
+        settle(&mut dom, 50).await;
+        assert_eq!(server.created.borrow().len(), 1);
+
+        crate::components::simple::click(&mut dom, toggle);
+        settle(&mut dom, 50).await;
+        assert!(!dioxus_ssr::render(&dom).contains("<dialog"));
+        let late = server.created.borrow_mut().remove(0);
+        late.send(Ok(sample_pairing())).unwrap();
+        settle(&mut dom, 50).await;
+        assert_eq!(*server.revoked.borrow(), ["pair-123"]);
+    }
+
+    #[tokio::test]
+    async fn closing_revokes_the_code_and_a_late_answer_does_not_open_it_again() {
+        let server = ByHand::default();
+        let mut dom = open_dialog(&server);
+        let toggle = crate::components::simple::listeners(&mut dom, "click")[0];
+        settle(&mut dom, 50).await;
+        let first = server.created.borrow_mut().remove(0);
+        first.send(Ok(sample_pairing())).unwrap();
+        settle(&mut dom, 2_600).await;
+        assert!(dioxus_ssr::render(&dom).contains("K7P4-M9X2"));
+        assert_eq!(server.asked.borrow().len(), 1);
+
+        crate::components::simple::click(&mut dom, toggle);
+        settle(&mut dom, 50).await;
+        assert_eq!(*server.revoked.borrow(), ["pair-123"]);
+        crate::components::simple::click(&mut dom, toggle);
+        settle(&mut dom, 50).await;
+        let late = server.asked.borrow_mut().remove(0);
+        let _ = late.send(Ok(PairingStatusResponse {
+            state: shared::handoff::PairingState::Redeemed,
+            redeemed_device_name: Some("Pixel 8".into()),
+            expires_in_secs: None,
+        }));
+        settle(&mut dom, 50).await;
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("Connected to Pixel 8"), "{html}");
+        assert!(!html.contains("K7P4-M9X2"), "{html}");
+        assert_eq!(server.created.borrow().len(), 1);
     }
 }

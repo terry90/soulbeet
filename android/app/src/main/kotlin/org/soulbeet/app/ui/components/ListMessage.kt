@@ -16,6 +16,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -39,6 +41,9 @@ import org.soulbeet.app.theme.SoulbeetShapes
 /** Without it Compose cuts the first and last line down to the letters. */
 private val WholeLines = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
 
+/** Something a [ListMessage] can say besides a failure. */
+internal data class ListHint(val title: String, val line: String, val hasButton: Boolean = false)
+
 /**
  * Stands where a list would: nothing in it yet, still loading, failed, or not to be had now. Icon
  * and title keep their place in all of these. Show one and change what it says, so that TalkBack
@@ -50,6 +55,7 @@ private val WholeLines = LineHeightStyle(LineHeightStyle.Alignment.Center, LineH
  * @param roomFor the title for a list that failed. The place then always has the height of that
  *   title, a reason of two lines and the button, so that nothing around it moves. Longer reasons
  *   are cut.
+ * @param roomForHints the longest things it says besides a failure. There is room for these too.
  */
 @Composable
 internal fun ListMessage(
@@ -62,7 +68,11 @@ internal fun ListMessage(
     busy: Boolean = false,
     failed: Boolean = false,
     roomFor: String? = null,
+    roomForHints: List<ListHint> = emptyList(),
 ) {
+    // Counts finished attempts: the same failure once more is new text, or TalkBack keeps silent.
+    val finished = remember { intArrayOf(0) }
+    val attempt = remember(busy) { if (busy) finished[0] else ++finished[0] }
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val tone = if (failed) colors.gold else colors.textSecondary
@@ -71,12 +81,12 @@ internal fun ListMessage(
         modifier = modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 48.dp),
         contentAlignment = Alignment.TopCenter,
     ) {
-        if (roomFor != null) {
+        for (hint in listOfNotNull(roomFor?.let { ListHint(it, "\n", hasButton = true) }) + roomForHints) {
             Column(Modifier.alpha(0f).clearAndSetSemantics {}) {
                 // The icon and what is under it.
                 Spacer(Modifier.height(56.dp))
-                MessageWords(roomFor, line = "\n")
-                Text(" ", ActionRoom, style = actionStyle)
+                MessageWords(hint.title, hint.line)
+                if (hint.hasButton) Text(" ", ActionRoom, style = actionStyle)
             }
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -94,6 +104,7 @@ internal fun ListMessage(
                     .padding(top = 12.dp)
                     .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
                 cut = failed && roomFor != null,
+                attempt = attempt,
             )
             if (action != null) {
                 // Held back by hand: a disabled button loses the keyboard focus.
@@ -123,26 +134,34 @@ internal fun ListMessage(
 private val ActionRoom = Modifier.padding(top = 20.dp).heightIn(min = 48.dp).padding(vertical = 8.dp)
 
 @Composable
-private fun MessageWords(title: String, line: String?, modifier: Modifier = Modifier, cut: Boolean = false) {
+private fun MessageWords(
+    title: String,
+    line: String?,
+    modifier: Modifier = Modifier,
+    cut: Boolean = false,
+    attempt: Int = 0,
+) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            text = title,
-            style = type.body.copy(fontSize = 14.sp, lineHeight = 20.sp, lineHeightStyle = WholeLines, lineBreak = LineBreak.Heading),
-            color = colors.textPrimary,
-            textAlign = TextAlign.Center,
-        )
-        if (line != null) {
+        key(attempt) {
             Text(
-                text = line,
-                style = type.bodySm.copy(lineHeight = 20.sp, lineHeightStyle = WholeLines, lineBreak = LineBreak.Heading),
-                color = colors.textSecondary,
+                text = title,
+                style = type.body.copy(fontSize = 14.sp, lineHeight = 20.sp, lineHeightStyle = WholeLines, lineBreak = LineBreak.Heading),
+                color = colors.textPrimary,
                 textAlign = TextAlign.Center,
-                maxLines = if (cut) 2 else Int.MAX_VALUE,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 4.dp),
             )
+            if (line != null) {
+                Text(
+                    text = line,
+                    style = type.bodySm.copy(lineHeight = 20.sp, lineHeightStyle = WholeLines, lineBreak = LineBreak.Heading),
+                    color = colors.textSecondary,
+                    textAlign = TextAlign.Center,
+                    maxLines = if (cut) 2 else Int.MAX_VALUE,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
         }
     }
 }

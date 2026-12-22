@@ -87,6 +87,7 @@ class SettingsSheetComposeTest {
                     onRetryAcceptShares = {},
                     onOpenShareHistory = {},
                     onOpenChangePassword = {},
+                    onOpenLinkDevice = { writes += "link" },
                     onDismissChangePassword = {},
                     onSubmitChangePassword = { _, _ -> },
                     onTriggerSync = { writes += "sync" },
@@ -274,5 +275,16 @@ class SettingsSheetComposeTest {
         composeRule.onNodeWithText("Restore defaults").performClick()
         composeRule.onNodeWithText("Save").performClick()
         composeRule.runOnIdle { assertEquals(listOf("batch 12", "remaining 4", "timing"), edits) }
+    }
+
+    @Test
+    fun searchFindsLinkADeviceAndTheRowNamesTheTv() {
+        val writes = mutableListOf<String>()
+        showSettings(writes)
+        composeRule.onNode(hasSetTextAction()).performTextInput("link a dev")
+        composeRule.onNodeWithText("Account").performScrollTo().performClick()
+        composeRule.onNodeWithText("on a phone, computer or TV.", substring = true).performScrollTo().assertExists()
+        composeRule.onNodeWithText("Link a Device").assertHeightIsAtLeast(48.dp).performClick()
+        composeRule.runOnIdle { assertEquals(listOf("link"), writes) }
     }
 }

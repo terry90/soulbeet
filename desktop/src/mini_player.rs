@@ -12,8 +12,8 @@ use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use dioxus_desktop::{Config, DesktopContext, LogicalSize, WindowBuilder};
 use ui::{
-    ArtFallbackKind, CoverImage, IconCheck, IconDiscover, IconHeart, IconLoader, IconPause,
-    IconPictureInPicture2, IconPlay, IconSkipBack, IconSkipForward, IconThumbsDown, IconX,
+    ArtFallbackKind, CoverImage, IconCheck, IconDiscover, IconHeart, IconPictureInPicture2,
+    IconSkipBack, IconSkipForward, IconThumbsDown, IconX, PlayButton, PlaybackNoticeLine,
 };
 
 use crate::assets::StudioAssets;
@@ -115,8 +115,8 @@ fn MiniPlayerBody(props: MiniPlayerProps) -> Element {
     let snap = snapshot();
     let current = snap.current_track.clone();
     let preview_hint = ui::i18n::discovery_preview_badge_tooltip(t, snap.preview_can_count);
-    let is_playing = snap.status.is_playing();
     let is_busy = snap.status.is_busy();
+    let notice = snap.notice;
     let pct = if snap.duration_secs.is_finite() && snap.duration_secs > 0.0 {
         ((snap.position_secs / snap.duration_secs) * 100.0).clamp(0.0, 100.0)
     } else {
@@ -125,6 +125,7 @@ fn MiniPlayerBody(props: MiniPlayerProps) -> Element {
 
     let tx_prev = action_tx.clone();
     let tx_toggle = action_tx.clone();
+    let tx_recover = action_tx.clone();
     let tx_next = action_tx.clone();
     let tx_restore = action_tx.clone();
     let tx_star = action_tx.clone();
@@ -188,18 +189,21 @@ fn MiniPlayerBody(props: MiniPlayerProps) -> Element {
                                             title: "{preview_hint}",
                                             aria_label: "{preview_hint}",
                                             class: "inline-flex items-center gap-0.5 max-w-[96px] px-1.5 py-0.5 rounded-full bg-beet-accent-surface text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0",
+                                            class: if notice.is_some() { "invisible" },
                                             IconDiscover { size: 10 }
                                             span { class: "truncate", "{t.player_preview_badge()}" }
                                         }
                                     }
                                 }
-                                div { class: "flex items-center gap-1.5 mt-0.5 min-w-0",
-                                    p { class: "text-[11px] text-beet-text-secondary truncate",
-                                        "{track.artist}"
-                                    }
-                                    if let Some(ref badge) = track.codec_badge {
-                                        span { class: "px-1.5 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold shrink-0",
-                                            "{badge}"
+                                PlaybackNoticeLine { notice, class: "text-[11px]",
+                                    div { class: "flex items-center gap-1.5 mt-0.5 min-w-0",
+                                        p { class: "text-[11px] text-beet-text-secondary truncate",
+                                            "{track.artist}"
+                                        }
+                                        if let Some(ref badge) = track.codec_badge {
+                                            span { class: "px-1.5 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold shrink-0",
+                                                "{badge}"
+                                            }
                                         }
                                     }
                                 }
@@ -258,21 +262,19 @@ fn MiniPlayerBody(props: MiniPlayerProps) -> Element {
                                 },
                                 IconSkipBack { size: 14 }
                             }
-                            button {
-                                r#type: "button",
-                                aria_label: if is_playing { t.player_pause() } else { t.player_play() },
+                            PlayButton {
+                                status: snap.status.clone(),
+                                notice,
+                                song: current.as_ref().map(|t| t.title.clone()).unwrap_or_default(),
+                                icon: 14,
                                 disabled: current.is_none(),
                                 class: "w-8 h-8 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]",
-                                onclick: move |_| {
+                                on_toggle: move |_| {
                                     let _ = tx_toggle.send(MiniPlayerAction::TogglePlayPause);
                                 },
-                                if is_busy {
-                                    IconLoader { size: 14 }
-                                } else if is_playing {
-                                    IconPause { size: 14, filled: true }
-                                } else {
-                                    IconPlay { size: 14, filled: true, class: "ml-0.5".to_string() }
-                                }
+                                on_action: move |action| {
+                                    let _ = tx_recover.send(MiniPlayerAction::Recover(action));
+                                },
                             }
                             button {
                                 r#type: "button",

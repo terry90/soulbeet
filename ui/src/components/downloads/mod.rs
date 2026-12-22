@@ -6,10 +6,11 @@ use std::rc::Rc;
 use api::CancelDownloadRequest;
 use dioxus::prelude::*;
 use shared::download::{
-    apply_discard, clear_history, dismiss_rows, DownloadProgress, DownloadState, ImportChoice,
-    ImportRefusal, KeptImport, MatchChoices,
+    apply_discard, begin_import, clear_history, dismiss_rows, undo_import, DownloadProgress,
+    DownloadState, ImportChoice, KeptImport, MatchChoices,
 };
 use shared::transfers::{can_stop, history_items, transfer_cards, TransferCard, TransferRefusal};
+pub use shared::transfers::{TransferAction, TransferSection};
 use soulbeet_i18n::{use_i18n, Translator};
 
 mod details;
@@ -18,17 +19,16 @@ mod discard;
 mod list;
 mod picker;
 mod rows;
-pub use details::{DetailsDialog, RowDetails, SourceFile};
-pub use diagnostics::JobDiagnosticsPanel;
+pub use details::{DetailsDialog, LiveDetails, RowDetails, SourceFile};
+pub use diagnostics::{DiagnosticsLoader, JobDiagnosticsPanel};
 pub use discard::{
     read_discard, read_preview, DiscardAnswer, DiscardRequests, DiscardReview, DiscardTarget,
 };
 pub use list::{ImportHandler, ListHandlers, MatchesShown, StopHandler, TransferList};
-pub use picker::{ChoicesLoader, MatchPicker};
-pub(crate) use rows::problem_text;
+pub use picker::{ChoicesLoader, MatchPicker, PickerNotice};
 pub use rows::{
-    refusal_text, transfer_row, AcquireStage, AcquireTransferRow, ImportTarget, ListRow,
-    ListSection, RowEnd, RowOptions, TransferAction,
+    problem_text, refusal_text, transfer_row, AcquireStage, AcquireTransferRow, ImportTarget,
+    ListRow, RowEnd,
 };
 
 use crate::{
@@ -55,38 +55,48 @@ enum OpenDialog {
     Discard(DiscardTarget),
 }
 
-/// The web list with what it needs around it, so the drawer and Activity stay the same.
-#[derive(Clone, PartialEq)]
-struct HostedList {
-    downloads: Panel,
-    acquire_items: Vec<AcquireTransferRow>,
-    handlers: ListHandlers,
-    discard: DiscardRequests,
-    dialog: Signal<Option<OpenDialog>>,
+/// What a list asks the server, in the way of its client.
+#[derive(Clone, Copy, PartialEq)]
+pub struct TransferRequests {
+    pub stop: StopHandler,
+    pub load_choices: ChoicesLoader,
+    pub import: ImportHandler,
+    pub discard: DiscardRequests,
+    /// Takes failures with nothing kept off the list.
+    pub dismiss: Callback<Vec<String>>,
+    /// Takes finished songs off the list.
+    pub clear: Callback<Vec<String>>,
+    /// None asks the server of the page.
+    pub diagnostics: Option<DiagnosticsLoader>,
+    /// Shows the matches in place of the shared picker.
+    pub matches: Option<Callback<MatchesShown, Element>>,
 }
 
 /// What the page does with an Instant Play request, by its key.
-#[derive(Clone, Copy, PartialEq)]
-struct AcquireHandlers {
-    on_pick_source: Option<EventHandler<String>>,
-    on_retry: Option<EventHandler<String>>,
-    on_dismiss: Option<EventHandler<String>>,
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct AcquireHandlers {
+    pub on_pick_source: Option<EventHandler<String>>,
+    pub on_retry: Option<EventHandler<String>>,
+    pub on_dismiss: Option<EventHandler<String>>,
 }
 
-fn card_of(downloads: Panel, key: &str) -> Option<TransferCard> {
-    (transfer_cards(downloads.peek().values()).into_iter()).find(|card| card.key == key)
+/// A list with what it needs around it, so the drawer and Activity stay the same.
+#[derive(Clone, PartialEq)]
+pub struct HostedList {
+    cards: Memo<Vec<TransferCard>>,
+    acquire_items: Vec<AcquireTransferRow>,
+    handlers: ListHandlers,
+    requests: TransferRequests,
+    dialog: Signal<Option<OpenDialog>>,
 }
 
-fn use_hosted_list(
-    mut downloads: Panel,
+pub fn use_hosted_list(
+    cards: Memo<Vec<TransferCard>>,
     acquire_items: Vec<AcquireTransferRow>,
     acquire: AcquireHandlers,
+    requests: TransferRequests,
 ) -> HostedList {
-    let t = use_i18n();
-    let auth = try_use_context::<Auth>();
-    let notices = try_use_context::<Notices>();
     let mut dialog = use_signal(|| None::<OpenDialog>);
-
     let asked = acquire_items.clone();
     let on_action = use_callback(move |(key, action): (String, TransferAction)| {
         if action == TransferAction::Details {
@@ -105,13 +115,11 @@ fn use_hosted_list(
             }
             return;
         }
-        let Some(card) = card_of(downloads, &key) else {
+        let Some(card) = cards.peek().iter().find(|card| card.key == key).cloned() else {
             return;
         };
         match action {
-            TransferAction::RemoveFromList => {
-                dismiss_rows(&mut downloads.write(), &card.removable());
-            }
+            TransferAction::RemoveFromList => requests.dismiss.call(card.removable()),
             TransferAction::Discard => dialog.set(card.kept().map(|row| {
                 OpenDialog::Discard(DiscardTarget {
                     item: row.item.clone(),
@@ -121,7 +129,27 @@ fn use_hosted_list(
             _ => {}
         }
     });
+    HostedList {
+        cards,
+        acquire_items,
+        handlers: ListHandlers {
+            on_action,
+            stop: Some(requests.stop),
+            load_choices: requests.load_choices,
+            import: requests.import,
+            matches: requests.matches,
+            sources: None,
+        },
+        requests,
+        dialog,
+    }
+}
 
+/// The requests of the web, which go to the server of the page.
+fn use_page_requests(mut downloads: Panel) -> TransferRequests {
+    let t = use_i18n();
+    let auth = try_use_context::<Auth>();
+    let notices = try_use_context::<Notices>();
     let stop = use_callback(
         move |items: Vec<String>| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
             Box::pin(async move {
@@ -150,9 +178,11 @@ fn use_hosted_list(
             })
         },
     );
-
     let mut refused = move |item: &str, choice: &ImportChoice, error: &ServerFnError| -> String {
-        let reason = note_refusal(&mut downloads.write(), item, choice, error, t);
+        let reason = import_refusal(error, choice, t);
+        if let Ok(mut rows) = downloads.try_write() {
+            note_refusal(&mut rows, item, error, &reason);
+        }
         // A row whose files are gone starts over with what is left to do, and cannot say why.
         if let Some(notices) = notices.filter(|_| kept_after(error) == Some(KeptImport::Gone)) {
             notices.show(reason.clone());
@@ -162,9 +192,17 @@ fn use_hosted_list(
     let import = use_callback(
         move |(item, choice): (String, ImportChoice)| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
             Box::pin(async move {
-                call_with_auth(auth, api::retry_import(item.clone(), choice.clone()))
-                    .await
-                    .map_err(|error| refused(&item, &choice, &error))
+                // One that is on its way already says what becomes of it.
+                if !(downloads.try_write()).is_ok_and(|mut rows| begin_import(&mut rows, &item)) {
+                    return Ok(());
+                }
+                let answer = api::retry_import(item.clone(), choice.clone());
+                call_with_auth(auth, answer).await.map_err(|error| {
+                    if let Ok(mut rows) = downloads.try_write() {
+                        undo_import(&mut rows, &item);
+                    }
+                    refused(&item, &choice, &error)
+                })
             })
         },
     );
@@ -177,20 +215,19 @@ fn use_hosted_list(
             })
         },
     );
-
-    HostedList {
-        downloads,
-        acquire_items,
-        handlers: ListHandlers {
-            on_action,
-            stop: Some(stop),
-            load_choices,
-            import,
-            matches: None,
-            sources: None,
-        },
+    TransferRequests {
+        stop,
+        load_choices,
+        import,
         discard: use_discard_requests(downloads),
-        dialog,
+        dismiss: use_callback(move |items: Vec<String>| {
+            dismiss_rows(&mut downloads.write(), &items);
+        }),
+        clear: use_callback(move |items: Vec<String>| {
+            clear_history(&mut downloads.write(), &items);
+        }),
+        diagnostics: None,
+        matches: None,
     }
 }
 
@@ -217,60 +254,52 @@ fn use_discard_requests(mut downloads: Panel) -> DiscardRequests {
     }
 }
 
-/// The list, or what stands in for it while there is none.
+/// The list, or `empty` while there is none, with its dialogs beside it: an update of a row does
+/// not take them away.
 #[component]
-fn TransfersBody(hosted: HostedList, empty_hint: &'static str, loaded: bool) -> Element {
+pub fn HostedTransfers(hosted: HostedList, empty: Element) -> Element {
+    rsx! {
+        TransfersBody { hosted: hosted.clone(), empty }
+        TransferDialogs { hosted }
+    }
+}
+
+#[component]
+fn TransfersBody(
+    hosted: HostedList,
+    empty: Element,
+    #[props(default)] is_shown: Option<Signal<bool>>,
+) -> Element {
     let t = use_i18n();
-    let mut downloads = hosted.downloads;
-    let options = RowOptions {
-        retry_and_details: true,
-    };
+    let cards = hosted.cards;
+    let shown = cards.read();
+    let songs = || shown.iter().flat_map(|card| &card.rows);
     let mut rows: Vec<ListRow> = (hosted.acquire_items.iter())
-        .filter(|item| !item.is_downloading_as_one_of(downloads.read().values()))
+        .filter(|item| !item.is_downloading_as_one_of(songs()))
         .map(|item| rows::acquire_row(t, item))
         .collect();
-    rows.extend(
-        (transfer_cards(downloads.read().values()).iter())
-            .map(|card| transfer_row(t, card, options)),
-    );
-    if rows.is_empty() {
-        return if loaded {
-            rsx! { TransfersEmptyState { hint: empty_hint } }
-        } else {
-            rsx! {
-                div {
-                    role: "status",
-                    aria_busy: "true",
-                    class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
-                    IconLoader { size: 14 }
-                    span { "{t.downloads_loading_active()}" }
-                }
-            }
-        };
-    }
+    rows.extend(shown.iter().map(|card| transfer_row(t, card)));
     rsx! {
         TransferList {
             rows,
+            empty: Some(empty),
+            is_shown,
             handlers: hosted.handlers,
-            on_clear: move |()| {
-                let items = history_items(&transfer_cards(downloads.peek().values()));
-                clear_history(&mut downloads.write(), &items);
-            },
+            on_clear: move |()| hosted.requests.clear.call(history_items(&cards.peek())),
         }
     }
 }
 
-/// The dialogs of a list, beside it: an update of a row does not take them away.
 #[component]
 fn TransferDialogs(hosted: HostedList) -> Element {
     let t = use_i18n();
     let mut dialog = hosted.dialog;
     match dialog() {
         Some(OpenDialog::Discard(target)) => rsx! {
-            DiscardReview { target, requests: hosted.discard, on_close: move |_| dialog.set(None) }
+            DiscardReview { target, requests: hosted.requests.discard, on_close: move |_| dialog.set(None) }
         },
         Some(OpenDialog::Details(key)) => {
-            let cards = transfer_cards(hosted.downloads.read().values());
+            let cards = hosted.cards.read();
             let details = (cards.iter().find(|card| card.key == key))
                 .map(|card| details::transfer_details(t, card))
                 .or_else(|| {
@@ -278,29 +307,49 @@ fn TransferDialogs(hosted: HostedList) -> Element {
                         .find(|item| item.list_key() == key)
                         .map(AcquireTransferRow::details)
                 });
-            match details {
-                Some(details) => {
-                    rsx! { DetailsDialog { details, on_close: move |_| dialog.set(None) } }
+            rsx! {
+                LiveDetails {
+                    key: "{key}",
+                    details,
+                    load_diagnostics: hosted.requests.diagnostics,
+                    on_close: move |_| dialog.set(None),
                 }
-                None => rsx! {},
             }
         }
         None => rsx! {},
     }
 }
 
+/// What stands in for the web list until it is known, and while nothing is on it.
 #[component]
-fn TransfersEmptyState(hint: &'static str) -> Element {
+fn NoTransfers(hint: &'static str, loaded: bool) -> Element {
+    let t = use_i18n();
+    if loaded {
+        return rsx! { TransfersEmptyState { hint } };
+    }
+    rsx! {
+        div {
+            role: "status",
+            aria_busy: "true",
+            class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-[16px] flex items-center gap-[8px] text-[13px] text-beet-text-tertiary",
+            IconLoader { size: 14 }
+            span { "{t.downloads_loading_active()}" }
+        }
+    }
+}
+
+#[component]
+pub fn TransfersEmptyState(hint: &'static str) -> Element {
     let t = use_i18n();
     rsx! {
-        div { class: "flex flex-col items-center justify-center text-center py-12 px-6 rounded-[12px] bg-beet-surface border border-beet-border-subtle",
-            div { class: "w-11 h-11 rounded-full bg-beet-surface-high border border-beet-border-subtle flex items-center justify-center text-beet-text-tertiary mb-3",
+        div { class: "flex flex-col items-center justify-center text-center py-[48px] px-[24px] rounded-[12px] bg-beet-surface border border-beet-border-subtle",
+            div { class: "w-[44px] h-[44px] rounded-full bg-beet-surface-high border border-beet-border-subtle flex items-center justify-center text-beet-text-tertiary mb-[12px]",
                 IconDownload { size: 18 }
             }
             p { class: "text-[14px] font-medium text-beet-text-primary",
                 "{t.downloads_none_active()}"
             }
-            p { class: "mt-1 text-[13px] text-beet-text-secondary max-w-sm leading-relaxed",
+            p { class: "mt-[4px] text-[13px] text-beet-text-secondary max-w-[384px] leading-relaxed",
                 "{hint}"
             }
         }
@@ -332,18 +381,51 @@ pub struct DownloadsProps {
     pub loaded: bool,
 }
 
+fn use_page_list(
+    downloads: Panel,
+    acquire_items: Vec<AcquireTransferRow>,
+    acquire: AcquireHandlers,
+) -> HostedList {
+    let cards = use_memo(move || transfer_cards(downloads.read().values()));
+    use_hosted_list(cards, acquire_items, acquire, use_page_requests(downloads))
+}
+
+/// The drawer of the web.
 #[component]
-pub fn Downloads(mut props: DownloadsProps) -> Element {
+pub fn Downloads(props: DownloadsProps) -> Element {
     let t = use_i18n();
-    let hosted = use_hosted_list(
+    let hosted = use_page_list(
         props.downloads,
-        props.acquire_items.clone(),
+        props.acquire_items,
         AcquireHandlers {
             on_pick_source: props.on_pick_acquire_source,
             on_retry: props.on_retry_acquire,
             on_dismiss: props.on_dismiss_acquire,
         },
     );
+    rsx! {
+        TransfersDrawer {
+            is_open: props.is_open,
+            return_focus_to: props.return_focus_to,
+            on_open_activity: props.on_open_activity,
+            hosted,
+            empty: rsx! { NoTransfers { hint: t.downloads_empty_drawer_hint(), loaded: props.loaded } },
+        }
+    }
+}
+
+/// The Transfers list over the page, from the right.
+#[component]
+pub fn TransfersDrawer(
+    mut is_open: Signal<bool>,
+    /// Where focus goes back to once the drawer closes: the toggle that opened it.
+    return_focus_to: ReadSignal<Option<Rc<MountedData>>>,
+    #[props(default)] on_open_activity: Option<EventHandler<()>>,
+    hosted: HostedList,
+    /// What stands in for the list while nothing is on it.
+    empty: Element,
+) -> Element {
+    let t = use_i18n();
 
     // Keys and screen readers start in the drawer once it opens, and go
     // back to the toggle when it closes (including via external Escape):
@@ -351,21 +433,21 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
     let mut close_button = use_signal(|| None::<Rc<MountedData>>);
     let mut was_open = use_signal(|| false);
     use_effect(move || {
-        let now_open = (props.is_open)();
+        let now_open = is_open();
         let prev_open = *was_open.peek();
         if now_open && !prev_open {
             focus(close_button.peek().clone());
         } else if !now_open && prev_open {
-            focus(props.return_focus_to.peek().clone());
+            focus(return_focus_to.peek().clone());
         }
         was_open.set(now_open);
     });
     let mut close_drawer = move || {
-        props.is_open.set(false);
-        focus(props.return_focus_to.peek().clone());
+        is_open.set(false);
+        focus(return_focus_to.peek().clone());
     };
 
-    let open = (*props.is_open)();
+    let open = is_open();
     // Closed, it turns hidden once the fade ends, so browsers neither paint
     // nor composite it, and inert right away, so clicks, keys and screen
     // readers pass it by while it fades. Opening shows it at once, so its
@@ -382,7 +464,8 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
 
     rsx! {
       div {
-        class: "fixed inset-0 z-50 flex justify-end duration-200 ease-out {modal_opacity} {visibility}",
+        // Below the title bar of the desktop window.
+        class: "fixed top-[var(--beet-window-top,0px)] right-[var(--beet-window-edge,0px)] bottom-[var(--beet-window-edge,0px)] left-[var(--beet-window-edge,0px)] z-50 flex justify-end duration-200 ease-out {modal_opacity} {visibility}",
         "inert": (!open).then_some(true),
         onkeydown: move |evt: KeyboardEvent| {
             if open && evt.key() == Key::Escape {
@@ -427,10 +510,10 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
 
           // Content
           div { class: "flex-1 overflow-y-auto studio-scrollbar px-[16px] py-[20px]",
-            TransfersBody { hosted: hosted.clone(), empty_hint: t.downloads_empty_drawer_hint(), loaded: props.loaded }
+            TransfersBody { hosted: hosted.clone(), empty, is_shown: Some(is_open) }
           }
 
-          if let Some(open_activity) = props.on_open_activity {
+          if let Some(open_activity) = on_open_activity {
             div { class: "px-[16px] py-[12px] border-t border-beet-border-subtle shrink-0 flex",
               button {
                 r#type: "button",
@@ -454,7 +537,7 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
     }
 }
 
-/// The Transfers list of the Activity page.
+/// The Transfers list on the Activity page of the web.
 #[component]
 pub fn InlineTransfers(
     downloads: Panel,
@@ -465,7 +548,7 @@ pub fn InlineTransfers(
     #[props(default = true)] loaded: bool,
 ) -> Element {
     let t = use_i18n();
-    let hosted = use_hosted_list(
+    let hosted = use_page_list(
         downloads,
         acquire_items,
         AcquireHandlers {
@@ -475,13 +558,15 @@ pub fn InlineTransfers(
         },
     );
     rsx! {
-        TransfersBody { hosted: hosted.clone(), empty_hint: t.downloads_empty_inline_hint(), loaded }
-        TransferDialogs { hosted }
+        HostedTransfers {
+            hosted,
+            empty: rsx! { NoTransfers { hint: t.downloads_empty_inline_hint(), loaded } },
+        }
     }
 }
 
 /// Moves keyboard focus to `element`, once it is mounted.
-fn focus(element: Option<Rc<MountedData>>) {
+pub(crate) fn focus(element: Option<Rc<MountedData>>) {
     if let Some(element) = element {
         spawn(async move {
             let _ = element.set_focus(true).await;
@@ -497,9 +582,7 @@ fn kept_after(error: &ServerFnError) -> Option<KeptImport> {
             code: api::REFUSAL_CODE,
             details: Some(details),
             ..
-        } => serde_json::from_value::<ImportRefusal>(details.clone())
-            .ok()
-            .map(|refusal| refusal.kept),
+        } => KeptImport::of(details),
         _ => None,
     }
 }
@@ -509,8 +592,21 @@ pub fn transfer_refusal(error: &ServerFnError, t: Translator) -> String {
     import_refusal(error, &ImportChoice::Auto, t)
 }
 
+/// Why a source could not be taken.
+pub fn source_refusal(error: &ServerFnError, t: Translator) -> String {
+    refusal_with(error, t, TransferRefusal::of_source)
+}
+
 /// Why an import with `choice` failed. The words a server sends with its refusal are English.
 pub fn import_refusal(error: &ServerFnError, choice: &ImportChoice, t: Translator) -> String {
+    refusal_with(error, t, |refusal| refusal.of_choice(choice))
+}
+
+fn refusal_with(
+    error: &ServerFnError,
+    t: Translator,
+    of_request: impl Fn(TransferRefusal) -> TransferRefusal,
+) -> String {
     // It also logs the error itself.
     let friendly = friendly_error_in(error, t);
     match error {
@@ -520,29 +616,28 @@ pub fn import_refusal(error: &ServerFnError, choice: &ImportChoice, t: Translato
             ..
         } => {
             let refusal = (details.as_ref()).map_or(TransferRefusal::Other, TransferRefusal::of);
-            refusal_text(t, refusal.of_choice(choice)).to_string()
+            refusal_text(t, of_request(refusal)).to_string()
         }
         ServerFnError::ServerError { code, .. } if *code != 401 => t.errors_try_again().to_string(),
         _ => friendly,
     }
 }
 
-/// Why the server refused an import of `item`, which offers nothing more once its files are gone.
+/// The server refused an import of `item`, which offers nothing more once its files are gone.
 fn note_refusal(
     rows: &mut HashMap<String, DownloadProgress>,
     item: &str,
-    choice: &ImportChoice,
     error: &ServerFnError,
-    t: Translator,
-) -> String {
-    let reason = import_refusal(error, choice, t);
-    if kept_after(error) == Some(KeptImport::Gone) {
-        if let Some(row) = rows.get_mut(item) {
-            row.retryable = false;
-            row.error = Some(reason.clone());
-        }
+    reason: &str,
+) {
+    if kept_after(error) != Some(KeptImport::Gone) {
+        return;
     }
-    reason
+    // It can be over by now, thanks to another device.
+    if let Some(row) = rows.get_mut(item).filter(|row| row.keeps_download()) {
+        row.retryable = false;
+        row.error = Some(reason.to_string());
+    }
 }
 
 #[cfg(test)]
@@ -550,6 +645,7 @@ mod tests {
     use super::*;
     use dioxus::core::ElementId;
     use dioxus::fullstack::RequestError;
+    use shared::download::ImportRefusal;
     use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 
     const T: Translator = Translator(soulbeet_i18n::Locale::En);
@@ -616,6 +712,16 @@ mod tests {
         assert!(!open.contains("visibility"), "{open}");
     }
 
+    #[test]
+    fn the_drawer_leaves_the_title_bar_of_a_window_free_and_has_a_straight_edge() {
+        let html = empty(true);
+        assert!(html.contains("top-[var(--beet-window-top,0px)]"), "{html}");
+        let panel = &html[html.find("downloads-drawer-panel").unwrap()..];
+        let panel = &panel[..panel.find('>').unwrap()];
+        assert!(panel.contains(" border-l "), "{panel}");
+        assert!(!panel.contains("rounded"), "{panel}");
+    }
+
     thread_local! {
         static TOGGLE_FOCUSED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     }
@@ -679,6 +785,7 @@ mod tests {
         };
         let failed = AcquireStage::Failed {
             reason: "No matching source found.".into(),
+            told: None,
             can_pick_source: false,
         };
         let html = drawer(Shown {
@@ -779,7 +886,9 @@ mod tests {
             ),
         ] {
             let mut rows = panel(vec![kept("a")]);
-            assert_eq!(note_refusal(&mut rows, "a", choice, &error, T), reason);
+            let said = import_refusal(&error, choice, T);
+            assert_eq!(said, reason);
+            note_refusal(&mut rows, "a", &error, &said);
             assert_eq!(rows["a"].retryable, offers, "{reason}");
             assert_eq!(rows["a"].error.is_some(), !offers, "{reason}");
         }
@@ -923,7 +1032,10 @@ mod tests {
                 .filter(|row| matches!(row.item.as_str(), "album/listed" | "album/failed"))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(shared::transfers::attention_count(&rows()), 1);
+        assert_eq!(
+            shared::transfers::attention_count(&transfer_cards(&rows())),
+            1
+        );
         // First the failure, then what is history without it.
         assert_eq!(
             taken_by_two_clicks(rows()),
@@ -931,14 +1043,16 @@ mod tests {
         );
 
         let mut dom = inline(rows());
-        let remove = crate::listeners(&mut dom, "click")[0];
+        // The dots after it are built first.
+        let remove = crate::listeners(&mut dom, "click")[1];
         crate::click(&mut dom, remove);
         let html = dioxus_ssr::render(&dom);
         assert!(!html.contains("Failed"), "{html}");
         assert!(html.contains("Completed"), "{html}");
         dom.in_runtime(|| {
             let list = LIST.with(|list| list.borrow().unwrap());
-            assert_eq!(shared::transfers::attention_count(list.peek().values()), 0);
+            let cards = transfer_cards(list.peek().values());
+            assert_eq!(shared::transfers::attention_count(&cards), 0);
         });
     }
 
@@ -949,13 +1063,13 @@ mod tests {
             local_path: Some("/downloads/Night Garden".into()),
             ..kept("Hollow Pines\\Night Garden\\01 Cold Frame.flac")
         }]);
-        let clicks = crate::listeners(&mut dom, "click");
+        let dots = crate::listeners(&mut dom, "click")[0];
         let plain = dioxus_ssr::render(&dom);
         for technical in ["No close match", "/downloads", ".flac"] {
             assert!(!plain.contains(technical), "{technical} in {plain}");
         }
         // Details, then the discard, end the menu.
-        let items = crate::click_and_find(&mut dom, clicks[1], "click");
+        let items = crate::click_and_find(&mut dom, dots, "click");
         crate::click(&mut dom, items[items.len() - 2]);
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("Details for Cold Frame"), "{html}");
@@ -963,11 +1077,37 @@ mod tests {
             assert!(html.contains(technical), "{technical} in {html}");
         }
 
-        let items = crate::click_and_find(&mut dom, clicks[1], "click");
+        let items = crate::click_and_find(&mut dom, dots, "click");
         crate::click(&mut dom, *items.last().unwrap());
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("Discard downloaded files</h2>"), "{html}");
         assert_eq!(left(&dom).len(), 1);
+    }
+
+    #[test]
+    fn details_stay_until_they_are_closed_while_their_row_comes_and_goes() {
+        let song = || {
+            row(
+                "Hollow Pines/Night Garden/01 Cold Frame.flac",
+                DownloadState::InProgress,
+            )
+        };
+        let show = |dom: &mut VirtualDom, rows: Vec<DownloadProgress>| {
+            let mut list = LIST.with(|list| list.borrow().unwrap());
+            dom.in_scope(ScopeId::ROOT, || list.set(panel(rows)));
+            crate::settle_and_find(dom, "click")
+        };
+        let mut dom = inline(vec![song()]);
+        let clicks = crate::listeners(&mut dom, "click");
+        let opened = crate::click_and_find(&mut dom, *clicks.last().unwrap(), "click");
+        let is_open = |dom: &VirtualDom| dioxus_ssr::render(dom).contains("Details for Cold Frame");
+        assert!(is_open(&dom));
+        show(&mut dom, vec![]);
+        assert!(is_open(&dom));
+        crate::click(&mut dom, *opened.last().unwrap());
+        assert!(!is_open(&dom));
+        show(&mut dom, vec![song()]);
+        assert!(!is_open(&dom));
     }
 
     #[test]

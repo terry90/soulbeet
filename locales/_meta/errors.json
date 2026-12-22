@@ -30,7 +30,8 @@
   "errors.retry": {
     "slot": "button",
     "max_chars": 18,
-    "context": "Button label to retry a failed request"
+    "context": "Button label to retry a failed request",
+    "android": "media"
   },
   "errors.session_expired": {
     "slot": "error_banner",
@@ -47,7 +48,14 @@
   "errors.invalid_credentials": {
     "slot": "error_banner",
     "max_chars": 64,
-    "context": "Login form error message for bad credentials"
+    "context": "Login form error message for bad credentials",
+    "android": "app"
+  },
+  "errors.sso_failed": {
+    "slot": "error_banner",
+    "max_chars": 104,
+    "context": "Sign-in screens when single sign-on failed for a reason the listener cannot fix",
+    "android": "app"
   },
   "errors.oauth.unknown_app": {
     "slot": "oauth_error",

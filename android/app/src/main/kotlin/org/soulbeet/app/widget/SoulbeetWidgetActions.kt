@@ -62,33 +62,51 @@ class WidgetPlayPauseAction : ActionCallback {
             if (controller.isPlaying || controller.playWhenReady) {
                 controller.pause()
             } else {
-                if (controller.mediaItemCount > 0) {
-                    if (controller.playbackState == Player.STATE_IDLE) {
-                        controller.prepare()
-                    }
-                    controller.play()
-                } else {
-                    // Cold-start playback resumption via Media3 MediaButtonReceiver
-                    triggerMediaButtonPlay(context)
-                }
+                playFromWidget(context, controller)
             }
         }
         if (!handled) {
             triggerMediaButtonPlay(context)
         }
     }
+}
 
-    @OptIn(UnstableApi::class)
-    private fun triggerMediaButtonPlay(context: Context) {
-        val intent = Intent(Intent.ACTION_MEDIA_BUTTON).apply {
-            component = ComponentName(context, MediaButtonReceiver::class.java)
-            putExtra(
-                Intent.EXTRA_KEY_EVENT,
-                KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY),
-            )
+/** A second tap while the song loads again must not pause it. */
+class WidgetRetryAction : ActionCallback {
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters,
+    ) {
+        val handled = withWidgetMediaController(context) { controller ->
+            if (!controller.playWhenReady) playFromWidget(context, controller)
         }
-        runCatching { context.sendBroadcast(intent) }
+        if (!handled) triggerMediaButtonPlay(context)
     }
+}
+
+private fun playFromWidget(context: Context, controller: MediaController) {
+    if (controller.mediaItemCount > 0) {
+        if (controller.playbackState == Player.STATE_IDLE) {
+            controller.prepare()
+        }
+        controller.play()
+    } else {
+        // Cold-start playback resumption via Media3 MediaButtonReceiver
+        triggerMediaButtonPlay(context)
+    }
+}
+
+@OptIn(UnstableApi::class)
+private fun triggerMediaButtonPlay(context: Context) {
+    val intent = Intent(Intent.ACTION_MEDIA_BUTTON).apply {
+        component = ComponentName(context, MediaButtonReceiver::class.java)
+        putExtra(
+            Intent.EXTRA_KEY_EVENT,
+            KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY),
+        )
+    }
+    runCatching { context.sendBroadcast(intent) }
 }
 
 class WidgetNextAction : ActionCallback {

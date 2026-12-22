@@ -1,0 +1,184 @@
+package org.soulbeet.app.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import org.soulbeet.app.PinDownloadProgress
+import org.soulbeet.app.R
+import org.soulbeet.app.theme.LocalSoulbeetColors
+import org.soulbeet.app.theme.LocalSoulbeetTypography
+import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.media.PinDownloadPhase
+
+private val Height = 48.dp
+private val Between = 8.dp
+private val SongRow = 64.dp
+
+private val Sides = 16.dp
+private val IconAndSpace = 18.dp + 8.dp
+
+/**
+ * Play, Shuffle, [offline] and the dots of an album, a playlist or a mix, always on one line. Shuffle
+ * becomes a circle where the words have no room, and where that is not enough Play drops its icon.
+ */
+@Composable
+fun CollectionActions(
+    /** Something here can be played. */
+    enabled: Boolean,
+    onPlay: () -> Unit,
+    onShuffle: () -> Unit,
+    modifier: Modifier = Modifier,
+    offline: (@Composable () -> Unit)? = null,
+    dots: (@Composable () -> Unit)? = null,
+) {
+    val colors = LocalSoulbeetColors.current
+    val word = LocalSoulbeetTypography.current.body.copy(fontSize = 15.sp, lineHeight = 20.sp)
+    val playWord = word.copy(fontWeight = FontWeight.SemiBold)
+    val shuffleWord = word.copy(fontWeight = FontWeight.Medium)
+    val play = stringResource(R.string.android_common_play)
+    val shuffle = stringResource(R.string.android_common_shuffle)
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        @Composable
+        fun pill(word: String, style: TextStyle): Dp =
+            with(LocalDensity.current) { measurer.measure(word, style).size.width.toDp() } + IconAndSpace + Sides * 2
+        val circles = (Height + Between) * listOfNotNull(offline, dots).size
+        val playWidth = pill(play, playWord)
+        val fits = playWidth + Between + pill(shuffle, shuffleWord) + circles <= maxWidth
+        val playHasIcon = fits || playWidth + Between + Height + circles <= maxWidth
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(Between),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .alpha(if (enabled) 1f else 0.5f)
+                    .clip(SoulbeetShapes.full)
+                    .background(colors.leafSolid)
+                    .clickable(enabled = enabled, role = Role.Button, onClick = onPlay),
+            ) {
+                PillWords(Icons.Filled.PlayArrow.takeIf { playHasIcon }, play, playWord.copy(color = colors.leafInk))
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .quietCircle(enabled)
+                    .clickable(enabled = enabled, role = Role.Button, onClick = onShuffle)
+                    .then(if (fits) Modifier else Modifier.size(Height).semantics { contentDescription = shuffle }),
+            ) {
+                if (fits) {
+                    PillWords(Icons.Filled.Shuffle, shuffle, shuffleWord.copy(color = colors.textPrimary))
+                } else {
+                    Icon(Icons.Filled.Shuffle, null, Modifier.size(20.dp), colors.textPrimary)
+                }
+            }
+            offline?.invoke()
+            dots?.invoke()
+        }
+    }
+}
+
+@Composable
+private fun PillWords(icon: ImageVector?, word: String, style: TextStyle) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.height(Height).padding(horizontal = Sides),
+    ) {
+        if (icon != null) Icon(icon, contentDescription = null, tint = style.color, modifier = Modifier.size(18.dp))
+        Text(word, style = style, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** Holds the room of [songs] rows while they load, so the sheet and its buttons stay where they are. */
+fun Modifier.roomForSongs(songs: Int, between: Dp): Modifier =
+    heightIn(min = (SongRow + between) * songs - between)
+
+/** Keeps a collection on this phone. The circle has one size, whatever it says. */
+@Composable
+fun OfflineCircle(
+    kept: Boolean,
+    progress: PinDownloadProgress?,
+    enabled: Boolean,
+    onToggle: () -> Unit,
+    /** Goes on where the download ended. */
+    onRest: () -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    val incomplete = progress?.phase == PinDownloadPhase.INCOMPLETE
+    // How many songs there are is known shortly after it starts.
+    val loading = progress?.takeIf { it.phase == PinDownloadPhase.DOWNLOADING && it.total > 0 }
+    val done = progress?.completed.toString()
+    val total = progress?.total.toString()
+    val label = when {
+        incomplete -> stringResource(R.string.library_offline_incomplete, done, total)
+        loading != null -> stringResource(R.string.library_offline_loading, done, total)
+        progress != null -> stringResource(R.string.library_offline_waiting)
+        kept -> stringResource(R.string.library_offline_remove)
+        else -> stringResource(R.string.library_offline_keep)
+    }
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(Height)
+            .quietCircle(enabled)
+            .clickable(enabled = enabled, role = Role.Button) { if (incomplete) onRest() else onToggle() }
+            .semantics { contentDescription = label },
+    ) {
+        if (loading != null) {
+            CircularProgressIndicator(
+                progress = { loading.fraction ?: 0f },
+                modifier = Modifier.size(20.dp),
+                strokeWidth = 2.dp,
+                color = colors.leafText,
+                trackColor = colors.surfaceHighest,
+            )
+        } else {
+            val (icon, tint) = when {
+                incomplete -> Icons.Outlined.WarningAmber to colors.gold
+                progress != null -> Icons.Outlined.Schedule to colors.textSecondary
+                kept -> Icons.Outlined.CloudDone to colors.leafText
+                else -> Icons.Outlined.FileDownload to colors.textSecondary
+            }
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+        }
+    }
+}

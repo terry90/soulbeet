@@ -8,9 +8,13 @@ mod mix_context;
 mod player_host;
 pub mod resume;
 mod session;
+#[cfg(any(feature = "web", test))]
+mod stream_end;
 mod studio_context;
 mod sync_ws;
+mod triage;
 mod types;
+mod waiting_drops;
 
 #[cfg(test)]
 mod tests;
@@ -32,7 +36,7 @@ use shared::vibe::{TrackSoundProfile, VibeFilter};
 #[cfg(feature = "web")]
 use ui::PlaybackStatus;
 use ui::{
-    use_offline_only_memo, AutoDownloadSignal, ConnectHubStatus, DrawerTab, PendingDropQueue,
+    use_offline_only_memo, AlbumDeletion, AutoDownloadSignal, ConnectHubStatus, DrawerTab, PendingDropQueue,
     PlayerCommand, PlayerContext, PlayerState, PlayerTrack, ShareModalTarget,
 };
 
@@ -52,9 +56,8 @@ pub use studio_context::{use_studio, WebStudioContext};
 pub(crate) use types::{count_acquire_needs_attention, count_total_needs_attention};
 pub(crate) use types::is_player_track_hidden_by_pending_drop;
 pub use types::{
-    acquire_key, AcquireTrackState, AlbumGuardLoading, AlbumGuardModalState, ConnectUiAction,
-    GuardModalState, LiveNotificationToastState, ManualChoiceModalState, PlaylistModalState,
-    SharedBatchModalRequest, TrackCurationOverride,
+    acquire_key, AcquireTrackState, ConnectUiAction, GuardModalState, LiveNotificationToastState,
+    ManualChoiceModalState, PlaylistModalState, SharedBatchModalRequest, TrackCurationOverride,
 };
 
 use connect::{load_or_create_device_id, load_or_detect_device_name};
@@ -168,17 +171,15 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let outdated = use_signal(|| false);
     let acquire_states = use_signal::<HashMap<String, AcquireTrackState>>(HashMap::new);
     let manual_choice_modal = use_signal(|| None::<ManualChoiceModalState>);
-    let pending_drops = use_signal(PendingDropQueue::new);
+    let pending_drops = use_signal(PendingDropQueue::default);
     let in_flight_triage = use_signal(HashSet::<String>::new);
     let optimistic_kept = use_signal(HashSet::<String>::new);
     let guard_modal = use_signal(|| None::<GuardModalState>);
-    let guard_modal_loading = use_signal(|| None::<PlayerTrack>);
-    let album_guard_modal = use_signal(|| None::<AlbumGuardModalState>);
-    let album_guard_modal_loading = use_signal(|| None::<AlbumGuardLoading>);
+    let album_guard_modal = use_signal(|| None::<AlbumDeletion>);
     let deleted_song_ids = use_signal(Vec::<String>::new);
     let deleted_album_ids = use_signal(Vec::<String>::new);
     let playlist_modal = use_signal(|| None::<PlaylistModalState>);
-    let dropped_queue_backup = use_signal(|| None::<(String, usize, PlayerTrack)>);
+    let undo = ui::use_undo_host();
     let share_modal = use_signal(|| None::<ShareModalTarget>);
     let inspected_track = use_signal(|| None::<PlayerTrack>);
     let drawer_tab = use_signal(|| None::<DrawerTab>);
@@ -257,10 +258,6 @@ pub fn WebStudioProvider(children: Element) -> Element {
 
     let auto_download_signal = use_signal(|| None::<shared::download::AutoDownloadEvent>);
     use_context_provider(|| AutoDownloadSignal(auto_download_signal));
-    use_context_provider(|| ui::LiveDiscoverySync {
-        progress: discovery_progress,
-        ws_connected,
-    });
 
     let studio = use_context_provider(|| WebStudioContext {
         bootstrap,
@@ -296,13 +293,11 @@ pub fn WebStudioProvider(children: Element) -> Element {
         in_flight_triage,
         optimistic_kept,
         guard_modal,
-        guard_modal_loading,
         album_guard_modal,
-        album_guard_modal_loading,
         deleted_song_ids,
         deleted_album_ids,
         playlist_modal,
-        dropped_queue_backup,
+        undo,
         share_modal,
         inspected_track,
         drawer_tab,
@@ -429,11 +424,6 @@ pub fn WebStudioProvider(children: Element) -> Element {
         }
     });
 
-    #[cfg(feature = "web")]
-    use_hook(move || {
-        *dispatcher_slot.borrow_mut() = Some(dispatcher);
-    });
-
     let player_ctx = PlayerContext::new(
         player_state,
         position_secs,
@@ -442,6 +432,24 @@ pub fn WebStudioProvider(children: Element) -> Element {
         dispatcher,
     )
     .with_queue_notices(notices, controlled_device_id);
+
+    ui::use_queue_undo_host(player_ctx, undo);
+    #[cfg(feature = "web")]
+    crate::beacon::use_page_leave(move || undo.leave());
+    // The socket is up again as soon as the server can be reached.
+    use_effect(move || {
+        if ws_connected() && auth.user_id().is_some() {
+            spawn(studio.send_waiting_drops(auth, player_ctx));
+        }
+    });
+    // Media keys and the lock screen start music like the buttons of the page do.
+    #[cfg(feature = "web")]
+    {
+        let from_engine = use_callback(move |cmd: PlayerCommand| player_ctx.dispatch(cmd));
+        use_hook(move || {
+            *dispatcher_slot.borrow_mut() = Some(from_engine);
+        });
+    }
 
     resume::use_recorder(auth, studio, player_ctx);
     player_host::use_endless_effects(auth, studio, playback, connect, dispatcher);
@@ -704,6 +712,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 let _ = engine.take_pending_restore();
                 player_host::clear_web_audio(engine);
             }
+            ui::withdraw_removals(undo);
             dispatcher.call(PlayerCommand::ClearQueue);
             let mut s = studio;
             s.reset_session_slices();

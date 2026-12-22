@@ -568,7 +568,7 @@ pub async fn delete_album_local(
     pool: &SqlitePool,
     album_id: &str,
 ) -> CoreResult<(bool, bool, Vec<String>)> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let artist_id: Option<String> =
         sqlx::query_scalar("SELECT artist_id FROM albums WHERE id = ?")
             .bind(album_id)

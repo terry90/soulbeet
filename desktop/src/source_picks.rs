@@ -7,7 +7,7 @@ use shared::download::DownloadQuery;
 use shared::source_pick::{SendRequest, Unanswered};
 use ui::{
     use_pick_held, use_pick_notice, use_player, use_source_pick, Pending, PickHandle, PickHeld,
-    PickMessage, PickNotice, PickServer, StudioNavSection,
+    PickMessage, PickNotice, PickServer,
 };
 
 use crate::desktop_state::{album_download_key, use_desktop_studio, DesktopStudio};
@@ -17,6 +17,7 @@ pub struct SourcePicks {
     pub pick: PickHandle,
     pub notice: PickNotice,
     pub held: Memo<Option<PickHeld>>,
+    transfers_open: Signal<bool>,
 }
 
 impl SourcePicks {
@@ -24,10 +25,16 @@ impl SourcePicks {
         let query = DownloadQuery::new(Vec::new()).album((&album).into());
         self.pick.open(query, Vec::new());
     }
+
+    /// Shows the transfers over the page that is open.
+    pub fn view_transfers(self) {
+        let mut transfers_open = self.transfers_open;
+        transfers_open.set(true);
+    }
 }
 
 /// Belongs to the shell, so the page is as it was left when Search is shown again.
-pub fn use_source_picks() -> SourcePicks {
+pub fn use_source_picks(transfers_open: Signal<bool>) -> SourcePicks {
     let mut studio = use_desktop_studio();
     let player = use_player();
     let notice = use_pick_notice();
@@ -53,11 +60,12 @@ pub fn use_source_picks() -> SourcePicks {
         address.read();
         pick.forget();
     });
-    use_context_provider(|| SourcePicks { pick, notice, held })
-}
-
-pub fn open_transfers(mut studio: DesktopStudio) {
-    studio.active_section.set(StudioNavSection::Activity);
+    use_context_provider(|| SourcePicks {
+        pick,
+        notice,
+        held,
+        transfers_open,
+    })
 }
 
 /// The answer of one call, or none while there is no server to ask.

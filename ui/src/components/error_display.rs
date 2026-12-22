@@ -5,7 +5,7 @@ use soulbeet_i18n::{Locale, Translator};
 
 /// Reads the active [`Translator`] from Dioxus context if a runtime is active,
 /// falling back to English when called outside a Dioxus runtime (e.g., unit tests).
-pub(crate) fn current_translator() -> Translator {
+pub fn current_translator() -> Translator {
     if dioxus::core::Runtime::try_current().is_some() {
         if let Some(sig) = try_consume_context::<Signal<Locale>>() {
             return Translator(*sig.peek());
@@ -51,52 +51,6 @@ pub fn friendly_error_in(error: &ServerFnError, t: Translator) -> String {
         ServerFnError::Request(_) => t.errors_server_unreachable().to_string(),
         _ => t.errors_try_again().to_string(),
     }
-}
-
-/// What the login form shows: the server's own words for a refusal or a
-/// sign-in limit, and one fixed localized text for everything else.
-pub fn login_failure_message(error: &ServerFnError) -> String {
-    login_failure_message_in(error, current_translator())
-}
-
-/// Localized variant of [`login_failure_message`] using `t`.
-pub fn login_failure_message_in(error: &ServerFnError, t: Translator) -> String {
-    match error {
-        ServerFnError::ServerError {
-            code: api::REFUSAL_CODE | api::RATE_LIMITED_CODE,
-            message,
-            ..
-        } => message.clone(),
-        _ => t.errors_invalid_credentials().to_string(),
-    }
-}
-
-/// What the login form shows when reverse-proxy sign-in fails.
-pub fn proxy_login_failure_message(error: &ServerFnError) -> String {
-    proxy_login_failure_message_in(error, current_translator())
-}
-
-/// Localized variant of [`proxy_login_failure_message`] using `t`.
-pub fn proxy_login_failure_message_in(error: &ServerFnError, t: Translator) -> String {
-    match error {
-        ServerFnError::ServerError {
-            code: api::REFUSAL_CODE | api::RATE_LIMITED_CODE | 401,
-            message,
-            ..
-        } if !message.trim().is_empty() => message.clone(),
-        _ => t.errors_sso_failed().to_string(),
-    }
-}
-
-/// Whether the server refused the request for a reason it gave for display.
-pub fn is_refusal(error: &ServerFnError) -> bool {
-    matches!(
-        error,
-        ServerFnError::ServerError {
-            code: api::REFUSAL_CODE,
-            ..
-        }
-    )
 }
 
 /// Localized, human-readable summary for a structured [`FailureCode`].
@@ -257,8 +211,6 @@ mod tests {
         assert_eq!(friendly_error(&e), "beets cannot start");
         let e = server_error(api::REFUSAL_CODE, "Folder not found");
         assert_eq!(friendly_error(&e), "Folder not found");
-        assert!(is_refusal(&e));
-        assert!(!is_refusal(&server_error(500, "Nothing to retry")));
     }
 
     #[test]
@@ -287,54 +239,6 @@ mod tests {
             "error returned from database: (code: 14) unable to open",
         );
         assert_eq!(friendly_error(&e), "Something went wrong. Try again.");
-    }
-
-    #[test]
-    fn login_failures_show_refusals_and_hide_the_rest() {
-        assert_eq!(
-            login_failure_message(&server_error(
-                429,
-                "Too many failed sign-ins on this server. Try again in 5 seconds."
-            )),
-            "Too many failed sign-ins on this server. Try again in 5 seconds."
-        );
-        assert_eq!(
-            login_failure_message(&server_error(
-                409,
-                "There is no Soulbeet account named 'x'. An admin creates accounts in Settings > Users & Libraries."
-            )),
-            "There is no Soulbeet account named 'x'. An admin creates accounts in Settings > Users & Libraries."
-        );
-        assert_eq!(
-            login_failure_message(&server_error(401, "Invalid username or password")),
-            "Invalid username or password"
-        );
-        assert_eq!(
-            login_failure_message(&server_error(500, "database locked")),
-            "Invalid username or password"
-        );
-    }
-
-    #[test]
-    fn proxy_login_failures_show_auth_and_refusal_messages_and_hide_server_errors() {
-        assert_eq!(
-            proxy_login_failure_message(&server_error(
-                401,
-                "Proxy header authentication failed: untrusted peer"
-            )),
-            "Proxy header authentication failed: untrusted peer"
-        );
-        assert_eq!(
-            proxy_login_failure_message(&server_error(
-                409,
-                "There is no Soulbeet account named 'alice'."
-            )),
-            "There is no Soulbeet account named 'alice'."
-        );
-        assert_eq!(
-            proxy_login_failure_message(&server_error(500, "database locked")),
-            "Single sign-on failed. Try again or sign in with your password."
-        );
     }
 
     #[test]

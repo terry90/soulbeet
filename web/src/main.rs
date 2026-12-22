@@ -17,10 +17,12 @@ use views::{
 #[cfg(any(feature = "web", test))]
 mod audio_bridge;
 mod auth;
+mod beacon;
 #[cfg(feature = "server")]
 mod compression;
 mod fonts;
 mod navidrome_web;
+mod playlist_imports;
 mod push_bridge;
 mod shortcuts;
 mod source_picks;

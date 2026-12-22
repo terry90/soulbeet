@@ -281,7 +281,7 @@ fun TrackSoundSheet(
                                     profile.energyLevel?.let { level ->
                                         EnergyFiveBarMetric(
                                             level = level,
-                                            label = profile.energyLabel ?: stringResource(R.string.android_mood_energy_warm),
+                                            label = profile.energyLabel ?: stringResource(R.string.vibe_energy_warm),
                                         )
                                     }
 
