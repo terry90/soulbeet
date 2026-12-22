@@ -174,38 +174,44 @@ async function lines(
   });
 }
 
-for (const width of [320, 390, 1280]) {
-  test(`rows start and end on the same lines at ${width} px`, async ({ context, page }) => {
-    await page.setViewportSize({ width, height: 900 });
-    const send = await openTransfers(context, page);
-    send([
-      ...album('Night Garden', [
-        ['01 Cold Frame', 'ImportSkipped', undecided],
-        ['02 Moth Lantern', 'Imported', listed],
-        ['03 Wisteria', 'InProgress'],
-      ]),
-      ...album('Copper Season', [['01 Brass Orchard', 'InProgress'], ['02 Kiln Weather', 'Queued']]),
-      row('Paper Lanterns.flac', 'Imported', listed),
-      row('Undertow.flac', 'Cancelled'),
-    ]);
-    const margin = width === 1280 ? 16 : 14;
-    // The card has a border of 1 px.
-    const line = margin + 1;
-    for (const name of ['needs-match', 'in-progress']) {
-      const card = section(page, name).locator('.rounded-\\[12px\\]').first();
-      await card.getByRole('button', { expanded: false }).first().click();
-      await expect(card.locator('ul li').first()).toBeVisible();
-      const seen = await lines(card);
-      expect(seen.tile).toBe(44);
-      // Nothing of a row, not even a target, is wider than its card.
-      expect(seen.hidden).toBe(0);
-      for (const edge of [...seen.left, ...seen.right]) {
-        expect(Math.abs(edge - line), `${name}: ${JSON.stringify(seen)}`).toBeLessThanOrEqual(0.5);
+// German has the longest word for a song that failed.
+for (const [locale, width] of [['en', 320], ['en', 390], ['en', 1280], ['de', 320]] as const) {
+  test.describe(`rows in ${locale}`, () => {
+    test.use({ locale });
+
+    test(`rows start and end on the same lines at ${width} px`, async ({ context, page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      const send = await openTransfers(context, page);
+      send([
+        ...album('Night Garden', [
+          ['01 Cold Frame', 'ImportSkipped', undecided],
+          ['02 Moth Lantern', 'Imported', listed],
+          ['03 Wisteria', 'InProgress'],
+          ['04 Last Frost', { Failed: 'gone' }],
+        ]),
+        ...album('Copper Season', [['01 Brass Orchard', 'InProgress'], ['02 Kiln Weather', 'Queued']]),
+        row('Paper Lanterns.flac', 'Imported', listed),
+        row('Undertow.flac', 'Cancelled'),
+      ]);
+      const margin = width === 1280 ? 16 : 14;
+      // The card has a border of 1 px.
+      const line = margin + 1;
+      for (const name of ['needs-match', 'in-progress']) {
+        const card = section(page, name).locator('.rounded-\\[12px\\]').first();
+        await card.getByRole('button', { expanded: false }).first().click();
+        await expect(card.locator('ul li').first()).toBeVisible();
+        const seen = await lines(card);
+        expect(seen.tile).toBe(44);
+        // Nothing of a row, not even a target, is wider than its card.
+        expect(seen.hidden).toBe(0);
+        for (const edge of [...seen.left, ...seen.right]) {
+          expect(Math.abs(edge - line), `${name}: ${JSON.stringify(seen)}`).toBeLessThanOrEqual(0.5);
+        }
+        expect(Math.min(...seen.targets)).toBeGreaterThanOrEqual(44);
       }
-      expect(Math.min(...seen.targets)).toBeGreaterThanOrEqual(44);
-    }
-    const clear = await page.getByRole('button', { name: 'Clear history' }).boundingBox();
-    expect(clear!.height).toBeGreaterThanOrEqual(44);
+      const clear = await page.getByRole('button', { name: texts(locale)['downloads.clear_history']! }).boundingBox();
+      expect(clear!.height).toBeGreaterThanOrEqual(44);
+    });
   });
 }
 
@@ -250,6 +256,99 @@ test('an album is stopped to its end while it moves to Failed, without the songs
   ]);
   await expect(failed.getByText('still downloading')).toHaveCount(0);
 });
+
+const editions = {
+  kind: 'Album', missing_tags: false,
+  candidates: [['a1', 'Night Garden', 4], ['a2', 'Night Garden (Live)', 5]].map(([id, title, matched]) => ({
+    data_source: 'MusicBrainz', id, artist: 'Hollow Pines', title, album: null, year: 2021, country: 'US',
+    disambig: 'Studio edition', per_mille: 845, differs: ['album', 'missing_tracks'], length_secs: null,
+    tracks: { matched, total: 5, extra_files: 1 },
+  })),
+};
+
+/** Where the button of the card, its choices and the button below them are, from the top of the card. */
+function places(card: Locator) {
+  return card.evaluate((card) => {
+    const top = card.getBoundingClientRect().top;
+    const place = (el: Element) => {
+      const box = el.getBoundingClientRect();
+      return [box.left, box.top - top, box.width, box.height].map((n) => Math.round(n * 2) / 2);
+    };
+    const buttons = Array.from(card.querySelectorAll('button.font-semibold'));
+    return {
+      main: place(buttons[0]!),
+      choices: Array.from(card.querySelectorAll('[role=radiogroup] label')).map(place),
+      send: buttons[1] && place(buttons[1]),
+      wide: card.scrollWidth - card.clientWidth,
+    };
+  });
+}
+
+for (const [locale, width] of [['en', 1280], ['de', 320], ['ru', 390]] as const) {
+  test.describe(`matches in ${locale}`, () => {
+    test.use({ locale });
+
+    test(`nothing in a card moves while its album is matched at ${width} px`, async ({ context, page }) => {
+      const words = texts(locale);
+      const held: ((status: number, json: unknown) => Promise<void>)[] = [];
+      const asked: unknown[] = [];
+      for (const path of ['import-choices', 'retry-import']) {
+        await page.route(`**/api/downloads/${path}`, (route) => {
+          if (path === 'retry-import') asked.push(JSON.parse(route.request().postData() ?? '{}'));
+          held.push((status, json) => route.fulfill({ status, json }));
+        });
+      }
+      const answer = async (status: number, json: unknown) => {
+        await expect.poll(() => held.length).toBe(1);
+        await held.shift()!(status, json);
+      };
+      await page.setViewportSize({ width, height: 900 });
+      const send = await openTransfers(context, page);
+      send(album('Night Garden', [['01 Cold Frame', 'ImportSkipped', undecided], ['02 Moth Lantern', 'ImportSkipped', undecided]]));
+      const card = section(page, 'needs-match').locator('.rounded-\\[12px\\]').first();
+      const button = (key: string) => card.getByRole('button', { name: words[`downloads.${key}`]!, exact: true });
+
+      await expect(button('choose_match')).toBeVisible();
+      const closed = await places(card);
+      await button('choose_match').click();
+      await expect(button('finding_matches')).toBeVisible();
+      expect((await places(card)).main).toEqual(closed.main);
+      await answer(200, editions);
+      await expect(button('hide_matches')).toBeVisible();
+      const open = await places(card);
+      expect(open.main).toEqual(closed.main);
+      expect(open.choices).toHaveLength(2);
+      expect(open.wide).toBe(0);
+
+      const choice = card.getByRole('radio').nth(1);
+      await card.locator('[role=radiogroup] label').nth(1).click();
+      await expect(choice).toBeChecked();
+      expect(await places(card)).toEqual(open);
+      await button('picker_import_edition').dblclick();
+      await expect(button('importing')).toBeVisible();
+      expect(await places(card)).toEqual(open);
+
+      const failure = {
+        code: 'import_choice_invalid', stage: 'input', retry: 'needs_decision', message: 'a2 does not fit',
+        cause: null, retry_after_seconds: null, user_action: null,
+      };
+      await answer(409, {
+        message: 'error running server function: a2 does not fit', code: 409,
+        data: { ServerError: { message: 'a2 does not fit', code: 409, details: failure } },
+      });
+      // The reason stands below the button that was pressed, and the choice is still there.
+      const reason = card.getByText(words['downloads.refused_match']!);
+      await expect(reason).toBeVisible();
+      await expect(choice).toBeChecked();
+      expect(await places(card)).toEqual(open);
+      const sendBox = await button('picker_import_edition').boundingBox();
+      expect((await reason.boundingBox())!.y).toBeGreaterThanOrEqual(sendBox!.y + sendBox!.height);
+      await expect(card.getByText('a2 does not fit')).toHaveCount(0);
+      expect(asked).toHaveLength(1);
+      expect(JSON.stringify(asked)).toContain('"a2"');
+    });
+  });
+}
 
 test.describe('in German', () => {
   test.use({ locale: 'de' });

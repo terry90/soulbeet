@@ -968,7 +968,8 @@ fn Song(
     } = song;
     rsx! {
         li { class: "flex items-center justify-between gap-[12px] min-h-[52px] py-[6px]",
-            span { class: "grow shrink basis-[128px] min-w-[128px] [overflow-wrap:anywhere]",
+            // The state wraps first, and only a word that cannot wrap makes the title narrower.
+            span { class: "grow shrink basis-[128px] min-w-[80px] [overflow-wrap:anywhere]",
                 span { class: "block text-[14px] leading-snug text-beet-text-primary", "{title}" }
                 if let Some(reason) = reason {
                     span { class: "block text-[13px] leading-[1.5] text-beet-text-secondary", "{reason}" }
@@ -982,13 +983,13 @@ fn Song(
                     InLibrary { label: t.downloads_state_already_in_library() }
                 },
                 SongStatus::Failed => rsx! {
-                    span { class: "inline-flex items-center gap-[6px] text-[13px] text-beet-crimson-text",
+                    span { class: "shrink-[999] inline-flex items-center gap-[6px] text-[13px] text-beet-crimson-text",
                         IconAlertCircle { size: 16, class: "shrink-0" }
                         "{label}"
                     }
                 },
                 _ => rsx! {
-                    span { class: "text-[13px] text-right text-beet-text-secondary", "{label}" }
+                    span { class: "shrink-[999] text-[13px] text-right text-beet-text-secondary", "{label}" }
                 },
             }
             if let Some(percent) = percent {
