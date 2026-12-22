@@ -218,6 +218,12 @@ test('songs are ticked with the keyboard, and only those are sent', async ({ con
   await barOf(page).getByRole('button', { name: 'Download (1)' }).press('Enter');
   await expect(page.getByText('Queued 1 track for download')).toBeVisible();
   expect(sent.map((items) => items.map((item) => item.title))).toEqual([[second]]);
+  for (const width of [390, 700, 800, 1280]) {
+    await page.setViewportSize({ width, height: 844 });
+    const message = (await page.getByTestId('download-notice').boundingBox())!;
+    const player = (await page.locator('footer').boundingBox())!;
+    expect(player.y - message.y - message.height).toBeCloseTo(16, 0);
+  }
 });
 
 test.describe('with text twice as large', () => {

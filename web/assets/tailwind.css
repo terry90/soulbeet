@@ -429,8 +429,8 @@
   .bottom-\[calc\(-1\*var\(--page-end\,0px\)\)\] {
     bottom: calc(-1 * var(--page-end,0px));
   }
-  .bottom-\[calc\(139px\+var\(--page-bar\)\+env\(safe-area-inset-bottom\,0px\)\)\] {
-    bottom: calc(139px + var(--page-bar) + env(safe-area-inset-bottom,0px));
+  .bottom-\[calc\(16px\+var\(--player\)\+var\(--page-bar\)\+env\(safe-area-inset-bottom\,0px\)\)\] {
+    bottom: calc(16px + var(--player) + var(--page-bar) + env(safe-area-inset-bottom,0px));
   }
   .bottom-\[calc\(var\(--beet-bottom-chrome-h\)\+env\(safe-area-inset-bottom\,0px\)\)\] {
     bottom: calc(var(--beet-bottom-chrome-h) + env(safe-area-inset-bottom,0px));
@@ -4111,6 +4111,9 @@
   .\[--page-side\:1rem\] {
     --page-side: 1rem;
   }
+  .\[--player\:123\.5px\] {
+    --player: 123.5px;
+  }
   .\[ar\:Air\] {
     ar: Air;
   }
@@ -5537,6 +5540,9 @@
     .sm\:\[--page-side\:1\.5rem\] {
       --page-side: 1.5rem;
     }
+    .sm\:\[--player\:156px\] {
+      --player: 156px;
+    }
     :is(:where(.group):focus-within .sm\:group-focus-within\:pointer-events-auto) {
       pointer-events: auto;
     }
@@ -5700,6 +5706,9 @@
     .md\:pb-0 {
       padding-bottom: 0px;
     }
+    .md\:\[--player\:143px\] {
+      --player: 143px;
+    }
   }
   @media (width >= 64rem) {
     .lg\:sr-only {
@@ -5733,9 +5742,6 @@
     }
     .lg\:bottom-\[calc\(84px\+var\(--beet-window-edge\,0px\)\+env\(safe-area-inset-bottom\,0px\)\)\] {
       bottom: calc(84px + var(--beet-window-edge,0px) + env(safe-area-inset-bottom,0px));
-    }
-    .lg\:bottom-\[calc\(100px\+var\(--page-bar\)\+env\(safe-area-inset-bottom\,0px\)\)\] {
-      bottom: calc(100px + var(--page-bar) + env(safe-area-inset-bottom,0px));
     }
     .lg\:col-span-2 {
       grid-column: span 2 / span 2;
@@ -5823,6 +5829,9 @@
     }
     .lg\:\[--page-side\:2rem\] {
       --page-side: 2rem;
+    }
+    .lg\:\[--player\:85px\] {
+      --player: 85px;
     }
   }
   @media (width >= 80rem) {

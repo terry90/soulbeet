@@ -3430,9 +3430,9 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                 || !fallback_toasts.read().is_empty()
             {
                 div {
-                    // Above the bar of the page, where it has one.
+                    // 16 px above the player and above the bar of the page, where it has one.
                     style: "--page-bar: {sources.bar_height() + direct_sources.bar_height()}px",
-                    class: "fixed bottom-[calc(139px+var(--page-bar)+env(safe-area-inset-bottom,0px))] lg:bottom-[calc(100px+var(--page-bar)+env(safe-area-inset-bottom,0px))] inset-x-[14px] sm:inset-x-auto sm:right-[calc(1.25rem+env(safe-area-inset-right,0px))] flex flex-col-reverse gap-2 z-40 w-auto sm:w-80 md:w-96 max-w-[calc(100vw-1.5rem)]",
+                    class: "fixed [--player:123.5px] sm:[--player:156px] md:[--player:143px] lg:[--player:85px] bottom-[calc(16px+var(--player)+var(--page-bar)+env(safe-area-inset-bottom,0px))] inset-x-[14px] sm:inset-x-auto sm:right-[calc(1.25rem+env(safe-area-inset-right,0px))] flex flex-col-reverse gap-2 z-40 w-auto sm:w-80 md:w-96 max-w-[calc(100vw-1.5rem)]",
                     if let Some(err_notice) = auto_download_error.read().clone() {
                         div {
                             role: "alert",
