@@ -27,6 +27,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.soulbeet.app.AlbumDeletionUi
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ContainerDetailUi
 import org.soulbeet.app.ContainerKind
@@ -130,7 +131,8 @@ class SheetScrollingTest {
         )
         show {
             AlbumDeleteGuardSheet(
-                preview = album, busy = busy.value, onDismiss = { actions += "cancel" },
+                deletion = AlbumDeletionUi(album.albumId, album.albumName, album.artist, album),
+                busy = busy.value, onDismiss = { actions += "cancel" },
                 onConfirm = {
                     actions += "hide"
                     busy.value = true

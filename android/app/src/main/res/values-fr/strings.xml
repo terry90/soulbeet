@@ -244,6 +244,7 @@
     <string name="android_library_delete_playlist_q">Supprimer la Playlist ?</string>
     <string name="android_library_desc_short">Z-A</string>
     <string name="android_library_edit_playlist">Modifier la Playlist</string>
+    <string name="android_library_editions_failed">Impossible de charger les éditions</string>
     <string name="android_library_empty_album_tracks">Aucun titre dans cet album.</string>
     <string name="android_library_empty_albums">Aucun album synchronisé pour l\'instant.</string>
     <string name="android_library_empty_artist_tracks">Aucun titre pour cet artiste.</string>
@@ -1048,16 +1049,28 @@
         <item quantity="other">L’album reste dans la bibliothèque. Vous retirerez les %1$d titres de vos favoris et donnerez 1 étoile à chacun.</item>
     </plurals>
     <string name="guard_check_failed">Impossible de vérifier l’album. Rien n’a été supprimé.</string>
+    <string name="guard_checking_album">Vérification des fichiers de l\'album...</string>
+    <string name="guard_checking_album_body">Vérification des titres sur disque et dans les playlists...</string>
     <string name="guard_hide_from_mixes">Masquer de mes mix</string>
     <string name="guard_protected_body">Le titre reste dans la bibliothèque. Vous le retirerez de vos favoris et lui donnerez 1 étoile.</string>
     <string name="library_added_to_playlist_toast">Ajouté à « %1$s »</string>
+    <string name="library_copy_suffix">%1$s (copie)</string>
     <string name="library_created_playlist_toast">Playlist « %1$s » créée</string>
+    <string name="library_duplicate">Dupliquer</string>
     <string name="library_offline_incomplete">Télécharger le reste (%1$s sur %2$s)</string>
     <string name="library_offline_keep">Garder hors ligne</string>
     <string name="library_offline_loading">Arrêter le téléchargement (%1$s sur %2$s)</string>
     <string name="library_offline_remove">Supprimer la copie hors ligne</string>
     <string name="library_offline_waiting">Arrêter le téléchargement (en attente)</string>
+    <string name="mix_detail_actions_menu_aria">Actions du mix</string>
+    <string name="mix_detail_refresh_failed_toast">Échec de l\'actualisation : %1$s</string>
+    <string name="mix_detail_refresh_mix">Actualiser le mix</string>
+    <string name="mix_detail_refreshed_toast">Mix actualisé</string>
+    <string name="mix_detail_save_as_playlist">Enregistrer en Playlist</string>
     <string name="modal_applying">Application...</string>
+    <string name="search_editions_btn">Éditions</string>
+    <string name="search_loading_editions">Chargement des éditions audio officielles...</string>
+    <string name="search_no_editions_title">Aucune autre édition audio trouvée</string>
     <string name="settings_advanced_changed">Afficher les paramètres modifiés</string>
     <string name="settings_advanced_mixes">Mix Découverte</string>
     <string name="settings_advanced_queue">File d\'attente et radio</string>
@@ -1110,6 +1123,7 @@
     <string name="share_added_queue_single">Ajouté à la file</string>
     <string name="share_playing_next_single">À suivre</string>
     <string name="share_target_label">Importer dans Soulbeet</string>
+    <string name="share_title_album">Partager l\'album</string>
     <plurals name="vibe_modal_song_count">
         <item quantity="one">%1$d titre</item>
         <item quantity="other">%1$d titres</item>

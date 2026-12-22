@@ -12,6 +12,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import org.soulbeet.core.FfiNavidromeCredentials
+import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.media.SoulbeetHttp
 import org.soulbeet.media.isSoulbeetProxyUrl
 import java.io.IOException
@@ -258,6 +259,23 @@ data class AlbumDeleteGuardPreviewUi(
     val isPartialDelete: Boolean get() = removableTracks > 0 && (protectedTracks > 0 || hardBlockedTracks > 0)
     val isProtectAll: Boolean get() = removableTracks == 0 && protectedTracks > 0
     val isHardBlocked: Boolean get() = removableTracks == 0 && protectedTracks == 0
+}
+
+/** An audio release of an album, as [SoulbeetApiClient.fetchAlbumEditions] lists them. */
+data class AlbumEditionUi(
+    val id: String,
+    val title: String,
+    val year: String?,
+    val country: String?,
+    val disambiguation: String?,
+    val trackCount: Int,
+    val format: String?,
+) {
+    /** The catalog finds the songs of the edition by its release id. */
+    fun asAlbum(artist: String) = FfiOnlineAlbumMatch(
+        id = id, title = title, artist = artist, artistId = null, releaseDate = year, coverUrl = null,
+        mbid = id, releaseTypes = emptyList(), trackCount = trackCount.toUInt(), provider = "musicbrainz",
+    )
 }
 
 data class AlbumCurationResultUi(
@@ -987,6 +1005,57 @@ class SoulbeetApiClient(
                     throw IOException(extractErrorMessage(raw) ?: "Steer HTTP ${response.code}")
                 }
                 parseContextualMix(JSONObject(raw))
+            }
+        }
+    }
+
+    /** Fills a mix again and answers with how it is now. */
+    suspend fun refreshContextualMix(config: PersistedAppConfig, slug: String): Result<ContextualMixUi> =
+        postJson(config, "api/discovery/contextual/refresh", JSONObject().put("slug", slug)) { raw ->
+            parseContextualMix(JSONObject(raw).getJSONObject("summary"))
+        }
+
+    suspend fun fetchAlbumEditions(
+        config: PersistedAppConfig,
+        artist: String,
+        title: String,
+    ): Result<List<AlbumEditionUi>> {
+        val input = JSONObject().put("artist", artist).put("title", title)
+        return postJson(config, "api/metadata/editions", JSONObject().put("input", input)) { raw ->
+            val list = JSONArray(raw)
+            List(list.length()) { nth ->
+                val edition = list.getJSONObject(nth)
+                AlbumEditionUi(
+                    id = edition.getString("id"),
+                    title = edition.getString("title"),
+                    year = edition.optNonNullString("year"),
+                    country = edition.optNonNullString("country"),
+                    disambiguation = edition.optNonNullString("disambiguation"),
+                    trackCount = edition.optInt("track_count"),
+                    format = edition.optNonNullString("format"),
+                )
+            }
+        }
+    }
+
+    private suspend fun <T> postJson(
+        config: PersistedAppConfig,
+        path: String,
+        body: JSONObject,
+        read: (String) -> T,
+    ): Result<T> = withContext(Dispatchers.IO) {
+        runCatching {
+            val request = Request.Builder()
+                .url("${normalizeBaseUrl(config.serverUrl)}/$path")
+                .post(body.toString().toRequestBody(jsonMediaType))
+                .applyAuth(config)
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw IOException(extractErrorMessage(raw) ?: "HTTP ${response.code}")
+                }
+                read(raw)
             }
         }
     }

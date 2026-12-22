@@ -1967,6 +1967,10 @@
     "context": "Album delete action and confirmation button",
     "android": "app"
   },
+  "android_library_editions_failed": {
+    "context": "Title of the album editions list when the server could not be asked. Retry is below it",
+    "android": "app"
+  },
   "android_library_empty_playlist_tracks": {
     "slot": "android_empty_state",
     "max_chars": 48,

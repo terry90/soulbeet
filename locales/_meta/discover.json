@@ -189,6 +189,21 @@
       "Soulbeet"
     ]
   },
+  "mix.detail.refreshed_toast": {
+    "android": "app"
+  },
+  "mix.detail.refresh_failed_toast": {
+    "android": "app"
+  },
+  "mix.detail.refresh_mix": {
+    "android": "app"
+  },
+  "mix.detail.save_as_playlist": {
+    "android": "app"
+  },
+  "mix.detail.actions_menu_aria": {
+    "android": "app"
+  },
   "home.onboarding_title": {
     "slot": "heading",
     "context": "First-run onboarding heading on Home",

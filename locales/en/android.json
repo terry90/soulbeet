@@ -400,6 +400,7 @@
   "android_library_delete_playlist": "Delete Playlist",
   "android_library_album_actions_cd": "Album actions",
   "android_library_delete_album": "Delete Album",
+  "android_library_editions_failed": "Couldn’t load the editions",
   "android_library_empty_playlist_tracks": "No tracks in this playlist.",
   "android_library_empty_album_tracks": "No tracks in this album.",
   "android_library_empty_artist_tracks": "No tracks for this artist.",
