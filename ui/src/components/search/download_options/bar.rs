@@ -212,8 +212,8 @@ fn BarButton(
     };
     let is_busy = sending && sends;
     let is_held = !is_busy && held && action.needs_server();
-    let is_locked =
-        sending && !is_busy && !matches!(action, Action::Cancel | Action::ViewTransfers);
+    // What was sent cannot be called back, so nothing called Cancel can be pressed meanwhile.
+    let is_locked = sending && !is_busy && action != Action::ViewTransfers;
 
     let quiet = action == Action::ViewTransfers && !main;
     let tone = match (quiet, main, is_ready || is_busy) {

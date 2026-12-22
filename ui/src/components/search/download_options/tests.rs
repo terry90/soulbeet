@@ -950,6 +950,25 @@ async fn a_direct_search_and_an_album_page_know_of_each_other() {
 }
 
 #[tokio::test]
+async fn nothing_called_cancel_can_be_pressed_while_songs_are_sent() {
+    let mut dom = needs_a_source("Driftwood Codes");
+    let cancel = |dom: &VirtualDom| {
+        let page = html(dom);
+        let button = &page[page.rfind("<button").unwrap()..];
+        assert!(button.contains("Cancel"), "{button}");
+        button.contains("aria-disabled=true")
+    };
+    with_pick(&mut dom, |pick| pick.choose_other_source());
+    assert!(!cancel(&dom));
+    AHEAD_MS.set(AHEAD_MS.get() + 500);
+    with_pick(&mut dom, |pick| pick.download());
+    assert!(cancel(&dom));
+    // The arrow in the head leaves.
+    with_pick(&mut dom, |pick| pick.leave_other_source());
+    assert!(html(&dom).contains("Starting…") && html(&dom).contains(r#"aria-label="Back""#));
+}
+
+#[tokio::test]
 async fn transfers_is_read_only_after_it_changed() {
     let mut dom = page(false);
     open_album(&mut dom, "Driftwood Codes");
