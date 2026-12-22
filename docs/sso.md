@@ -99,6 +99,8 @@ Set `OIDC_LINK_BY_USERNAME=false` if any of these is true:
 
 With it off, a first sign-in under the name of an existing account is refused. The owner signs in with their password and links single sign-on in **Settings > Account**.
 
+A refused first sign-in reads the same whether the name is free or taken, on the page, in its address and in the apps, so nobody can find out here which accounts exist. The server log has the reason.
+
 ## Linking and unlinking
 
 -   **Linking** in **Settings > Account** also works when your name at the provider differs from your Soulbeet username.

@@ -14,7 +14,7 @@ If the connection fails before sign-in, check the proxy's TLS log for a shared k
 
 ## When a sign-in fails
 
-The web page, the desktop app and Android say why right above the button you pressed, and that button becomes **Try again**. The password is emptied, everything else stays as you typed it. An unknown username and a wrong password give the same message. After too many attempts, the message says how long to wait.
+The web page, the desktop app and Android say why right above the button you pressed, and that button becomes **Try again**. If the server answered, the password is emptied. If no server answered or the address is wrong, it stays. Everything else always stays as you typed it, except a pairing code that was refused. An unknown username and a wrong password give the same message. After too many attempts, the message says how long to wait.
 
 If the other ways to sign in could not load, choose **Retry options**. It only asks for them again. You can sign in with your password meanwhile.
 

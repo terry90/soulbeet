@@ -455,3 +455,10 @@ export async function freshSession(
   await page.goto('/');
   return { user, folder };
 }
+
+/** The room between two parts of a page that stand one above the other. */
+export async function gapBetween(above: Locator, below: Locator): Promise<number> {
+  const [a, b] = [await above.boundingBox(), await below.boundingBox()];
+  if (!a || !b) return Number.NaN;
+  return Math.round(b.y - a.y - a.height);
+}
