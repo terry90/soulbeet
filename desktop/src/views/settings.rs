@@ -13,8 +13,8 @@ use client_core::{
 use dioxus::prelude::*;
 use shared::endless::EndlessFeel;
 use ui::{
-    use_player, IconActivity, IconAlertTriangle, IconChevronDown, IconChevronUp, IconCloudOff,
-    IconLogOut, IconPictureInPicture2, IconRefreshCw, IconShare2, ListMessage,
+    use_player, IconActivity, IconChevronDown, IconChevronUp, IconLogOut, IconPictureInPicture2,
+    IconRefreshCw, IconShare2, SharedMusicMessage,
 };
 
 use self::transfers::ServerTransfers;
@@ -102,7 +102,7 @@ pub fn ActivityView() -> Element {
     let mut share_direction = use_signal(|| ShareDirection::All);
     let mut share_loaded_direction = use_signal(|| None::<ShareDirection>);
     let mut share_entries = use_signal(Vec::<ShareHistoryEntry>::new);
-    let mut share_loading = use_signal(|| false);
+    let mut share_loading = use_signal(|| true);
     let mut share_error = use_signal(|| None::<String>);
     let mut share_reload_nonce = use_signal(|| 0u64);
     let share_gen = use_hook(|| Arc::new(AtomicU64::new(0)));
@@ -327,6 +327,8 @@ pub fn ActivityView() -> Element {
                             r#type: "button",
                             disabled: share_loading() || offline_only || !has_server,
                             class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] text-beet-text-secondary hover:text-beet-text-primary whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+                            // What stands in the place of the list has Retry then.
+                            class: if has_server && !offline_only && share_error.read().is_some() { "invisible" },
                             onclick: move |_| {
                                 let next = share_reload_nonce.peek().wrapping_add(1);
                                 share_reload_nonce.set(next);
@@ -338,46 +340,17 @@ pub fn ActivityView() -> Element {
                 }
 
                 if !has_server || offline_only || share_error.read().is_some() || share_entries.read().is_empty() {
-                    {
-                        let failure = share_error().filter(|_| has_server && !offline_only);
-                        let failed = failure.is_some();
-                        let (title, line) = if !has_server {
-                            (t.settings_desktop_activity_connect_shares_hint(), None)
-                        } else if offline_only {
-                            let hint = t.settings_desktop_activity_offline_shares_hint();
-                            (t.modal_offline_only(), Some(hint.to_string()))
-                        } else if failed {
-                            (t.activity_err_load_shares(), failure)
-                        } else if share_loading() {
-                            (t.activity_loading_shares(), None)
-                        } else {
-                            match share_direction() {
-                                ShareDirection::All => (
-                                    t.activity_no_shares_all(),
-                                    Some(t.activity_no_shares_all_hint().to_string()),
-                                ),
-                                ShareDirection::Incoming => (t.activity_no_shares_received(), None),
-                                ShareDirection::Outgoing => (t.activity_no_shares_sent(), None),
-                            }
-                        };
-                        let icon = if failed {
-                            rsx! { IconAlertTriangle { size: 28 } }
-                        } else if has_server && offline_only {
-                            rsx! { IconCloudOff { size: 28 } }
-                        } else {
-                            rsx! { IconShare2 { size: 28 } }
-                        };
-                        rsx! {
-                            ListMessage {
-                                icon,
-                                title,
-                                line,
-                                action: failed.then(|| t.modal_retry().to_string()),
-                                on_action: move |_| share_reload_nonce += 1,
-                                busy: share_loading() && has_server && !offline_only,
-                                failed,
-                            }
-                        }
+                    SharedMusicMessage {
+                        direction: match share_direction() {
+                            ShareDirection::All => ui::ShareDirection::All,
+                            ShareDirection::Incoming => ui::ShareDirection::Incoming,
+                            ShareDirection::Outgoing => ui::ShareDirection::Outgoing,
+                        },
+                        no_server: !has_server,
+                        offline_only,
+                        loading: share_loading(),
+                        failure: share_error(),
+                        on_retry: move |_| share_reload_nonce += 1,
                     }
                 } else {
                     {
