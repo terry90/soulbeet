@@ -1669,6 +1669,34 @@ mod tests {
     }
 
     #[test]
+    fn what_was_found_and_typed_is_still_there_after_a_look_at_another_tab() {
+        let (mut dom, _, _) = picked(vec![unsure()]);
+        dom.in_scope(ScopeId::ROOT, || {
+            edit_draft("Unsure.flac", |draft| {
+                draft.show_way(ImportWay::Link);
+                draft.link = "a typed link".into();
+            })
+        });
+        crate::settle_and_find(&mut dom, "click");
+        assert!(html(&dom).contains("a typed link"));
+
+        let mut is_there = PAGE.with(|page| page.borrow().unwrap())[0];
+        dom.in_scope(ScopeId::ROOT, || is_there.set(false));
+        crate::settle_and_find(&mut dom, "click");
+        assert!(!html(&dom).contains("Unsure"), "{}", html(&dom));
+        dom.in_scope(ScopeId::ROOT, || is_there.set(true));
+        let clicks = crate::settle_and_find(&mut dom, "click");
+
+        // The matches do not load again, so what is seen was kept. The dots are built first.
+        crate::click(&mut dom, clicks[1]);
+        answer(&mut dom);
+        let page = html(&dom);
+        assert_eq!(page.matches("type=\"radio\"").count(), 2, "{page}");
+        assert_eq!(picks(&page), 1, "{page}");
+        assert!(page.contains("value=\"a typed link\""), "{page}");
+    }
+
+    #[test]
     fn matches_that_do_not_load_again_stay_and_say_why_in_their_place() {
         let (mut dom, button, _) = picked(vec![unsure()]);
         crate::click(&mut dom, button);

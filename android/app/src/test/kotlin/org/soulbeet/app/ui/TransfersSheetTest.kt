@@ -16,6 +16,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -1093,6 +1094,34 @@ class TransfersSheetTest {
         turned.emulateSavedInstanceStateRestore()
         compose.focusSheet()
         compose.onNodeWithText("Kiln Weather").assertExists()
+    }
+
+    @Test
+    fun aTypedLinkIsStillThereAfterThePhoneIsTurnedAndOnNoOtherDownload() {
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        val lowWater = item("Low Water", "Tidal Glass", FfiTransferState.NEEDS_MATCH)
+        val pickers = mapOf("Cold Frame.flac" to opened(editions), "Low Water.flac" to opened(editions))
+        fun open(item: String) = pickers.mapValues { (key, picker) ->
+            val draft = state.value.matchPickers[key]?.draft ?: picker.draft
+            MatchPickerUiState(draft?.copy(waysOpen = true, openWay = ImportWay.LINK), isOpen = key == item)
+        }
+        state.value = listing(nightGarden, group("Low Water", FfiTransferSection.NEEDS_MATCH, lowWater))
+        state.value = state.value.copy(matchPickers = open("Cold Frame.flac"))
+        val turned = StateRestorationTester(compose)
+        turned.setContent { Sheet() }
+        compose.focusSheet()
+        val link = "https://musicbrainz.org/release/5f8c"
+        val field = compose.onNodeWithContentDescription("MusicBrainz release link or ID")
+        field.performScrollTo().performTextInput(link)
+
+        turned.emulateSavedInstanceStateRestore()
+        compose.focusSheet()
+        field.performScrollTo().assertTextEquals(link)
+
+        compose.runOnIdle { state.value = state.value.copy(matchPickers = open("Low Water.flac")) }
+        field.performScrollTo().assertTextEquals("")
+        compose.runOnIdle { state.value = state.value.copy(matchPickers = open("Cold Frame.flac")) }
+        field.performScrollTo().assertTextEquals(link)
     }
 
     /** With letters of twice their size, every word keeps to the lines of the list. */
