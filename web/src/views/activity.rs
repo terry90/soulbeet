@@ -37,6 +37,7 @@ use crate::Route;
 const DEFAULT_VISIBLE_BATCHES: usize = 5;
 const EXPANDED_ITEMS_PAGE_SIZE: u32 = 50;
 const SHARE_HISTORY_PAGE_SIZE: usize = 50;
+const SHARED_MUSIC_HEADING: &str = "shared-music";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum ActivityTab {
@@ -1032,7 +1033,12 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
 
     use_effect(move || {
         let dir = share_direction();
-        if !player.offline_only() {
+        if player.offline_only() {
+            // Drops an answer still on its way. Back online it is loading from the first moment.
+            share_req_id += 1;
+            share_error.set(None);
+            share_loading.set(true);
+        } else {
             load_share_history.call(dir);
         }
     });
@@ -1946,10 +1952,13 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                             div { class: "flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3",
                                 div { class: "space-y-1",
                                     div { class: "flex items-center gap-2",
-                                        h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary",
+                                        h2 {
+                                            id: SHARED_MUSIC_HEADING,
+                                            tabindex: "-1",
+                                            class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary outline-none",
                                             "{t.share_shared_music()}"
                                         }
-                                        if !share_entries.read().is_empty() {
+                                        if !offline_only && !share_entries.read().is_empty() {
                                             span { class: "px-2 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-subtle tabular-nums-mono text-[11px] font-semibold text-beet-text-secondary",
                                                 if share_next_cursor().is_some() {
                                                     "{share_entries.read().len()}+"
@@ -1995,10 +2004,10 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                     }
                                     button {
                                         r#type: "button",
-                                        disabled: share_loading() || offline_only,
+                                        disabled: share_loading(),
                                         class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors shrink-0",
-                                        // What stands in the place of the list has Retry then.
-                                        class: if !offline_only && share_error.read().is_some() { "invisible" },
+                                        // What stands in the place of the list has the button then.
+                                        class: if offline_only || share_error.read().is_some() { "invisible" },
                                         onclick: move |_| load_share_history.call(share_direction()),
                                         IconRefreshCw {
                                             size: 14,
@@ -2016,6 +2025,8 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                     loading: share_loading(),
                                     failure: share_error(),
                                     on_retry: move |_| load_share_history.call(share_direction()),
+                                    on_go_online: move |_| player.set_offline_only(false),
+                                    then_focus: SHARED_MUSIC_HEADING,
                                 }
                             } else {
                                 {

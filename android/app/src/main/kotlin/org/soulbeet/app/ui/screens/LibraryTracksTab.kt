@@ -56,9 +56,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -156,18 +159,22 @@ private fun TracksStatus(state: AppUiState, ready: Boolean, actions: LibraryTrac
     val status = state.libraryTracksStatus
     val typed = state.libraryTrackQuery.trim()
     val nothing = state.libraryTracks.isEmpty()
-    val onClear = actions.onType.takeIf { typed.isNotEmpty() }?.let { type -> { type("") } }
     when {
         !ready && nothing -> ListStatus(
             text = ListStatusText(stringResource(R.string.android_library_syncing_tracks))
                 .takeIf { state.isCompletingInitialSync },
             tone = if (state.isCompletingInitialSync) ListStatusTone.BUSY else ListStatusTone.QUIET,
         )
-        state.libraryTracksSettled && status.failed -> {
-            val context = LocalContext.current
-            val time = DateFormat.getTimeFormat(context).format(Date(status.updatedAtMs))
+        state.libraryTracksSettled && (status.failed || status.syncFailed) -> {
+            // A no-break space keeps "2:32 PM" on one line.
+            val time = status.syncedAtMs?.let {
+                DateFormat.getTimeFormat(LocalContext.current).format(Date(it)).replace(' ', '\u00A0')
+            }
             ListStatus(
-                text = ListStatusText(stringResource(R.string.library_refresh_failed, time)),
+                text = ListStatusText(
+                    time?.let { stringResource(R.string.library_refresh_failed, it) }
+                        ?: stringResource(R.string.android_library_refresh_failed_short),
+                ),
                 tone = ListStatusTone.WARNING,
                 onRetry = actions.onRetry,
             )
@@ -186,6 +193,7 @@ private fun TracksStatus(state: AppUiState, ready: Boolean, actions: LibraryTrac
                         NumberFormat.getIntegerInstance().format(total),
                     ),
                 ),
+                saidBelow = nothing,
             )
         }
         // The place of the songs says it.
@@ -207,7 +215,6 @@ private fun TracksStatus(state: AppUiState, ready: Boolean, actions: LibraryTrac
                 },
                 tone = if (status.failed) ListStatusTone.WARNING else ListStatusTone.BUSY,
                 onRetry = actions.onRetry.takeIf { status.failed },
-                onClear = onClear.takeIf { status.failed },
             )
         }
     }
@@ -218,12 +225,13 @@ private fun FilterField(text: String, actions: LibraryTracksActions) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val focusManager = LocalFocusManager.current
+    val name = stringResource(R.string.library_filter_tracks_aria)
     OutlinedTextField(
         value = text,
         onValueChange = actions.onType,
         placeholder = {
             Text(
-                text = stringResource(R.string.android_library_filter_tracks_hint),
+                text = stringResource(R.string.library_filter_tracks_placeholder),
                 style = type.body,
                 color = colors.textMuted,
                 maxLines = 1,
@@ -235,7 +243,9 @@ private fun FilterField(text: String, actions: LibraryTracksActions) {
                 imageVector = AppTab.SEARCH.tabIcon(),
                 contentDescription = null,
                 tint = colors.textMuted,
-                modifier = Modifier.size(20.dp),
+                // The label of the field. A description of the field itself would be read out
+                // instead of what is typed.
+                modifier = Modifier.size(20.dp).semantics { this.text = AnnotatedString(name) },
             )
         },
         trailingIcon = {
@@ -342,7 +352,7 @@ private fun Chip(
 @Composable
 private fun Direction(ascending: Boolean) {
     val colors = LocalSoulbeetColors.current
-    val words = listOf(R.string.android_library_asc_short, R.string.android_library_desc_short)
+    val words = listOf(R.string.library_sort_asc_short, R.string.library_sort_desc_short)
         .map { stringResource(it) }
     CompositionLocalProvider(LocalContentColor provides colors.leafText) {
         ChangingWords(
@@ -350,6 +360,8 @@ private fun Direction(ascending: Boolean) {
             showing = words[if (ascending) 0 else 1],
             modifier = Modifier.clearAndSetSemantics {},
             style = LocalSoulbeetTypography.current.monoXs.copy(color = colors.textSecondary),
+            // The arrow and the start of the word stay where they are when the order turns.
+            contentAlignment = Alignment.CenterStart,
             icon = if (ascending) Icons.Filled.ArrowUpward else Icons.Filled.ArrowDownward,
         )
     }
@@ -378,7 +390,7 @@ private fun PlayRow(enabled: Boolean, preparing: LibraryTracksQueue?, onPlay: (L
                 icon = Icons.Filled.PlayArrow,
                 label = playAll,
                 worded = playAllWord,
-                enabled = enabled,
+                enabled = enabled && preparing != LibraryTracksQueue.SHUFFLE,
                 working = preparing == LibraryTracksQueue.PLAY_ALL,
                 color = colors.leafSolid,
                 ink = colors.leafInk,
@@ -389,7 +401,7 @@ private fun PlayRow(enabled: Boolean, preparing: LibraryTracksQueue?, onPlay: (L
                 icon = Icons.Filled.Shuffle,
                 label = shuffle,
                 worded = shuffleWord,
-                enabled = enabled,
+                enabled = enabled && preparing != LibraryTracksQueue.PLAY_ALL,
                 working = preparing == LibraryTracksQueue.SHUFFLE,
                 color = colors.surfaceHigh,
                 ink = colors.textPrimary,
@@ -476,12 +488,12 @@ private fun NoTracks(state: AppUiState, settled: Boolean, actions: LibraryTracks
             failed -> failure
             noMatch -> stringResource(R.string.library_empty_tracks_query, shown)
             offline -> stringResource(R.string.android_library_no_downloads_offline)
-            else -> stringResource(R.string.android_library_no_tracks_synced)
+            else -> stringResource(R.string.library_empty_tracks_none)
         },
         modifier = Modifier.alpha(if (settled || failed) 1f else 0.7f),
         line = if (offline) stringResource(R.string.android_library_no_downloads_offline_hint) else null,
         action = when {
-            failed -> stringResource(R.string.android_common_retry)
+            failed -> stringResource(R.string.modal_retry)
             noMatch -> stringResource(R.string.library_clear_filter)
             else -> null
         },
@@ -499,12 +511,12 @@ private fun LoadMore(state: AppUiState, onLoadMore: () -> Unit) {
     val status = state.libraryTracksStatus
     val numbers = NumberFormat.getIntegerInstance()
     val more = stringResource(
-        R.string.android_library_load_more_tracks,
+        R.string.library_load_more_tracks_of,
         numbers.format(state.libraryTracks.size),
         numbers.format(state.libraryTracksTotal),
     )
-    val retry = stringResource(R.string.android_common_retry)
-    val loading = stringResource(R.string.android_common_loading)
+    val retry = stringResource(R.string.modal_retry)
+    val loading = stringResource(R.string.modal_loading_more)
     val problem = stringResource(R.string.library_load_more_failed)
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Surface(
@@ -524,7 +536,8 @@ private fun LoadMore(state: AppUiState, onLoadMore: () -> Unit) {
                         else -> more
                     },
                     working = loading,
-                    style = LocalSoulbeetTypography.current.body.copy(fontWeight = FontWeight.SemiBold),
+                    style = LocalSoulbeetTypography.current.body
+                        .copy(fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center),
                 )
             }
         }

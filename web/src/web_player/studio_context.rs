@@ -38,6 +38,7 @@ use super::hearts::Hearts;
 use super::mix_context::LIVE_WEATHER_LOCATION_KEY;
 use super::mix_context::{local_browser_hour, local_browser_weekday};
 use super::sync_ws::{apply_acquire_response, AcquireEffect};
+use super::triage::{triage_press, TriagePress};
 use super::types::{
     acquire_key, count_acquire_needs_attention, discovery_track_days_remaining,
     is_player_track_hidden_by_pending_drop, AcquireTrackState, ConnectUiAction,
@@ -81,12 +82,11 @@ pub struct WebStudioContext {
     pub in_flight_triage: Signal<HashSet<String>>,
     pub optimistic_kept: Signal<HashSet<String>>,
     pub guard_modal: Signal<Option<GuardModalState>>,
-    pub guard_modal_loading: Signal<Option<PlayerTrack>>,
     pub album_guard_modal: Signal<Option<AlbumDeletion>>,
     pub deleted_song_ids: Signal<Vec<String>>,
     pub deleted_album_ids: Signal<Vec<String>>,
     pub playlist_modal: Signal<Option<PlaylistModalState>>,
-    pub dropped_queue_backup: Signal<Option<(String, usize, PlayerTrack)>>,
+    pub undo: ui::UndoHost,
     pub share_modal: Signal<Option<ShareModalTarget>>,
     pub inspected_track: Signal<Option<PlayerTrack>>,
     pub drawer_tab: Signal<Option<DrawerTab>>,
@@ -542,6 +542,7 @@ impl WebStudioContext {
         self.starred_tracks.set(Vec::new());
         self.favorites.set(FavoritesState::default());
         self.hearts.set(Hearts::default());
+        self.pending_drops.set(PendingDropQueue::default());
         self.triage_tracks.set(Vec::new());
         self.triage_loaded_for.set(None);
         self.active_play.set(None);
@@ -899,6 +900,19 @@ impl WebStudioContext {
         }
     }
 
+    /// A dropped pick leaves the details panel, where it could be decided on once more.
+    pub(super) fn close_inspected_pick(&mut self, song_id: &str, discovery_track_id: Option<&str>) {
+        let shown = self.inspected_track.peek().as_ref().is_some_and(|track| {
+            (!song_id.is_empty() && track.id == song_id)
+                || discovery_track_id
+                    .filter(|id| !id.is_empty())
+                    .is_some_and(|id| track.discovery_track_id.as_deref() == Some(id))
+        });
+        if shown {
+            self.inspected_track.set(None);
+        }
+    }
+
     pub(super) fn set_triage_rating(
         &mut self,
         song_id: &str,
@@ -1249,40 +1263,20 @@ impl WebStudioContext {
         selected: &PlayerTrack,
         allow_toggle_pause: bool,
     ) {
-        if selected.id.is_empty() {
-            player.play_track(selected.clone());
-            return;
-        }
         let queue = self.triage_queue_tracks(visible);
-        if allow_toggle_pause {
-            if player.is_track_playing(&selected.id) {
-                player.toggle_play_pause();
-                return;
+        let press = {
+            let state = player.state_signal();
+            let state = state.read();
+            triage_press(&state, &queue, selected, allow_toggle_pause)
+        };
+        match press {
+            TriagePress::NotReady => {
+                let mut studio = *self;
+                studio.show_toast(ui::i18n::active_translator().discover_preview_pending());
             }
-            let is_paused_in_triage_queue = {
-                let st_sig = player.state_signal();
-                let st = st_sig.read();
-                st.current_track
-                    .as_ref()
-                    .is_some_and(|t| t.id == selected.id)
-                    && st.queue_index.is_some_and(|idx| {
-                        let upcoming = st.queue.get(idx..).unwrap_or(&[]);
-                        let all_upcoming_in_triage = !upcoming.is_empty()
-                            && upcoming
-                                .iter()
-                                .all(|q| queue.iter().any(|tq| tq.id == q.id));
-                        all_upcoming_in_triage && (st.queue.len() > 1 || queue.len() <= 1)
-                    })
-            };
-            if is_paused_in_triage_queue {
-                player.toggle_play_pause();
-                return;
-            }
-        }
-        if let Some(start_index) = queue.iter().position(|t| t.id == selected.id) {
-            player.play_queue(queue, start_index);
-        } else {
-            player.play_track(selected.clone());
+            TriagePress::Toggle => player.toggle_play_pause(),
+            TriagePress::Queue(start) => player.play_queue(queue, start),
+            TriagePress::Alone => player.play_track(selected.clone()),
         }
     }
 

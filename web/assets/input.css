@@ -96,7 +96,6 @@
 
     /* Bottom Chrome Clearance (Mobile Nav + Player Bar; adjusts at md/lg breakpoints) */
     --beet-bottom-chrome-h: 164px;
-    --beet-snackbar-stack-h: 68px;
 }
 
 @media (min-width: 48rem) {
@@ -222,10 +221,24 @@
                transition-[color,background-color,border-color] duration-150 hover:bg-beet-leaf-solid hover:text-beet-leaf-ink cursor-pointer;
     }
 
-    /* For a scrolling box: fades its bottom edge so cut-off content reads as more to scroll.
-       Give the box bottom padding of the fade's height so its last line clears it. */
+    /* For a scrolling box: fades its bottom edge while more content is below it. */
     .fade-bottom {
-        mask-image: linear-gradient(to bottom, black calc(100% - 2.5rem), transparent);
+        mask-image: linear-gradient(to bottom, black calc(100% - var(--fade-bottom)), transparent);
+        animation: fade-bottom linear both;
+        animation-timeline: scroll(self);
+        animation-range: calc(100% - 2.5rem) 100%;
+    }
+
+    /* Free room is shared above and below the panel until its top is held; a panel
+       that needs more room than is left below it moves up. */
+    .modal-area::before {
+        content: "";
+        flex: var(--modal-room, 1) 9999 var(--modal-top, 0px);
+    }
+
+    .modal-area::after {
+        content: "";
+        flex: 1 1 0px;
     }
 
     /* Adaptive / ambient radial glow painted as a gradient with no filter: blur().
@@ -481,36 +494,23 @@ input[type="search"]::-webkit-search-results-decoration {
     pointer-events: none;
 }
 
-/* Dual-thumb range sliders for Play a Mood (Energy & Pace) */
-.beet-dual-slider {
+/* Play a Mood: a range with two handles over a drawing. The handles travel the width minus their
+   own, the invisible thumbs take the touch: 22px outwards and up to the middle inwards. */
+.beet-mood-range {
+    container-type: inline-size;
     position: relative;
-    height: 40px;
-    display: flex;
-    align-items: center;
+    height: 36px;
+    margin: 12px 0 8px;
 }
 
-.beet-dual-slider-track {
+.beet-mood-range input {
+    --inner: clamp(3px, calc((100cqw - 6px) * (var(--to) - var(--from)) / 2), 22px);
+    --thumb: calc(22px + var(--inner));
     position: absolute;
-    left: 0;
-    right: 0;
-    height: 5px;
-    border-radius: 9999px;
-    background-color: var(--beet-surface-highest);
-}
-
-.beet-dual-slider-fill {
-    position: absolute;
-    height: 5px;
-    border-radius: 9999px;
-    background-color: var(--beet-leaf-solid);
-}
-
-.beet-dual-slider input[type="range"] {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
-    height: 40px;
+    top: -6px;
+    width: calc(100% - 6px + var(--thumb));
+    max-width: none;
+    height: 48px;
     margin: 0;
     background: none;
     pointer-events: none;
@@ -518,76 +518,160 @@ input[type="search"]::-webkit-search-results-decoration {
     appearance: none;
 }
 
-.beet-dual-slider input[type="range"]:focus-visible {
+.beet-mood-range-low {
+    left: -19px;
+}
+
+.beet-mood-range-high {
+    left: calc(3px - var(--inner));
+}
+
+.beet-mood-range input:focus-visible {
     box-shadow: none;
     outline: none;
 }
 
-.beet-dual-slider input[type="range"]::-webkit-slider-thumb {
+.beet-mood-range input::-webkit-slider-runnable-track {
+    height: 48px;
+    background: none;
+}
+
+.beet-mood-range input::-webkit-slider-thumb {
     -webkit-appearance: none;
     appearance: none;
     pointer-events: auto;
-    width: 18px;
-    height: 18px;
-    border-radius: 9999px;
-    background-color: var(--beet-text-primary);
-    border: 2.5px solid var(--beet-leaf-solid);
+    width: var(--thumb);
+    height: 48px;
+    border: 0;
+    background: transparent;
     cursor: grab;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
-    transition: transform 120ms var(--beet-ease-spring);
 }
 
-.beet-dual-slider input[type="range"]::-webkit-slider-thumb:hover {
-    transform: scale(1.14);
-}
-
-.beet-dual-slider input[type="range"]::-webkit-slider-thumb:active {
-    cursor: grabbing;
-}
-
-.beet-dual-slider input[type="range"]:focus-visible::-webkit-slider-thumb {
-    box-shadow: var(--beet-focus-ring);
-}
-
-.beet-dual-slider input[type="range"]::-moz-range-thumb {
+.beet-mood-range input::-moz-range-thumb {
     pointer-events: auto;
-    width: 18px;
-    height: 18px;
-    border-radius: 9999px;
-    background-color: var(--beet-text-primary);
-    border: 2.5px solid var(--beet-leaf-solid);
+    width: var(--thumb);
+    height: 48px;
+    border: 0;
+    background: transparent;
     cursor: grab;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
-    transition: transform 120ms var(--beet-ease-spring);
 }
 
-.beet-dual-slider input[type="range"]::-moz-range-thumb:hover {
-    transform: scale(1.14);
-}
-
-.beet-dual-slider input[type="range"]::-moz-range-thumb:active {
+.beet-mood-range input:active::-webkit-slider-thumb {
     cursor: grabbing;
 }
 
-.beet-dual-slider input[type="range"]:focus-visible::-moz-range-thumb {
+.beet-mood-range-handle {
+    position: absolute;
+    top: -5px;
+    width: 6px;
+    height: 46px;
+    border-radius: 3px;
+    background-color: var(--beet-text-primary);
+    pointer-events: none;
+}
+
+.beet-mood-range input:focus-visible + .beet-mood-range-handle {
     box-shadow: var(--beet-focus-ring);
 }
 
-@media (pointer: coarse) {
-    .beet-dual-slider,
-    .beet-dual-slider input[type="range"] {
-        height: 44px;
+/* Energy above Pace, and beside it where both have room. */
+.beet-mood-filters {
+    container-type: inline-size;
+    overflow-anchor: none;
+}
+
+.beet-mood-ranges > * {
+    padding: 14px 0;
+}
+
+.beet-mood-ranges > * + * {
+    border-top: 1px solid var(--beet-border-subtle);
+}
+
+@container (min-width: 440px) {
+    .beet-mood-ranges {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
-    .beet-dual-slider input[type="range"]::-webkit-slider-thumb {
-        width: 24px;
-        height: 24px;
+    .beet-mood-ranges > * {
+        padding-right: 16px;
     }
 
-    .beet-dual-slider input[type="range"]::-moz-range-thumb {
-        width: 24px;
-        height: 24px;
+    .beet-mood-ranges > * + * {
+        padding-right: 0;
+        padding-left: 16px;
+        border-top: 0;
+        border-left: 1px solid var(--beet-border-subtle);
     }
+}
+
+/* The bold copy keeps the room a word needs once it is chosen. */
+.beet-steady-word {
+    display: grid;
+}
+
+.beet-steady-word > *,
+.beet-steady-word::after {
+    grid-area: 1 / 1;
+    min-width: 0;
+}
+
+.beet-steady-word::after {
+    content: attr(data-word);
+    font-weight: 600;
+    visibility: hidden;
+}
+
+/* The result of Play a Mood stays at the end of the page while it scrolls, edge to edge. A page
+   says how much room it leaves beside and below its content. */
+.beet-mood-bar {
+    container: mood-bar / inline-size;
+    position: sticky;
+    z-index: 20;
+    bottom: calc(-1 * var(--mood-page-end, 0px));
+    margin-top: 16px;
+    margin-bottom: calc(-1 * var(--mood-below, 0px));
+    margin-left: calc(-1 * (var(--mood-side, 0px) + env(safe-area-inset-left, 0px)));
+    margin-right: calc(-1 * (var(--mood-side, 0px) + env(safe-area-inset-right, 0px)));
+}
+
+.beet-mood-bar-row {
+    padding-left: calc(var(--mood-side, 14px) + env(safe-area-inset-left, 0px));
+    padding-right: calc(var(--mood-side, 14px) + env(safe-area-inset-right, 0px));
+}
+
+/* The bar cannot rise above the view it belongs to. The view reaches up behind the page above it,
+   so the bar stays in the window when notices push the view down. */
+@media (max-width: 63.99rem) {
+    .beet-mood {
+        margin-top: -100vh;
+        padding-top: 100vh;
+        pointer-events: none;
+    }
+
+    .beet-mood > * {
+        pointer-events: auto;
+    }
+}
+
+/* What takes the keyboard focus scrolls clear of the bar. */
+@media (max-width: 63.99rem) {
+    .beet-mood :is(button, input):not(.beet-mood-bar *) {
+        scroll-margin-bottom: 88px;
+    }
+}
+
+@media (max-width: 63.99rem) {
+    :root:has(.beet-mood-bar) {
+        --beet-page-bar-h: 72px;
+    }
+}
+
+.beet-mood-blank {
+    display: inline-block;
+    border-radius: 6px;
+    background-color: var(--beet-surface-high);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -665,8 +749,70 @@ body {
     overflow-wrap: anywhere;
 }
 
+/* The notice with Undo, 16px above whatever is lowest and fixed. It stands in the column of the
+   window right before the player bar and takes no room there. A page with a bar of its own sets
+   --beet-page-bar-h on :root to the height of that bar. */
+.beet-undo-page {
+    position: relative;
+    z-index: 60;
+    flex: none;
+    height: 0;
+}
+.beet-undo-page > * {
+    position: absolute;
+    inset-inline: 14px;
+    bottom: calc(16px + var(--beet-page-bar-h, 0px));
+    max-width: 448px;
+    margin-inline: auto;
+}
+
+/* A row of the queue shows its tools in the places of its number and length: under a mouse, with
+   keyboard focus, and in every row while editing. A finger never makes them appear by itself. */
+.beet-queue-cell { display: grid; }
+.beet-queue-cell > * { grid-area: 1 / 1; }
+.beet-queue-tool { opacity: 0; pointer-events: none; }
+
+[data-editing="true"] .beet-queue-tool,
+.beet-queue-row:has(:focus-visible) .beet-queue-tool { opacity: 1; pointer-events: auto; }
+[data-editing="true"] .beet-queue-fact:has(+ .beet-queue-tool),
+.beet-queue-row:has(:focus-visible) .beet-queue-fact:has(+ .beet-queue-tool) { opacity: 0; }
+
+@media (hover: hover) {
+    .beet-queue-row:hover .beet-queue-tool { opacity: 1; pointer-events: auto; }
+    .beet-queue-row:hover .beet-queue-fact:has(+ .beet-queue-tool) { opacity: 0; }
+}
+
+/* The queue of another device has no Edit, so Remove stays in reach of a finger. */
+@media (hover: none) {
+    [data-remote="true"] .beet-queue-tool { opacity: 1; pointer-events: auto; }
+    [data-remote="true"] .beet-queue-fact:has(+ .beet-queue-tool) { opacity: 0; }
+}
+
+[data-dragging="true"] { cursor: grabbing; user-select: none; }
+[data-dragged="true"] {
+    z-index: 10;
+    background: var(--beet-surface-high);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+}
+
 @media (prefers-reduced-motion: no-preference) {
     .beet-notice { animation: beet-notice-arrive 160ms ease-out; }
+    .beet-undo-in { animation: beet-undo-arrive 160ms ease-out; }
+}
+
+@keyframes beet-undo-arrive {
+    from { opacity: 0; transform: translateY(8px); }
+}
+
+@property --fade-bottom {
+    syntax: "<length>";
+    inherits: false;
+    initial-value: 0px;
+}
+
+@keyframes fade-bottom {
+    from { --fade-bottom: 2.5rem; }
+    to { --fade-bottom: 0px; }
 }
 
 @keyframes beet-notice-arrive {

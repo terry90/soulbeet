@@ -4,14 +4,6 @@ use dioxus::prelude::*;
 use futures::channel::{mpsc, oneshot};
 use futures::StreamExt;
 
-/// Shared live discovery progress pushed over WebSocket so `ui` components (like
-/// `DiscoveryOverview`) consume pushed progress and skip polling while WS is connected.
-#[derive(Clone, Copy, Debug)]
-pub struct LiveDiscoverySync {
-    pub progress: Signal<Option<shared::navidrome::DiscoveryProgress>>,
-    pub ws_connected: Signal<bool>,
-}
-
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum History {
     Confirmed,

@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
 
 use chrono::{DateTime, Datelike, Local, Timelike};
 use futures::StreamExt;
@@ -41,8 +42,15 @@ pub const CURSOR_SONIC_NEIGHBORS_VERSION: &str = "sonic_neighbors_version";
 pub const CURSOR_SONIC_AVAILABLE: &str = "sonic_available";
 const ALBUM_PAGE_SIZE: usize = 250;
 const ALBUM_DETAIL_CONCURRENCY: usize = 4;
+/// Timeouts in a row, without an answer between them, that mean the server is gone.
+const MAX_ALBUM_TIMEOUTS: usize = 4;
 const DELTA_PAGE_SIZE: usize = 50;
 const RATING_SYNC_PAGE_SIZE: usize = 500;
+const REMOVAL_STEP_SIZE: usize = 2000;
+/// Changed pages of songs saved in a row before other writes get a pause.
+const PAGES_PER_PAUSE: usize = 10;
+/// A write that waits looks again every 100 ms, and would miss a shorter gap between two steps.
+const WRITE_PAUSE: Duration = Duration::from_millis(150);
 const TRIAGE_DISAPPEARED_PROBE_LIMIT: usize = 64;
 const TRIAGE_PROBE_CONCURRENCY: usize = 4;
 const DISCOVERY_STATUS_BATCH_SIZE: usize = 500;
@@ -1221,6 +1229,14 @@ impl SyncEngine {
                     if let Ok(json) = serde_json::to_string(&album_summaries) {
                         let _ = set_cursor(&self.pool, CURSOR_ALBUM_SUMMARIES_JSON, &json).await;
                     }
+                    if let Some((album_id, err)) = outcome.album_error {
+                        tracing::warn!(
+                            %album_id,
+                            "an album could not be refreshed, the next sync asks again: {}",
+                            error_kind(&err)
+                        );
+                        report.warnings.push(format!("album refresh failed: {err}"));
+                    }
                 }
                 Err(err) => report
                     .warnings
@@ -1459,7 +1475,10 @@ impl SyncEngine {
         let mut removed_albums = Vec::new();
         let mut rest = gone.as_slice();
         while !rest.is_empty() && !cancelled.load(Ordering::Relaxed) {
-            let mut end = rest.len().min(RATING_SYNC_PAGE_SIZE);
+            if rest.len() < gone.len() {
+                tokio::time::sleep(WRITE_PAUSE).await;
+            }
+            let mut end = rest.len().min(REMOVAL_STEP_SIZE);
             while end < rest.len() && rest[end].1.is_some() && rest[end].1 == rest[end - 1].1 {
                 end += 1;
             }
@@ -1742,11 +1761,13 @@ impl SyncEngine {
         let mut outcome = DeltaReconcileOutcome::default();
 
         // Saved in pages, and read before the lock, so other writes get a turn in a large library.
+        let mut changed_pages = 0;
         for songs in remote_songs.chunks(RATING_SYNC_PAGE_SIZE) {
             if cancelled.load(Ordering::Relaxed) {
                 return Ok(outcome);
             }
             let mut albums_to_refresh: HashSet<String> = HashSet::new();
+            let mut changed = false;
             let ids: Vec<&str> = songs.iter().map(|song| song.id.as_str()).collect();
             let local_rows: Vec<LocalTrackMeta> = sqlx::query_as(
                 r#"
@@ -1777,6 +1798,7 @@ impl SyncEngine {
                         }
                         let local = song_to_local(song.clone(), now);
                         upsert_track_exec(&mut *tx, &local, false).await?;
+                        changed = true;
                         outcome.tracks_synced += 1;
                         if let Some(ref aid) = song.album_id {
                             if !aid.trim().is_empty() && !refreshed_album_ids.contains(aid) {
@@ -1827,6 +1849,7 @@ impl SyncEngine {
 
                         if metadata_changed {
                             upsert_track_exec(&mut *tx, &local, false).await?;
+                            changed = true;
                             if album_changed {
                                 if let Some(ref old_aid) = existing.album_id {
                                     if !old_aid.trim().is_empty()
@@ -1850,15 +1873,15 @@ impl SyncEngine {
 
             // Saved with the songs: the next sync sees no change in them and would skip the album.
             for album_id in albums_to_refresh {
-                sqlx::query(
-                    "INSERT OR IGNORE INTO sync_cursor (key, value, updated_at) VALUES (?, '', ?)",
-                )
-                .bind(format!("{CURSOR_REFRESH_ALBUM}{album_id}"))
-                .bind(now)
-                .execute(&mut *tx)
-                .await?;
+                refresh_album_later_tx(&mut tx, &album_id, now).await?;
             }
             tx.commit().await?;
+
+            changed_pages += usize::from(changed);
+            if changed_pages == PAGES_PER_PAUSE {
+                changed_pages = 0;
+                tokio::time::sleep(WRITE_PAUSE).await;
+            }
         }
 
         let album_keys: Vec<String> =
@@ -1866,23 +1889,49 @@ impl SyncEngine {
                 .bind(CURSOR_REFRESH_ALBUM)
                 .fetch_all(&self.pool)
                 .await?;
-        let mut album_error = None;
+        let mut timeouts = 0;
         for keys in album_keys.chunks(ALBUM_PAGE_SIZE) {
-            let album_ids = keys
-                .iter()
-                .map(|key| key[CURSOR_REFRESH_ALBUM.len()..].to_owned())
-                .collect();
-            let details = match fetch_album_details_batch(subsonic, album_ids, cancelled).await {
-                Ok(details) => details,
-                // Reported at the end, so one broken album does not keep removed songs around.
-                Err(err) => {
-                    album_error = Some(err);
-                    break;
-                }
-            };
             if cancelled.load(Ordering::Relaxed) {
                 return Ok(outcome);
             }
+            let mut details = Vec::new();
+            let mut done_keys = Vec::new();
+            let mut unreachable = false;
+            let mut loading = futures::stream::iter(keys.to_vec())
+                .map(|key| async move {
+                    let album_id = &key[CURSOR_REFRESH_ALBUM.len()..];
+                    let loaded = fetch_album_detail(subsonic, album_id).await;
+                    (key, loaded)
+                })
+                .buffer_unordered(ALBUM_DETAIL_CONCURRENCY);
+            while let Some((key, loaded)) = loading.next().await {
+                if cancelled.load(Ordering::Relaxed) {
+                    return Ok(outcome);
+                }
+                match loaded {
+                    // Also one the server does not know, or every sync would ask for it again.
+                    Ok(detail) => {
+                        timeouts = 0;
+                        details.extend(detail);
+                        done_keys.push(key);
+                    }
+                    // Stays listed for the next sync and holds up no other album.
+                    Err(err) => {
+                        let (refused, timed_out) = match &err {
+                            CoreError::Http(err) => (err.is_connect(), err.is_timeout()),
+                            _ => (false, false),
+                        };
+                        timeouts = if timed_out { timeouts + 1 } else { 0 };
+                        unreachable = refused || timeouts == MAX_ALBUM_TIMEOUTS;
+                        let album_id = key[CURSOR_REFRESH_ALBUM.len()..].to_owned();
+                        outcome.album_error = Some((album_id, err));
+                        if unreachable {
+                            break;
+                        }
+                    }
+                }
+            }
+
             let mut pruned_ids = Vec::new();
             let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
             let (protected_tracks, _) = self.snapshot_protected_single_song_ids();
@@ -1896,8 +1945,7 @@ impl SyncEngine {
                 );
                 outcome.albums_synced += 1;
             }
-            // Also those the server does not know, or every sync would ask for them again.
-            for key in keys {
+            for key in done_keys {
                 sqlx::query("DELETE FROM sync_cursor WHERE key = ?")
                     .bind(key)
                     .execute(&mut *tx)
@@ -1906,6 +1954,9 @@ impl SyncEngine {
             tx.commit().await?;
             if !pruned_ids.is_empty() {
                 self.cleanup_pruned_track_cache_and_pins(&pruned_ids).await?;
+            }
+            if unreachable {
+                return Ok(outcome);
             }
         }
 
@@ -1956,7 +2007,7 @@ impl SyncEngine {
             }
 
             let mut verified_deletions: Vec<(String, Option<String>)> = Vec::new();
-            let mut revived_songs: Vec<SubsonicSong> = Vec::new();
+            let mut revived_songs: Vec<(SubsonicSong, Option<String>)> = Vec::new();
             if multi_page_scan && !candidate_deletions.is_empty() {
                 let probed: Vec<(String, Option<String>, CoreResult<SubsonicSong>)> =
                     futures::stream::iter(candidate_deletions)
@@ -1988,7 +2039,7 @@ impl SyncEngine {
                                     seen_remote_album_ids.insert(remote_aid.clone());
                                 }
                             }
-                            revived_songs.push(song);
+                            revived_songs.push((song, aid));
                         }
                         Err(err) => {
                             tracing::debug!(
@@ -2006,6 +2057,37 @@ impl SyncEngine {
                 verified_deletions = candidate_deletions;
             }
 
+            // Before the removal, which counts the songs each album has left.
+            if !revived_songs.is_empty() {
+                let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+                for (song, old_album) in revived_songs {
+                    if is_song_locally_dropped_exec(&mut *tx, &song.id).await? {
+                        continue;
+                    }
+                    let mut local = song_to_local(song, now);
+                    if local.path.is_none() {
+                        if let Some(existing_disc) = sqlx::query_scalar::<_, bool>(
+                            "SELECT is_discovery FROM tracks WHERE id = ? LIMIT 1",
+                        )
+                        .bind(&local.id)
+                        .fetch_optional(&mut *tx)
+                        .await?
+                        {
+                            local.is_discovery = existing_disc;
+                        }
+                    }
+                    upsert_track_exec(&mut *tx, &local, false).await?;
+                    if local.album_id.is_some() && local.album_id != old_album {
+                        for album_id in [old_album, local.album_id].into_iter().flatten() {
+                            if !album_id.trim().is_empty() {
+                                refresh_album_later_tx(&mut tx, &album_id, now).await?;
+                            }
+                        }
+                    }
+                }
+                tx.commit().await?;
+            }
+
             let kept_albums = [refreshed_album_ids, &seen_remote_album_ids];
             for aid in self
                 .remove_songs(verified_deletions, &kept_albums, true, now, cancelled)
@@ -2020,25 +2102,6 @@ impl SyncEngine {
             let _cache_guard = self.cache.lock_cache().await;
             let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
             let mut pins_removed = false;
-
-            for song in revived_songs {
-                if is_song_locally_dropped_exec(&mut *tx, &song.id).await? {
-                    continue;
-                }
-                let mut local = song_to_local(song, now);
-                if local.path.is_none() {
-                    if let Some(existing_disc) = sqlx::query_scalar::<_, bool>(
-                        "SELECT is_discovery FROM tracks WHERE id = ? LIMIT 1",
-                    )
-                    .bind(&local.id)
-                    .fetch_optional(&mut *tx)
-                    .await?
-                    {
-                        local.is_discovery = existing_disc;
-                    }
-                }
-                upsert_track_exec(&mut *tx, &local, false).await?;
-            }
 
             // Clean up albums that now have 0 remaining tracks and were not seen in this delta sync.
             let empty_album_ids: Vec<String> = sqlx::query_scalar(
@@ -2099,7 +2162,7 @@ impl SyncEngine {
             }
         }
 
-        album_error.map_or(Ok(outcome), Err)
+        Ok(outcome)
     }
 
     async fn sync_discovery_triage(
@@ -3473,11 +3536,27 @@ async fn clear_stale_discovery_path_tx(
 struct DeltaReconcileOutcome {
     tracks_synced: usize,
     albums_synced: usize,
+    /// The last album that could not be refreshed, and why; everything else is saved.
+    album_error: Option<(String, CoreError)>,
 }
 
 struct StoreAlbumOutcome {
     tracks_synced: usize,
     pruned_track_ids: Vec<String>,
+}
+
+/// Lists an album for the album step of this or the next sync.
+async fn refresh_album_later_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    album_id: &str,
+    now: i64,
+) -> CoreResult<()> {
+    sqlx::query("INSERT OR IGNORE INTO sync_cursor (key, value, updated_at) VALUES (?, '', ?)")
+        .bind(format!("{CURSOR_REFRESH_ALBUM}{album_id}"))
+        .bind(now)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 async fn store_album_detail_tx(
@@ -3855,6 +3934,17 @@ fn is_missing_item_error(err: &CoreError) -> bool {
     )
 }
 
+/// For the log: the full text of an error may carry an address or the name of a song.
+fn error_kind(err: &CoreError) -> String {
+    match err {
+        CoreError::ServerHttp { status, .. } => format!("HTTP {status}"),
+        CoreError::Subsonic { code, .. } => format!("Subsonic code {code}"),
+        CoreError::Http(err) if err.is_connect() => "no connection".into(),
+        CoreError::Http(err) if err.is_timeout() => "timeout".into(),
+        _ => "no usable answer".into(),
+    }
+}
+
 fn is_confirmed_deleted_error(err: &CoreError) -> bool {
     matches!(
         err,
@@ -3867,6 +3957,24 @@ fn opt_f32_changed(incoming: Option<f32>, existing: Option<f32>) -> bool {
         (Some(a), Some(b)) => (a - b).abs() > 1e-5,
         (Some(_), None) => true,
         (None, _) => false,
+    }
+}
+
+/// `None` when the server does not know the album.
+async fn fetch_album_detail(
+    subsonic: &SubsonicClient,
+    album_id: &str,
+) -> CoreResult<Option<SubsonicAlbumDetail>> {
+    match subsonic.get_album(album_id).await {
+        Ok(detail) => Ok(Some(detail)),
+        Err(err) if is_missing_item_error(&err) => {
+            tracing::warn!(
+                album_id = %album_id,
+                "skipping missing album during sync: {err}"
+            );
+            Ok(None)
+        }
+        Err(err) => Err(err),
     }
 }
 
@@ -3884,17 +3992,7 @@ async fn fetch_album_details_batch(
             if cancelled.load(Ordering::Relaxed) {
                 return Ok(None);
             }
-            match subsonic.get_album(&album_id).await {
-                Ok(detail) => Ok(Some(detail)),
-                Err(err) if is_missing_item_error(&err) => {
-                    tracing::warn!(
-                        album_id = %album_id,
-                        "skipping missing album during sync: {err}"
-                    );
-                    Ok(None)
-                }
-                Err(err) => Err(err),
-            }
+            fetch_album_detail(subsonic, &album_id).await
         })
         .buffer_unordered(ALBUM_DETAIL_CONCURRENCY);
 
@@ -5814,5 +5912,177 @@ mod tests {
         );
 
         server.abort();
+    }
+
+    /// What an album request gets once the server has answered `answers` of them.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Then {
+        Silence,
+        NoConnection,
+    }
+
+    struct AlbumServer {
+        silent_album: &'static str,
+        answers: usize,
+        then: Then,
+        asked: std::sync::atomic::AtomicUsize,
+        gone: tokio::sync::Notify,
+    }
+
+    const LISTED_ALBUMS: usize = 300;
+
+    async fn answer(
+        axum::extract::State(server): axum::extract::State<std::sync::Arc<AlbumServer>>,
+        uri: axum::http::Uri,
+        axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+    ) -> impl axum::response::IntoResponse {
+        use serde_json::json;
+        let song = |album: &str| {
+            json!({ "id": format!("song-{album}"), "title": "Song", "artist": "Artist",
+                "album": album, "albumId": album, "duration": 10 })
+        };
+        let (key, body) = if uri.path().ends_with("getAlbum") {
+            let id = q["id"].as_str();
+            let asked = server.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if asked >= server.answers && server.then == Then::NoConnection {
+                server.gone.notify_one();
+            } else if asked >= server.answers || id == server.silent_album {
+                std::future::pending::<()>().await;
+            }
+            let album = json!({ "id": id, "name": id, "artist": "Artist", "songCount": 1,
+                "duration": 10, "song": [song(id)] });
+            ("album", album)
+        } else {
+            let songs: Vec<_> = (0..LISTED_ALBUMS).map(|n| song(&format!("al{n}"))).collect();
+            ("searchResult3", json!({ "song": songs }))
+        };
+        // A kept connection would outlive the server.
+        (
+            [(axum::http::header::CONNECTION, "close")],
+            axum::Json(json!({ "subsonic-response": { "status": "ok", key: body } })),
+        )
+    }
+
+    /// A start sync that finds 300 new albums and one deleted song. Returns the number of album
+    /// requests, saved albums and albums still listed, and whether the deleted song is still there.
+    async fn sync_new_albums(server: AlbumServer) -> (usize, i64, i64, bool) {
+        use std::collections::{HashMap, HashSet};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use tokio::sync::RwLock;
+
+        use crate::models::{CachePolicy, NavidromeCredentials};
+
+        let server = Arc::new(server);
+        let app = axum::Router::new()
+            .fallback(answer)
+            .with_state(server.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serving = server.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = axum::serve(listener, app) => {}
+                _ = serving.gone.notified() => {}
+            }
+        });
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let pool = crate::db::open_pool(std::path::Path::new(":memory:")).await.unwrap();
+        let http = crate::api_http_client_builder()
+            .read_timeout(Duration::from_secs(1))
+            .build()
+            .unwrap();
+        let creds = NavidromeCredentials {
+            base_url: format!("http://{addr}"),
+            username: "alice".into(),
+            subsonic_salt: "salt".into(),
+            subsonic_token: "tok".into(),
+            api_version: "1.16.1".into(),
+            client_name: "Soulbeet".into(),
+        };
+        let subsonic = crate::subsonic::SubsonicClient::new(http.clone(), creds.clone());
+        let navi = Arc::new(RwLock::new(Some(creds)));
+        let cache = crate::cache::CacheManager::new(
+            pool.clone(),
+            http.clone(),
+            tmp.path().join("cache"),
+            tmp.path().join("art"),
+            CachePolicy::default(),
+            navi.clone(),
+        );
+        let auth = Arc::new(RwLock::new(None));
+        let engine =
+            super::SyncEngine::new(pool.clone(), http.clone(), http, None, auth, navi, cache);
+        sqlx::raw_sql(
+            "INSERT INTO tracks (id, title, artist_name, album_name, updated_at)
+             VALUES ('deleted', 'Song', 'Artist', 'Album', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let none = HashSet::new();
+        let never = AtomicBool::new(false);
+        let outcome = engine
+            .reconcile_delta_songs(&subsonic, 1, &never, &none, &none, &none, &mut HashMap::new())
+            .await
+            .unwrap();
+        assert!(outcome.album_error.is_some(), "the failure is not reported");
+
+        let (saved, listed, deleted): (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM albums), (SELECT COUNT(*) FROM sync_cursor),
+                    (SELECT COUNT(*) FROM tracks WHERE id = 'deleted')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        (server.asked.load(Ordering::SeqCst), saved, listed, deleted == 1)
+    }
+
+    #[test]
+    fn a_logged_error_names_no_address_and_no_song() {
+        use super::error_kind;
+        use crate::error::CoreError;
+
+        let body = "Song at http://192.0.2.1".to_string();
+        let http = CoreError::ServerHttp { status: 502, body: body.clone() };
+        assert_eq!(error_kind(&http), "HTTP 502");
+        let subsonic = CoreError::Subsonic { code: 40, message: body.clone() };
+        assert_eq!(error_kind(&subsonic), "Subsonic code 40");
+        assert_eq!(error_kind(&CoreError::Offline(body)), "no usable answer");
+    }
+
+    #[tokio::test]
+    async fn an_album_that_never_answers_holds_up_no_other_album() {
+        let result = sync_new_albums(AlbumServer {
+            silent_album: "al0",
+            answers: usize::MAX,
+            then: Then::Silence,
+            asked: Default::default(),
+            gone: Default::default(),
+        })
+        .await;
+        assert_eq!(result, (LISTED_ALBUMS, LISTED_ALBUMS as i64 - 1, 1, false));
+    }
+
+    #[tokio::test]
+    async fn a_server_that_disappears_is_not_asked_for_every_album() {
+        for then in [Then::Silence, Then::NoConnection] {
+            let (asked, saved, listed, deleted_song_stays) = sync_new_albums(AlbumServer {
+                silent_album: "",
+                answers: 50,
+                then,
+                asked: Default::default(),
+                gone: Default::default(),
+            })
+            .await;
+            assert!((50..60).contains(&asked), "asked {asked} times");
+            assert!((50..60).contains(&saved), "saved {saved}");
+            assert_eq!(saved + listed, LISTED_ALBUMS as i64);
+            assert!(deleted_song_stays, "the sync went on without a server");
+        }
     }
 }

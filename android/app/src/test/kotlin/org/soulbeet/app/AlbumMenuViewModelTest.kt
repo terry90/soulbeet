@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -13,8 +14,10 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
-import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.ResponseBody.Companion.asResponseBody
 import okio.Buffer
+import okio.ForwardingSource
+import okio.buffer
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -43,6 +46,7 @@ class AlbumMenuViewModelTest {
     private val answers = ConcurrentHashMap<String, String>()
     private val held = ConcurrentHashMap<String, CountDownLatch>()
     private val asked = ConcurrentLinkedQueue<Pair<String, String>>()
+    private val read = ConcurrentLinkedQueue<String>()
 
     @Before
     fun setUp() = Dispatchers.setMain(main)
@@ -58,9 +62,35 @@ class AlbumMenuViewModelTest {
         val answer = answers[path]
         Response.Builder()
             .request(request).protocol(Protocol.HTTP_1_1).code(if (answer == null) 500 else 200).message("-")
-            .body((answer ?: "{}").toResponseBody("application/json".toMediaType()))
+            .body(
+                object : ForwardingSource(Buffer().writeUtf8(answer ?: "{}")) {
+                    override fun close() {
+                        super.close()
+                        read += path
+                    }
+                }.buffer().asResponseBody("application/json".toMediaType()),
+            )
             .build()
     }.build()
+
+    private fun TestScope.waitFor(what: String, done: () -> Boolean) {
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+        while (!done() && System.nanoTime() < end) {
+            testScheduler.advanceUntilIdle()
+            Thread.sleep(5)
+        }
+        assertTrue(what, done())
+    }
+
+    private fun TestScope.waitUntilAsked(path: String) = waitFor("never asked for $path") { asked.any { it.first == path } }
+
+    /** Lets a held answer go and gives the app time to use it, so that one that comes too late would show. */
+    private fun TestScope.handOut(path: String, gate: CountDownLatch) {
+        gate.countDown()
+        waitFor("nobody read $path") { path in read }
+        Thread.sleep(200)
+        testScheduler.advanceUntilIdle()
+    }
 
     private suspend fun viewModel(): MainViewModel {
         val vm = MainViewModel(ApplicationProvider.getApplicationContext<Application>())
@@ -109,16 +139,41 @@ class AlbumMenuViewModelTest {
         answers[check("al-1")] = checked("al-1", "Night Garden")
         answers[check("al-2")] = checked("al-2", "Glasshouse")
         vm.requestAlbumDeletion("al-1", "Night Garden", "Hollow Pines")
+        waitUntilAsked(check("al-1"))
         vm.dismissAlbumGuardSheet()
         vm.requestAlbumDeletion("al-2", "Glasshouse", "Mira Vale")
         vm.uiState.first { it.albumDeletion?.preview != null }
-        late.countDown()
-        testScheduler.advanceUntilIdle()
+        handOut(check("al-1"), late)
         assertEquals("al-2", vm.uiState.value.albumDeletion?.preview?.albumId)
 
         answers[check("al-3")] = checked("al-1", "Night Garden")
         vm.requestAlbumDeletion("al-3", "Low Water", "Tidal Glass")
         vm.uiState.first { it.albumDeletion == null }
+    }
+
+    @Test
+    fun aSongIsAskedForAtOnceAndOnlyItsOwnAnswerOffersToRemoveIt() = runTest(main) {
+        fun check(song: String) = "/api/curation/guard-preview/$song"
+        val vm = viewModel()
+        val (late, gate) = List(2) { CountDownLatch(1) }
+        held[check("s1")] = late
+        held[check("s2")] = gate
+        for (id in listOf("s1", "s2")) {
+            answers[check(id)] = """{"song_id": "$id", "is_pending_discovery": false, "can_delete": true, "sole_owner": true}"""
+        }
+        vm.requestLibraryTrackRemoval("s1", "Cold Frame", "Hollow Pines")
+        assertEquals(SongRemovalUi("s1", "Cold Frame", "Hollow Pines"), vm.uiState.value.songRemoval)
+        waitUntilAsked(check("s1"))
+        vm.dismissGuardSheet()
+        assertNull(vm.uiState.value.songRemoval)
+
+        vm.requestLibraryTrackRemoval("s2", "Low Water", "Tidal Glass")
+        handOut(check("s1"), late)
+        assertEquals(SongRemovalUi("s2", "Low Water", "Tidal Glass"), vm.uiState.value.songRemoval)
+        gate.countDown()
+        val checked = vm.uiState.first { it.songRemoval?.preview != null }.songRemoval!!
+        assertEquals("s2", checked.preview!!.songId)
+        assertTrue(checked.preview!!.canDelete)
     }
 
     @Test

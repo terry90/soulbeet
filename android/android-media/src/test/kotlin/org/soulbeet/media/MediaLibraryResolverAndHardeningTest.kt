@@ -530,14 +530,18 @@ class MediaLibraryResolverAndHardeningTest {
         core.childrenByParent[AutoBrowseTree.FOR_YOU_DRIVE_MIX] = nodes
         core.childrenByParent[AutoBrowseTree.PLAYLIST_STARRED] = nodes
         core.childrenByParent[AutoBrowseTree.RADIO_SHUFFLE] = nodes
-        core.childrenByParent["radio:mood:upbeat"] = nodes
+        core.childrenByParent["radio:mood:late_night_calm"] = nodes
+        core.childrenByParent[AutoBrowseTree.TAB_RADIO] = listOf(
+            FakeCoreClient.browseNode("radio:mood:upbeat_sunny", "Animado y soleado", FfiAutoNodeKind.RADIO_SEED),
+            FakeCoreClient.browseNode("radio:mood:late_night_calm", "Calma nocturna", FfiAutoNodeKind.RADIO_SEED),
+        )
         core.childrenByParent["radio:genre:Synthwave"] = nodes
 
         for ((containerId, expectedLabel) in listOf(
             AutoBrowseTree.FOR_YOU_DRIVE_MIX to "Drive Mix",
             AutoBrowseTree.PLAYLIST_STARRED to "Favorites",
             AutoBrowseTree.RADIO_SHUFFLE to "Library Shuffle",
-            "radio:mood:upbeat" to "Upbeat Radio",
+            "radio:mood:late_night_calm" to "Calma nocturna",
             "radio:genre:Synthwave" to "Synthwave Radio",
         )) {
             val res = MediaLibraryResolver.resolveSetMediaItems(

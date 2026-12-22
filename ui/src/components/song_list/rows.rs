@@ -3,12 +3,13 @@
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
+use super::focus::{focus_line, PassingButton};
 use super::{SongList, SongListHandle, SongRow};
 use crate::{IconAlertTriangle, IconSearch, ListMessage, SongRowsLoading};
 
 /// Why no song is shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum NoSongs {
+pub(super) enum NoSongs {
     /// The answer is on its way.
     Loading,
     /// It could not be fetched.
@@ -20,7 +21,10 @@ enum NoSongs {
 }
 
 impl NoSongs {
-    fn of<R: SongRow>(list: &SongList<R>) -> Self {
+    pub(super) fn of<R: SongRow>(list: &SongList<R>) -> Self {
+        if !list.online() {
+            return Self::Nothing;
+        }
         if list.load_failed() || list.retrying() {
             return Self::Failed;
         }
@@ -29,6 +33,10 @@ impl NoSongs {
             None if list.pending() => Self::Loading,
             _ => Self::Nothing,
         }
+    }
+
+    pub(super) fn has_button(&self) -> bool {
+        matches!(self, Self::Failed | Self::NoMatch(_))
     }
 }
 
@@ -69,7 +77,10 @@ pub fn SongListEmpty<R: SongRow>(
         rsx! { IconSearch { size: 28 } }
     };
     rsx! {
-        div { class: if held { "opacity-70" },
+        div {
+            class: if held { "opacity-70" },
+            onfocusin: move |_| list.focus_on(PassingButton::ForNoSongs, true),
+            onfocusout: move |_| list.focus_on(PassingButton::ForNoSongs, false),
             ListMessage {
                 icon,
                 title,
@@ -78,7 +89,7 @@ pub fn SongListEmpty<R: SongRow>(
                     if failed {
                         list.retry();
                     } else {
-                        list.focus_line();
+                        focus_line();
                         list.clear_filter();
                     }
                 },
@@ -87,5 +98,28 @@ pub fn SongListEmpty<R: SongRow>(
                 room_for: failure,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::components::song_list::{SongQuery, SongRun, SongSource};
+    use shared::navidrome::LibrarySongItem;
+
+    #[test]
+    fn offline_is_said_also_after_a_filter_without_matches() {
+        let mut list = SongList::<LibrarySongItem>::default();
+        list.set_source(Some(SongSource::default()));
+        list.set_reach(true, true);
+        list.set_query(SongQuery {
+            text: "adagio".into(),
+            ..SongQuery::default()
+        });
+        let load = list.start().unwrap();
+        list.finish(&load, Some(SongRun::default()), String::new());
+        assert_eq!(NoSongs::of(&list), NoSongs::NoMatch("adagio".into()));
+        list.set_reach(true, false);
+        assert_eq!(NoSongs::of(&list), NoSongs::Nothing);
     }
 }

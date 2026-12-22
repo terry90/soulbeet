@@ -33,10 +33,11 @@ use soulbeet_i18n::{use_i18n, Translator};
 use tracing_subscriber::EnvFilter;
 use ui::{
     classify_local_playlist_category, use_player, AlbumDeleteGuardModal, CommandPalette, DrawerTab,
-    IconCheck, IconDisc3, IconListMusic, IconLoader, IconMusic, IconPlus, IconShare2, Modal,
+    IconDisc3, IconListMusic, IconMusic, IconPlus, IconShare2, ListHint, Modal,
     MultiListenerGuardModal, PaletteCategory, PaletteCommand, PickNoticeCard, ShareButton,
-    ShareModalTarget, ShortcutsModal, StudioMobileNav, StudioNavSection, StudioPlayerBar,
-    StudioRightDrawer, StudioSidebar, StudioTopBar, UndoSnackbar,
+    ShareModalTarget, ShareOutcome, SharePeople, SharePeopleState, SharePerson, ShortcutsModal,
+    StudioMobileNav, StudioNavSection, StudioPlayerBar, StudioRightDrawer, StudioSidebar,
+    StudioTopBar,
 };
 
 use crate::assets::StudioAssets;
@@ -168,7 +169,6 @@ fn DesktopShell() -> Element {
     let connect_devices = studio.connect_devices.read().clone();
     let controlled_device_id = studio.controlled_device_id.read().clone();
     let mini_open = (studio.mini_player_open)();
-    let pending_drop_active = studio.pending_drops.read().active().cloned();
     let guard_modal_track = studio.guard_modal_track.read().clone();
     let guard_preview = studio.guard_preview.read().clone();
     let guard_loading = (studio.guard_loading)();
@@ -648,6 +648,7 @@ fn DesktopShell() -> Element {
                 return_focus_to: transfers_toggle,
                 on_open_activity: move |()| studio.open_activity(ActivityTab::Transfers),
             }
+            ui::UndoNotices { place: ui::UndoPlace::Page, class: "beet-undo-page" }
 
             // Persistent 84px Studio Bottom Player Bar (+ Desktop Mini-Player Pop-Out)
             StudioPlayerBar {
@@ -715,24 +716,6 @@ fn DesktopShell() -> Element {
                 on_navigate: navigate,
             }
 
-            // Keep the actionable Undo control separate from passive confirmations.
-            if let Some(pending) = pending_drop_active {
-                {
-                    let key_id = pending.key.clone();
-                    let msg = pending.snackbar_message();
-                    rsx! {
-                        div { class: "fixed bottom-[152px] lg:bottom-24 left-1/2 -translate-x-1/2 z-50 px-4 w-full max-w-md",
-                            UndoSnackbar {
-                                message: msg,
-                                duration_ms: 5000,
-                                key_id: Some(key_id.clone()),
-                                on_undo: move |_| studio.undo_active_drop(),
-                                on_dismiss: move |_| studio.expire_active_drop(key_id.clone()),
-                            }
-                        }
-                    }
-                }
-            }
             ui::FloatingNotice { notices: studio.notices }
 
             // Shared Add-to-Playlist Picker Modal
@@ -770,7 +753,7 @@ fn DesktopShell() -> Element {
 
             // Save Queue as Playlist Modal
             if let Some(ids) = save_queue_ids.read().clone() {
-                SaveQueuePlaylistModal {
+                SaveQueue {
                     song_ids: ids,
                     on_close: move |_| save_queue_ids.set(None),
                 }
@@ -780,27 +763,27 @@ fn DesktopShell() -> Element {
             if let Some(track) = guard_modal_track {
                 {
                     let track_confirm = track.clone();
-                    let preview = guard_preview
-                        .filter(|p| p.song_id == track.id)
-                        .unwrap_or_else(|| {
-                            fail_closed_guard_preview(
-                                track.id.clone(),
-                                t.guard_verifying_protection().into(),
-                            )
-                        });
-                    let preview_confirm = preview.clone();
+                    // Nothing found yet while the server checks the song.
+                    let preview = (!guard_loading).then(|| {
+                        guard_preview
+                            .filter(|p| p.song_id == track.id)
+                            .unwrap_or_else(|| {
+                                fail_closed_guard_preview(
+                                    track.id.clone(),
+                                    t.guard_verifying_protection().into(),
+                                )
+                            })
+                    });
+                    let found = preview.clone();
                     rsx! {
                         MultiListenerGuardModal {
                             preview,
                             track_title: track.title.clone(),
                             track_artist: Some(track.artist.clone()),
-                            busy: guard_loading,
                             on_confirm: move |_| {
-                                studio.confirm_library_remove(
-                                    player,
-                                    track_confirm.clone(),
-                                    preview_confirm.clone(),
-                                );
+                                if let Some(preview) = found.clone() {
+                                    studio.confirm_library_remove(player, track_confirm.clone(), preview);
+                                }
                             },
                             on_cancel: move |_| studio.guard_modal_track.set(None),
                         }
@@ -1282,6 +1265,7 @@ fn AddToPlaylistModal(songs: PlaylistAddition, on_close: EventHandler<()>) -> El
                                         Some(ids_create.clone()),
                                         false,
                                         Some(on_close),
+                                        None,
                                     );
                                 }
                             },
@@ -1360,98 +1344,44 @@ fn AddToPlaylistModal(songs: PlaylistAddition, on_close: EventHandler<()>) -> El
 }
 
 #[component]
-fn SaveQueuePlaylistModal(song_ids: Vec<String>, on_close: EventHandler<()>) -> Element {
+fn SaveQueue(song_ids: Vec<String>, on_close: EventHandler<()>) -> Element {
     let t = use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
-    let offline_only = player.offline_only();
     let has_server = studio
         .config
         .read()
         .soulbeet_base_url
         .as_deref()
         .is_some_and(|u| !u.trim().is_empty());
-    let mut name = use_signal(move || t.playlists_queue_playlist_default().to_string());
-    let mut is_public = use_signal(|| false);
-    let mutating = (studio.playlist_mutating)();
-    let can_submit = !offline_only && has_server && !mutating && !name().trim().is_empty();
-    let track_count = song_ids.len();
+    let blocked = if !has_server {
+        Some(t.playlists_connect_save_hint())
+    } else if player.offline_only() {
+        Some(t.playlists_offline_save_hint())
+    } else {
+        None
+    };
+    let mut error = use_signal(|| None::<String>);
 
     rsx! {
-        Modal {
-            on_close: move |_| on_close.call(()),
-            header: rsx! {
-                div { class: "min-w-0",
-                    h2 { class: "text-base font-semibold text-beet-text-primary",
-                        "{t.playlists_save_queue_title()}"
-                    }
-                    p { class: "text-[12px] text-beet-text-secondary mt-0.5",
-                        "{t.playlists_tracks_in_queue(track_count as u64)}"
-                    }
-                }
+        ui::SaveQueueDialog {
+            song_count: song_ids.len(),
+            saving: (studio.playlist_mutating)(),
+            error: error(),
+            blocked: blocked.map(str::to_string),
+            on_save: move |name| {
+                error.set(None);
+                studio.create_playlist(
+                    name,
+                    None,
+                    Some(false),
+                    Some(song_ids.clone()),
+                    false,
+                    Some(on_close),
+                    Some(EventHandler::new(move |problem| error.set(Some(problem)))),
+                );
             },
-            div { class: "space-y-4",
-                if !has_server {
-                    div { class: "p-3 rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 text-[12px] text-beet-crimson-text",
-                        "{t.playlists_connect_save_hint()}"
-                    }
-                } else if offline_only {
-                    div { class: "p-3 rounded-[10px] bg-beet-surface-high border border-beet-border-default text-[12px] text-beet-text-secondary",
-                        "{t.playlists_offline_save_hint()}"
-                    }
-                }
-
-                label { class: "block space-y-1.5",
-                    span { class: "text-[12px] text-beet-text-secondary", "{t.playlists_name_label()}" }
-                    input {
-                        r#type: "text",
-                        value: "{name}",
-                        placeholder: t.playlists_queue_playlist_default(),
-                        disabled: mutating,
-                        class: "w-full h-10 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[14px] text-beet-text-primary placeholder:text-beet-text-disabled focus:border-beet-leaf-solid outline-none disabled:opacity-50",
-                        oninput: move |evt| name.set(evt.value()),
-                    }
-                }
-
-                label { class: "inline-flex items-center gap-2.5 text-[13px] text-beet-text-secondary cursor-pointer",
-                    input {
-                        r#type: "checkbox",
-                        checked: is_public(),
-                        disabled: mutating,
-                        class: "accent-beet-leaf-solid cursor-pointer",
-                        onchange: move |evt| is_public.set(evt.checked()),
-                    }
-                    span { "{t.playlists_public_desktop_label()}" }
-                }
-
-                div { class: "flex justify-end gap-2.5 pt-2",
-                    button {
-                        r#type: "button",
-                        class: "px-4 py-2 text-sm font-medium rounded-[10px] bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary transition-colors cursor-pointer",
-                        onclick: move |_| on_close.call(()),
-                        "{t.modal_cancel()}"
-                    }
-                    button {
-                        r#type: "button",
-                        disabled: !can_submit,
-                        class: "px-4 py-2 text-sm font-semibold rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none transition-[filter] cursor-pointer",
-                        onclick: move |_| {
-                            let trimmed = name().trim().to_string();
-                            if !trimmed.is_empty() {
-                                studio.create_playlist(
-                                    trimmed,
-                                    None,
-                                    Some(is_public()),
-                                    Some(song_ids.clone()),
-                                    false,
-                                    Some(on_close),
-                                );
-                            }
-                        },
-                        if mutating { "{t.modal_saving()}" } else { "{t.playlists_save_playlist_btn()}" }
-                    }
-                }
-            }
+            on_close,
         }
     }
 }
@@ -1593,32 +1523,6 @@ pub(crate) fn format_recipient_batch_line(summary: &RecipientBatchSummary) -> St
     format_recipient_batch_line_localized(summary, Translator(soulbeet_i18n::Locale::En))
 }
 
-pub(crate) fn format_share_toast_message_localized(
-    resp: &ShareTracksResponse,
-    t: Translator,
-) -> String {
-    if resp.shared_count > 0 && resp.failed_count == 0 {
-        if resp.already_in_library_count > 0 {
-            t.share_toast_shared_and_already(resp.shared_count, resp.already_in_library_count)
-        } else {
-            t.share_toast_shared(resp.shared_count)
-        }
-    } else if resp.shared_count > 0 && resp.failed_count > 0 {
-        t.share_toast_shared_and_failed(resp.shared_count, resp.failed_count)
-    } else if resp.already_in_library_count > 0 && resp.failed_count == 0 {
-        t.share_toast_already(resp.already_in_library_count)
-    } else if resp.failed_count > 0 {
-        t.share_toast_failed(resp.failed_count)
-    } else {
-        t.share_toast_no_changes().to_string()
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn format_share_toast_message(resp: &ShareTracksResponse) -> String {
-    format_share_toast_message_localized(resp, Translator(soulbeet_i18n::Locale::En))
-}
-
 pub(crate) fn share_modal_target_key(target: &ShareModalTarget) -> String {
     match target {
         ShareModalTarget::Track { song_id, .. } => format!("track-{song_id}"),
@@ -1660,13 +1564,10 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
         let song_id = query_song_id.clone();
         let album_id = query_album_id.clone();
         async move {
-            if !has_srv {
-                return Err(t.share_desktop_connect_hint().to_string());
+            if !has_srv || offline {
+                return None;
             }
-            if offline {
-                return Err(t.share_desktop_offline_hint().to_string());
-            }
-            studio.list_share_recipients(song_id, album_id).await
+            Some(studio.list_share_recipients(song_id, album_id).await)
         }
     });
 
@@ -1682,7 +1583,7 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
 
     // Prune any selected recipient IDs that no longer exist or already own all tracks.
     use_effect(move || match &*recipients_res.read() {
-        Some(Ok(recipients)) => {
+        Some(Some(Ok(recipients))) => {
             let valid_ids: HashSet<String> = recipients
                 .iter()
                 .filter(|r| !r.already_has_all())
@@ -1693,7 +1594,7 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                 selected_ids.write().retain(|id| valid_ids.contains(id));
             }
         }
-        Some(Err(_)) if !selected_ids.peek().is_empty() => {
+        Some(Some(Err(_)) | None) if !selected_ids.peek().is_empty() => {
             selected_ids.write().clear();
         }
         _ => {}
@@ -1726,8 +1627,51 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
         ),
     };
 
+    let no_server = ListHint {
+        title: t.activity_shares_no_server().to_string(),
+        line: t.share_desktop_connect_hint().to_string(),
+        has_button: false,
+    };
+    let no_recipients = ListHint {
+        title: t.share_no_recipients_title().to_string(),
+        line: t.share_no_recipients_desktop_body().to_string(),
+        has_button: false,
+    };
+    let people = if !has_server {
+        SharePeopleState::Nobody {
+            title: no_server.title.clone(),
+            line: no_server.line.clone(),
+        }
+    } else if offline_only {
+        SharePeopleState::OfflineOnly
+    } else {
+        match &*recipients_res.read() {
+            None | Some(None) => SharePeopleState::Loading,
+            Some(Some(Err(err))) => SharePeopleState::Failed {
+                reason: err.clone(),
+                trying_again: *recipients_res.state().read() == UseResourceState::Pending,
+            },
+            Some(Some(Ok(recipients))) if recipients.is_empty() => SharePeopleState::Nobody {
+                title: no_recipients.title.clone(),
+                line: no_recipients.line.clone(),
+            },
+            Some(Some(Ok(recipients))) => SharePeopleState::Known(
+                recipients
+                    .iter()
+                    .map(|recipient| SharePerson {
+                        id: recipient.user_id.clone(),
+                        name: recipient.username.clone(),
+                        has_all: recipient.already_has_all(),
+                        partial: (recipient.owned_track_count.zip(recipient.total_track_count))
+                            .filter(|_| recipient.has_partial())
+                            .map(|(owned, total)| (owned as usize, total as usize)),
+                    })
+                    .collect(),
+            ),
+        }
+    };
     let available_recipient_ids: Vec<String> = match &*recipients_res.read() {
-        Some(Ok(recipients)) => recipients
+        Some(Some(Ok(recipients))) => recipients
             .iter()
             .filter(|r| !r.already_has_all())
             .map(|r| r.user_id.clone())
@@ -1741,7 +1685,7 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
 
     let run_share = move |_| {
         let current_available: Vec<String> = match &*recipients_res.peek() {
-            Some(Ok(recipients)) => recipients
+            Some(Some(Ok(recipients))) => recipients
                 .iter()
                 .filter(|r| !r.already_has_all())
                 .map(|r| r.user_id.clone())
@@ -1772,10 +1716,7 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
         error.set(None);
         spawn(async move {
             match studio.share_tracks(request).await {
-                Ok(resp) => {
-                    studio.show_notice(format_share_toast_message_localized(&resp, t));
-                    response.set(Some(resp));
-                }
+                Ok(resp) => response.set(Some(resp)),
                 Err(msg) => error.set(Some(msg)),
             }
             sharing.set(false);
@@ -1809,7 +1750,7 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                     "{t.modal_cancel()}"
                 }
                 ShareButton {
-                    class: "h-9 rounded-[10px]",
+                    class: "min-h-[36px] py-[6px] rounded-[10px]",
                     sharing: sharing(),
                     ready: can_share,
                     selected: selected_count,
@@ -1860,34 +1801,21 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                     }
                 }
 
-                if let Some(err) = error() {
-                    div { class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-3.5 py-2.5 text-[12px] text-beet-crimson-text break-words",
-                        "{err}"
-                    }
-                }
-
-                // Result view or recipient selector
-                if let Some(resp) = response.read().clone() {
-                    div { class: "space-y-3",
-                        div { class: "flex flex-wrap items-center gap-2",
-                            if resp.shared_count > 0 {
-                                span { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text text-[11px] font-medium tabular-nums-mono",
-                                    IconCheck { size: 12 }
-                                    "{t.share_shared_pill(resp.shared_count)}"
-                                }
-                            }
-                            if resp.already_in_library_count > 0 {
-                                span { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary text-[11px] font-medium tabular-nums-mono",
-                                    "{t.share_batch_already(resp.already_in_library_count)}"
-                                }
-                            }
-                            if resp.failed_count > 0 {
-                                span { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text text-[11px] font-medium tabular-nums-mono",
-                                    "{t.share_batch_failed(resp.failed_count)}"
-                                }
-                            }
-                        }
-
+                SharePeople {
+                    people,
+                    is_album,
+                    chosen: selected_ids,
+                    sharing: sharing(),
+                    error: error(),
+                    on_retry: move |_| recipients_res.restart(),
+                    on_go_online: move |_| player.set_offline_only(false),
+                    room_for_hints: vec![no_server, no_recipients],
+                    outcome: response.read().as_ref().map(|resp| ShareOutcome {
+                        shared: resp.shared_count,
+                        already: resp.already_in_library_count,
+                        failed: resp.failed_count,
+                    }),
+                    if let Some(resp) = response.read().as_ref() {
                         if !is_album {
                             div { class: "space-y-1.5",
                                 for entry in resp.entries.iter() {
@@ -1915,7 +1843,7 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                             {
                                 let summaries = summarize_by_recipient(&resp.entries);
                                 rsx! {
-                                    div { class: "space-y-1.5 max-h-60 overflow-y-auto studio-scrollbar pr-1",
+                                    div { class: "space-y-1.5",
                                         for summary in summaries.iter() {
                                             {
                                                 let line = format_recipient_batch_line_localized(summary, t);
@@ -1949,161 +1877,6 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                         if let Some(scan) = resp.scan_status.as_deref() {
                             p { class: "text-[11px] text-beet-text-tertiary tabular-nums-mono",
                                 "{t.share_navidrome_scan(scan)}"
-                            }
-                        }
-                    }
-                } else {
-                    match &*recipients_res.read() {
-                        None => rsx! {
-                            div { class: "py-6 flex items-center justify-center gap-2 text-[13px] text-beet-text-tertiary",
-                                IconLoader { size: 15 }
-                                span { "{t.share_loading_recipients()}" }
-                            }
-                        },
-                        Some(Err(err_msg)) => rsx! {
-                            div { class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 p-3.5 text-[12px] text-beet-crimson-text space-y-2",
-                                p { "{err_msg}" }
-                                if has_server && !offline_only {
-                                    button {
-                                        r#type: "button",
-                                        class: "h-7 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-beet-text-primary text-[11px] cursor-pointer",
-                                        onclick: move |_| recipients_res.restart(),
-                                        "{t.modal_retry()}"
-                                    }
-                                }
-                            }
-                        },
-                        Some(Ok(recipients)) if recipients.is_empty() => rsx! {
-                            div { class: "rounded-[10px] bg-beet-surface border border-beet-border-subtle p-5 text-center space-y-1.5",
-                                p { class: "text-[13px] font-medium text-beet-text-primary",
-                                    "{t.share_no_recipients_title()}"
-                                }
-                                p { class: "text-[12px] text-beet-text-tertiary leading-relaxed",
-                                    "{t.share_no_recipients_desktop_body()}"
-                                }
-                            }
-                        },
-                        Some(Ok(recipients)) => {
-                            let shareable_ids: Vec<String> = recipients
-                                .iter()
-                                .filter(|r| !r.already_has_all())
-                                .map(|r| r.user_id.clone())
-                                .collect();
-                            let all_selected = !shareable_ids.is_empty()
-                                && shareable_ids.iter().all(|id| selected_ids.read().contains(id));
-                            let everyone_has_it = shareable_ids.is_empty();
-                            rsx! {
-                                div { class: "space-y-2.5",
-                                    div { class: "flex items-center justify-between text-[12px]",
-                                        span { class: "font-medium text-beet-text-secondary",
-                                            "{t.share_share_with_label()}"
-                                        }
-                                        if shareable_ids.len() > 1 {
-                                            button {
-                                                r#type: "button",
-                                                disabled: sharing(),
-                                                class: "text-beet-accent-text hover:underline cursor-pointer text-[11px] disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none",
-                                                onclick: move |_| {
-                                                    if *sharing.peek() {
-                                                        return;
-                                                    }
-                                                    if all_selected {
-                                                        selected_ids.write().clear();
-                                                    } else {
-                                                        selected_ids.set(shareable_ids.iter().cloned().collect());
-                                                    }
-                                                },
-                                                if all_selected { "{t.modal_clear_all()}" } else { "{t.modal_select_all()}" }
-                                            }
-                                        }
-                                    }
-
-                                    div { class: "space-y-1.5 max-h-56 overflow-y-auto studio-scrollbar pr-1",
-                                        for recip in recipients.iter() {
-                                            {
-                                                let uid = recip.user_id.clone();
-                                                let already_has = recip.already_has_all();
-                                                let partial_label = if recip.has_partial() {
-                                                    recip
-                                                        .owned_track_count
-                                                        .zip(recip.total_track_count)
-                                                        .map(|(owned, total)| t.share_has_of_total(owned, total))
-                                                } else {
-                                                    None
-                                                };
-                                                if already_has {
-                                                    rsx! {
-                                                        div {
-                                                            key: "share-recip-{recip.user_id}",
-                                                            class: "flex items-center justify-between gap-3 px-3 py-2.5 rounded-[10px] border bg-beet-surface/60 border-beet-border-subtle text-beet-text-tertiary opacity-75 cursor-default",
-                                                            div { class: "flex items-center gap-2.5 min-w-0",
-                                                                IconCheck { size: 14, class: "text-beet-leaf-text shrink-0".to_string() }
-                                                                span { class: "text-[13px] font-medium truncate",
-                                                                    "{recip.username}"
-                                                                }
-                                                            }
-                                                            span { class: "inline-flex items-center px-2 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[11px] font-medium text-beet-text-secondary shrink-0",
-                                                                "{t.share_already_in_library()}"
-                                                            }
-                                                        }
-                                                    }
-                                                } else {
-                                                    let is_checked = selected_ids.read().contains(&uid);
-                                                    let row_cls = if is_checked {
-                                                        "bg-beet-leaf-surface/50 border-beet-leaf-solid/40 text-beet-text-primary"
-                                                    } else {
-                                                        "bg-beet-surface hover:bg-beet-surface-high border-beet-border-subtle text-beet-text-secondary"
-                                                    };
-                                                    rsx! {
-                                                        label {
-                                                            key: "share-recip-{recip.user_id}",
-                                                            class: "flex items-center justify-between gap-3 px-3 py-2.5 rounded-[10px] border transition-colors cursor-pointer {row_cls}",
-                                                            div { class: "flex items-center gap-2.5 min-w-0",
-                                                                input {
-                                                                    r#type: "checkbox",
-                                                                    class: "rounded accent-beet-leaf-solid cursor-pointer shrink-0",
-                                                                    checked: is_checked,
-                                                                    disabled: sharing(),
-                                                                    onchange: move |_| {
-                                                                        let mut set = selected_ids.write();
-                                                                        if set.contains(&uid) {
-                                                                            set.remove(&uid);
-                                                                        } else {
-                                                                            set.insert(uid.clone());
-                                                                        }
-                                                                    },
-                                                                }
-                                                                span { class: "text-[13px] font-medium truncate",
-                                                                    "{recip.username}"
-                                                                }
-                                                            }
-                                                            div { class: "flex items-center gap-2 shrink-0",
-                                                                if let Some(partial) = partial_label {
-                                                                    span { class: "inline-flex items-center px-2 py-0.5 rounded-full bg-beet-gold/10 border border-beet-gold/30 text-[11px] font-medium text-beet-gold tabular-nums-mono",
-                                                                        "{partial}"
-                                                                    }
-                                                                }
-                                                                if is_checked {
-                                                                    IconCheck { size: 14, class: "text-beet-leaf-text shrink-0".to_string() }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    if everyone_has_it {
-                                        p { class: "text-[12px] text-beet-text-tertiary",
-                                            if is_album {
-                                                "{t.share_everyone_has_album()}"
-                                            } else {
-                                                "{t.share_everyone_has_track()}"
-                                            }
-                                        }
-                                    }
-                                }
                             }
                         }
                     }
@@ -2192,52 +1965,6 @@ mod share_modal_tests {
         assert_eq!(sums[0].warnings, vec!["Scan delayed".to_string()]);
         assert_eq!(format_recipient_batch_line(&sums[1]), "carol: 1 failed");
         assert_eq!(sums[1].errors, vec!["Song One: Disk full".to_string()]);
-    }
-
-    #[test]
-    fn formats_share_toast_messages_for_all_outcomes() {
-        let shared_only = ShareTracksResponse {
-            batch_id: "b1".into(),
-            dry_run: false,
-            shared_count: 3,
-            already_in_library_count: 0,
-            failed_count: 0,
-            scan_status: None,
-            entries: Vec::new(),
-        };
-        assert_eq!(format_share_toast_message(&shared_only), "Shared 3 tracks.");
-
-        let mixed = ShareTracksResponse {
-            shared_count: 1,
-            already_in_library_count: 2,
-            ..shared_only.clone()
-        };
-        assert_eq!(
-            format_share_toast_message(&mixed),
-            "Shared 1 track (2 already in library)."
-        );
-
-        let already = ShareTracksResponse {
-            shared_count: 0,
-            already_in_library_count: 1,
-            failed_count: 0,
-            ..shared_only.clone()
-        };
-        assert_eq!(
-            format_share_toast_message(&already),
-            "Track is already in recipient's library."
-        );
-
-        let failed = ShareTracksResponse {
-            shared_count: 0,
-            already_in_library_count: 0,
-            failed_count: 2,
-            ..shared_only
-        };
-        assert_eq!(
-            format_share_toast_message(&failed),
-            "Share failed for 2 tracks."
-        );
     }
 
     #[test]

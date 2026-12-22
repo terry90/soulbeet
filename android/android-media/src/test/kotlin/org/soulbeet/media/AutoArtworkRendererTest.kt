@@ -97,8 +97,6 @@ class AutoArtworkRendererTest {
             "starred",
             "offline",
             "shuffle",
-            "mood:upbeat",
-            "mood:chill",
             "genre:jazz",
             "genre:R&B/Soul",
         )

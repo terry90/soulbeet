@@ -16,7 +16,7 @@ use ui::{
     IconDownload, IconLoader, Modal, MultiListenerGuardModal, PaletteCategory, PaletteCommand,
     SearchPrefill, SearchReset, ShareModal, ShortcutsModal, SidebarPlaylistItem, StatusAction,
     StatusBanner, StudioMobileNav, StudioNavSection, StudioPlayerBar, StudioRightDrawer,
-    StudioSidebar, StudioTopBar, TrackRetagModal, UndoSnackbar, WhatsNew,
+    StudioSidebar, StudioTopBar, TrackRetagModal, WhatsNew,
 };
 
 use crate::auth::use_auth;
@@ -317,10 +317,10 @@ fn StudioShellContent() -> Element {
     let mut logout_error = use_signal(|| None::<String>);
     let do_logout = move || {
         spawn(async move {
-            // Flush any staged pending-discovery drop and unregister Web Push on the server
+            // Send what Undo still holds back and unregister Web Push on the server
             // (short timeout so offline sign-out never blocks) before ending the session.
             // Only remove the local browser subscription once `auth.logout()` succeeds.
-            studio.flush_pending_drops_now(auth).await;
+            studio.undo.flush().await;
             crate::push_bridge::best_effort_unregister_push_on_server(1500).await;
             let failed = auth.logout().await.err();
             if failed.is_none() {
@@ -431,9 +431,7 @@ fn StudioShellContent() -> Element {
         Vec::new()
     };
 
-    let active_drop = studio.pending_drops.read().active().cloned();
     let current_guard_modal = studio.guard_modal.read().clone();
-    let current_guard_loading = studio.guard_modal_loading.read().clone();
     let current_album_guard_modal = studio.album_guard_modal.read().clone();
     let current_playlist_modal = studio.playlist_modal.read().clone();
     let current_share_modal = studio.share_modal.read().clone();
@@ -609,7 +607,7 @@ fn StudioShellContent() -> Element {
                         if ids.is_empty() {
                             studio.show_toast(t.playlists_no_playable_queue());
                         } else {
-                            studio.open_create_playlist(t.playlists_queue_playlist_default(), ids);
+                            studio.playlist_modal.set(Some(PlaylistModalState::SaveQueue { song_ids: ids }));
                         }
                     },
                     on_share: move |track| studio.open_share_track(&track),
@@ -663,6 +661,8 @@ fn StudioShellContent() -> Element {
                     })),
                 }
             }
+
+            ui::UndoNotices { place: ui::UndoPlace::Page, class: "beet-undo-page" }
 
             // Persistent 84px Bottom Player Bar
             StudioPlayerBar {
@@ -726,65 +726,14 @@ fn StudioShellContent() -> Element {
                 needs_attention_count: needs_attention,
             }
 
-            if let Some(drop_item) = active_drop {
-                {
-                    let drop_key = drop_item.key.clone();
-                    rsx! {
-                        div { class: "pointer-events-none fixed bottom-[calc(var(--beet-bottom-chrome-h)+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 px-4 w-full max-w-md",
-                            div { class: "pointer-events-auto",
-                                UndoSnackbar {
-                                    message: drop_item.snackbar_message(),
-                                    action_label: t.modal_undo().to_string(),
-                                    duration_ms: 5000,
-                                    key_id: Some(drop_key.clone()),
-                                    on_undo: move |_| studio.undo_pending_drop(player),
-                                    on_dismiss: move |_| studio.dismiss_and_commit_active_drop(auth, drop_key.clone()),
-                                }
-                            }
-                        }
-                    }
-                }
-            }
             ui::FloatingNotice { notices: studio.notices }
 
-            // Track Delete Loading Modal (opens immediately while preview resolves)
-            if let Some(loading_track) = current_guard_loading {
-                Modal {
-                    on_close: move |_| studio.guard_modal_loading.set(None),
-                    header: rsx! {
-                        div { class: "min-w-0",
-                            h2 { class: "text-[16px] font-semibold text-beet-text-primary leading-tight",
-                                "{t.guard_checking_file()}"
-                            }
-                            p { class: "text-[12px] text-beet-text-secondary truncate mt-0.5",
-                                "{loading_track.title} · {loading_track.artist}"
-                            }
-                        }
-                    },
-                    footer: rsx! {
-                        div { class: "flex justify-end",
-                            button {
-                                r#type: "button",
-                                class: "h-9 px-4 rounded-[8px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
-                                onclick: move |_| studio.guard_modal_loading.set(None),
-                                "{t.modal_cancel()}"
-                            }
-                        }
-                    },
-                    div { class: "py-6 flex items-center justify-center gap-2.5 text-[13px] text-beet-text-secondary",
-                        IconLoader { size: 16, class: "text-beet-leaf-text".to_string() }
-                        span { "{t.guard_checking_file_body()}" }
-                    }
-                }
-            }
-
-            // Track Delete Confirmation Modal
+            // Opens at once and keeps its buttons in place when the check answers
             if let Some(modal_state) = current_guard_modal {
                 MultiListenerGuardModal {
                     preview: modal_state.preview,
                     track_title: modal_state.track.title,
                     track_artist: Some(modal_state.track.artist),
-                    busy: modal_state.busy,
                     on_confirm: move |_| studio.confirm_guard_modal(auth, player),
                     on_cancel: move |_| studio.guard_modal.set(None),
                 }
@@ -835,6 +784,9 @@ fn StudioShellContent() -> Element {
                             },
                             on_close: move |_| studio.playlist_modal.set(None),
                         }
+                    },
+                    PlaylistModalState::SaveQueue { song_ids } => rsx! {
+                        SaveQueue { song_ids }
                     },
                     PlaylistModalState::AddTracks {
                         item_label,
@@ -938,7 +890,7 @@ fn StudioShellContent() -> Element {
                 }
             }
 
-            // Top-Right Actionable Live Notification Toast (never collides with bottom UndoSnackbar)
+            // Top-Right Actionable Live Notification Toast (never collides with the notice with Undo below)
             LiveNotificationToast {}
 
             // Notifications Inbox Slide-Over Drawer (mounted at shell root, mutually exclusive with Transfers)
@@ -1933,6 +1885,43 @@ fn NavidromeBanner() -> Element {
                 onclick: dismiss,
                 ui::IconX { size: 14 }
             }
+        }
+    }
+}
+
+#[component]
+fn SaveQueue(song_ids: Vec<String>) -> Element {
+    let mut studio = use_studio();
+    let auth = use_auth();
+    let t = use_i18n();
+    let mut saving = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+
+    rsx! {
+        ui::SaveQueueDialog {
+            song_count: song_ids.len(),
+            saving: saving(),
+            error: error(),
+            on_save: move |name: String| {
+                let song_ids = song_ids.clone();
+                saving.set(true);
+                error.set(None);
+                spawn(async move {
+                    let saved = auth
+                        .call(api::create_playlist(name, None, Some(false), Some(song_ids)))
+                        .await;
+                    saving.set(false);
+                    match saved {
+                        Ok(saved) => {
+                            studio.playlist_modal.set(None);
+                            studio.refresh_playlists();
+                            studio.notices.confirm(t.library_created_playlist_toast(&saved.name));
+                        }
+                        Err(err) => error.set(Some(ui::friendly_error(&err))),
+                    }
+                });
+            },
+            on_close: move |_| studio.playlist_modal.set(None),
         }
     }
 }

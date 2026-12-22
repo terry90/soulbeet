@@ -1093,6 +1093,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
 
     rsx! {
         Modal {
+            grows: true,
             on_close: move |_| on_close.call(()),
             header: header_el,
             footer: footer_el,

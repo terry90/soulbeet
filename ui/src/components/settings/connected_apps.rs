@@ -7,11 +7,10 @@ use super::panel::{
     utc_time, BadgeTone, LoadError, Loading, Messages, SettingBadge, SettingList, SettingRow,
     SettingsSection, FORM_SECONDARY_BUTTON_CLASS, REMOVE_BUTTON_CLASS,
 };
-use super::toggle::Toggle;
 use crate::auth::use_auth;
 use crate::components::error_display::current_translator;
 use crate::components::mcp_access::{copy_text_to_clipboard, load_access, Access};
-use crate::{friendly_error, use_i18n, ConfirmModal};
+use crate::{friendly_error, use_i18n, ConfirmModal, Toggle};
 
 /// The page's origin, `https://music.example.com`. Empty until the first
 /// effect runs, which happens only in the browser, so the server render and

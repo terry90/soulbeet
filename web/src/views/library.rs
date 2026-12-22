@@ -9,10 +9,10 @@ use soulbeet_i18n::format::format_number;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 use ui::{
     dashboard::StatsOverview, friendly_error, normalize_mix_slug, resolve_playlist_mix_sleeve_slug,
-    use_player, web_cover_art_url, ArtFallbackKind, ConfirmModal, CoverImage,
-    IconFolderInput, IconListMusic, IconListPlus, IconLoader, IconPencil, IconPlay, IconPlus,
-    IconRefreshCw, IconSearch, IconTrash2, IconX, LibraryCareStudio, LibraryImportModal,
-    LibrarySection, MenuTone, PlayerTrack, PlaylistArtwork, PlaylistCategory, PlaylistImportModal, SectionPicker, SongRowsLoading,
+    use_player, web_cover_art_url, ArtFallbackKind, ConfirmModal, CoverImage, IconFolderInput,
+    IconListMusic, IconLoader, IconPencil, IconPlay, IconRefreshCw, IconSearch, IconTrash2, IconX,
+    LibraryCareStudio, LibraryImportModal, LibrarySection, MenuTone, PlayerTrack, PlaylistArtwork,
+    PlaylistCategory, PlaylistImportModal, PlaylistLibraryButtons, SectionPicker, SongRowsLoading,
     StripTab, StudioMenuButton, StudioMenuDivider, StudioMenuItem, TrackRow, TrackRowState,
     SONG_ROWS,
 };
@@ -25,6 +25,7 @@ use crate::navidrome_web::{
 use crate::views::album_card_menu::AlbumCardMenu;
 use crate::views::library_favorites::FavoritesPanel;
 use crate::views::library_songs::{use_library_songs, LibrarySongsPanel};
+use crate::playlist_imports::use_import_service;
 use crate::views::SearchRouteQuery;
 use crate::web_player::use_studio;
 use crate::Route;
@@ -163,9 +164,6 @@ fn render_playlist_grid_skeletons(t: Translator) -> Element {
 
 type LibraryTab = LibrarySection;
 
-/// As high as Play All and Shuffle of the other sections.
-const PLAYLIST_BUTTON: &str = "inline-flex items-center justify-center gap-[8px] h-[44px] sm:h-[40px] px-[16px] rounded-full border text-[14px] whitespace-nowrap transition-[color,background-color,border-color,filter] cursor-pointer";
-
 #[component]
 pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
     let t = use_i18n();
@@ -202,6 +200,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
     let mut library_import_modal_open = use_signal(|| false);
     let mut delete_playlist_target = use_signal(|| None::<(String, String)>);
     let mut deleting_playlist = use_signal(|| false);
+    let import_service = use_import_service(|_| {});
     let on_view_activity = use_callback(move |()| {
         import_modal_open.set(false);
         navigator.push(Route::ActivityPage {
@@ -686,21 +685,9 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                     on_select: select_library_tab,
                     beside_for: LibraryTab::Playlists,
                     beside: rsx! {
-                        div { class: "flex flex-wrap items-center gap-[8px]",
-                            button {
-                                r#type: "button",
-                                class: "{PLAYLIST_BUTTON} border-transparent bg-beet-leaf-solid text-beet-leaf-ink font-semibold hover:brightness-105",
-                                onclick: move |_| studio.open_create_playlist("", Vec::new()),
-                                IconPlus { size: 16 }
-                                span { "{t.playlists_new_title()}" }
-                            }
-                            button {
-                                r#type: "button",
-                                class: "{PLAYLIST_BUTTON} bg-beet-accent-surface border-beet-accent-solid/45 hover:bg-beet-accent-solid hover:text-beet-text-primary text-beet-accent-text font-medium",
-                                onclick: move |_| import_modal_open.set(true),
-                                IconListPlus { size: 16 }
-                                span { "{t.playlists_import_title()}" }
-                            }
+                        PlaylistLibraryButtons {
+                            on_new: move |()| studio.open_create_playlist("", Vec::new()),
+                            on_import: move |()| import_modal_open.set(true),
                         }
                     },
                 }
@@ -1374,16 +1361,9 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
 
             if import_modal_open() {
                 PlaylistImportModal {
+                    service: import_service.clone(),
                     on_close: move |_| import_modal_open.set(false),
-                    on_imported: move |resp: shared::playlist_import::CommitPlaylistImportResponse| {
-                        studio.show_toast(t.library_imported_playlist_toast(
-                            &resp.playlist_name,
-                            resp.already_in_library,
-                            resp.queued_for_download,
-                        ));
-                        studio.refresh_playlists();
-                    },
-                    on_view_activity: Some(on_view_activity),
+                    on_view_activity,
                 }
             }
 
@@ -1451,20 +1431,20 @@ pub(super) fn LibraryEmptyActions(
                 to: Route::SearchPage {
                     query: SearchRouteQuery::default(),
                 },
-                class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-4 rounded-full border border-transparent bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[color,background-color,border-color,filter]",
+                class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] py-1.5 px-4 rounded-full border border-transparent bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[color,background-color,border-color,filter]",
                 IconSearch { size: 14 }
                 span { "{t.library_empty_cta_search()}" }
             }
             button {
                 r#type: "button",
-                class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-4 rounded-full bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-beet-text-primary text-[13px] font-medium transition-colors cursor-pointer",
+                class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] py-1.5 px-4 rounded-full bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-beet-text-primary text-[13px] font-medium transition-colors cursor-pointer",
                 onclick: move |_| on_import_playlist.call(()),
                 IconListMusic { size: 14 }
                 span { "{t.library_empty_cta_import_playlist()}" }
             }
             button {
                 r#type: "button",
-                class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-4 rounded-full bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-beet-text-primary text-[13px] font-medium transition-colors cursor-pointer",
+                class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] py-1.5 px-4 rounded-full bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-beet-text-primary text-[13px] font-medium transition-colors cursor-pointer",
                 onclick: move |_| on_import_disk.call(()),
                 IconFolderInput { size: 14 }
                 span { "{t.library_empty_cta_import_disk()}" }

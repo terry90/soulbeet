@@ -17,6 +17,7 @@ pub mod resume;
 pub mod models;
 pub mod notifications;
 pub mod outbox;
+pub mod playlist_import;
 pub mod search;
 pub mod share;
 pub mod source_pick;
@@ -34,12 +35,13 @@ pub use crate::mixes::{
 };
 pub use crate::models::ActiveDiscoveryPlay;
 pub use crate::notifications::NotificationsClient;
+pub use crate::playlist_import::PlaylistImportClient;
 pub use crate::share::{
     ShareClient, ShareDirection, ShareHistoryEntry, ShareHistoryPage, ShareRecipient,
     ShareTargetCheck, ShareTrackEntry, ShareTracksRequest, ShareTracksResponse,
 };
 pub use crate::transfers::{
-    TransferEvent, TransferItem, TransferSnapshot, TransferState, TransfersClient,
+    error_details, TransferEvent, TransferItem, TransferSnapshot, TransferState, TransfersClient,
 };
 pub use shared::endless::{EndlessFeel, EndlessRequest, EndlessResponse, EndlessTrack};
 
@@ -51,6 +53,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::Client;
+use shared::handoff::{CreatePairingResponse, PairingStatusResponse};
 use shared::metadata::CatalogProvider;
 use sqlx::SqlitePool;
 use tokio::sync::RwLock;
@@ -96,6 +99,7 @@ pub struct SoulbeetCore {
     search: SearchEngine,
     share: ShareClient,
     sources: SourcesClient,
+    playlist_import: PlaylistImportClient,
     notifications: NotificationsClient,
     endless: EndlessEngine,
     auto_browse: AutoBrowseEngine,
@@ -207,6 +211,8 @@ impl SoulbeetCore {
             config.soulbeet_base_url.clone(),
             soulbeet_auth.clone(),
         );
+        let playlist_import =
+            PlaylistImportClient::new(config.soulbeet_base_url.clone(), soulbeet_auth.clone())?;
         let notifications = NotificationsClient::new(
             http.clone(),
             config.soulbeet_base_url.clone(),
@@ -255,6 +261,7 @@ impl SoulbeetCore {
             search,
             share,
             sources,
+            playlist_import,
             notifications,
             endless,
             auto_browse,
@@ -290,6 +297,10 @@ impl SoulbeetCore {
 
     pub fn share_client(&self) -> &ShareClient {
         &self.share
+    }
+
+    pub fn playlist_import_client(&self) -> &PlaylistImportClient {
+        &self.playlist_import
     }
 
     pub fn notifications_client(&self) -> &NotificationsClient {
@@ -1345,6 +1356,31 @@ impl SoulbeetCore {
         self.transfers
             .change_password(current_password, new_password)
             .await
+    }
+
+    fn online_for_pairing(&self) -> CoreResult<()> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "linking a device disabled in offline_only mode".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Makes a one-time code that signs this listener in on another device.
+    pub async fn create_pairing_code(&self) -> CoreResult<CreatePairingResponse> {
+        self.online_for_pairing()?;
+        self.transfers.create_pairing_code().await
+    }
+
+    pub async fn pairing_status(&self, id: &str) -> CoreResult<PairingStatusResponse> {
+        self.online_for_pairing()?;
+        self.transfers.pairing_status(id).await
+    }
+
+    pub async fn revoke_pairing_code(&self, id: &str) -> CoreResult<()> {
+        self.online_for_pairing()?;
+        self.transfers.revoke_pairing_code(id).await
     }
 
     // --- Endless Continuation, Radio & Sonic Availability ---

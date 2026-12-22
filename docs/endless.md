@@ -20,22 +20,31 @@ Endless keeps music playing seamlessly after your queued tracks finish by pickin
 
 When `:full` is running and tracks are still being indexed in the background, Endless uses audio similarity for every analyzed track and blends seamlessly with graph and metadata signals for tracks that have not been analyzed yet. Play a Mood automatically adapts through three tiers (`LibraryOnly` -> `BasicAudio` -> `FullAudio` once 40+ tracks have full profiles).
 
-## Queue Drawer / Queue Sheet UX
+## The queue
 
-In the Web Studio Player, Desktop app, and Android Now Playing sheet, the playback queue is split into two clear sections:
+The web player, the desktop app and the Android queue sheet show the queue in the same order: the song that plays, **Up next**, **Endless** and **Earlier**.
 
-- **`Up Next` (Manual queue):** Tracks you explicitly queued from an album, playlist, search result, or track menu (`QueueItemOrigin::Manual`). Endless never overwrites or reorders your manual queue.
-- **`Endless` (Continuation queue):** Tracks appended automatically behind `Up Next` (`QueueItemOrigin::Endless`). Each Endless track displays a short reason chip (such as `Similar vibe`, `Related artist`, `Same mood`, `Harmonic flow`, `Smooth tempo flow`, `Forgotten gem`, or `From your favorites`).
+- **Up next** holds the songs you queued from an album, playlist, search result or song menu (`QueueItemOrigin::Manual`). Endless never overwrites or reorders them.
+- **Endless** holds the songs Soulbeet adds behind them (`QueueItemOrigin::Endless`). Each one says briefly why it was picked, such as `Similar vibe`, `Related artist`, `Same mood`, `Harmonic flow`, `Smooth tempo flow`, `Forgotten gem` or `From your favorites`.
+- **Earlier** holds what already played.
 
-Inside the `Endless` header you can:
+The switch in the Endless row turns it on or off. Turning it off takes the Endless songs that have not played yet out of the queue and leaves the current song and **Up next** alone. Open the row for the rest:
 
-- **Toggle Endless ON or OFF:** Turning Endless off immediately clears upcoming unplayed Endless tracks while leaving your current track and `Up Next` untouched.
 - **Music variety** is also available in **Settings > General**.
   - **Familiar** stays close to the sound and mood of the current song.
-  - **Balanced** (default): Smoothly blends audio similarity, related artists, mood, harmonic/tempo flow, and favorites or forgotten gems.
-  - **Adventurous:** Widens exploration and reaches further across related genres, deeper library cuts, and broader musical neighbors.
-- **Refresh:** Discards the queued Endless suggestions and immediately requests a fresh batch.
-- **Promote into `Up Next`:** Dragging or moving an Endless track upward into the `Up Next` section converts its origin to `Manual` so it stays locked in your queue even if you refresh or toggle Endless off.
+  - **Balanced** (default) blends audio similarity, related artists, mood, harmonic and tempo flow, and favorites or forgotten gems.
+  - **Adventurous** reaches further across related genres, deeper library cuts and broader musical neighbors.
+- **Refresh songs** replaces the Endless songs with a new batch.
+
+### Edit the queue
+
+Choose **Edit** to move or remove songs. With a mouse, the same tools appear when you point at a song, so you can skip **Edit**.
+
+- **Move:** Drag a song by its handle. To move it without dragging, choose the handle and then **Move up** or **Move down**. An Endless song that you move up among your own becomes one of them, so it stays when you refresh Endless or turn it off. **Add to up next** in the same dialog does that directly.
+- **Remove:** Choose the minus. **Undo** puts the song back between the songs it stood between, also in a shuffled queue.
+- **Clear up next** removes everything that follows. The current song plays on and **Earlier** stays. **Undo** brings the songs back. Endless waits during those five seconds and then finds new songs if it is on.
+
+**Save playlist** saves the whole queue in the order it plays. While you control another device, you can remove songs from its queue and switch Endless. Moving, clearing and saving stay on the device that plays.
 
 ### Repeat behavior
 

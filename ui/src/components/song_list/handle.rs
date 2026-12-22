@@ -7,8 +7,9 @@ use std::rc::Rc;
 use dioxus::prelude::*;
 use shared::navidrome::LibrarySongSort;
 
+use super::focus::PassingButton;
 use super::{
-    merge_library_song_page, QueuePlan, SongList, SongQuery, SongRow, SongRun, SongSource,
+    merge_library_song_page, QueuePlan, SongList, SongLoad, SongQuery, SongRow, SongRun, SongSource,
 };
 use crate::use_player;
 
@@ -95,7 +96,8 @@ async fn collect<R: SongRow, F: Future<Output = Option<SongPage<R>>>>(
     Some((run, true))
 }
 
-/// The time of day where the listener is, in the form their system uses.
+/// The time of day where the listener is, in the form their system uses. Its space is one that
+/// keeps "2:32 PM" on one line.
 #[cfg(target_arch = "wasm32")]
 fn clock() -> String {
     let options = js_sys::Object::new();
@@ -108,6 +110,7 @@ fn clock() -> String {
         .ok()
         .and_then(|time| time.as_string())
         .unwrap_or_default()
+        .replace(' ', "\u{a0}")
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -120,7 +123,9 @@ pub struct SongListHandle<R: 'static> {
     list: Signal<SongList<R>>,
     typed: Signal<String>,
     field: Signal<Option<Rc<MountedData>>>,
-    line: Signal<Option<Rc<MountedData>>>,
+    pub(super) focused: CopyValue<Option<PassingButton>>,
+    /// How many songs were there when more were asked for.
+    pub(super) before_more: CopyValue<usize>,
     queue_limit: usize,
     load: Callback<()>,
     load_after_pause: Callback<()>,
@@ -215,6 +220,8 @@ impl<R: SongRow> SongListHandle<R> {
     }
 
     pub fn load_more(&self) {
+        let mut before_more = self.before_more;
+        before_more.set(self.list.peek().songs().len());
         self.load_more.call(());
     }
 
@@ -230,25 +237,12 @@ impl<R: SongRow> SongListHandle<R> {
         self.field.set(Some(element));
     }
 
-    pub fn line_mounted(&mut self, element: Rc<MountedData>) {
-        self.line.set(Some(element));
-    }
-
     pub fn focus_field(&self) {
-        focus(self.field);
-    }
-
-    /// Keeps the focus in the list when the button that had it goes away.
-    pub fn focus_line(&self) {
-        focus(self.line);
-    }
-}
-
-fn focus(element: Signal<Option<Rc<MountedData>>>) {
-    if let Some(element) = element.peek().clone() {
-        spawn(async move {
-            let _ = element.set_focus(true).await;
-        });
+        if let Some(field) = self.field.peek().clone() {
+            spawn(async move {
+                let _ = field.set_focus(true).await;
+            });
+        }
     }
 }
 
@@ -264,13 +258,11 @@ pub fn use_song_list<R: SongRow, F: Future<Output = Option<SongPage<R>>> + 'stat
     let mut list = use_signal(SongList::<R>::default);
     let typed = use_signal(String::new);
     let field = use_signal(|| None);
-    let line = use_signal(|| None);
+    let focused = use_hook(|| CopyValue::new(None));
+    let before_more = use_hook(|| CopyValue::new(0));
     let play_songs = use_callback(play);
 
-    let load = use_callback(move |()| {
-        let Some(load) = list.write().start() else {
-            return;
-        };
+    let send = use_callback(move |load: SongLoad| {
         spawn(async move {
             let mut next = Some(load);
             while let Some(load) = next.take() {
@@ -293,6 +285,13 @@ pub fn use_song_list<R: SongRow, F: Future<Output = Option<SongPage<R>>> + 'stat
         });
     });
 
+    let load = use_callback(move |()| {
+        let load = list.write().start();
+        if let Some(load) = load {
+            send.call(load);
+        }
+    });
+
     let load_after_pause = use_callback(move |()| {
         let run = list.peek().run();
         spawn(async move {
@@ -304,27 +303,19 @@ pub fn use_song_list<R: SongRow, F: Future<Output = Option<SongPage<R>>> + 'stat
     });
 
     let load_more = use_callback(move |()| {
-        let Some(more) = list.write().start_more() else {
-            return;
-        };
-        spawn(async move {
-            let answer = collect(
-                fetch,
-                &more.query,
-                more.offset,
-                more.count,
-                limits.request,
-                || list.peek().waits_for(&more),
-            )
-            .await;
-            if let Some((songs, complete)) = answer {
-                list.write()
-                    .finish(&more, complete.then_some(songs), clock());
-                load.call(());
-            }
-        });
+        let more = list.write().start_more();
+        if let Some(more) = more {
+            send.call(more);
+        }
     });
 
+    let mut pressed = use_hook(|| CopyValue::new((0, None)));
+    use_effect(move || {
+        let choice = player.music_choice();
+        if list.peek().preparing().is_some() && *pressed.peek() != choice {
+            list.write().drop_queue();
+        }
+    });
     let play = use_callback(move |shuffle: bool| {
         let press = match list.write().prepare(shuffle, limits.queue) {
             None => return,
@@ -337,13 +328,7 @@ pub fn use_song_list<R: SongRow, F: Future<Output = Option<SongPage<R>>> + 'stat
             }
             Some(QueuePlan::Collect(press)) => press,
         };
-        let playing = move || {
-            (
-                player.state_signal().peek().queue_generation,
-                player.remote_device_id(),
-            )
-        };
-        let before = playing();
+        pressed.set(player.music_choice());
         spawn(async move {
             let answer = collect(
                 fetch,
@@ -351,13 +336,13 @@ pub fn use_song_list<R: SongRow, F: Future<Output = Option<SongPage<R>>> + 'stat
                 0,
                 limits.queue as u32,
                 limits.request,
-                || list.peek().prepares(&press),
+                || list.peek().prepares(&press) && player.music_choice() == *pressed.peek(),
             )
             .await;
             let Some((run, complete)) = answer else {
                 return;
             };
-            if !list.write().prepared(&press) || playing() != before {
+            if !list.write().prepared(&press) {
                 return;
             }
             let mut songs = run.songs;
@@ -397,7 +382,8 @@ pub fn use_song_list<R: SongRow, F: Future<Output = Option<SongPage<R>>> + 'stat
         list,
         typed,
         field,
-        line,
+        focused,
+        before_more,
         queue_limit: limits.queue,
         load,
         load_after_pause,
@@ -409,7 +395,10 @@ pub fn use_song_list<R: SongRow, F: Future<Output = Option<SongPage<R>>> + 'stat
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{LocalPlayerProvider, SONG_PAGE_SIZE};
+    use crate::{
+        LocalPlayerProvider, PlayerContext, PlayerProvider, PlayerState, PlayerTrack,
+        SONG_PAGE_SIZE,
+    };
     use futures::channel::oneshot;
     use futures::FutureExt;
     use shared::navidrome::LibrarySongItem;
@@ -423,7 +412,7 @@ mod tests {
         list: Option<SongListHandle<LibrarySongItem>>,
         asked: Vec<(SongPageRequest, oneshot::Sender<Answer>)>,
         played: Vec<(usize, bool, bool)>,
-        player: Option<crate::PlayerContext>,
+        player: Option<PlayerContext>,
     }
 
     thread_local! {
@@ -461,6 +450,22 @@ mod tests {
         rsx! {}
     }
 
+    /// Controls another device: its commands are sent there and change nothing here.
+    #[component]
+    fn SongsForTheKitchen() -> Element {
+        let state = use_signal(|| {
+            let mut state = PlayerState::default();
+            state.remote_device_id = Some("kitchen".into());
+            state
+        });
+        let clock = use_signal(|| 0.0);
+        rsx! {
+            PlayerProvider { state, position_secs: clock, duration_secs: clock, on_command: |_| {},
+                Songs {}
+            }
+        }
+    }
+
     fn place(username: &str) -> SongListPlace {
         SongListPlace {
             source: Some(SongSource {
@@ -490,8 +495,12 @@ mod tests {
 
     impl Screen {
         async fn open() -> Self {
+            Self::show(|| rsx! { LocalPlayerProvider { Songs {} } }).await
+        }
+
+        async fn show(app: fn() -> Element) -> Self {
             STAGE.with_borrow_mut(|s| *s = Stage::default());
-            let mut dom = VirtualDom::new(|| rsx! { LocalPlayerProvider { Songs {} } });
+            let mut dom = VirtualDom::new(app);
             dom.rebuild_in_place();
             let mut screen = Self(dom);
             screen.settle().await;
@@ -510,6 +519,12 @@ mod tests {
         async fn act(&mut self, act: impl FnOnce(&mut SongListHandle<LibrarySongItem>)) {
             let mut list = STAGE.with_borrow(|s| s.list).unwrap();
             self.0.in_scope(ScopeId::ROOT, || act(&mut list));
+            self.settle().await;
+        }
+
+        async fn command(&mut self, command: impl FnOnce(PlayerContext)) {
+            let player = STAGE.with_borrow(|s| s.player).unwrap();
+            self.0.in_scope(ScopeId::ROOT, || command(player));
             self.settle().await;
         }
 
@@ -542,8 +557,12 @@ mod tests {
         }
 
         fn songs(&self) -> usize {
+            self.list(|list| list.songs().len())
+        }
+
+        fn list<T>(&self, read: impl FnOnce(&SongList<LibrarySongItem>) -> T) -> T {
             let list = STAGE.with_borrow(|s| s.list).unwrap();
-            self.0.in_scope(ScopeId::ROOT, || list.peek().songs().len())
+            self.0.in_scope(ScopeId::ROOT, || read(&list.peek()))
         }
     }
 
@@ -632,7 +651,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn play_all_gives_up_when_the_question_or_the_player_changes() {
+    async fn play_all_gives_up_when_the_question_changes() {
         let mut screen = Screen::open().await;
         screen.answer(0, page(0, 100, 300)).await;
         screen.act(|list| list.play(false)).await;
@@ -641,19 +660,86 @@ mod tests {
         screen.answer(0, page(200, 100, 300)).await;
         assert_eq!(played(), [], "the order changed");
         screen.answer(0, page(0, 100, 300)).await;
-
-        screen.act(|list| list.play(false)).await;
-        screen
-            .act(|_| {
-                let player = STAGE.with_borrow(|s| s.player).unwrap();
-                player.state_signal().write().queue_generation += 1;
-            })
-            .await;
-        screen.answer(0, page(0, 200, 300)).await;
-        screen.answer(0, page(200, 100, 300)).await;
-        assert_eq!(played(), [], "something else plays by now");
         screen.act(|list| list.play(false)).await;
         assert_eq!(asked().len(), 1, "and the button works again");
+    }
+
+    #[tokio::test]
+    async fn a_late_play_all_never_replaces_what_was_started_after_it() {
+        let here: fn() -> Element = || rsx! { LocalPlayerProvider { Songs {} } };
+        type Press = fn(PlayerContext);
+        let presses: [(&str, Press); 7] = [
+            ("a song", |p| p.play_track(PlayerTrack::default())),
+            ("an album", |p| p.play_queue(vec![PlayerTrack::default()], 0)),
+            ("a mix", |p| p.play_queue_shuffled(vec![PlayerTrack::default()])),
+            ("a song of the queue", |p| p.select_queue_index(0)),
+            ("the next song", |p| p.next()),
+            ("the end of the queue", |p| drop(p.clear_up_next())),
+            ("Offline Only", |p| p.set_offline_only(true)),
+        ];
+        for (whose, app) in [("here", here), ("in the kitchen", SongsForTheKitchen)] {
+            for (what, press) in presses {
+                let mut screen = Screen::show(app).await;
+                screen.answer(0, page(0, 100, 300)).await;
+                screen.act(|list| list.play(false)).await;
+                screen.command(press).await;
+                let preparing = screen.list(SongList::preparing);
+                assert_eq!(preparing, None, "{what} {whose}: the button stops working at once");
+                screen.answer(0, page(0, 200, 300)).await;
+                while !asked().is_empty() {
+                    screen.answer(0, page(200, 100, 300)).await;
+                }
+                assert_eq!(played(), [], "{what} {whose}");
+            }
+
+            let mut screen = Screen::show(app).await;
+            screen.answer(0, page(0, 100, 300)).await;
+            screen.act(|list| list.play(true)).await;
+            screen
+                .command(|p| {
+                    p.set_volume(0.4);
+                    p.enqueue_last(PlayerTrack::default());
+                })
+                .await;
+            screen.answer(0, page(0, 200, 300)).await;
+            screen.answer(0, page(200, 100, 300)).await;
+            assert_eq!(played(), [(300, true, false)], "volume and Up next start nothing");
+        }
+    }
+
+    #[tokio::test]
+    async fn play_all_for_one_device_never_starts_on_another() {
+        let mut screen = Screen::show(SongsForTheKitchen).await;
+        screen.answer(0, page(0, 100, 300)).await;
+        screen.act(|list| list.play(false)).await;
+        screen
+            .command(|p| p.state_signal().write().remote_device_id = None)
+            .await;
+        screen.answer(0, page(0, 200, 300)).await;
+        assert_eq!((played(), asked().len()), (vec![], 0));
+    }
+
+    #[tokio::test]
+    async fn load_more_waits_for_a_refresh_and_runs_then() {
+        let mut screen = Screen::open().await;
+        screen.answer(0, page(0, 100, 400)).await;
+        for (refreshed, loaded) in [(true, 100), (false, 200)] {
+            screen.act(|list| list.refresh()).await;
+            screen.act(|list| list.load_more()).await;
+            assert_eq!(asked(), [(String::new(), 0, loaded as u32)]);
+            assert!(screen.list(SongList::loading_more), "the press is seen at once");
+            let answer = refreshed.then(|| page(0, loaded, 400)).flatten();
+            screen.answer(0, answer).await;
+            assert_eq!(asked(), [(String::new(), loaded as u32, 100)], "also after a failed one");
+            screen.answer(0, page(loaded, 100, 400)).await;
+            assert!(!screen.list(SongList::loading_more));
+            assert_eq!((screen.songs(), asked().len()), (loaded + 100, 0));
+        }
+
+        screen.act(|list| list.refresh()).await;
+        screen.act(|list| list.load_more()).await;
+        screen.act(|list| list.reverse()).await;
+        assert!(!screen.list(SongList::loading_more), "not for another question");
     }
 
     #[tokio::test]

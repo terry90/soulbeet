@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui
 
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -11,6 +12,7 @@ import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.data.DiscoverStudioMode
 import org.soulbeet.app.data.LivingMixFilterTab
 import org.soulbeet.app.data.VibeFeelUi
+import org.soulbeet.app.data.VibePresetUi
 import org.soulbeet.app.data.VibeRotationUi
 import org.soulbeet.app.data.WeatherConditionUi
 import org.soulbeet.app.data.friendlyDiscoveryProfileLabel
@@ -110,27 +112,48 @@ internal fun CultureSteeringOption.localizedShortLabel(country: String? = null):
 
 @Composable
 internal fun VibeFeelUi.localizedLabel(): String = when (this) {
-    VibeFeelUi.ACOUSTIC -> stringResource(R.string.android_mood_feel_acoustic)
-    VibeFeelUi.INSTRUMENTAL -> stringResource(R.string.android_mood_feel_instrumental)
-    VibeFeelUi.VOCALS -> stringResource(R.string.android_mood_feel_vocals)
-    VibeFeelUi.DANCEABLE -> stringResource(R.string.android_mood_feel_danceable)
-    VibeFeelUi.CHILL -> stringResource(R.string.android_mood_feel_chill)
-    VibeFeelUi.WARM -> stringResource(R.string.android_mood_feel_warm)
-    VibeFeelUi.UPBEAT -> stringResource(R.string.android_mood_feel_upbeat)
-    VibeFeelUi.MELANCHOLIC -> stringResource(R.string.android_mood_feel_melancholic)
-    VibeFeelUi.MOODY -> stringResource(R.string.android_mood_feel_moody)
-    VibeFeelUi.LATE_NIGHT -> stringResource(R.string.android_mood_feel_late_night)
-    VibeFeelUi.PARTY -> stringResource(R.string.android_mood_feel_party)
-    VibeFeelUi.INTIMATE -> stringResource(R.string.android_mood_feel_intimate)
-    VibeFeelUi.HIGH_ENERGY -> stringResource(R.string.android_mood_feel_high_energy)
+    VibeFeelUi.ACOUSTIC -> stringResource(R.string.vibe_feel_acoustic)
+    VibeFeelUi.INSTRUMENTAL -> stringResource(R.string.vibe_feel_instrumental)
+    VibeFeelUi.VOCALS -> stringResource(R.string.vibe_feel_vocals)
+    VibeFeelUi.DANCEABLE -> stringResource(R.string.vibe_feel_danceable)
+    VibeFeelUi.CHILL -> stringResource(R.string.vibe_feel_chill)
+    VibeFeelUi.WARM -> stringResource(R.string.vibe_feel_warm)
+    VibeFeelUi.UPBEAT -> stringResource(R.string.vibe_feel_upbeat)
+    VibeFeelUi.MELANCHOLIC -> stringResource(R.string.vibe_feel_melancholic)
+    VibeFeelUi.MOODY -> stringResource(R.string.vibe_feel_moody)
+    VibeFeelUi.LATE_NIGHT -> stringResource(R.string.vibe_feel_late_night)
+    VibeFeelUi.PARTY -> stringResource(R.string.vibe_feel_party)
+    VibeFeelUi.INTIMATE -> stringResource(R.string.vibe_feel_intimate)
+    VibeFeelUi.HIGH_ENERGY -> stringResource(R.string.vibe_feel_high_energy)
 }
 
 @Composable
 internal fun VibeRotationUi.localizedLabel(): String = when (this) {
-    VibeRotationUi.ALL_LIBRARY -> stringResource(R.string.android_mood_rotation_all)
-    VibeRotationUi.FAVORITES_ONLY -> stringResource(R.string.android_mood_rotation_favorites)
-    VibeRotationUi.UNHEARD -> stringResource(R.string.android_mood_rotation_unheard)
-    VibeRotationUi.REDISCOVER -> stringResource(R.string.android_mood_rotation_rediscover)
+    VibeRotationUi.ALL_LIBRARY -> stringResource(R.string.vibe_rotation_everything)
+    VibeRotationUi.FAVORITES_ONLY -> stringResource(R.string.vibe_rotation_favorites)
+    VibeRotationUi.UNHEARD -> stringResource(R.string.vibe_rotation_unheard)
+    VibeRotationUi.REDISCOVER -> stringResource(R.string.vibe_rotation_rediscover)
+}
+
+@StringRes
+internal fun VibePresetUi.titleRes(): Int? = when (id) {
+    "late_night_calm" -> R.string.vibe_preset_late_night_calm_title
+    "upbeat_sunny" -> R.string.vibe_preset_upbeat_sunny_title
+    "focus_instrumental" -> R.string.vibe_preset_focus_instrumental_title
+    "deep_cuts" -> R.string.vibe_preset_deep_cuts_title
+    else -> null
+}
+
+@Composable
+internal fun VibePresetUi.localizedTitle(): String = titleRes()?.let { stringResource(it) } ?: title
+
+@Composable
+internal fun VibePresetUi.localizedSubtitle(): String = when (id) {
+    "late_night_calm" -> stringResource(R.string.vibe_preset_late_night_calm_subtitle)
+    "upbeat_sunny" -> stringResource(R.string.vibe_preset_upbeat_sunny_subtitle)
+    "focus_instrumental" -> stringResource(R.string.vibe_preset_focus_instrumental_subtitle)
+    "deep_cuts" -> stringResource(R.string.vibe_preset_deep_cuts_subtitle)
+    else -> subtitle
 }
 
 @Composable
@@ -143,11 +166,11 @@ internal fun WeatherConditionUi.localizedLabel(): String = when (this) {
 
 @Composable
 internal fun localizedEnergyWord(percent: Int): String = when {
-    percent <= 20 -> stringResource(R.string.android_mood_energy_quiet)
-    percent <= 42 -> stringResource(R.string.android_mood_energy_mellow)
-    percent <= 64 -> stringResource(R.string.android_mood_energy_warm)
-    percent <= 82 -> stringResource(R.string.android_mood_energy_lively)
-    else -> stringResource(R.string.android_mood_energy_electric)
+    percent <= 20 -> stringResource(R.string.vibe_energy_quiet)
+    percent <= 42 -> stringResource(R.string.vibe_energy_mellow)
+    percent <= 64 -> stringResource(R.string.vibe_energy_warm)
+    percent <= 82 -> stringResource(R.string.vibe_energy_lively)
+    else -> stringResource(R.string.vibe_energy_electric)
 }
 
 @Composable

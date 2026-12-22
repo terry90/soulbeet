@@ -17,7 +17,7 @@ use crate::desktop_state::{load_library_starred_tracks, use_desktop_studio, Star
 const PAGE: usize = 100;
 
 /// What the last read of the local copy gave.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 struct Favorites {
     /// The sign-in they belong to.
     session: usize,
@@ -85,9 +85,17 @@ pub(super) fn FavoritesPanel(settings: Signal<Option<SettingsTarget>>) -> Elemen
         }
     });
 
-    let current = Some(read())
-        .filter(|read| read.session == session())
-        .unwrap_or_default();
+    let current = use_memo(move || {
+        let read = read.read();
+        if read.session != session() {
+            return Favorites::default();
+        }
+        Favorites {
+            songs: studio.without_leaving(read.songs.to_vec()).into(),
+            ..read.clone()
+        }
+    });
+    let current = current();
     let offline = player.offline_only();
     let sync = studio.sync_status.read();
     // The local copy is as old as the last sync.

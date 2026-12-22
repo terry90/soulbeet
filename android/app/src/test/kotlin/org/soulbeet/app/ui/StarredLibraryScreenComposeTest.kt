@@ -265,7 +265,7 @@ class StarredLibraryScreenComposeTest {
         compose.onNodeWithText("Couldn’t refresh").assertIsDisplayed()
         compose.onNodeWithText("3 songs").assertDoesNotExist()
         captureIfRequested(rootView, "android-library-favorites-refresh-failed")
-        compose.onNodeWithContentDescription("Retry").performClick()
+        compose.onNodeWithText("Retry").performClick()
         assertEquals(listOf("sync"), taken())
         compose.runOnIdle { shown.value = favorites }
         assertEquals(song, compose.onNodeWithText("Midnight City").getUnclippedBoundsInRoot())

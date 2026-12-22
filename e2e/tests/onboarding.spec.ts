@@ -200,7 +200,9 @@ test('validates empty playlist URL inline and hands off entered URL to Import Pl
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('heading', { name: 'Import Playlist', exact: true })).toBeVisible();
   await expect(dialog.getByLabel('Playlist URL')).toHaveValue(playlistUrl);
-  await expect.poll(() => previewRequestedUrl).toBe(playlistUrl);
+  await expect(dialog.getByText('Something went wrong. Try again.')).toBeVisible();
+  await expect(dialog.getByText('Preview stubbed')).toHaveCount(0);
+  expect(previewRequestedUrl).toBe(playlistUrl);
 
   await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeEnabled();
   await page.keyboard.press('Escape');
@@ -262,15 +264,16 @@ test('a late automatic preview cannot replace the edited playlist or its queued 
   const dialog = page.getByRole('dialog');
   try {
     expect((await started).postDataJSON()).toMatchObject({ url: firstUrl });
+    await dialog.getByRole('button', { name: 'Back', exact: true }).click();
     await dialog.getByLabel('Playlist URL').fill(secondUrl);
     await dialog.getByRole('button', { name: 'Preview', exact: true }).click();
-    await expect(dialog.getByLabel('Playlist Name')).toHaveValue('Replacement');
+    await expect(dialog.getByLabel('Playlist name')).toHaveValue('Replacement');
     const original = page.waitForResponse('**/api/playlists/import/preview');
     releaseFirst();
     await (await original).finished();
     await expect(dialog.getByRole('checkbox', { name: /Replacement track/ })).toBeChecked();
     const commit = page.waitForRequest('**/api/playlists/import/commit');
-    await dialog.getByRole('button', { name: 'Import Playlist (1)' }).click();
+    await dialog.getByRole('button', { name: 'Import 1 song' }).click();
     expect((await commit).postDataJSON()).toMatchObject({
       req: { target: { name: 'Replacement' }, tracks: [{ title: 'Replacement track' }] },
     });

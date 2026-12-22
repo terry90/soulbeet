@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 use soulbeet_i18n::format::format_number;
 use soulbeet_i18n::use_i18n;
 
-use super::song_list::{ToolButton, PILL, WORDED};
+use super::song_list::{ToolButton, ONE_LINE, PILL, WORDED};
 use crate::{
     ButtonVariant, IconAlertTriangle, IconCloudOff, IconHeart, IconPlay, IconShuffle, ListMessage,
     ListStatus, ListStatusTone, SongRowsLoading, SONG_ROWS,
@@ -85,7 +85,7 @@ pub fn FavoritesLine(
                     for (place, (word, look)) in samples.into_iter().enumerate() {
                         span {
                             key: "{place}",
-                            class: if place > 0 { "{PILL} {WORDED}" },
+                            class: if place > 0 { "{PILL} {ONE_LINE} {WORDED}" },
                             class: "shrink-0 whitespace-nowrap {look}",
                             onresize: move |e: Event<ResizeData>| {
                                 if let Ok(width) = width(&e) {

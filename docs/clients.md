@@ -37,7 +37,7 @@ The website keeps the open section in the address, so you can bookmark `/library
 
 ## Tracks
 
-**Library > Tracks** lists every song. The filter searches while you type, and the line above the songs says how many it found. Until the answer is there, the songs of the search before stay visible but dimmed. **Play All**, **Shuffle** and the songs themselves wait for it, so they never play something you did not ask for. If a search or a refresh fails, the songs stay and the same line offers **Retry**. **Play All** and **Shuffle** take up to 500 songs on the website and 5,000 in the desktop and Android apps.
+**Library > Tracks** lists every song. The filter searches while you type, and the line above the songs says how many it found. Until the answer is there, the songs of the search before stay visible but dimmed. **Play All**, **Shuffle** and the songs themselves wait for it, so they never play something you did not ask for. If a search or a refresh fails, the songs stay and the same line offers **Retry**. **Play All** and **Shuffle** take up to 500 songs on the website and 5,000 in the desktop and Android apps. If you start something else while they are still collecting songs, your newer choice keeps playing.
 
 ## Favorites
 
@@ -112,12 +112,22 @@ The web player uses the connection details returned by `/api/client/bootstrap` t
 ### Studio workspace highlights
 
 - **URL-synced tabs and navigation:** Library (`/library?tab=...`), Discover (`/discover?panel=...`), Activity (`/activity?tab=...`), and Settings (`/settings?tab=...`) stay synchronized with browser history so Back/Forward and bookmarks always land on the exact view.
-- **Persistent desktop right drawer:** Keep **Up Next / Endless Queue** (`Q`), **synced karaoke Lyrics** (`L`), or the **Track Inspector** (`I`) docked alongside browsing on desktop viewports.
+- **Persistent desktop right drawer:** Keep the **Queue** (`Q`), **synced karaoke Lyrics** (`L`), or the **Track Inspector** (`I`) docked alongside browsing on desktop viewports.
 - **Unified Transfers drawer & Activity hub:** Track live downloads, 1-tap Acquire & Play stages, library imports, archival FLAC upgrades, and history in one place.
 - **Inline star rating & fast curation:** Rate tracks inline or with `1` to `5`, favorite with `S`, triage pending Discovery tracks with `P` (Keep) and `X` (Drop with 5-second undo), and inspect or retag tracks in place from **Library > Library Care**.
 - **Discover Studio:** Switch between **For You**, **Play a Mood**, **Living Mixes**, and **Your Sound**, or open any track's **Sound Profile & Similar** (`Sounds Like This` / `Drift From Here`). See [Discovery](discovery.md).
-- **Web PWA Share Target:** When installed as a PWA (`manifest.webmanifest`), Soulbeet registers `/share-capture` as an OS share target so links shared from Spotify, YouTube Music, Deezer, or ListenBrainz open straight into Soulbeet for instant playback or library acquisition.
+- **Web PWA Share Target:** When installed as a PWA (`manifest.webmanifest`), Soulbeet registers `/share-capture` as an OS share target so links shared from Spotify, YouTube Music, Deezer, or ListenBrainz open straight into Soulbeet for instant playback or library acquisition. A playlist or album opens in the [review](#reviewing-a-playlist-before-importing-it). If you are signed out, the link is still there after you sign in.
 - **Shared music** appears in the Notifications drawer. Choose **Allow alerts** under **Settings > General** to enable [browser notifications](configuration.md#browser-notifications-web-push). Opening a notification or `/shared/:batch_id` lets you preview, play or queue the music. Opening the notification leaves playback alone.
+
+### Reviewing a playlist before importing it
+
+**Import Playlist** stands beside **New Playlist** in Library on the web, desktop and Android. Paste a link and press **Preview**.
+
+- Every song starts selected. Each row says what importing does: **In library**, **Download**, or **Check match** when your library only has a similar recording. A song Soulbeet could not look up says **Not checked** and is looked up again during the import.
+- If something is in the way, such as a missing name, a name you already use or a server you cannot reach, the line above the button says so. Your selection stays.
+- Each import runs once, even if you press the button twice or the connection drops. If no answer arrives, press **Check again**.
+- You can close the window while an import runs. It goes on, and a notice tells you how it ended.
+- When some songs could not start, press **Review song** to see why and try them again. They go to their original place in the playlist. Do this before you close the result: afterwards **Activity > Imports** shows the import, but no longer offers these songs.
 
 ### Navidrome URL, built-in proxy, and CORS
 
@@ -146,10 +156,10 @@ Global shortcuts are active across both Web and Desktop whenever focus is outsid
 | `S` | Add the current track to favorites, or remove it |
 | `1` to `5` | Rate current track (1 to 5 stars) |
 | `P` | Keep (promote) active Discovery track |
-| `X` | Drop current track (5-second undo for pending Discovery tracks, deletion guard preview for library tracks) |
+| `X` | Drop current track (5-second undo, and library tracks show a deletion preview first) |
 | `R` | Start unified Radio from current track |
 | `L` | Toggle Lyrics drawer (synced karaoke lyrics) |
-| `Q` | Toggle Up Next / Endless Queue drawer |
+| `Q` | Toggle Queue drawer |
 | `I` | Toggle Track Inspector drawer |
 | `Escape` | Close modal, Command Palette, Transfers drawer, or active right-hand drawer |
 
@@ -164,12 +174,15 @@ All clients stay synchronized without manual page refreshes via monotonic server
 
 ### Endless Queue & Unified Start Radio
 
-Endless continuous playback is enabled by default in the Web Studio Player, Desktop app, and Android app. Opening the Queue drawer (`Q`) or Queue sheet displays two sections:
+Endless continuous playback is enabled by default in the Web Studio Player, Desktop app, and Android app. Below the current song, the queue (`Q`) shows:
 
-- **`Up Next`:** Tracks you explicitly queued (`Manual`).
-- **`Endless`** shows automatic suggestions and why each song was picked. You can turn it off, adjust music variety or refresh the suggestions.
+- **Up next**, the songs you queued. **Edit** shows handles to move them and a minus to remove them.
+- **Endless**, automatic suggestions and why each song was picked. You can turn it off, adjust music variety or refresh the suggestions.
+- **Earlier**, what already played.
 
-Dragging or moving an Endless track upward into `Up Next` promotes it to a manual queue item. Skipping a track early steers upcoming picks away from its sound neighborhood and artist. All **Start Radio** buttons (track menus, album/artist headers, `R`, and Command Palette) use the unified engine (`POST /api/radio/start`). See [Endless](endless.md) for full details.
+Removing a song and **Clear up next** can be undone for five seconds. See [the queue](endless.md#the-queue).
+
+Moving an Endless song up among your own keeps it in the queue when you refresh Endless or turn it off. Skipping a track early steers upcoming picks away from its sound neighborhood and artist. All **Start Radio** buttons (track menus, album/artist headers, `R`, and Command Palette) use the unified engine (`POST /api/radio/start`). See [Endless](endless.md) for full details.
 
 ### Soulbeet Connect
 
@@ -245,7 +258,7 @@ When Discovery is off for your account, **Discover** explains why **Refresh Disc
 You can connect the desktop player in three ways.
 
 1. **Browser Sign-In (native loopback SSO):** Opens your system browser to your server's OIDC login flow and listens on an ephemeral IPv4 loopback socket (`http://127.0.0.1:<port>/callback`) with S256 PKCE verification and single-use handoff code exchange. Requires **zero** additional redirect URIs in your identity provider (see [sso.md](sso.md#native-browser-sso-and-qr-device-pairing)).
-2. For a **pairing code**, open **Settings > Account > Link a Device** in a signed-in browser. On desktop, paste the complete pairing link or enter the server address and the eight-character code.
+2. For a **pairing code**, open **Settings > Account > Link a Device** on any device that is already signed in: a browser, the desktop app or the Android app. On desktop, paste the complete pairing link or enter the server address and the eight-character code.
 3. **Password:** Sign in with your Soulbeet or Navidrome username and password (or paste a session token).
 
 Desktop saves credentials in its configuration directory with `0600` permissions on Unix. Pin music to keep it on this device. Pinned songs count toward the [audio limit](#offline-storage-limits).
@@ -317,9 +330,9 @@ On first play, Navidrome can send audio before it knows the byte length. Android
 
 ### Zero-friction sign-in & OS Share-Sheet capture
 
-- To **pair a phone**, open **Settings > Account > Link a Device** in your browser. Scan the QR code during Android setup or enter the short code. The built-in CameraX and ZXing scanner works without Google Play Services.
+- To **pair a phone**, open **Settings > Account > Link a Device** in your browser or in an app that is already signed in. Scan the QR code during Android setup or enter the short code. The built-in CameraX and ZXing scanner works without Google Play Services.
 - **Native Browser SSO:** Tap **Sign in with Browser** to authenticate via Chrome Custom Tabs and return straight to `soulbeet://auth/callback` with a single-use PKCE handoff code. Requires zero extra redirect URIs in your OIDC provider (see [sso.md](sso.md#native-browser-sso-and-qr-device-pairing)).
-- **OS Share-Sheet capture (`ACTION_SEND`):** Share any track, album, or playlist link from Spotify, YouTube Music, Deezer, or ListenBrainz directly to Soulbeet from Android's system share sheet. Owned tracks play or queue immediately; missing music can be added to your library in one tap.
+- **OS Share-Sheet capture (`ACTION_SEND`):** Share any track, album, or playlist link from Spotify, YouTube Music, Deezer, or ListenBrainz directly to Soulbeet from Android's system share sheet. Owned tracks play or queue immediately; missing music can be added to your library in one tap. A playlist or album opens in the same [review](#reviewing-a-playlist-before-importing-it) as **Import Playlist** in Library.
 - **Shared music alerts** are on by default for new installs. Android may ask for notification permission after sign-in. Change alerts in **Settings > General** on this phone. Turning them off still lets you receive songs. The app checks your own server over a live connection and through a periodic background check without Firebase Cloud Messaging. Tap an alert to open the shared music without interrupting playback. Once a shared song is ready, tap **Add to Playlist** to choose one of your playlists or create a new one. For a shared album, open the menu next to the song you want.
 
 ### Mobile listening ergonomics & Discover studio
@@ -341,7 +354,7 @@ On first play, Navidrome can send audio before it knows the byte length. Android
 
 ### Android TV
 
-Install the same Android APK on Android TV or Google TV. Open Soulbeet from the TV launcher and enter the server address you use in your browser, including any path after the hostname. In a signed-in browser, open **Settings > Account > Link a Device**. Enter the eight characters on the TV within 90 seconds and select **Link TV**. You can get a new code without typing the address again.
+Install the same Android APK on Android TV or Google TV. Open Soulbeet from the TV launcher and enter the server address you use in your browser, including any path after the hostname. On a phone or computer that is already signed in, open **Settings > Account > Link a Device**. Enter the eight characters on the TV within 90 seconds and select **Link TV**. You can get a new code without typing the address again.
 
 Use the arrow keys to browse playlists and mixes. Press **OK** to play one. In **Now Playing**, use Previous, Play or Pause, and Next. Press **Back** to return to the same selection while the music continues. Select **Now Playing** or the playing card to reopen the player without restarting the music.
 
@@ -358,6 +371,7 @@ Android Auto exposes a 4-tab media browser (`For You`, `Playlists`, `Library`, `
 - **For You:** Pending Discovery triage shortcut, active Moment Mixes, and Seasonal Packs.
 - **Playlists:** **Favorites** followed by synced Navidrome playlists. Open Favorites for **Play All**, **Shuffle** and your newest favorites first. Longer lists use ranges to fit car displays. Offline playback includes only downloaded songs.
 - **Library:** Offline tracks, Recent albums, and A-Z artist buckets (`A-D`, `E-H`, `I-L`, `M-P`, `Q-T`, `U-Z / #`).
+- **Quick moods (on Radio):** Library Shuffle and the same four moods as **Play a Mood** (`Late Night Calm`, `Upbeat & Sunny`, `Focus Instrumental`, `Deep Cuts`), with the same pictures. One tap plays, and there are no filters in the car. They are chosen on the phone from measured energy and pace, loudness, genres and play history, so they also work offline. `Focus Instrumental` appears when the library has music in genres without vocals.
 - **Radio:** Quick-launch unified Start Radio stations powered by the online server engine or synced local neighbor graph and SQLite metadata when offline.
 
 Voice search resolves against the local FTS5 index, and the last playback session is persisted in SQLite for automatic resumption on car ignition. `SoulbeetMediaLibraryService` runs **headless Endless continuation** directly inside the media service (no phone UI required), querying `/api/endless/next` with a 1.5-second timeout and seamlessly falling back to the local `track_sonic_neighbors` table or local metadata when offline.

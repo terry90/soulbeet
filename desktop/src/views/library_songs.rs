@@ -13,7 +13,7 @@ use ui::{
     SongQueue, SongSource, TrackRow, TrackRowState, SONG_ROWS,
 };
 
-use crate::desktop_state::{load_library_tracks_page, use_desktop_studio};
+use crate::desktop_state::{load_library_tracks_page, use_desktop_studio, TrackMarks};
 
 const LIMITS: SongListLimits = SongListLimits {
     request: 500,
@@ -57,6 +57,8 @@ pub(super) fn use_library_songs(open: impl Fn() -> bool + 'static) -> LibrarySon
             online: true,
         }
     };
+    // Read with the first page and good for the ones that follow it.
+    let mut marks = use_hook(|| CopyValue::new(Arc::<TrackMarks>::default()));
     use_song_list(
         LIMITS,
         place,
@@ -72,7 +74,11 @@ pub(super) fn use_library_songs(open: impl Fn() -> bool + 'static) -> LibrarySon
                 limit: request.limit,
                 offset: request.offset,
             };
-            match load_library_tracks_page(&core, &query).await {
+            if request.offset == 0 {
+                marks.set(Arc::new(TrackMarks::read(&core).await));
+            }
+            let marks = marks.cloned();
+            match load_library_tracks_page(&core, &query, &marks).await {
                 Ok(page) => Some(SongPage {
                     songs: page.tracks,
                     total: page.total_count,
@@ -84,15 +90,19 @@ pub(super) fn use_library_songs(open: impl Fn() -> bool + 'static) -> LibrarySon
             }
         },
         move |queue: SongQueue<PlayerTrack>| {
+            let tracks = studio.without_leaving(queue.songs);
+            if tracks.is_empty() {
+                return;
+            }
             if queue.cut_short {
-                let count = queue.songs.len() as u64;
+                let count = tracks.len() as u64;
                 let count = t.library_queue_cut_short(count, format_number(t.0, count));
                 studio.notices.show(count);
             }
             if queue.shuffle {
-                studio.shuffle_collection(player, queue.songs, t.library_tracks());
+                studio.shuffle_collection(player, tracks, t.library_tracks());
             } else {
-                studio.play_collection(player, queue.songs, 0, t.library_tracks());
+                studio.play_collection(player, tracks, 0, t.library_tracks());
             }
         },
     )
@@ -103,6 +113,8 @@ pub(super) fn LibrarySongsPanel(list: LibrarySongs) -> Element {
     let t = use_i18n();
     let player = use_player();
     let studio = use_desktop_studio();
+    let tracks = use_memo(move || studio.without_leaving(list.read().songs().to_vec()));
+    let tracks = tracks.read();
     let songs = list.read();
     let settled = songs.settled();
     let (icon, title, line) = if player.offline_only() {
@@ -123,7 +135,7 @@ pub(super) fn LibrarySongsPanel(list: LibrarySongs) -> Element {
         div {
             SongListTools { list }
             div { aria_busy: songs.pending().then_some("true"),
-                if songs.songs().is_empty() {
+                if tracks.is_empty() {
                     SongListEmpty {
                         list,
                         waiting: studio.core.read().is_none() && !(studio.local_files_failed)(),
@@ -133,8 +145,9 @@ pub(super) fn LibrarySongsPanel(list: LibrarySongs) -> Element {
                     div {
                         class: SONG_ROWS,
                         role: "list",
-                        aria_label: if settled { t.library_tracks_aria() } else { t.library_previous_tracks_aria() },
-                        for track in songs.songs() {
+                        "data-song-rows": "true",
+                        aria_label: if songs.other_words() { t.library_previous_tracks_aria() } else { t.library_tracks_aria() },
+                        for track in tracks.iter() {
                             LibrarySong {
                                 key: "{track.id}",
                                 track: track.clone(),
@@ -144,6 +157,7 @@ pub(super) fn LibrarySongsPanel(list: LibrarySongs) -> Element {
                                     let id = track.id.clone();
                                     move |()| {
                                         let queue = list.peek().playable().map(<[_]>::to_vec).unwrap_or_default();
+                                        let queue = studio.without_leaving(queue);
                                         if let Some(index) = queue.iter().position(|q| q.id == id) {
                                             player.play_queue(queue, index);
                                         }

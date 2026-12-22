@@ -30,9 +30,9 @@ When a linked library cannot be read, the server reports a failed refresh. Deskt
 
 **Play a Mood** lets you shape an instant listening session from your own library without waiting on a download or manually building a playlist:
 
-- **1-tap Quick Moods:** Start immediately with built-in presets (`Late Night Calm`, `Upbeat & Sunny`, `Focus Instrumental`, `Deep Cuts`) without touching a slider.
+- **Quick moods:** Four built-in presets (`Late Night Calm`, `Upbeat & Sunny`, `Focus Instrumental`, `Deep Cuts`). The card fills in its filters, and the round play button on the card starts it right away. Android Auto offers the same four under **Radio**.
 - **Interactive mixer controls:** Dial in energy (`0` to `100`), pace in BPM (`30` to `260`), tactile feel chips (`Acoustic`, `Instrumental`, `Vocals`, `Chill`, `Warm`, `Upbeat`, `Danceable`, `Moody`, `Late Night`, `Intimate`, plus `Melancholic`, `Party`, and `High Energy`), styles/genres, release era/decades, and library rotation (`All Library`, `Favorites`, `Unheard`, `Rediscover`).
-- **Live match count and preview:** Filters evaluate in memory via `POST /api/vibe/preview` (capabilities and facets via `GET /api/vibe/capabilities`), returning exact track counts and a playable preview immediately.
+- **Match count and preview:** Filters evaluate in memory via `POST /api/vibe/preview` (capabilities and facets via `GET /api/vibe/capabilities`), returning exact track counts and a playable preview. The count always belongs to the filters on screen: while a new one is on its way, or when it could not load, **Play mix** waits and the last count is named as such. **Play mix** starts up to 50 songs.
 - **Save as a Living Mix:** Save any session directly into your personal Living Mixes via `POST /api/vibe/save-mix`.
 - **Graceful 3-tier adaptation (`AudioAnalysisTier`):**
   - **`FullAudio`** (`:full` image with at least 40 analyzed library tracks): enables full sound character, style, mood, energy, and pace filtering.

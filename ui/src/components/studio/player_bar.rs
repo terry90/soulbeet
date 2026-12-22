@@ -14,7 +14,7 @@ use crate::{
     IconPictureInPicture2, IconPlay, IconRadio, IconRepeat, IconRepeatOne, IconShare2, IconShuffle,
     IconSkipBack, IconSkipForward, IconSmartphone, IconStar, IconThumbsDown, IconTrash2,
     IconVolume1, IconVolume2, IconVolumeX, IconX, PlaybackNotice, PlayerTrack, RepeatMode,
-    StarStrip, StarStripSize,
+    StarStrip, StarStripSize, UndoNotices, UndoPlace,
 };
 
 use super::playback_failure::{
@@ -1953,6 +1953,10 @@ pub fn StudioPlayerBar(
                         }
                     }
 
+                    div { class: "relative z-10 shrink-0",
+                        UndoNotices { place: UndoPlace::NowPlaying, class: "absolute inset-x-[20px] top-[4px]" }
+                    }
+
                     // Sheet Body (100% portrait fit, scrolls safely on short/landscape viewports)
                     div { class: "flex-1 min-h-0 overflow-y-auto studio-scrollbar flex flex-col justify-between px-4 sm:px-5 pb-3 pt-1 gap-2.5 max-w-md mx-auto w-full",
                         // Large Artwork (size container keeps exact 1:1 square ratio across WebKit/Blink)
@@ -2435,6 +2439,7 @@ mod tests {
                 let dur = use_signal(move || duration);
                 let offline = crate::use_offline_only_memo(state);
                 let dispatcher = Callback::new(|_| {});
+                crate::use_undo_host();
                 use_context_provider(|| {
                     crate::PlayerContext::new(state, pos, dur, offline, dispatcher)
                 });
@@ -2809,6 +2814,7 @@ mod tests {
                     let dur = use_signal(|| 180.0f64);
                     let offline = crate::use_offline_only_memo(state);
                     let dispatcher = Callback::new(|_| {});
+                    crate::use_undo_host();
                     use_context_provider(|| {
                         crate::PlayerContext::new(state, pos, dur, offline, dispatcher)
                     });

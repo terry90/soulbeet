@@ -188,7 +188,9 @@ pub fn HomeView() -> Element {
         });
     });
 
-    let data = snapshot.read().clone().unwrap_or_default();
+    let mut data = snapshot.read().clone().unwrap_or_default();
+    data.starred_tracks = studio.without_leaving(data.starred_tracks);
+    data.recent_tracks = studio.without_leaving(data.recent_tracks);
     let sync_st = studio.sync_status.read().clone();
     let current_id = player.current_track().map(|t| t.id);
     let is_playing = player.is_playing();

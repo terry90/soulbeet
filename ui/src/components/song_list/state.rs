@@ -180,6 +180,8 @@ pub struct SongList<R> {
     /// The request that failed is on its way again.
     retrying: bool,
     more_failed: bool,
+    /// More songs were asked for while the shown ones are refreshed. They come right after.
+    more_wanted: bool,
     /// The library may differ from what is shown.
     changed: bool,
     /// The library changed after the request under way was sent.
@@ -204,6 +206,7 @@ impl<R> Default for SongList<R> {
             failure: None,
             retrying: false,
             more_failed: false,
+            more_wanted: false,
             changed: false,
             changed_since: false,
             refresh_pressed: false,
@@ -262,8 +265,9 @@ impl<R: SongRow> SongList<R> {
         self.settled() && self.shown.as_ref().is_some_and(|s| s.run.has_more)
     }
 
+    /// More songs are on their way, or will be once a refresh is done.
     pub fn loading_more(&self) -> bool {
-        self.work == Work::More
+        self.work == Work::More || self.more_wanted
     }
 
     pub fn more_failed(&self) -> bool {
@@ -288,6 +292,22 @@ impl<R: SongRow> SongList<R> {
     /// What failed is being tried again.
     pub fn retrying(&self) -> bool {
         self.retrying
+    }
+
+    /// There is a Retry button, in the line or in the place of the songs.
+    pub fn offers_retry(&self) -> bool {
+        self.failure.is_some() || (self.retrying && self.songs().is_empty())
+    }
+
+    /// The songs can be asked for.
+    pub fn online(&self) -> bool {
+        self.online
+    }
+
+    /// The shown songs were found for other words than those in the filter.
+    pub fn other_words(&self) -> bool {
+        self.shown_query()
+            .is_some_and(|shown| shown.text != self.query.text)
     }
 
     /// Play All (`false`) or Shuffle (`true`) is collecting songs.
@@ -344,6 +364,7 @@ impl<R: SongRow> SongList<R> {
         self.failure = None;
         self.retrying = false;
         self.more_failed = false;
+        self.more_wanted = false;
         self.refresh_pressed = false;
         self.preparing = None;
     }
@@ -418,7 +439,16 @@ impl<R: SongRow> SongList<R> {
 
     /// The request the list needs now, if any.
     pub fn start(&mut self) -> Option<SongLoad> {
-        if !self.open || !self.online || self.source.is_none() || self.failure.is_some() {
+        if !self.open || !self.online || self.source.is_none() {
+            return None;
+        }
+        if self.more_wanted && self.work == Work::None {
+            self.more_wanted = false;
+            if let Some(more) = self.start_more() {
+                return Some(more);
+            }
+        }
+        if self.failure.is_some() {
             return None;
         }
         if !self.settled() {
@@ -434,12 +464,16 @@ impl<R: SongRow> SongList<R> {
         Some(self.begin(Work::Refreshing, 0, loaded.max(SONG_PAGE_SIZE)))
     }
 
-    /// The next page of the shown songs.
+    /// The next page of the shown songs. While they are refreshed the page waits for its turn.
     pub fn start_more(&mut self) -> Option<SongLoad> {
-        if !self.online || self.work != Work::None || !self.has_more() {
+        if !self.online || !self.has_more() || self.loading_more() {
             return None;
         }
         self.more_failed = false;
+        if self.work != Work::None {
+            self.more_wanted = true;
+            return None;
+        }
         let offset = self.shown.as_ref()?.run.next_offset;
         Some(self.begin(Work::More, offset, SONG_PAGE_SIZE))
     }
@@ -517,6 +551,11 @@ impl<R: SongRow> SongList<R> {
     /// The press is still wanted: neither the query nor the source changed since.
     pub fn prepares(&self, load: &QueueLoad) -> bool {
         self.preparing.is_some_and(|(press, _)| press == load.press)
+    }
+
+    /// Something else was chosen to play since the press.
+    pub fn drop_queue(&mut self) {
+        self.preparing = None;
     }
 
     /// Ends the preparation. `true` when its songs may be played.

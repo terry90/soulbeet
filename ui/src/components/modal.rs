@@ -23,20 +23,39 @@ pub struct Props {
     /// Optional Tailwind max-width override for wider modal panels (defaults to `max-w-lg`).
     #[props(default)]
     pub max_width_class: Option<String>,
+    /// For content that gets longer in steps: opens high in the window and never gets shorter.
+    #[props(default)]
+    pub grows: bool,
 }
 
 /// Builds the open-modal JS snippet: opens the native `<dialog>`, saves the return focus element
 /// with its place among the `[data-focus-row]`s of a `[data-focus-list]`, and focuses the first
 /// `[autofocus]` descendant if present before falling back to the scrollable modal body.
+/// The panel then keeps its top, whatever happens to its height.
 fn modal_open_script(id: &str) -> String {
     format!(
         r#"const dialog = document.getElementById("{id}");
         if (dialog && !dialog.open) {{
+            const held = new AbortController();
             const back = document.activeElement;
             const list = back?.closest("[data-focus-list]");
             const at = list ? [...list.querySelectorAll("[data-focus-row]")].findIndex((row) => row.contains(back)) : -1;
-            window["{id}-return"] = {{ back, list, at }};
+            window["{id}-return"] = {{ back, list, at, held }};
             dialog.showModal();
+            const panel = document.getElementById("{id}-panel");
+            const area = panel.parentElement;
+            if ("grows" in panel.dataset) {{
+                new ResizeObserver(() => area.style.setProperty("--modal-height", `${{panel.offsetHeight}}px`)).observe(panel);
+            }} else {{
+                const hold = () => {{
+                    area.style.removeProperty("--modal-room");
+                    const top = panel.getBoundingClientRect().top - area.getBoundingClientRect().top - parseFloat(getComputedStyle(area).paddingTop);
+                    area.style.setProperty("--modal-top", `${{top}}px`);
+                    area.style.setProperty("--modal-room", "0");
+                }};
+                hold();
+                window.addEventListener("resize", hold, {{ signal: held.signal }});
+            }}
             const autoTarget = dialog.querySelector("[autofocus]");
             if (autoTarget && typeof autoTarget.focus === "function") {{
                 autoTarget.focus({{ preventScroll: true }});
@@ -53,8 +72,9 @@ fn modal_close_script(id: &str) -> String {
     format!(
         r#"const dialog = document.getElementById("{id}");
         if (dialog && dialog.open) dialog.close();
-        const {{ back, list, at }} = window["{id}-return"] ?? {{}};
+        const {{ back, list, at, held }} = window["{id}-return"] ?? {{}};
         delete window["{id}-return"];
+        held?.abort();
         back?.focus({{ preventScroll: true }});
         if (list) setTimeout(() => {{
             if (document.activeElement !== document.body) return;
@@ -121,36 +141,42 @@ pub fn Modal(props: Props) -> Element {
 
         // The area around the panel
         div {
-          class: "flex h-full w-full items-center justify-center pt-[calc(1rem+var(--beet-window-top,0px)+env(safe-area-inset-top,0px))] pb-[calc(1rem+var(--beet-window-edge,0px)+env(safe-area-inset-bottom,0px))] pl-[calc(1rem+var(--beet-window-edge,0px)+env(safe-area-inset-left,0px))] pr-[calc(1rem+var(--beet-window-edge,0px)+env(safe-area-inset-right,0px))]",
+          class: "modal-area flex flex-col h-full w-full items-center [--modal-inset:calc(1rem+var(--beet-window-top,0px)+env(safe-area-inset-top,0px))] pt-[var(--modal-inset)] pb-[calc(1rem+var(--beet-window-edge,0px)+env(safe-area-inset-bottom,0px))] pl-[calc(1rem+var(--beet-window-edge,0px)+env(safe-area-inset-left,0px))] pr-[calc(1rem+var(--beet-window-edge,0px)+env(safe-area-inset-right,0px))]",
+          class: if props.grows { "[--modal-room:0] [--modal-top:max(0px,calc(7.5dvh-var(--modal-inset)))]" },
           onclick: move |_| props.on_close.call(()),
 
           // Content
           div {
+            id: "{id}-panel",
             class: format!(
-                "bg-beet-surface-low border border-beet-border-subtle max-h-[min(85dvh,100%)] overflow-hidden flex flex-col rounded-[16px] shadow-2xl {} w-full",
+                "bg-beet-surface-low border border-beet-border-subtle min-h-[min(var(--modal-height,0px),85dvh,100%)] max-h-[min(85dvh,100%)] overflow-hidden flex flex-col rounded-[16px] shadow-2xl {} w-full",
                 props.max_width_class.as_deref().unwrap_or("max-w-lg")
             ),
+            "data-grows": props.grows.then_some("true"),
             onclick: move |event| event.stop_propagation(),
             // Header Container
-            div { class: "flex items-center justify-between px-5 py-4 border-b border-beet-border-subtle bg-beet-sunken/40 shrink-0",
-              div { id: "{id}-title", class: "flex-1 min-w-0", {props.header} }
+            div { class: "flex items-start gap-[12px] px-[16px] md:px-[20px] py-[16px] border-b border-beet-border-subtle bg-beet-sunken/40 shrink-0",
+              div { id: "{id}-title", class: "flex-1 min-w-0 [&_h2]:text-[18px] [&_h2]:leading-[24px] [&_h2]:font-semibold", {props.header} }
+              // The cross, not its target, ends on the margin.
               button {
                 r#type: "button",
-                class: "min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] w-[44px] h-[44px] sm:w-[36px] sm:h-[36px] shrink-0 rounded-[8px] flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors ml-3 cursor-pointer",
+                class: "group/close -my-[10px] -mr-[16px] md:-mr-[17px] w-[44px] h-[44px] shrink-0 rounded-full flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
                 aria_label: t.modal_close(),
                 onclick: move |_| props.on_close.call(()),
-                IconX { size: 18 }
+                span { class: "w-[32px] h-[32px] rounded-full flex items-center justify-center group-hover/close:bg-beet-surface-high transition-colors",
+                  IconX { size: 18 }
+                }
               }
             }
             // Scrollable Body. Focus starts here, so the keys scroll it.
             div {
               id: "{id}-body",
-              class: "flex-1 min-h-0 overflow-y-auto p-5 pb-10 fade-bottom outline-none studio-scrollbar",
+              class: "flex-1 min-h-0 overflow-y-auto px-[16px] md:px-[20px] py-[16px] md:py-[20px] fade-bottom outline-none studio-scrollbar",
               tabindex: "-1",
               {props.children}
             }
             if let Some(footer) = props.footer {
-              div { class: "p-4 border-t border-beet-border-subtle bg-beet-sunken/40 shrink-0", {footer} }
+              div { class: "px-[16px] md:px-[20px] py-[12px] border-t border-beet-border-subtle bg-beet-sunken/40 shrink-0 [&_button]:min-h-[44px]", {footer} }
             }
           }
         }
@@ -247,12 +273,8 @@ mod tests {
             html.contains(&format!("aria-labelledby=\"{id}-title\"")),
             "{html}"
         );
-        assert!(
-            html.contains(&format!(
-                "<div id=\"{id}-title\" class=\"flex-1 min-w-0\"><h2>Title</h2>"
-            )),
-            "{html}"
-        );
+        let title = &html[html.find(&format!("<div id=\"{id}-title\"")).unwrap()..];
+        assert!(title.find("Title").unwrap() < title.find("</div>").unwrap());
         assert!(html.contains("aria-modal=\"true\""), "{html}");
         // The scrolling body is what the open script focuses.
         let body = &html[html.find(&format!("id=\"{id}-body\"")).unwrap()..];
@@ -265,11 +287,89 @@ mod tests {
         let (dom, _, _) = modal();
         let html = dioxus_ssr::render(&dom);
         let between = &html[html.find("Body").unwrap()..html.find("Actions").unwrap()];
-        assert!(
-            between.contains("</div><div class=\"p-4 border-t"),
-            "{html}"
-        );
+        assert!(between.contains("</div><div class=\"px-"), "{html}");
         assert!(html.contains("aria-label=\"Close\""), "{html}");
+    }
+
+    /// The classes of the elements around `Title`, `Body` and `Actions`: head, close, body, foot.
+    fn parts(html: &str) -> [Vec<String>; 4] {
+        let classes = |from: usize| {
+            let tail = &html[from..];
+            let start = tail.find("class=\"").unwrap() + "class=\"".len();
+            let end = start + tail[start..].find('"').unwrap();
+            tail[start..end].split(' ').map(str::to_string).collect()
+        };
+        let title = html.find("-title\" class=").unwrap();
+        let head = html[..title].rfind("<div class=").unwrap();
+        let body = html.find("-body\"").unwrap();
+        let foot = html[..html.find("Actions").unwrap()].rfind("<div").unwrap();
+        let close = html.find("<button").unwrap();
+        [classes(head), classes(close), classes(body), classes(foot)]
+    }
+
+    #[test]
+    fn head_body_and_foot_share_one_margin() {
+        let (dom, _, _) = modal();
+        let html = dioxus_ssr::render(&dom);
+        let [head, close, body, foot] = parts(&html);
+        for part in [&head, &body, &foot] {
+            assert!(part.contains(&"px-[16px]".to_string()), "{part:?}");
+            assert!(part.contains(&"md:px-[20px]".to_string()), "{part:?}");
+        }
+        assert!(foot.contains(&"py-[12px]".to_string()), "{foot:?}");
+        assert!(
+            foot.iter().any(|c| c.ends_with("_button]:min-h-[44px]")),
+            "{foot:?}"
+        );
+        // The cross, not its target, ends on that margin, level with the first line of the title.
+        for class in [
+            "w-[44px]",
+            "h-[44px]",
+            "-my-[10px]",
+            "-mr-[16px]",
+            "md:-mr-[17px]",
+        ] {
+            assert!(close.contains(&class.to_string()), "{class}: {close:?}");
+        }
+        assert!(head.contains(&"items-start".to_string()), "{head:?}");
+    }
+
+    #[test]
+    fn a_window_holds_the_top_it_opened_with() {
+        let script = modal_open_script("modal-42");
+        let shown = script.find("dialog.showModal()").unwrap();
+        let held = script.find("\"--modal-top\"").unwrap();
+        assert!(shown < held, "{script}");
+        // A new window size places it again, until it closes.
+        assert!(
+            script.contains("addEventListener(\"resize\", hold"),
+            "{script}"
+        );
+        assert!(modal_close_script("modal-42").contains("held?.abort()"));
+    }
+
+    #[test]
+    fn a_window_that_grows_opens_high_and_never_gets_shorter() {
+        let render = |grows| {
+            let mut dom = VirtualDom::new_with_props(
+                |grows: bool| {
+                    rsx! {
+                        Modal { on_close: |_| {}, header: rsx! { h2 { "Title" } }, grows, p { "Body" } }
+                    }
+                },
+                grows,
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+        let (centred, high) = (render(false), render(true));
+        assert!(high.contains("7.5dvh"), "{high}");
+        assert!(high.contains("data-grows=\"true\""), "{high}");
+        assert!(!centred.contains("7.5dvh"), "{centred}");
+        assert!(!centred.contains("data-grows"), "{centred}");
+        let script = modal_open_script("modal-42");
+        assert!(script.contains("\"grows\" in panel.dataset"), "{script}");
+        assert!(script.contains("\"--modal-height\""), "{script}");
     }
 
     #[test]

@@ -34,9 +34,12 @@ struct Server {
     shelf: AtomicUsize,
     round: AtomicUsize,
     plays: AtomicUsize,
-    moved: AtomicBool,
+    /// How many of the first old songs are in another album by now, and how many of the last are gone.
+    moved: AtomicUsize,
+    gone: AtomicUsize,
     list_skips_a_song: AtomicBool,
-    old_albums_fail: AtomicBool,
+    lookups_fail: AtomicBool,
+    broken_albums: Mutex<Vec<&'static str>>,
     old_albums_asked: AtomicUsize,
     covers_sent: AtomicUsize,
     /// The app's database, to write to when the sync asks whether a song still exists.
@@ -64,21 +67,21 @@ impl Server {
             .collect()
     }
 
-    fn first_old(&self) -> usize {
-        if self.moved.load(Ordering::SeqCst) {
-            MOVED
-        } else {
-            0
-        }
+    fn moved(&self) -> usize {
+        self.moved.load(Ordering::SeqCst)
+    }
+
+    fn end_of_old(&self) -> usize {
+        self.old_songs - self.gone.load(Ordering::SeqCst)
     }
 
     fn album(&self, id: &str) -> Value {
         let mut songs: Vec<Value> = match id {
             "steady" => (0..SONGS).map(|n| song(&format!("s{n}"), id)).collect(),
-            "old" => (self.first_old()..self.old_songs)
+            "old" => (self.moved()..self.end_of_old())
                 .map(|n| song(&format!("old{n}"), id))
                 .collect(),
-            "moved" => (0..self.first_old())
+            "moved" => (0..self.moved())
                 .map(|n| song(&format!("old{n}"), id))
                 .collect(),
             _ if id.starts_with("shelf") => {
@@ -150,7 +153,7 @@ async fn get_songs(State(server): State<Arc<Server>>, Query(q): Params) -> Json<
             songs.extend(album["song"].as_array().unwrap().clone());
         }
         if server.list_skips_a_song.load(Ordering::SeqCst) {
-            songs.pop();
+            songs.retain(|song| song["id"] != "old0");
         }
         if server.even() {
             songs.push(song("loose-kept", "loose"));
@@ -162,17 +165,22 @@ async fn get_songs(State(server): State<Arc<Server>>, Query(q): Params) -> Json<
 async fn get_album(State(server): State<Arc<Server>>, Query(q): Params) -> Response {
     if ["moved", "old"].contains(&q["id"].as_str()) {
         server.old_albums_asked.fetch_add(1, Ordering::SeqCst);
-        if server.old_albums_fail.load(Ordering::SeqCst) {
-            return StatusCode::BAD_GATEWAY.into_response();
-        }
     }
-    if q["id"] == "moved" && server.first_old() == 0 {
+    if server
+        .broken_albums
+        .lock()
+        .unwrap()
+        .contains(&q["id"].as_str())
+    {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
+    if q["id"] == "moved" && server.moved() == 0 {
         return not_found().into_response();
     }
     ok("album", server.album(&q["id"])).into_response()
 }
 
-async fn get_song(State(server): State<Arc<Server>>, Query(q): Params) -> Json<Value> {
+async fn get_song(State(server): State<Arc<Server>>, Query(q): Params) -> Response {
     let app = server.write_on_lookup.lock().unwrap().take();
     if let Some(pool) = app {
         let write = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
@@ -181,12 +189,18 @@ async fn get_song(State(server): State<Arc<Server>>, Query(q): Params) -> Json<V
             write.commit().await.unwrap();
         });
     }
-    match q["id"].as_str() {
-        "loose-kept" if !server.even() => not_found(),
-        id if id.starts_with("shelf") => not_found(),
-        id if id.starts_with("old") => ok("song", song(id, "old")),
-        id => ok("song", song(id, "steady")),
+    if server.lookups_fail.load(Ordering::SeqCst) {
+        return StatusCode::BAD_GATEWAY.into_response();
     }
+    let id = q["id"].as_str();
+    let old = id.strip_prefix("old").map(|n| n.parse::<usize>().unwrap());
+    let found = match old {
+        Some(n) if n < server.moved() => ok("song", song(id, "moved")),
+        Some(n) if n < server.end_of_old() => ok("song", song(id, "old")),
+        None if id.starts_with('s') && !id.starts_with("shelf") => ok("song", song(id, "steady")),
+        _ => not_found(),
+    };
+    found.into_response()
 }
 
 async fn get_pending(State(server): State<Arc<Server>>) -> Json<Value> {
@@ -416,7 +430,7 @@ async fn before_a_large_change() -> (Arc<Server>, Arc<SoulbeetCore>, TempDir) {
     server.shelf.store(1, Ordering::SeqCst);
     let (core, dir) = synced_app(server.clone()).await;
     server.shelf.store(0, Ordering::SeqCst);
-    server.moved.store(true, Ordering::SeqCst);
+    server.moved.store(MOVED, Ordering::SeqCst);
     server.plays.store(1, Ordering::SeqCst);
     (server, core, dir)
 }
@@ -487,14 +501,14 @@ async fn a_cancelled_sync_stops_at_the_next_page_and_loses_no_album() {
 async fn albums_that_could_not_be_loaded_are_loaded_by_the_next_sync() {
     for next_is_full in [false, true] {
         let (server, core, _dir) = before_a_large_change().await;
-        server.old_albums_fail.store(true, Ordering::SeqCst);
+        *server.broken_albums.lock().unwrap() = vec!["moved", "old"];
         assert_eq!(core.sync_now(false).await.unwrap().warnings.len(), 1);
         assert_eq!(
             count(&core, "tracks WHERE album_id = 'shelf0'").await,
             0,
             "a removed song stays"
         );
-        server.old_albums_fail.store(false, Ordering::SeqCst);
+        server.broken_albums.lock().unwrap().clear();
         assert_next_sync_catches_up(&server, &core, next_is_full).await;
     }
 }
@@ -503,10 +517,10 @@ async fn albums_that_could_not_be_loaded_are_loaded_by_the_next_sync() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_album_the_server_does_not_know_is_asked_for_only_once() {
     let (server, core, _dir) = before_a_large_change().await;
-    server.old_albums_fail.store(true, Ordering::SeqCst);
+    *server.broken_albums.lock().unwrap() = vec!["moved", "old"];
     core.sync_now(false).await.unwrap();
-    server.old_albums_fail.store(false, Ordering::SeqCst);
-    server.moved.store(false, Ordering::SeqCst);
+    server.broken_albums.lock().unwrap().clear();
+    server.moved.store(0, Ordering::SeqCst);
 
     assert_eq!(
         core.sync_now(false).await.unwrap().warnings,
@@ -535,7 +549,7 @@ async fn songs_that_are_gone_are_removed_while_another_write_is_going_on() {
     assert_eq!(core.sync_now(false).await.unwrap().warnings, no_warnings);
     assert_eq!(count(&core, "tracks WHERE id = 'loose-kept'").await, 0);
 
-    // A song that is only missing from the list is kept, and saved again in the last step.
+    // A song that is only missing from the list is kept, and saved again.
     let songs = count(&core, "tracks").await;
     server.list_skips_a_song.store(true, Ordering::SeqCst);
     *server.write_on_lookup.lock().unwrap() = Some(core.pool().clone());
@@ -545,11 +559,74 @@ async fn songs_that_are_gone_are_removed_while_another_write_is_going_on() {
         server.write_on_lookup.lock().unwrap().is_none(),
         "no song was looked up"
     );
+
+    // With no song to remove or to save, the first write is the one that cleans up artists.
+    sqlx::raw_sql("INSERT INTO artists (id, name, updated_at) VALUES ('gone', 'Gone', 0)")
+        .execute(core.pool())
+        .await
+        .unwrap();
+    server.lookups_fail.store(true, Ordering::SeqCst);
+    *server.write_on_lookup.lock().unwrap() = Some(core.pool().clone());
+    assert_eq!(core.sync_now(false).await.unwrap().warnings, no_warnings);
+    assert_eq!(count(&core, "tracks").await, songs);
+    assert_eq!(count(&core, "artists WHERE id = 'gone'").await, 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn many_removed_albums_go_in_steps_and_none_is_seen_half_removed() {
-    const SHELF: i64 = 100;
+async fn an_album_that_always_fails_holds_up_no_other_album() {
+    let server = Server::with(1);
+    let (core, _dir) = synced_app(server.clone()).await;
+    *server.broken_albums.lock().unwrap() = vec!["shelf0"];
+
+    // First next to one other album, then among more than are saved together.
+    for albums in [1, 2, 300] {
+        server.shelf.store(albums, Ordering::SeqCst);
+        assert_eq!(core.sync_now(false).await.unwrap().warnings.len(), 1);
+        assert_eq!(
+            count(&core, "tracks WHERE album_id LIKE 'shelf%'").await,
+            albums * 12
+        );
+        assert_eq!(
+            count(&core, "albums WHERE id LIKE 'shelf%'").await,
+            albums - 1
+        );
+        assert_eq!(
+            count(&core, "sync_cursor WHERE key LIKE 'refresh_album:%'").await,
+            1
+        );
+    }
+
+    server.broken_albums.lock().unwrap().clear();
+    assert_eq!(
+        core.sync_now(false).await.unwrap().warnings,
+        Vec::<String>::new()
+    );
+    assert_eq!(album_songs(&core, "shelf0").await, Some(12));
+    assert_eq!(
+        count(&core, "sync_cursor WHERE key LIKE 'refresh_album:%'").await,
+        0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_moved_song_missing_from_the_list_is_no_longer_counted_in_its_old_album() {
+    let server = Server::with(2 * SONGS);
+    let (core, _dir) = synced_app(server.clone()).await;
+    server.moved.store(1, Ordering::SeqCst);
+    server.gone.store(1, Ordering::SeqCst);
+    server.list_skips_a_song.store(true, Ordering::SeqCst);
+
+    core.sync_now(false).await.unwrap();
+    assert_eq!(count(&core, "tracks WHERE album_id = 'moved'").await, 1);
+    assert_eq!(album_songs(&core, "old").await, Some(2 * SONGS as i64 - 2));
+
+    core.sync_now(false).await.unwrap();
+    assert_eq!(album_songs(&core, "moved").await, Some(1));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn other_writes_get_a_turn_while_many_albums_go_and_none_is_seen_half_removed() {
+    const SHELF: i64 = 500;
     for full in [false, true] {
         let server = Server::with(SONGS);
         server.shelf.store(SHELF as usize, Ordering::SeqCst);
@@ -560,20 +637,26 @@ async fn many_removed_albums_go_in_steps_and_none_is_seen_half_removed() {
             let core = core.clone();
             async move { core.sync_now(full).await }
         });
-        let mut in_steps = false;
+        let mut got_a_turn = false;
         while !sync.is_finished() {
+            let mut write = core.pool().begin_with("BEGIN IMMEDIATE").await.unwrap();
             let (albums, songs): (i64, i64) = sqlx::query_as(
                 "SELECT (SELECT COUNT(*) FROM albums WHERE id LIKE 'shelf%'),
                         (SELECT COUNT(*) FROM tracks WHERE album_id LIKE 'shelf%')",
             )
-            .fetch_one(core.pool())
+            .fetch_one(&mut *write)
             .await
             .unwrap();
+            write.commit().await.unwrap();
             assert_eq!(songs, albums * 12, "an album is half removed");
-            in_steps |= (1..SHELF).contains(&albums);
+            got_a_turn |= (1..SHELF).contains(&albums);
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert_eq!(sync.await.unwrap().unwrap().warnings, Vec::<String>::new());
         assert_eq!(count(&core, "albums WHERE id LIKE 'shelf%'").await, 0);
-        assert!(in_steps, "all albums were removed in one go");
+        assert!(
+            got_a_turn,
+            "another write had to wait until all were removed"
+        );
     }
 }
