@@ -329,7 +329,8 @@ test('only a session that ended by itself asks to sign in to continue', async ({
 
   await loginViaUi(page, user);
   await page.context().clearCookies();
-  await page.getByRole('link', { name: 'Settings' }).first().click();
+  // A request of the page itself can be faster and take the link away.
+  await page.getByRole('link', { name: 'Settings' }).first().click({ timeout: 5_000 }).catch(() => {});
   await expect(page).toHaveURL(/\/login/);
   await expect(page.getByRole('status').getByText('Sign in to continue')).toBeVisible();
 });
